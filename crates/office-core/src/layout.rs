@@ -7,18 +7,21 @@ pub const CELL: f32 = 6.0;
 pub const CORRIDOR: f32 = 2.5;
 const COLS: usize = 4;
 const PITCH: f32 = CELL + CORRIDOR;
+const COMMON_DEPTH: f32 = 4.0;
 
 struct Slot {
     row: usize,
     col: usize,
     w: f32,
+    d: f32,
+    offset: f32,
     key: String,
     label: String,
     kind: CellKind,
 }
 
 fn slot(row: usize, col: usize, w: f32, key: &str, label: &str, kind: CellKind) -> Slot {
-    Slot { row, col, w, key: key.into(), label: label.into(), kind }
+    Slot { row, col, w, d: CELL, offset: 0.0, key: key.into(), label: label.into(), kind }
 }
 
 /// Position inside a cell given in "door faces south" coordinates, mirrored for doors on the north.
@@ -30,7 +33,7 @@ fn place(rect: &Rect, lx: f32, lz: f32, door_south: bool) -> (f32, f32) {
     }
 }
 
-pub fn floor_plan(_team: &str, rooms: &[RoomSpec]) -> FloorPlan {
+pub fn floor_plan(team: &str, rooms: &[RoomSpec]) -> FloorPlan {
     let mut slots: Vec<Slot> = vec![
         slot(0, 0, 2.0 * CELL, "boss", "Boss", CellKind::Boss),
         slot(0, 3, CELL, "stairs", "Stairs", CellKind::Stairs),
@@ -67,11 +70,28 @@ pub fn floor_plan(_team: &str, rooms: &[RoomSpec]) -> FloorPlan {
         lounge += 1;
         slots.push(slot(r, c, CELL, &format!("lounge-{lounge}"), "Lounge", CellKind::Lounge));
     }
-    let rows = last_row + 1;
+    let common_row = last_row + 1;
+    let half = CELL / 2.0;
+    for (col, offset, w, key, label) in [
+        (0, 0.0, CELL, "cafe", "Café"),
+        (1, 0.0, CELL, "meeting", "Reuniones"),
+        (2, 0.0, half, "restrooms", "Baños"),
+        (2, half, half, "printer", "Impresora"),
+        (3, 0.0, half, "water", "Agua"),
+        (3, half, half, "reception", "Recepción"),
+    ] {
+        if key == "reception" && team != "general" {
+            continue;
+        }
+        let mut room = slot(common_row, col, w, key, label, CellKind::Lounge);
+        room.offset = offset;
+        room.d = COMMON_DEPTH;
+        slots.push(room);
+    }
     let width = COLS as f32 * CELL + CORRIDOR;
-    let depth = rows as f32 * CELL + (rows - 1) as f32 * CORRIDOR;
+    let depth = common_row as f32 * PITCH + COMMON_DEPTH;
 
-    let corridors_n = rows - 1;
+    let corridors_n = common_row;
     let mut corridors: Vec<Rect> = (0..corridors_n)
         .map(|i| Rect { x: 0.0, z: i as f32 * PITCH + CELL, w: COLS as f32 * CELL, d: CORRIDOR })
         .collect();
@@ -87,8 +107,13 @@ pub fn floor_plan(_team: &str, rooms: &[RoomSpec]) -> FloorPlan {
 
     slots.sort_by_key(|s| (s.row, s.col));
     for s in &slots {
-        let rect = Rect { x: s.col as f32 * CELL, z: s.row as f32 * PITCH, w: s.w, d: CELL };
-        let door_south = s.row + 1 != rows || rows == 1;
+        let rect = Rect {
+            x: s.col as f32 * CELL + s.offset,
+            z: s.row as f32 * PITCH,
+            w: s.w,
+            d: s.d,
+        };
+        let door_south = s.row < last_row;
         let door = if door_south {
             [rect.x + rect.w / 2.0, rect.z + rect.d]
         } else {
@@ -137,10 +162,10 @@ pub fn floor_plan(_team: &str, rooms: &[RoomSpec]) -> FloorPlan {
                 (vec![[x, z, rot]], st)
             }
             _ => {
-                let st = [1.5f32, 4.5]
+                let st = [rect.w * 0.25, rect.w * 0.75]
                     .iter()
                     .map(|lx| {
-                        let (x, z) = place(&rect, *lx, 3.0, door_south);
+                        let (x, z) = place(&rect, *lx, rect.d / 2.0, door_south);
                         [x, z]
                     })
                     .collect();

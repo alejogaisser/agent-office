@@ -1,172 +1,188 @@
 import * as P from "./props";
 import { P as C, type Mesher } from "./props";
 
-/**
- * Per-room decoration in cell-local coordinates (0..6 x 0..6; the far wall is z=0 and the door
- * wall is z=6; the boss office is 12 wide). Desks and chairs come from the floor plan.
- */
-export interface Theme {
-  /** Floor tint; defaults to the room color mixed with white. */
+type Prop = (mesh: Mesher) => void;
+
+interface Theme {
   tint?: number;
-  props: (m: Mesher) => void;
+  objects: readonly Prop[];
 }
 
-const L = 0.45; // against the left wall
-const R = 5.55; // against the right wall
-const FAR = 0.35; // against the far wall
+function stack(m: Mesher, x: number, z: number): void {
+  m.push(x, z);
+  for (let disk = 0; disk < 3; disk++) {
+    m.cyl(0, disk * 0.31, 0, 0.34, 0.29, disk % 2 === 0 ? C.teal : C.navy);
+    m.box(0.12, disk * 0.31 + 0.14, 0.32, 0.09, 0.05, 0.04, C.lime);
+  }
+}
 
-const dual = (m: Mesher): void => {
-  for (const x of [1.2, 3.0, 4.8]) P.dualMonitor(m, x, 2.3);
+export const GENERIC_OFFICE: Theme = {
+  objects: [
+    (m) => P.cabinet(m, 1.25, 0.6),
+    (m) => P.crates(m, 4.75, 0.7),
+    (m) => P.plant(m, 5.42, 4.8),
+  ],
 };
 
-const T = (props: (m: Mesher) => void, tint?: number): Theme => ({ props, tint });
-
+// Each entry is one physical themed object. Desks are generated from the catalog.
 export const THEMES: Record<string, Theme> = {
-  boss: T((m) => {
-    P.rug(m, 6, 3.6, 5.2, 3.2, 0x8c3f4a);
-    P.desk(m, 4.7, 1.55, Math.PI / 2, C.darkWood); // L-shaped wing
-    P.chair(m, 4.2, 3.9, Math.PI, C.darkWood);
-    P.chair(m, 7.8, 3.9, Math.PI, C.darkWood);
-    P.sofa(m, 10.2, 4.6, -Math.PI / 2, 2.4, 0x7a4e3a);
-    P.plant(m, 0.6, 0.7);
-    P.plant(m, 11.4, 0.7);
-  }, 0xd8c7a8),
-  "software-architect": T((m) => {
-    P.table(m, 3, 4.6, 0, 1.5, 0.9, C.blue);
-    P.wallBoard(m, 3, FAR, 0, 2, 0.8, C.white, [C.blue, C.teal, C.blue]);
-  }),
-  "software-engineer": T((m) => {
-    dual(m);
-    P.plant(m, R, 4.9);
-  }),
-  "software-test-engineer": T((m) => {
-    P.bench(m, 3, 4.7);
-  }),
-  "software-debugger": T((m) => {
-    P.magnifier(m, 3, 4.6);
-    P.crates(m, R, 4.9);
-  }),
-  "software-code-reviewer": T((m) => {
-    P.armchair(m, 3, 4.7, Math.PI);
-    P.shelf(m, 3, FAR);
-  }),
-  "software-security-reviewer": T((m) => {
-    P.safe(m, 3, 4.8, Math.PI);
-    P.safe(m, R, FAR + 0.3);
-  }),
-  "software-performance-reviewer": T((m) => {
-    P.gauge(m, 3, 4.6);
-    P.gauge(m, R, 4.9);
-  }),
-  "software-db-engineer": T((m) => {
-    P.rack(m, 1.2, FAR + 0.3);
-    P.rack(m, 2.2, FAR + 0.3);
-    P.rack(m, 3.8, FAR + 0.3);
-    P.rack(m, 4.8, FAR + 0.3);
-  }),
-  "software-devops": T((m) => {
-    P.pipes(m, 3, 4.5);
-    P.crates(m, L, 4.9);
-  }),
-  "software-diagrammer": T((m) => {
-    P.board(m, 1.6, 4.9, Math.PI, 1.4, 0.9);
-    P.board(m, 4.4, 4.9, Math.PI, 1.4, 0.9, C.white, [C.purple, C.pink]);
-  }),
-  "software-docs-writer": T((m) => {
-    P.shelf(m, 1.5, FAR);
-    P.shelf(m, 4.5, FAR);
-    P.paperStack(m, 3, 4.6);
-  }),
-  "software-other": T((m) => {
-    P.plant(m, R, 4.9);
-  }),
-  "content-brand": T((m) => {
-    P.wallBoard(m, 3, FAR, 0, 2.4, 0.9, C.white, [C.pink, C.yellow, C.teal, C.blue, C.orange, C.purple, C.red, C.green]);
-  }),
-  "content-designer": T((m) => {
-    P.easel(m, 3, 4.6);
-  }),
-  "content-qa": T((m) => {
-    P.board(m, 3, 4.8, Math.PI, 1.6, 1.0, C.white, [C.lime, C.lime, C.red, C.lime]);
-  }),
-  "content-scout": T((m) => {
-    P.globe(m, 3, 4.6);
-    P.table(m, R - 0.2, 4.7, 0, 1.0, 0.7, C.paper);
-  }),
-  "content-writer": T((m) => {
-    P.typewriter(m, 3, 4.6);
-    P.paperStack(m, R, 4.9);
-  }),
-  "content-other": T((m) => {
-    P.plant(m, R, 4.9);
-  }),
-  "product-discovery": T((m) => {
-    P.wallBoard(m, 3, FAR, 0, 2.6, 1.0, 0xfff3b0, [C.yellow, C.pink, C.lime, C.orange, C.yellow, C.blue, C.pink, C.lime, C.yellow, C.orange]);
-  }),
-  "product-reviewer": T((m) => {
-    P.armchair(m, 3, 4.7, Math.PI);
-    P.paperStack(m, 4.1, 4.7);
-  }),
-  "product-spec": T((m) => {
-    P.cabinet(m, 1.5, FAR);
-    P.cabinet(m, 2.5, FAR);
-    P.cabinet(m, 3.5, FAR);
-    P.cabinet(m, 4.5, FAR);
-  }),
-  "product-ux": T((m) => {
-    P.board(m, 1.6, 4.9, Math.PI, 1.2, 0.9, C.white, [C.teal, C.blue]);
-    P.board(m, 3.2, 4.9, Math.PI, 1.2, 0.9, C.white, [C.pink, C.teal]);
-    P.board(m, 4.8, 4.9, Math.PI, 1.2, 0.9, C.white, [C.orange, C.blue]);
-  }),
-  "product-other": T((m) => {
-    P.plant(m, R, 4.9);
-  }),
-  "game-designer": T((m) => {
-    P.table(m, 3, 4.6, 0, 1.4, 1.0, 0x2f6b3f);
-    P.paperStack(m, 2.6, 4.6);
-  }),
-  "game-network-engineer": T((m) => {
-    P.router(m, 4.9, 4.7);
-    P.router(m, 1.1, 4.7);
-  }),
-  "game-programmer": T((m) => {
-    dual(m);
-    P.gameConsole(m, 3.0, 2.3);
-  }),
-  "game-qa": T((m) => {
-    P.arcade(m, 1.0, FAR + 0.4);
-    P.arcade(m, 5.0, FAR + 0.4);
-    P.tv(m, 3, 5.2, Math.PI);
-    P.sofa(m, 3, 4.1, 0, 1.6, 0x7b5ea7);
-  }),
-  "game-technical-artist": T((m) => {
-    P.easel(m, 1.4, 4.7);
-    P.pedestal(m, 4.5, 4.7);
-  }),
-  "game-other": T((m) => {
-    P.plant(m, R, 4.9);
-  }),
-  explore: T((m) => {
-    P.globe(m, 1.4, 4.7);
-    P.table(m, 4.2, 4.7, 0, 1.6, 0.9, C.paper);
-  }),
-  plan: T((m) => {
-    P.kanban(m, 3, 4.8, Math.PI);
-  }),
-  "general-purpose": T((m) => {
-    P.desk(m, 4.2, 4.7, Math.PI);
-    P.cabinet(m, 1.6, 4.9, Math.PI);
-  }),
-  "general-other": T((m) => {
-    P.plant(m, R, 4.9);
-  }),
-  lounge: T((m) => {
-    P.rug(m, 3, 3.4, 4, 3, 0x5c7a6a);
-    P.sofa(m, 3, 4.0, 0, 2.4, 0x7a6d8f);
-    P.coffee(m, 0.8, 0.7);
-    P.cooler(m, 5.2, 0.7);
-    P.plant(m, L, 5.2);
-    P.plant(m, R, 5.2);
-  }, 0xcfd8cf),
-  stairs: T(() => undefined, 0xdadde3),
+  "boss": { tint: 0xd8c7a8, objects: [
+    (m) => P.rug(m, 6, 3.6, 5.2, 3.2, 0x8c3f4a),
+    (m) => P.table(m, 4.7, 1.55, Math.PI / 2, 1.5, 0.8, C.darkWood),
+    (m) => P.chair(m, 4.2, 3.9, Math.PI, C.darkWood),
+    (m) => P.chair(m, 7.8, 3.9, Math.PI, C.darkWood),
+    (m) => P.sofa(m, 10.2, 4.6, -Math.PI / 2, 2.4, 0x7a4e3a),
+    (m) => P.plant(m, 0.6, 0.7),
+    (m) => P.plant(m, 11.4, 0.7),
+  ] },
+  "software-architect": { objects: [
+    (m) => P.table(m, 3, 4.65, 0, 1.5, 0.9, C.blue),
+    (m) => P.wallBoard(m, 3, 0.35, 0, 2, 0.8, C.white, [C.blue, C.teal, C.blue]),
+    (m) => P.paperStack(m, 0.7, 4.6),
+  ] },
+  "software-engineer": { objects: [
+    (m) => P.rack(m, 1.05, 0.65),
+    (m) => P.wallBoard(m, 3, 0.35, 0, 2, 0.8, C.white, [C.teal, C.blue]),
+    (m) => P.plant(m, 5.5, 4.8),
+    (m) => P.crates(m, 0.75, 4.75),
+  ] },
+  "software-test-engineer": { objects: [
+    (m) => P.bench(m, 3, 4.6),
+    (m) => P.rack(m, 1.1, 0.65),
+    (m) => P.cabinet(m, 5.1, 0.65),
+  ] },
+  "software-debugger": { objects: [
+    (m) => P.magnifier(m, 3, 4.6),
+    (m) => P.crates(m, 5.5, 4.9),
+    (m) => P.wallBoard(m, 3, 0.35, 0, 2, 0.8, C.dark, [C.red, C.yellow, C.lime]),
+  ] },
+  "software-code-reviewer": { objects: [
+    (m) => P.armchair(m, 3, 4.7, Math.PI),
+    (m) => P.shelf(m, 3, 0.45),
+    (m) => P.table(m, 0.95, 4.7, 0, 0.85, 0.65, C.paper),
+  ] },
+  "software-security-reviewer": { objects: [
+    (m) => P.safe(m, 3, 4.65, Math.PI),
+    (m) => P.safe(m, 5.4, 0.75),
+    (m) => P.cabinet(m, 0.85, 0.65),
+  ] },
+  "software-performance-reviewer": { objects: [
+    (m) => P.gauge(m, 3, 4.6),
+    (m) => P.gauge(m, 5.35, 4.85),
+    (m) => P.wallBoard(m, 3, 0.35, 0, 2.4, 0.85, C.dark, [C.lime, C.orange, C.teal]),
+  ] },
+  "software-db-engineer": { objects: [
+    (m) => stack(m, 1.3, 0.72),
+    (m) => stack(m, 3.15, 0.72),
+    (m) => P.rack(m, 4.9, 0.7),
+  ] },
+  "software-devops": { objects: [
+    (m) => P.pipes(m, 3, 4.5),
+    (m) => P.crates(m, 0.55, 4.9),
+    (m) => P.wallBoard(m, 3, 0.35, 0, 2.5, 0.8, C.dark, [C.lime, C.blue, C.orange]),
+  ] },
+  "software-diagrammer": { objects: [
+    (m) => P.board(m, 1.55, 4.9, Math.PI, 1.4, 0.9),
+    (m) => P.board(m, 4.45, 4.9, Math.PI, 1.4, 0.9, C.white, [C.purple, C.pink]),
+    (m) => P.easel(m, 3, 0.85),
+  ] },
+  "software-docs-writer": { objects: [
+    (m) => P.shelf(m, 1.5, 0.45),
+    (m) => P.shelf(m, 4.5, 0.45),
+    (m) => P.paperStack(m, 3, 4.55),
+  ] },
+  "content-brand": { objects: [
+    (m) => P.wallBoard(m, 3, 0.35, 0, 2.4, 0.9, C.white, [C.pink, C.yellow, C.teal, C.blue, C.purple]),
+    (m) => P.pedestal(m, 1.05, 4.65),
+    (m) => P.pedestal(m, 4.95, 4.65),
+  ] },
+  "content-designer": { objects: [
+    (m) => P.easel(m, 3, 4.55),
+    (m) => P.board(m, 1.2, 0.75, 0, 1.45, 0.85, C.white, [C.pink, C.teal]),
+    (m) => P.cabinet(m, 4.85, 0.65),
+  ] },
+  "content-qa": { objects: [
+    (m) => P.board(m, 3, 4.65, Math.PI, 1.6, 0.9, C.white, [C.lime, C.lime, C.red]),
+    (m) => P.bench(m, 1.55, 0.7),
+    (m) => P.crates(m, 5.05, 0.7),
+  ] },
+  "content-scout": { objects: [
+    (m) => P.globe(m, 3, 4.55),
+    (m) => P.table(m, 5.05, 4.55, 0, 0.9, 0.7, C.paper),
+    (m) => P.shelf(m, 3, 0.55),
+  ] },
+  "content-writer": { objects: [
+    (m) => P.typewriter(m, 3, 4.55),
+    (m) => P.paperStack(m, 5.05, 4.75),
+    (m) => P.shelf(m, 3, 0.5),
+  ] },
+  "product-discovery": { objects: [
+    (m) => P.wallBoard(m, 3, 0.35, 0, 2.6, 1, 0xfff3b0, [C.yellow, C.pink, C.teal, C.orange]),
+    (m) => P.shelf(m, 5.12, 0.65),
+    (m) => P.globe(m, 1, 4.5),
+  ] },
+  "product-reviewer": { objects: [
+    (m) => P.armchair(m, 3, 4.55, Math.PI),
+    (m) => P.paperStack(m, 4.25, 4.65),
+    (m) => P.wallBoard(m, 3, 0.35, 0, 2, 0.85, C.white, [C.orange, C.lime]),
+  ] },
+  "product-spec": { objects: [
+    (m) => P.cabinet(m, 1.5, 0.5),
+    (m) => P.cabinet(m, 2.5, 0.5),
+    (m) => P.cabinet(m, 3.5, 0.5),
+    (m) => P.cabinet(m, 4.5, 0.5),
+  ] },
+  "product-ux": { objects: [
+    (m) => P.board(m, 1.6, 4.9, Math.PI, 1.2, 0.9, C.white, [C.teal, C.blue]),
+    (m) => P.board(m, 3.2, 4.8, Math.PI, 1.2, 0.9, C.white, [C.pink, C.teal]),
+    (m) => P.board(m, 4.8, 4.9, Math.PI, 1.2, 0.9, C.white, [C.orange, C.lime]),
+  ] },
+  "game-designer": { objects: [
+    (m) => P.table(m, 3, 4.6, 0, 1.4, 1, 0x2f6b3f),
+    (m) => P.paperStack(m, 1.3, 4.7),
+    (m) => P.wallBoard(m, 3, 0.35, 0, 2, 0.9, C.white, [C.teal, C.lime, C.blue]),
+  ] },
+  "game-network-engineer": { objects: [
+    (m) => P.router(m, 4.9, 4.7),
+    (m) => P.router(m, 1.1, 4.7),
+    (m) => P.rack(m, 3, 0.7),
+  ] },
+  "game-programmer": { objects: [
+    (m) => P.arcade(m, 1, 4.65, Math.PI),
+    (m) => P.rack(m, 5.05, 0.7),
+    (m) => P.tv(m, 3, 0.65),
+    (m) => P.gameConsole(m, 3, 2.3),
+  ] },
+  "game-qa": { objects: [
+    (m) => P.arcade(m, 1, 0.75),
+    (m) => P.arcade(m, 5, 0.75),
+    (m) => P.tv(m, 3, 5.2, Math.PI),
+    (m) => P.sofa(m, 3, 4.1, 0, 1.6, 0x7b5ea7),
+  ] },
+  "game-technical-artist": { objects: [
+    (m) => P.easel(m, 1.4, 4.7),
+    (m) => P.pedestal(m, 4.5, 4.7),
+    (m) => P.crates(m, 4.8, 0.65),
+  ] },
+  "explore": { objects: [
+    (m) => P.globe(m, 1.4, 4.7),
+    (m) => P.table(m, 4.2, 4.7, 0, 1.6, 0.9, C.paper),
+    (m) => P.shelf(m, 3, 0.65),
+  ] },
+  "plan": { objects: [
+    (m) => P.kanban(m, 3, 4.8, Math.PI),
+    (m) => P.paperStack(m, 1, 4.6),
+    (m) => P.shelf(m, 3, 0.65),
+  ] },
+  "general-purpose": { objects: [
+    (m) => P.table(m, 4.2, 4.7, Math.PI, 1.5, 0.8),
+    (m) => P.cabinet(m, 1.45, 4.9, Math.PI),
+    (m) => P.shelf(m, 3, 0.65),
+  ] },
+  "lounge": { tint: 0xcfd8cf, objects: [
+    (m) => P.rug(m, 3, 3.4, 4, 3, 0x5c7a6a),
+    (m) => P.sofa(m, 3, 4, 0, 2.4, 0x7a6d8f),
+    (m) => P.plant(m, 0.45, 5.2),
+    (m) => P.plant(m, 5.55, 5.2),
+  ] },
 };

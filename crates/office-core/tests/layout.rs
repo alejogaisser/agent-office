@@ -49,7 +49,26 @@ fn floor_plan_valid() {
         assert!((boss[0].rect.w - 2.0 * boss[0].rect.d).abs() < EPS, "boss is 2 columns wide");
         assert_eq!(plan.cells.iter().filter(|c| c.kind == CellKind::Stairs).count(), 1);
         assert!(plan.cells.iter().any(|c| c.kind == CellKind::Lounge));
+        for (key, label) in [
+            ("cafe", "Café"), ("meeting", "Reuniones"), ("restrooms", "Baños"),
+            ("printer", "Impresora"), ("water", "Agua"), ("reception", "Recepción"),
+        ] {
+            let rooms: Vec<_> = plan.cells.iter().filter(|c| c.key == key).collect();
+            let expected = usize::from(key != "reception" || team.floor == 1);
+            assert_eq!(rooms.len(), expected, "{key} on {}", team.key);
+            for room in rooms {
+                assert_eq!(room.label, label);
+                assert_eq!(room.kind, CellKind::Lounge);
+                assert!(room.desks.is_empty());
+            }
+        }
         for c in &plan.cells {
+            assert!(c.rect.x >= 0.0 && c.rect.z >= 0.0);
+            assert!(c.rect.x + c.rect.w <= plan.width && c.rect.z + c.rect.d <= plan.depth);
+            for [x, z] in &c.standing {
+                assert!(*x > c.rect.x && *x < c.rect.x + c.rect.w);
+                assert!(*z > c.rect.z && *z < c.rect.z + c.rect.d);
+            }
             assert!(plan.corridors.iter().any(|r| on_boundary(c.door, r)), "door of {} on {}", c.key, team.key);
             assert_eq!(plan.nodes[c.door_node as usize], c.door);
         }
@@ -80,9 +99,11 @@ fn stairs_aligned() {
 }
 
 #[test]
-fn software_floor_has_fifteen_cells() {
+fn software_floor_preserves_fifteen_original_cells() {
     let cat = catalog();
     let sw = cat.teams.iter().find(|t| t.key == "software").unwrap();
-    assert_eq!(sw.plan.cells.len(), 15);
-    assert!((sw.plan.width - 26.5).abs() < EPS && (sw.plan.depth - 31.5).abs() < EPS);
+    let original = sw.plan.cells.iter().filter(|c| c.rect.z < 34.0).count();
+    assert_eq!(original, 15);
+    assert_eq!(sw.plan.cells.len(), 20);
+    assert!((sw.plan.width - 26.5).abs() < EPS && (sw.plan.depth - 38.0).abs() < EPS);
 }

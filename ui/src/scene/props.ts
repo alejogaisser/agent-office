@@ -27,6 +27,7 @@ export const P = {
 
 const boxG = new THREE.BoxGeometry(1, 1, 1);
 const cylG = new THREE.CylinderGeometry(1, 1, 1, 8);
+const coneG = new THREE.ConeGeometry(1, 1, 6);
 const icoG = new THREE.IcosahedronGeometry(1, 0);
 
 /**
@@ -107,6 +108,14 @@ export class Mesher {
     this.add(cylG, x, y + h / 2, z, r, h, r, color, rx, 0, rz);
   }
 
+  oval(x: number, y: number, z: number, rx: number, rz: number, h: number, color: number): void {
+    this.add(cylG, x, y + h / 2, z, rx, h, rz, color, 0, 0, 0);
+  }
+
+  cone(x: number, y: number, z: number, r: number, h: number, color: number): void {
+    this.add(coneG, x, y + h / 2, z, r, h, r, color, 0, 0, 0);
+  }
+
   /** Icosahedron centered at (x, y, z). */
   ico(x: number, y: number, z: number, r: number, color: number, sy = 1): void {
     this.add(icoG, x, y, z, r, r * sy, r, color, 0, 0, 0);
@@ -132,6 +141,13 @@ export function desk(m: Mesher, x: number, z: number, ry = 0, top: number = P.wo
   m.box(0.68, 0, 0, 0.07, 0.66, 0.7, P.darkWood);
   m.box(0, 0.73, 0.15, 0.5, 0.03, 0.18, P.dark); // keyboard
   m.cyl(0, 0.73, -0.2, 0.07, 0.16, P.dark); // monitor stand
+  m.box(-0.26, 0.734, -0.29, 0.53, 0.02, 0.035, P.darker);
+  m.box(-0.52, 0.12, -0.29, 0.035, 0.62, 0.035, P.darker);
+  m.box(-0.48, 0.74, 0.13, 0.28, 0.023, 0.22, P.paper, -0.22);
+  m.box(-0.43, 0.763, 0.14, 0.22, 0.015, 0.16, P.white, 0.12);
+  m.cyl(0.55, 0.73, -0.23, 0.075, 0.035, P.dark);
+  m.cyl(0.55, 0.76, -0.23, 0.026, 0.36, P.metal);
+  m.cone(0.55, 1.08, -0.23, 0.12, 0.16, P.yellow);
 }
 
 export function chair(m: Mesher, x: number, z: number, ry = 0, color: number = P.navy): void {

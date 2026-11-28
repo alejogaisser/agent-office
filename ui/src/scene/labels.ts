@@ -9,17 +9,18 @@ export class Labels {
 
   constructor(private parent: HTMLElement) {}
 
-  build(cells: Cell[]): void {
+  build(cells: Cell[], team: string): void {
     this.clear();
     for (const c of cells) {
       const el = document.createElement("div");
       el.className = "cell-label cell-" + c.kind;
-      el.textContent = c.label;
+      const label = c.kind === "stairs" ? c.label + " · " + team : c.label;
+      el.textContent = label;
       this.parent.appendChild(el);
       this.items.set(c.key, {
         el,
         world: new THREE.Vector3(c.rect.x + c.rect.w / 2, 1.0, c.rect.z + 0.6),
-        base: c.label,
+        base: label,
       });
     }
   }

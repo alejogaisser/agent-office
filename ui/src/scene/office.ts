@@ -149,7 +149,7 @@ export class OfficeScene {
     }
     this.fs = buildFloorScene(this.team);
     scene.add(this.fs.group);
-    this.labels.build(this.team.plan.cells);
+    this.labels.build(this.team.plan.cells, this.team.label);
     fitToBox(this.fs.box, changingFloor);
     this.sync(s);
     this.updateSign(s);
@@ -424,9 +424,9 @@ export class OfficeScene {
     this.marker.reposition(width, height);
   }
 
-  debug(): { floor: string; lit: number; dim: number; dark: number; walkers: number; cells: number } {
+  debug(): { floor: string; lit: number; dim: number; dark: number; walkers: number; cells: number; decor: FloorScene["decor"] | null } {
     const n = this.fs?.lightCounts() ?? { lit: 0, dim: 0, dark: 0 };
-    return { floor: this.floorKey ?? "-", ...n, walkers: walkers(), cells: this.labels.count() };
+    return { floor: this.floorKey ?? "-", ...n, walkers: walkers(), cells: this.labels.count(), decor: this.fs?.decor ?? null };
   }
 
   /** Per-frame: ambient motion and speech bubble positions. */

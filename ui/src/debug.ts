@@ -31,6 +31,11 @@ export function initDebug(el: HTMLElement, store: Store, office: OfficeScene): v
       `agents ${agents}`,
       `floor ${d.floor}`,
       `cells ${d.cells}`,
+      ...(d.decor ? [
+        `decor rugs=${d.decor.rugs} doors=${d.decor.doors} windows=${d.decor.windows}`,
+        `  ceiling=${d.decor.ceiling} teamSign=${d.decor.teamSign} common=${d.decor.common}`,
+        `  roleRooms=${d.decor.roleRooms} themed=${d.decor.themed} desks=${d.decor.equippedDesks}`,
+      ] : ["decor -"]),
       `lit ${d.lit} dim ${d.dim} dark ${d.dark}`,
       `walkers ${d.walkers}`,
       `calls ${r.calls}`,

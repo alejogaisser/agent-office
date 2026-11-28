@@ -2,7 +2,8 @@ import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { MONITOR_COLOR } from "./palette";
 import { Mesher, P, chair, desk, foliage, stairs } from "./props";
-import { THEMES } from "./themes";
+import { COMMON_LABELS, buildCommon, buildFloorDecor, type DecorCounts } from "./decor";
+import { GENERIC_OFFICE, THEMES } from "./themes";
 import { WORKING } from "../types";
 import type { Activity, Cell, Rect, TeamSpec } from "../types";
 
@@ -58,6 +59,7 @@ export interface FloorScene {
   box: THREE.Box3;
   cells: Map<string, CellObj>;
   corridors: THREE.Mesh;
+  decor: DecorCounts;
   setRoomLight(key: string, light: Light): void;
   /** Index of this desk's instance in the floor-wide screen batch. */
   monitor(cellKey: string, i: number): number | undefined;
@@ -82,18 +84,24 @@ function walls(m: Mesher, w: number, d: number, color: number): void {
   m.box(w / 2 + gap, 0, d - WALL_T / 2, 0.1, 1.2, 0.2, P.darkWood);
 }
 
-function buildCell(c: Cell, color: number, floor: number): THREE.BufferGeometry {
+function buildCell(c: Cell, color: number, floor: number, counts: DecorCounts): THREE.BufferGeometry {
   const south = doorSouth(c);
   const { w, d } = c.rect;
   const m = new Mesher();
   m.setCellFrame(c.rect, south);
   m.push(0, 0);
-  const theme = THEMES[c.kind === "lounge" ? "lounge" : c.kind === "stairs" ? "stairs" : c.key];
-  const tint = theme?.tint ?? mix(color, 0xffffff, 0.8);
+  const common = COMMON_LABELS.has(c.key);
+  const theme = c.kind === "other" ? GENERIC_OFFICE : THEMES[c.key] ?? THEMES[c.kind];
+  const tint = theme?.tint ?? (common ? 0xe9dcc8 : mix(color, 0xffffff, 0.8));
   m.box(w / 2, -0.1, d / 2, w, 0.1, d, tint);
   walls(m, w, d, mix(color, 0xb8c0cc, 0.45));
-  theme?.props(m);
-  if (c.kind === "lounge") {
+  if (common) buildCommon(m, c.key);
+  else for (const prop of theme?.objects ?? []) prop(m);
+  if (c.kind === "role") {
+    counts.roleRooms++;
+    counts.themed += theme?.objects.length ?? 0;
+  }
+  if (c.kind === "lounge" && !common) {
     m.push(0, 0);
     m.cyl(0.5, 0, d / 2, 0.22, 0.3, P.pot);
   }
@@ -103,6 +111,7 @@ function buildCell(c: Cell, color: number, floor: number): THREE.BufferGeometry 
     for (const x of xs) {
       desk(m, x, 2.3, 0, c.kind === "boss" ? P.darkWood : P.wood);
       chair(m, x, 1.45, 0, c.kind === "boss" ? 0x5a3a2a : P.navy);
+      counts.equippedDesks++;
     }
     // floor lamp in the near-left corner; its bulb is a separate mesh toggled by the light state
     m.push(0, 0);
@@ -118,6 +127,8 @@ export function buildFloorScene(team: TeamSpec): FloorScene {
   const group = new THREE.Group();
   const cells = new Map<string, CellObj>();
   const colorOf = new Map(team.rooms.map((r) => [r.key, parseInt(r.color.replace("#", ""), 16)]));
+  const floorDecor = buildFloorDecor(plan, colorOf.values().next().value ?? 0x6a9ba0);
+  group.add(floorDecor.group);
   const screenCount = plan.cells.reduce((count, cell) => count + cell.desks.length, 0);
   const screens = new THREE.InstancedMesh(screenGeo, screenPanelMat, screenCount);
   const screenTransform = new THREE.Object3D();
@@ -130,7 +141,7 @@ export function buildFloorScene(team: TeamSpec): FloorScene {
 
   for (const c of plan.cells) {
     const color = colorOf.get(c.key) ?? (c.kind === "boss" ? 0xf2c14e : c.kind === "stairs" ? 0x9aa3b0 : 0x7a8a7a);
-    const geometry = buildCell(c, color, team.floor);
+    const geometry = buildCell(c, color, team.floor, floorDecor.counts);
     const baseColors = geometry.getAttribute("color").array as Float32Array;
     const light = c.kind === "lounge" || c.kind === "stairs" ? "dim" : "dark";
     const obj: CellObj = { cell: c, colorOffset, baseColors, light, bulb: null, monitors: [] };
@@ -177,17 +188,12 @@ export function buildFloorScene(team: TeamSpec): FloorScene {
   cm.box(plan.width / 2, -0.6, plan.depth / 2, plan.width + 0.4, 0.5, plan.depth + 0.4, 0x2a2f3a);
   for (const r of plan.corridors) {
     cm.box(r.x + r.w / 2, -0.1, r.z + r.d / 2, r.w, 0.1, r.d, 0xbac1cd);
-    const horizontal = r.w > r.d;
-    const len = horizontal ? r.w : r.d;
-    for (let t = 1; t < len - 1; t += 2) {
-      if (horizontal) cm.box(r.x + t, 0, r.z + r.d / 2, 0.8, 0.01, 0.08, 0xdfe3ea);
-      else cm.box(r.x + r.w / 2, 0, r.z + t, 0.08, 0.01, 0.8, 0xdfe3ea);
-    }
+
   }
   const corridors = new THREE.Mesh(cm.build(), litMat);
   group.add(corridors);
 
-  const lounge = plan.cells.find((cell) => cell.kind === "lounge");
+  const lounge = plan.cells.find((cell) => cell.kind === "lounge" && !COMMON_LABELS.has(cell.key));
   let ambientPlant: THREE.Mesh | null = null;
   if (lounge) {
     const leaves = new Mesher();
@@ -217,6 +223,7 @@ export function buildFloorScene(team: TeamSpec): FloorScene {
     box,
     cells,
     corridors,
+    decor: floorDecor.counts,
     setRoomLight(key, l) {
       const o = cells.get(key);
       if (o && o.light !== l) setLight(o, l);
@@ -245,6 +252,7 @@ export function buildFloorScene(team: TeamSpec): FloorScene {
       return n;
     },
     animateAmbient(now, enabled) {
+      floorDecor.pulse(now, enabled);
       if (ambientPlant) ambientPlant.rotation.z = enabled ? Math.sin(now * Math.PI / 2000) * 0.085 : 0;
       if (activeScreens.size === 0) return;
       const fade = enabled ? 0.775 + 0.225 * Math.cos(now * Math.PI / 850) : 1;
@@ -254,6 +262,7 @@ export function buildFloorScene(team: TeamSpec): FloorScene {
       if (screens.instanceColor) screens.instanceColor.needsUpdate = true;
     },
     dispose() {
+      floorDecor.dispose();
       screens.dispose();
       ambientPlant?.geometry.dispose();
       roomGeometry.dispose();
