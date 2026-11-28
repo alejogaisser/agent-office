@@ -9,3 +9,7 @@ AC67 fija un máximo de 3,0 % de CPU visible con ambiente y 0,3 % minimizada. We
 Si la ventana maximizada incumple AC64, el orden de recorte es resolución interna hasta pixel ratio 1, sombras, detalle del ambiente y densidad de decoración. Se mantiene la cadencia de animación.
 
 La luz horaria y las sombras de contacto se incorporan en S11. La actualización de luz usa los frames existentes. Los estados de los cuartos siguen representados por materiales.
+
+## Decisión del 28 de noviembre de 2026
+
+En la nota de coordinación quedó registrada la decisión del usuario de subir el límite de CPU visible de AC67 de 3,0 % a 4,0 %. Se aplica al conjunto de pruebas de CPU visible y conserva los restantes límites. La última medición de cinco minutos de S9, 3,34 %, cumple el límite vigente de 4,0 %. AC67 pasa con esta decisión.

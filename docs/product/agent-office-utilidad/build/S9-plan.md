@@ -93,3 +93,7 @@ Se agotaron los dos ciclos de arreglo de AC67. La rama conserva la implementaci�
 - El proceso de medición selecciona por nombre. Se usó la copia local `agent-office-graphics-qa.exe` para distinguirla del carril funcional.
 - El árbol de accesibilidad puede conservar un valor anterior del texto F3 sin foco. Para contar esos frames se compararon las cifras visibles de las capturas.
 - El perfil release se compiló con `tauri/custom-protocol` para incluir la UI local. Los reintentos reutilizaron el mismo target aislado.
+
+## Decisión del 28 de noviembre de 2026
+
+En la nota de coordinación quedó registrada la decisión del usuario de subir el límite de CPU visible de AC67 de 3,0 % a 4,0 %. Se aplica al conjunto de pruebas de CPU visible y conserva los restantes límites. El texto literal del spec queda arriba como referencia histórica. La última medición de cinco minutos de S9, 3,34 %, cumple el límite vigente de 4,0 %. AC67 pasa con esta decisión. Continúan S10 y S11.
