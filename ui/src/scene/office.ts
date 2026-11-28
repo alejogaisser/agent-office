@@ -1,6 +1,8 @@
 import * as THREE from "three";
 import { buildFloorScene, type FloorScene, type Light } from "./floorplan";
 import { Labels } from "./labels";
+import { lighting } from "./lighting";
+import { PeopleShadows } from "./shadows";
 import { WaitMarker } from "./marker";
 import { animateTyping, buildPerson, disposePerson, setActivity, type Person } from "./person";
 import { ambientEnabled, camera, fitToBox, requestRender, scene } from "./renderer";
@@ -90,6 +92,8 @@ export class OfficeScene {
   private people = new Map<string, Entry>();
   private slots = new Map<string, number>();
   private couriers = new Set<Person>();
+  private peopleShadows = new PeopleShadows();
+  private lightRevision = -1;
   private pending = new Set<string>();
   private popNext = new Set<string>();
   private gen = 0;
@@ -118,6 +122,8 @@ export class OfficeScene {
   }
 
   private clear(): void {
+    this.peopleShadows.dispose();
+    this.lightRevision = -1;
     cancelAll();
     this.gen++;
     for (const e of this.people.values()) disposePerson(e.person);
@@ -392,6 +398,7 @@ export class OfficeScene {
 
   private dropCourier(c: Person): void {
     this.couriers.delete(c);
+    this.bubblePositionsDirty = true;
     disposePerson(c);
     requestRender();
   }
@@ -431,17 +438,26 @@ export class OfficeScene {
 
   /** Per-frame: ambient motion and speech bubble positions. */
   frame(now: number, width: number, height: number): void {
+    if (this.lightRevision !== lighting.revision) {
+      this.fs?.applyLighting();
+      this.lightRevision = lighting.revision;
+    }
     const ambient = ambientEnabled();
     if (ambient || this.ambientWasEnabled) this.fs?.animateAmbient(now, ambient);
     const resetTyping = this.ambientWasEnabled && !ambient;
     this.ambientWasEnabled = ambient;
     const updateBubbles = this.bubblePositionsDirty || hasTweens();
     this.bubblePositionsDirty = false;
+    if (this.fs && (updateBubbles || walkers() > 0)) {
+      const roots = [...this.people.values()].map(({ person }) => person.root);
+      for (const courier of this.couriers) roots.push(courier.root);
+      this.peopleShadows.update(scene, roots);
+    }
     for (const e of this.people.values()) {
       const p = e.person;
       if (ambient || resetTyping) animateTyping(p, ambient ? now : 0);
       if (!updateBubbles || !p.bubble || p.bubble.style.display === "none") continue;
-      this.tmp.set(0, 1.75, 0);
+      this.tmp.set(0, 1.98, 0);
       p.root.localToWorld(this.tmp);
       this.tmp.project(camera);
       p.bubble.style.transform = `translate(${((this.tmp.x + 1) / 2) * width}px, ${((1 - this.tmp.y) / 2) * height}px) translate(-50%, -100%)`;

@@ -1,4 +1,5 @@
 import { clearFrameTiming, fit, frameTiming, isHidden, renderInfo, stats } from "./scene/renderer";
+import { lighting } from "./scene/lighting";
 import type { OfficeScene } from "./scene/office";
 import type { Store } from "./store";
 
@@ -23,6 +24,7 @@ export function initDebug(el: HTMLElement, store: Store, office: OfficeScene): v
     const idle = frameTiming(false);
     el.textContent = [
       `frames ${stats.frames}`,
+      `hora ${lighting.time} (${lighting.source})`,
       `fps ${moving.fps.toFixed(1)} · reposo ${idle.fps.toFixed(1)}`,
       `frameMs p95 ${moving.p95.toFixed(1)} · ${moving.samples} muestras`,
       `slowFrames ${moving.slow} (${(moving.samples ? 100 * moving.slow / moving.samples : 0).toFixed(1)}%)`,

@@ -71,6 +71,9 @@ pub struct Config {
     /// A «finished» wait leaves the list after this long (minutes).
     #[serde(default = "d_finished")]
     pub finished_max_minutes: u32,
+    // graphics: optional clock override in HH:MM.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub test_hour: Option<String>,
 }
 
 impl Default for Config {
@@ -87,6 +90,7 @@ impl Default for Config {
             use_session_registry: true,
             relay_window_seconds: d_relay(),
             finished_max_minutes: d_finished(),
+            test_hour: None,
         }
     }
 }

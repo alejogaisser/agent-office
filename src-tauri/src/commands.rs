@@ -10,6 +10,8 @@ pub struct AppState {
     pub tx: Sender<WorkerMsg>,
     pub ambient_fps: u32,
     pub finished_max_minutes: u32,
+    // graphics: present if a test clock was configured at startup.
+    pub test_hour_path: Option<std::path::PathBuf>,
 }
 
 #[tauri::command]
@@ -45,4 +47,11 @@ pub fn focus_claude() -> FocusResult {
     let r = focus::focus_claude();
     logging::log(&format!("focus_claude {r:?}"));
     r
+}
+
+// graphics: test data is only re-read when explicitly enabled at startup.
+#[tauri::command]
+pub fn get_graphics_test_hour(state: State<'_, AppState>) -> Option<String> {
+    let path = state.test_hour_path.as_ref()?;
+    office_core::Config::load(path).0.test_hour
 }

@@ -37,3 +37,8 @@ export function onDelta(cb: (d: Delta) => void): Promise<UnlistenFn> {
 export function onMinimized(cb: (minimized: boolean) => void): Promise<UnlistenFn> {
   return listen<boolean>("office://minimized", (e) => cb(e.payload));
 }
+
+// graphics: local clock override for visual tests.
+export function getGraphicsTestHour(): Promise<string | null> {
+  return invoke<string | null>("get_graphics_test_hour");
+}

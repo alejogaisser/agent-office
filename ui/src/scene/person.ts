@@ -73,6 +73,7 @@ export function buildPerson(role: RoleInfo, seed: string, overlay: HTMLElement |
   const shirt = material(roleColor(role));
   const root = new THREE.Group();
   const rig = new THREE.Group();
+  rig.scale.y = 1.16;
   root.add(rig);
 
   const torso = new THREE.Mesh(torsoGeo, shirt);

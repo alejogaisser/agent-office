@@ -16,11 +16,11 @@ export interface DecorCounts {
   equippedDesks: number;
 }
 
-export function buildCommon(m: Mesher, key: string): void {
+export function buildCommon(m: Mesher, key: string, contact: (draw: () => void) => void): void {
   switch (key) {
     case "cafe":
-      table(m, 2.55, 0.77, 0, 3.3, 0.8);
-      coffee(m, 1.07, 0.65);
+      contact(() => table(m, 2.55, 0.77, 0, 3.3, 0.8));
+      contact(() => coffee(m, 1.07, 0.65));
       m.push(4.95, 0.82);
       m.box(0, 0, 0, 0.85, 1.75, 0.68, P.white);
       m.box(0, 1.05, 0.36, 0.74, 0.045, 0.04, P.metal);
@@ -36,8 +36,8 @@ export function buildCommon(m: Mesher, key: string): void {
       m.oval(0, 0.69, 0, 1.48, 0.63, 0.075, P.wood);
       for (const x of [-0.8, 0.8]) m.cyl(x, 0, 0, 0.11, 0.69, P.metal);
       for (const x of [2, 3, 4]) {
-        chair(m, x, 0.77, 0, P.navy);
-        chair(m, x, 2.47, Math.PI, P.navy);
+        contact(() => chair(m, x, 0.77, 0, P.navy));
+        contact(() => chair(m, x, 2.47, Math.PI, P.navy));
       }
       tv(m, 5.45, 0.36);
       break;
@@ -51,23 +51,23 @@ export function buildCommon(m: Mesher, key: string): void {
       }
       break;
     case "printer":
-      table(m, 1.5, 1.02, 0, 1.32, 0.72, P.metal);
+      contact(() => table(m, 1.5, 1.02, 0, 1.32, 0.72, P.metal));
       m.push(1.5, 1.02);
       m.box(0, 0.73, 0, 0.76, 0.39, 0.53, P.dark);
       m.box(0, 0.83, 0.31, 0.55, 0.055, 0.32, P.metal);
       m.box(0, 0.89, 0.34, 0.37, 0.015, 0.22, P.paper);
       break;
     case "water":
-      cooler(m, 1.5, 1.0);
+      contact(() => cooler(m, 1.5, 1.0));
       m.push(0.66, 1.0);
       m.cyl(0, 0, 0, 0.2, 0.48, P.metal);
       break;
     case "reception":
-      table(m, 1.34, 1.15, 0, 1.8, 0.65, P.darkWood);
+      contact(() => table(m, 1.34, 1.15, 0, 1.8, 0.65, P.darkWood));
       table(m, 0.58, 1.62, Math.PI / 2, 1.05, 0.55, P.darkWood);
       m.push(1.5, 0.35);
       m.box(0, 0.72, 0, 1.3, 0.48, 0.08, P.teal);
-      plant(m, 2.42, 1.0);
+      contact(() => plant(m, 2.42, 1.0));
       break;
   }
 }

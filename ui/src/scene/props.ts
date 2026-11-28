@@ -36,6 +36,18 @@ const icoG = new THREE.IcosahedronGeometry(1, 0);
  */
 export class Mesher {
   private pos: number[] = [];
+
+  get colorLength(): number { return this.col.length; }
+
+  measure(draw: () => void): THREE.Box3 {
+    const start = this.pos.length;
+    draw();
+    const box = new THREE.Box3(), vertex = new THREE.Vector3();
+    for (let i = start; i < this.pos.length; i += 3) {
+      box.expandByPoint(vertex.set(this.pos[i], this.pos[i + 1], this.pos[i + 2]));
+    }
+    return box;
+  }
   private indices: number[] = [];
   private nor: number[] = [];
   private col: number[] = [];

@@ -4,6 +4,8 @@ import { MONITOR_COLOR } from "./palette";
 import { Mesher, P, chair, desk, foliage, stairs } from "./props";
 import { COMMON_LABELS, buildCommon, buildFloorDecor, type DecorCounts } from "./decor";
 import { GENERIC_OFFICE, THEMES } from "./themes";
+import { lighting } from "./lighting";
+import { furnitureShadows } from "./shadows";
 import { WORKING } from "../types";
 import type { Activity, Cell, Rect, TeamSpec } from "../types";
 
@@ -48,6 +50,7 @@ export interface CellObj {
   cell: Cell;
   colorOffset: number;
   baseColors: Float32Array;
+  floorColorLength: number;
   light: Light;
   bulb: THREE.Mesh | null;
   monitors: number[];
@@ -67,6 +70,7 @@ export interface FloorScene {
   /** Counts of lit/dim/dark among the boss and role rooms. */
   lightCounts(): { lit: number; dim: number; dark: number };
   animateAmbient(now: number, enabled: boolean): void;
+  applyLighting(): void;
   dispose(): void;
 }
 
@@ -84,7 +88,7 @@ function walls(m: Mesher, w: number, d: number, color: number): void {
   m.box(w / 2 + gap, 0, d - WALL_T / 2, 0.1, 1.2, 0.2, P.darkWood);
 }
 
-function buildCell(c: Cell, color: number, floor: number, counts: DecorCounts): THREE.BufferGeometry {
+function buildCell(c: Cell, color: number, floor: number, counts: DecorCounts, contacts: THREE.Box3[]) {
   const south = doorSouth(c);
   const { w, d } = c.rect;
   const m = new Mesher();
@@ -94,9 +98,14 @@ function buildCell(c: Cell, color: number, floor: number, counts: DecorCounts): 
   const theme = c.kind === "other" ? GENERIC_OFFICE : THEMES[c.key] ?? THEMES[c.kind];
   const tint = theme?.tint ?? (common ? 0xe9dcc8 : mix(color, 0xffffff, 0.8));
   m.box(w / 2, -0.1, d / 2, w, 0.1, d, tint);
+  const floorColorLength = m.colorLength;
   walls(m, w, d, mix(color, 0xb8c0cc, 0.45));
-  if (common) buildCommon(m, c.key);
-  else for (const prop of theme?.objects ?? []) prop(m);
+  const contact = (draw: () => void) => {
+    const box = m.measure(draw);
+    if (!box.isEmpty() && box.min.y < 0.2 && box.max.y > 0.3) contacts.push(box);
+  };
+  if (common) buildCommon(m, c.key, contact);
+  else for (const prop of theme?.objects ?? []) contact(() => prop(m));
   if (c.kind === "role") {
     counts.roleRooms++;
     counts.themed += theme?.objects.length ?? 0;
@@ -109,8 +118,8 @@ function buildCell(c: Cell, color: number, floor: number, counts: DecorCounts): 
   if (c.kind === "role" || c.kind === "other" || c.kind === "boss") {
     const xs = c.kind === "boss" ? [6] : LOCAL_DESK_X;
     for (const x of xs) {
-      desk(m, x, 2.3, 0, c.kind === "boss" ? P.darkWood : P.wood);
-      chair(m, x, 1.45, 0, c.kind === "boss" ? 0x5a3a2a : P.navy);
+      contact(() => desk(m, x, 2.3, 0, c.kind === "boss" ? P.darkWood : P.wood));
+      contact(() => chair(m, x, 1.45, 0, c.kind === "boss" ? 0x5a3a2a : P.navy));
       counts.equippedDesks++;
     }
     // floor lamp in the near-left corner; its bulb is a separate mesh toggled by the light state
@@ -118,7 +127,7 @@ function buildCell(c: Cell, color: number, floor: number, counts: DecorCounts): 
     m.cyl(0.4, 0, 0.45, 0.14, 0.04, P.dark);
     m.cyl(0.4, 0.04, 0.45, 0.025, 1.3, P.metal);
   }
-  return m.build();
+  return { geometry: m.build(), floorColorLength };
 }
 
 /** Merged room geometry and an instanced batch for all the desk screens. */
@@ -138,13 +147,14 @@ export function buildFloorScene(team: TeamSpec): FloorScene {
   let screenIndex = 0;
   let colorOffset = 0;
   const roomGeometries: THREE.BufferGeometry[] = [];
+  const contacts: THREE.Box3[] = [];
 
   for (const c of plan.cells) {
     const color = colorOf.get(c.key) ?? (c.kind === "boss" ? 0xf2c14e : c.kind === "stairs" ? 0x9aa3b0 : 0x7a8a7a);
-    const geometry = buildCell(c, color, team.floor, floorDecor.counts);
+    const { geometry, floorColorLength } = buildCell(c, color, team.floor, floorDecor.counts, contacts);
     const baseColors = geometry.getAttribute("color").array as Float32Array;
     const light = c.kind === "lounge" || c.kind === "stairs" ? "dim" : "dark";
-    const obj: CellObj = { cell: c, colorOffset, baseColors, light, bulb: null, monitors: [] };
+    const obj: CellObj = { cell: c, colorOffset, baseColors, floorColorLength, light, bulb: null, monitors: [] };
     colorOffset += baseColors.length;
     roomGeometries.push(geometry);
     if (c.kind === "role" || c.kind === "other" || c.kind === "boss") {
@@ -175,6 +185,8 @@ export function buildFloorScene(team: TeamSpec): FloorScene {
   const rooms = new THREE.Mesh(roomGeometry, litMat);
   rooms.matrixAutoUpdate = false;
   group.add(rooms);
+  const contactBatch = furnitureShadows(contacts);
+  group.add(contactBatch);
   for (const room of cells.values()) setLight(room, room.light);
 
   screens.count = screenIndex;
@@ -210,11 +222,20 @@ export function buildFloorScene(team: TeamSpec): FloorScene {
     o.light = l;
     const factor = roomLightFactor[l];
     const colors = roomColors.array as Float32Array;
-    for (let i = 0; i < o.baseColors.length; i++) {
+    for (let i = o.floorColorLength; i < o.baseColors.length; i++) {
       colors[o.colorOffset + i] = o.baseColors[i] * factor;
     }
     roomColors.needsUpdate = true;
+    paintFloor(o);
     if (o.bulb) o.bulb.visible = l === "lit";
+  }
+
+  function paintFloor(o: CellObj): void {
+    const colors = roomColors.array as Float32Array;
+    const tone = lighting[o.light];
+    for (let i = o.colorOffset; i < o.colorOffset + o.floorColorLength; i += 3) {
+      colors[i] = tone.r; colors[i + 1] = tone.g; colors[i + 2] = tone.b;
+    }
   }
 
   return {
@@ -251,6 +272,10 @@ export function buildFloorScene(team: TeamSpec): FloorScene {
       }
       return n;
     },
+    applyLighting() {
+      for (const room of cells.values()) paintFloor(room);
+      roomColors.needsUpdate = true;
+    },
     animateAmbient(now, enabled) {
       floorDecor.pulse(now, enabled);
       if (ambientPlant) ambientPlant.rotation.z = enabled ? Math.sin(now * Math.PI / 2000) * 0.085 : 0;
@@ -262,6 +287,7 @@ export function buildFloorScene(team: TeamSpec): FloorScene {
       if (screens.instanceColor) screens.instanceColor.needsUpdate = true;
     },
     dispose() {
+      contactBatch.dispose();
       floorDecor.dispose();
       screens.dispose();
       ambientPlant?.geometry.dispose();

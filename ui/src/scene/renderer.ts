@@ -1,10 +1,14 @@
 import * as THREE from "three";
+import { skyPaneMaterial } from "./decor";
+import { lighting, stepLighting } from "./lighting";
 import { addTween, hasTweens, killTween, stepTweens, type Tween } from "./tweens";
 
 /** `frames` is shown in the F3 overlay and used to verify render-on-demand. */
 export const stats = { frames: 0 };
 
 export const scene = new THREE.Scene();
+const hemisphere = new THREE.HemisphereLight(0xffffff, 0x667085, 1.1);
+const sun = new THREE.DirectionalLight(0xffffff, 1.2);
 export const camera = new THREE.OrthographicCamera(-10, 10, 7, -7, 0.1, 400);
 
 let renderer: THREE.WebGLRenderer | null = null;
@@ -221,8 +225,7 @@ export function initRenderer(canvas: HTMLCanvasElement, stage: HTMLElement, fram
   renderer.shadowMap.enabled = false;
   renderer.setClearColor(0x1b1f27, 1);
 
-  scene.add(new THREE.HemisphereLight(0xffffff, 0x667085, 1.1));
-  const sun = new THREE.DirectionalLight(0xffffff, 1.2);
+  scene.add(hemisphere);
   sun.position.set(6, 12, 4);
   scene.add(sun);
 
@@ -266,6 +269,14 @@ function frame(now: number): void {
   lastFrameMode = mode;
 
   const more = stepTweens(now);
+  if (stepLighting(new Date())) {
+    renderer.setClearColor(lighting.background);
+    skyPaneMaterial.color.copy(lighting.sky);
+    hemisphere.color.copy(lighting.ambientColor);
+    hemisphere.intensity = lighting.ambient;
+    sun.color.copy(lighting.sunColor);
+    sun.intensity = lighting.sun;
+  }
   onFrame?.(now);
   renderer.render(scene, camera);
   stats.frames++;
