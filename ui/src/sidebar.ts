@@ -1,6 +1,7 @@
 import type { Store } from "./store";
 import type { Catalog } from "./types";
 import { WORKING } from "./types";
+import { REASON_LABEL, timeEl } from "./waits";
 
 export interface SidebarHandlers {
   onBuilding: (id: string) => void;
@@ -26,6 +27,9 @@ export function flashArrow(sessionId: string, team: string, dir: Dir, rerender: 
 
 /** Buildings newest first; the selected building expands into floor rows 5..1. */
 export function renderSidebar(el: HTMLElement, store: Store, catalog: Catalog | null, h: SidebarHandlers): void {
+  const active = document.activeElement as HTMLElement | null;
+  const focused = active && el.contains(active) ? { id: active.dataset.id, team: active.dataset.team } : null;
+  const scrollTop = el.scrollTop;
   el.replaceChildren();
   const head = document.createElement("div");
   head.className = "elev-head";
@@ -47,7 +51,14 @@ export function renderSidebar(el: HTMLElement, store: Store, catalog: Catalog | 
     const proj = document.createElement("span");
     proj.className = "floor-project";
     proj.textContent = s.project;
-    text.append(title, proj);
+    const status = document.createElement("span");
+    status.className = "floor-status";
+    if (s.wait && s.status !== "closed") {
+      status.append("te espera ", timeEl(s.wait.since), ` · ${REASON_LABEL[s.wait.reason]}`);
+    } else {
+      status.textContent = s.status === "working" ? "trabajando" : s.status === "closed" ? "cerrada" : "inactiva";
+    }
+    text.append(title, proj, status);
     row.append(dot, text);
     row.addEventListener("click", () => h.onBuilding(s.id));
     el.appendChild(row);
@@ -62,6 +73,7 @@ export function renderSidebar(el: HTMLElement, store: Store, catalog: Catalog | 
       fr.type = "button";
       fr.className = "floor" + (t.key === store.selectedFloor ? " selected" : "") + (active ? "" : " dim");
       fr.dataset.team = t.key;
+      fr.dataset.id = s.id;
       const num = document.createElement("span");
       num.className = "floor-num";
       num.textContent = String(t.floor);
@@ -88,5 +100,12 @@ export function renderSidebar(el: HTMLElement, store: Store, catalog: Catalog | 
       floors.appendChild(fr);
     }
     el.appendChild(floors);
+  }
+  el.scrollTop = scrollTop;
+  if (focused?.id) {
+    const sel = focused.team
+      ? `.floor[data-id="${CSS.escape(focused.id)}"][data-team="${CSS.escape(focused.team)}"]`
+      : `.building[data-id="${CSS.escape(focused.id)}"]`;
+    el.querySelector<HTMLElement>(sel)?.focus({ preventScroll: true });
   }
 }

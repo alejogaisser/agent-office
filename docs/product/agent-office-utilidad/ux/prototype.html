@@ -66,16 +66,16 @@ code { background: #11141a; border: 1px solid #333b4a; border-radius: 4px; paddi
 #stage { position: relative; flex: 1; min-width: 0; background: #1b1f27; overflow: hidden; }
 #scene { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
 #markers { position: absolute; inset: 0; pointer-events: none; }
-#sign { position: absolute; left: 12px; top: 10px; padding: 4px 10px; background: rgba(35,40,51,.85); border: 1px solid #333b4a; border-radius: 6px; z-index: 3; max-width: calc(100% - 200px); }
+#sign { position: absolute; left: 12px; top: 10px; padding: 4px 10px; background: #232833; border: 1px solid #5a6578; border-radius: 6px; z-index: 3; max-width: calc(100% - 200px); }
 #scenechips { position: absolute; left: 12px; top: 46px; display: flex; flex-direction: column; gap: 4px; z-index: 3; align-items: flex-start; }
-.schip { background: rgba(35,40,51,.92); border: 1px solid #4a5568; border-radius: 14px; padding: 2px 10px 2px 4px; display: inline-flex; align-items: center; gap: 6px; }
+.schip { color: #e6e9ef; background: #232833; border: 1px solid #cfd6e2; box-shadow: 0 0 0 2px #11141a; border-radius: 14px; padding: 2px 10px 2px 4px; display: inline-flex; align-items: center; gap: 6px; }
 .schip:hover { background: #333c4d; }
 #viewctl { position: absolute; right: 12px; bottom: 12px; display: flex; gap: 6px; z-index: 4; }
 #viewctl button { background: rgba(35,40,51,.9); border: 1px solid #4a5568; border-radius: 6px; padding: 4px 10px; min-width: 34px; }
 #maqueta { position: absolute; left: 12px; bottom: 12px; font-size: 11px; color: #8d97a8; background: rgba(17,20,26,.7); padding: 2px 8px; border-radius: 4px; }
-#panelpill { position: absolute; right: 12px; top: 10px; z-index: 5; background: #333c4d; border: 1px solid #4f7cac; border-radius: 16px; padding: 5px 12px; display: none; align-items: center; gap: 8px; }
+#panelpill { position: absolute; right: 12px; top: 10px; z-index: 5; color: #e6e9ef; background: #333c4d; border: 1px solid #8fb8e8; box-shadow: 0 0 0 2px #11141a; border-radius: 16px; padding: 5px 12px; display: none; align-items: center; gap: 8px; }
 #sbtoggle { display: none; position: absolute; left: 12px; top: 10px; z-index: 6; background: #333c4d; border: 1px solid #4a5568; border-radius: 6px; padding: 4px 10px; }
-.marker { position: absolute; transform: translate(-50%, -100%); pointer-events: auto; display: flex; align-items: center; gap: 6px; background: #fff; color: #1b1f27; border-radius: 10px; padding: 3px 9px 3px 4px; font-weight: 700; box-shadow: 0 2px 6px rgba(0,0,0,.5); border: 2px solid #f2c14e; white-space: nowrap; }
+.marker { position: absolute; transform: translate(-50%, -100%); pointer-events: auto; display: flex; align-items: center; gap: 6px; background: #fff; color: #1b1f27; border-radius: 10px; padding: 3px 9px 3px 4px; font-weight: 700; box-shadow: 0 0 0 2px #11141a, 0 3px 10px rgba(0,0,0,.6); border: 2px solid #f2c14e; white-space: nowrap; }
 .marker::after { content: ""; position: absolute; left: 50%; bottom: -8px; margin-left: -6px; border: 6px solid transparent; border-top-color: #f2c14e; border-bottom: 0; }
 .marker .ic { width: 20px; height: 20px; line-height: 20px; border-radius: 50%; text-align: center; background: #f2c14e; color: #1b1f27; }
 .marker.turn { border-color: #3f9d6a; } .marker.turn::after { border-top-color: #3f9d6a; } .marker.turn .ic { background: #3f9d6a; color: #fff; }
@@ -83,6 +83,14 @@ code { background: #11141a; border: 1px solid #333b4a; border-radius: 4px; paddi
 .marker { animation: bob 1.6s ease-in-out infinite; }
 @keyframes bob { 0%,100% { margin-top: 0; } 50% { margin-top: -4px; } }
 @media (prefers-reduced-motion: reduce) { .marker { animation: none; } }
+body.rm .marker { animation: none; }
+/* vida en reposo de la maqueta: solo con ambientFps > 0 y sin «efectos de animación» apagados */
+#scene.live .scr { animation: scrf 1.7s steps(2, end) infinite; }
+#scene.live .plant { transform-box: fill-box; transform-origin: 50% 100%; animation: sway 4s ease-in-out infinite; }
+#scene.live .typing { animation: typ .5s steps(2, end) infinite; }
+@keyframes scrf { 50% { opacity: .55; } }
+@keyframes sway { 50% { transform: rotate(5deg); } }
+@keyframes typ { 50% { transform: translateY(-1px); } }
 
 /* ---------- panel 2D ---------- */
 #panel { width: 390px; flex: none; background: #232833; border-left: 1px solid #333b4a; display: flex; flex-direction: column; min-height: 0; }
@@ -260,6 +268,13 @@ pre.cmd { color: #e6e9ef; background: #11141a; border: 1px solid #333b4a; border
     <label><input type="checkbox" data-simset="nQ"> Avisar "Pregunta" (config)</label>
     <label><input type="checkbox" data-simset="nT"> Avisar "Terminó" (config)</label>
   </div>
+  <div class="grp"><b>Escena (US17 a US19)</b>
+    <label>Hora de la escena:
+      <select data-simset="tod"><option value="day">12:00 (día)</option><option value="dusk">19:30 (atardecer)</option><option value="night">00:30 (noche)</option></select></label>
+    <label>ambientFps:
+      <select data-simset="ambientFps"><option value="24">24 (por defecto)</option><option value="0">0 (bajo consumo)</option></select></label>
+    <label><input type="checkbox" data-simset="noAnim"> Windows: efectos de animación apagados</label>
+  </div>
   <div class="grp"><b>Límite de 5 h (US3, US4, US8)</b>
     <button data-sim="pct70">Subir a ~70 %</button>
     <button data-sim="pct85">Subir a ~85 %</button>
@@ -396,16 +411,25 @@ const EV0 = {
 };
 const KIND = { launch: "Lanzó", report: "Informe", file: "Archivo", cmd: "Comando", error: "Error", limit: "Límite", compact: "Compactó" };
 
+/* Cinco categorías por agente (spec A11), todas exactas de message.usage; tot = start + rew + growth + cr + out.
+   rep = output_tokens del último mensaje del subagente (el informe devuelto): es una PARTE de out, no se suma aparte (A9). */
 const AG = {
-  b: [{ r: "Main", m: "Opus", tot: 52000 }, { r: "architect", m: "Opus", tot: 31000, start: 12000, rep: 1500 },
-      { r: "coder", m: "Opus", tot: 238000, start: 12000, rew: { tok: 128400, at: "13:31", pause: 47 }, rep: 1500 },
-      { r: "tester", m: "Sonnet", tot: 21000, start: 11000, rep: 1200 }, { r: "debugger", m: "Sonnet", tot: 18000, start: 11000, rep: 900 }],
-  a: [{ r: "Main", m: "Opus", tot: 58000 }, { r: "coder", m: "Sonnet", tot: 40000, start: 11000, rep: 1400 }, { r: "code-reviewer", m: "Sonnet", tot: 12000, start: 11000, rep: 800 }],
-  e: [{ r: "Main", m: "Opus", tot: 42000 }, { r: "coder", m: "Sonnet", tot: 28000, start: 11000, rep: 1300 }, { r: "tester", m: "Sonnet", tot: 0, nodata: true }],
-  c: [{ r: "Main", m: "Opus", tot: 18000 }, { r: "docs-writer", m: "Sonnet", tot: 12000, start: 11000, rep: 600 }],
-  d: [{ r: "Main", m: "Sonnet", tot: 15000 }],
-  f: [{ r: "Main", m: "Sonnet", tot: 10000 }],
-  g: [{ r: "Main", m: "Sonnet", tot: 5000 }],
+  b: [{ r: "Main", m: "Opus", tot: 52000, growth: 18000, cr: 24000, out: 10000 },
+      { r: "architect", m: "Opus", tot: 31000, start: 12000, growth: 9000, cr: 7000, out: 3000, rep: 1480 },
+      { r: "coder", m: "Opus", tot: 238000, start: 12000, rew: { tok: 128400, at: "13:31", pause: 47 }, growth: 41600, cr: 44000, out: 12000, rep: 1520 },
+      { r: "tester", m: "Sonnet", tot: 21000, start: 11000, growth: 4000, cr: 4000, out: 2000, rep: 1210 },
+      { r: "debugger", m: "Sonnet", tot: 18000, start: 11000, growth: 3000, cr: 2500, out: 1500, rep: 940 }],
+  a: [{ r: "Main", m: "Opus", tot: 58000, growth: 20000, cr: 28000, out: 10000 },
+      { r: "coder", m: "Sonnet", tot: 40000, start: 11000, growth: 12000, cr: 13000, out: 4000, rep: 1390 },
+      { r: "code-reviewer", m: "Sonnet", tot: 12000, start: 11000, growth: 400, cr: 300, out: 300, rep: 280 }],
+  e: [{ r: "Main", m: "Opus", tot: 42000, growth: 15000, cr: 20000, out: 7000 },
+      { r: "coder", m: "Sonnet", tot: 28000, start: 11000, growth: 8000, cr: 7000, out: 2000, rep: 1310 },
+      { r: "tester", m: "Sonnet", tot: 0, nodata: true }],
+  c: [{ r: "Main", m: "Opus", tot: 18000, growth: 6000, cr: 9000, out: 3000 },
+      { r: "docs-writer", m: "Sonnet", tot: 12000, start: 11000, growth: 400, cr: 400, out: 200, rep: 190 }],
+  d: [{ r: "Main", m: "Sonnet", tot: 15000, growth: 5000, cr: 7000, out: 3000 }],
+  f: [{ r: "Main", m: "Sonnet", tot: 10000, growth: 3000, cr: 5000, out: 2000 }],
+  g: [{ r: "Main", m: "Sonnet", tot: 5000, growth: 1500, cr: 2500, out: 1000 }],
 };
 const TITLE_X = { a: "Migración API clientes", b: "Agent Office utilidad", c: "Docs del plugin", d: "Landing de precios", e: "Refactor facturación", f: "Script de backups", g: "Prototipo de login" };
 const CEILING = 1200000;
@@ -428,7 +452,7 @@ function init() {
     minimized: false, appClosed: false, claudeOpen: null, focus: true, covered: false, scanning: true, focusLimit: false,
     lastBlur: dayS(-25 * 60), // la última vez que la ventana perdió el foco (viene del log de uso; 14:05)
     opts: { real: false, control: false, ctlState: "ok", realNote: "", ctlNote: "" },
-    sim: { a0: true, q0: true, p0: true, c0: true, multiOk: true, claudeNoNotify: false, slChanged: false, logOff: false, settings: "ok", ownSL: true, edited: false, winBlocks: false, focusFail: false, nQ: false, nT: false, noHits: false },
+    sim: { tod: "day", ambientFps: "24", noAnim: false, a0: true, q0: true, p0: true, c0: true, multiOk: true, claudeNoNotify: false, slChanged: false, logOff: false, settings: "ok", ownSL: true, edited: false, winBlocks: false, focusFail: false, nQ: false, nT: false, noHits: false },
     extra: 0, hit: null, real: null, alertFired: false,
     log: [], toasts: [], notes: [], banner: null, modal: null, partial: {}, winNote: false,
   };
@@ -443,7 +467,7 @@ function logEv(type, id, extra) { if (S.sim.logOff) return; S.log.unshift(hhmmss
 function note(text, cls) { const n = { id: ++tid, text, cls: cls || "info" }; S.notes.push(n); setTimeout(() => { S.notes = S.notes.filter((x) => x.id !== n.id); render(); }, 9000); }
 
 /* ===== uso y límite ===== */
-function agents(sid) { return AG[sid].map((a, i) => (a.r === "Main" && sid === "b" ? { ...a, tot: a.tot + S.extra } : a)); }
+function agents(sid) { return AG[sid].map((a, i) => (a.r === "Main" && sid === "b" ? { ...a, tot: a.tot + S.extra, growth: a.growth + S.extra } : a)); }
 function sessTotal(sid) { return agents(sid).reduce((n, a) => n + a.tot, 0); }
 function winTotal() { return Object.keys(AG).reduce((n, k) => n + sessTotal(k), 0); }
 function estPct() { return (winTotal() / CEILING) * 100; }
@@ -681,6 +705,12 @@ function renderScene() {
   // calle / base
   const a = P(-0.4, -0.4), b = P(cols - 0.6, -0.4), d = P(cols - 0.6, 2.4), e = P(-0.4, 2.4);
   g += '<polygon points="' + [a, b, d, e].map((p) => p.x + "," + p.y).join(" ") + '" fill="#3a404d" stroke="#4a5262"/>';
+  const TOD = { day: { bg: "#2e4260", flt: "none", sky: "#9fd3ff", lamp: 0.3 }, dusk: { bg: "#44304a", flt: "brightness(.9) sepia(.25) saturate(1.15)", sky: "#f2a46b", lamp: 0.7 }, night: { bg: "#0e1220", flt: "brightness(.72) saturate(.85)", sky: "#25365e", lamp: 1 } }[S.sim.tod];
+  // pasillo: alfombra con borde y luces de techo (decoración low poly, solo primitivas)
+  const ca = P(-0.25, -0.25), cb = P(cols - 0.75, -0.25), cd = P(cols - 0.75, 2.25), ce = P(-0.25, 2.25);
+  g += '<polygon points="' + [ca, cb, cd, ce].map((p) => p.x + "," + p.y).join(" ") + '" fill="#5a4a6a" fill-opacity=".45" stroke="#7a6a8a" stroke-opacity=".6"/>';
+  for (let i = 0; i < cols; i++) { const q = P(i + 0.05, -0.33); g += '<ellipse cx="' + q.x + '" cy="' + q.y + '" rx="5" ry="2.5" fill="#ffe9a8" fill-opacity="' + TOD.lamp + '"/>'; }
+  for (let i = 0; i < 3; i++) { const q = P(-0.33, i + 0.05); g += '<ellipse cx="' + q.x + '" cy="' + q.y + '" rx="5" ry="2.5" fill="#ffe9a8" fill-opacity="' + TOD.lamp + '"/>'; }
   for (const cell of cells) {
     const p = P(cell.c, cell.r), s = 0.9, hw = (W / 2) * s, hh = (H / 2) * s;
     const isLit = lit.includes(cell.n), isBoss = cell.n === "Boss", isSt = cell.n === "Stairs";
@@ -692,10 +722,21 @@ function renderScene() {
     g += '<polygon points="' + [T0, R, B, L].map((q) => q.join(",")).join(" ") + '" fill="' + top + '" stroke="#11141a" stroke-opacity=".4"/>';
     if (isSt) for (let i = 0; i < 5; i++) g += '<line x1="' + (p.x - 24 + i * 9) + '" y1="' + (p.y - HG - 6 - i * 2.2) + '" x2="' + (p.x - 6 + i * 9) + '" y2="' + (p.y - HG + 3 - i * 2.2) + '" stroke="#aeb7c6" stroke-width="2"/>';
     else if (isLit) [[-14, -2], [10, -8]].forEach(([dx, dy]) => { g += '<circle cx="' + (p.x + dx) + '" cy="' + (p.y - HG + dy - 6) + '" r="3" fill="#e9c9a0"/><rect x="' + (p.x + dx - 3) + '" y="' + (p.y - HG + dy - 3) + '" width="6" height="7" rx="2" fill="#4f7cac"/>'; });
-    g += '<text x="' + p.x + '" y="' + (p.y - HG - hh + 1) + '" text-anchor="middle" font-size="10" font-weight="700" fill="' + (isBoss ? "#f2c14e" : isLit || isSt ? "#fff" : "#9aa3b3") + '" stroke="#000" stroke-width=".4">' + cell.n + "</text>";
+    if (!isSt) {
+      g += '<rect class="plant" x="' + (p.x + hw * 0.55) + '" y="' + (p.y - HG - 8) + '" width="5" height="8" rx="2" fill="#4fae6a"/>'; // planta
+      if (isLit) g += '<rect class="scr" x="' + (p.x - 4) + '" y="' + (p.y - HG - 8) + '" width="8" height="5" fill="#8fd0ff"/><rect class="typing" x="' + (p.x - 16) + '" y="' + (p.y - HG - 1) + '" width="3" height="2" fill="#e9c9a0"/>'; // pantalla y manos tecleando
+    }
+    if (cell.c === 0 && !isSt) { // ventana en la pared exterior, con el cielo de la hora
+      const lp = (t) => [L[0] + (B[0] - L[0]) * t, L[1] + (B[1] - L[1]) * t];
+      const w1 = lp(0.2), w2 = lp(0.65);
+      g += '<polygon points="' + [[w1[0], w1[1] + 3], [w2[0], w2[1] + 3], [w2[0], w2[1] + HG - 3], [w1[0], w1[1] + HG - 3]].map((q) => q.join(",")).join(" ") + '" fill="' + TOD.sky + '" stroke="#11141a" stroke-width=".8"/>';
+    }
+    g += '<text x="' + p.x + '" y="' + (p.y - HG - hh + 1) + '" text-anchor="middle" font-size="10" font-weight="700" fill="' + (isBoss ? "#f2c14e" : isLit || isSt ? "#fff" : "#9aa3b3") + '" stroke="#000" stroke-width="2.4" stroke-linejoin="round" paint-order="stroke">' + cell.n + "</text>";
     if (isBoss) bossAnchor = { x: p.x, y: p.y - HG - hh - 12 };
   }
   const svg = $("#scene"); svg.setAttribute("viewBox", "-170 -70 440 275"); svg.innerHTML = g;
+  svg.style.filter = TOD.flt; $("#stage").style.background = TOD.bg;
+  svg.classList.toggle("live", S.sim.ambientFps !== "0" && !S.sim.noAnim); document.body.classList.toggle("rm", S.sim.noAnim);
   const s = sess(S.sel), fl = TEAMS.find((t) => t[0] === S.floor);
   $("#sign").textContent = (s ? s.title : "") + " · floor " + fl[2] + " " + fl[1] + " · " + (LIT[S.floor].length + 1) + " people";
   // pildoras de otras sesiones que esperan (dentro de la escena)
@@ -814,19 +855,19 @@ function tabConsumo() {
   h += "<h2>Dónde se van los tokens</h2>" + causeSummary(keys, "de la ventana") + '<div class="row">' + L("goSesion", "tokens", "Ver el desglose por agente de la sesión seleccionada") + "</div>";
   return h;
 }
+/* Las cinco categorías vienen de los datos (nada se calcula como resto). El informe es un detalle de la salida. */
 function breakdown(a) {
-  const start = a.start || 0, rew = a.rew ? a.rew.tok : 0, rep = a.rep || 0;
-  return { start, rew, rep, growth: a.tot - start - rew - rep };
+  return { start: a.start || 0, rew: a.rew ? a.rew.tok : 0, growth: a.growth || 0, cr: a.cr || 0, out: a.out || 0, rep: a.rep || 0 };
 }
 function causeSummary(keys, scope) {
-  let sub = 0, st = 0, rw = 0, rp = 0, gr = 0; const mod = {};
+  let sub = 0, st = 0, rw = 0, rp = 0, gr = 0, cr = 0, out = 0; const mod = {};
   keys.forEach((k) => agents(k).forEach((a) => {
     if (a.nodata) { if (a.r !== "Main") sub++; return; }
     const b = breakdown(a); if (a.r !== "Main") sub++;
-    st += b.start; rw += b.rew; rp += b.rep; gr += b.growth; mod[a.m] = (mod[a.m] || 0) + a.tot;
+    st += b.start; rw += b.rew; gr += b.growth; cr += b.cr; out += b.out; rp += b.rep; mod[a.m] = (mod[a.m] || 0) + a.tot;
   }));
-  const tot = st + rw + rp + gr;
-  return '<div class="card"><div class="kv"><span>Subagentes lanzados ' + scope + '</span><span class="v">' + sub + '</span><span>Arranque (caché inicial)</span><span class="v">' + fmtN(st) + '</span><span>Crecimiento del contexto</span><span class="v">' + fmtN(gr) + '</span><span class="' + (rw ? "hot" : "") + '">Reescrituras de caché tras pausas</span><span class="v ' + (rw ? "hot" : "") + '">' + fmtN(rw) + '</span><span>Informes devueltos a Main</span><span class="v">' + approx(rp) + '</span><span class="sum">Total</span><span class="sumv">' + fmtN(tot) + "</span></div>" +
+  const tot = st + rw + gr + cr + out;
+  return '<div class="card"><div class="kv"><span>Subagentes lanzados ' + scope + '</span><span class="v">' + sub + '</span><span>Arranque (caché inicial)</span><span class="v">' + fmtN(st) + '</span><span class="' + (rw ? "hot" : "") + '">Reescrituras de caché tras pausas</span><span class="v ' + (rw ? "hot" : "") + '">' + fmtN(rw) + '</span><span>Crecimiento del contexto</span><span class="v">' + fmtN(gr) + '</span><span>Caché leída (ponderada)</span><span class="v">' + fmtN(cr) + '</span><span>Salida</span><span class="v">' + fmtN(out) + '</span><span class="muted" style="padding-left:12px">de la cual, informes devueltos a Main</span><span class="v muted">' + fmtN(rp) + '</span><span class="sum">Total</span><span class="sumv">' + fmtN(tot) + "</span></div>" +
     '<div class="muted" style="font-size:12px">Por modelo: ' + Object.entries(mod).map(([m, t]) => m + " " + fmtK(t)).join(" · ") + "</div></div>";
 }
 
@@ -883,21 +924,22 @@ function flowView(s) {
   const rows = f.msgs.map((m) => '<tr class="' + (m.peer ? "peer" : "") + '"><td>' + esc(nm(m.f)) + " → " + esc(nm(m.t)) + (m.peer ? "<br>subagente a subagente" : "") + "</td><td>" + ({ launch: "Lanzamiento", send: "Mensaje" + (m.n ? " ×" + m.n : ""), report: "Informe" }[m.k]) + '</td><td class="r">' + (m.pend ? "pendiente" : approx(m.tok)) + "</td></tr>").join("");
   const peers = f.msgs.filter((m) => m.peer).length;
   return '<p class="hint">Main está en el centro: ' + (peers ? "casi todo pasa por él, salvo " + peers + " mensaje directo entre subagentes (resaltado)." : "los subagentes no se hablan entre ellos: todo pasa por Main.") + (f.nodes.some((n) => n.p && n.p !== "main") ? " El debugger cuelga del coder, que fue quien lo lanzó." : "") + "</p>" + svg +
-    '<p style="margin:8px 0"><b>Mensajes entre agentes: ' + approx(tot) + " tokens, " + ((tot / sessTok) * 100).toFixed(1).replace(".", ",") + " % de los tokens de la sesión.</b><br><span class=\"hint\">Estimado a 4 caracteres por token (por eso el «~»). Los agentes pesan mucho más que lo que se dicen: mirá la pestaña Tokens.</span></p>" +
+    '<p style="margin:8px 0"><b>Mensajes entre agentes: ' + approx(tot) + " tokens, " + ((tot / sessTok) * 100).toFixed(1).replace(".", ",") + " % de los tokens de la sesión.</b><br><span class=\"hint\">Estimado a 4 caracteres por token (por eso el «~»): puede diferir de los valores exactos de la pestaña Tokens. Los agentes pesan mucho más que lo que se dicen: mirá esa pestaña.</span></p>" +
     '<table class="t"><thead><tr><th>De → a</th><th>Tipo</th><th class="r">Tamaño</th></tr></thead><tbody>' + rows + "</tbody></table>";
 }
 function tokensView(s) {
   const ags = agents(s.id), subs = ags.filter((a) => a.r !== "Main").length;
   const mod = {}; let st = 0; ags.forEach((a) => { if (a.nodata) return; mod[a.m] = (mod[a.m] || 0) + a.tot; st += breakdown(a).start; });
   let h = '<div class="card"><b>' + subs + " subagente" + (subs === 1 ? "" : "s") + " lanzado" + (subs === 1 ? "" : "s") + "</b> · arranque total " + fmtN(st) + " tokens<br><span class=\"muted\">Por modelo: " + Object.entries(mod).map(([m, t]) => m + " " + fmtK(t)).join(" · ") + "</span></div>";
-  h += '<p class="hint">Cifras exactas de lo que Claude Code anota en cada mensaje (los informes son estimados, con «~»).</p>';
+  h += '<p class="hint">Todas las cifras son exactas, de lo que Claude Code anota en cada mensaje. El total es la suma de las cinco categorías; el informe devuelto es una parte de la salida y no se suma aparte. En la pestaña Flujo el «~» marca una estimación por caracteres y puede diferir de este valor exacto.</p>';
   h += ags.slice().sort((a, b) => b.tot - a.tot).map((a) => {
     if (a.nodata) return '<details class="ag"><summary><b>' + esc(a.r) + '</b><span class="muted">' + a.m + '</span><span class="tot">sin datos de tokens</span></summary><p class="hint">Todavía no hay mensajes con uso de este agente. No es un error.</p></details>';
-    const b = breakdown(a), pieces = [["Arranque", b.start, "#6fcf97"], ["Crecimiento del contexto", b.growth, "#4f7cac"], ["Reescritura de caché tras pausa", b.rew, "#e07b39"], ["Informe a Main", b.rep, "#b58cf0"]].filter((x) => x[1] > 0);
+    const b = breakdown(a), pieces = [["Arranque", b.start, "#6fcf97"], ["Reescritura de caché tras pausa", b.rew, "#e07b39"], ["Crecimiento del contexto", b.growth, "#4f7cac"], ["Caché leída (ponderada)", b.cr, "#7f8fa6"], ["Salida", b.out, "#b58cf0"]].filter((x) => x[1] > 0);
     return '<details class="ag"' + (a.rew ? " open" : "") + "><summary><b>" + esc(a.r) + '</b><span class="muted">' + a.m + '</span><span class="tot">' + fmtN(a.tot) + '</span></summary><div class="stack" role="img" aria-label="Reparto de los ' + fmtN(a.tot) + ' tokens">' + pieces.map((x) => '<span style="width:' + (x[1] / a.tot) * 100 + "%;background:" + x[2] + '"></span>').join("") + '</div><div class="legend">' + pieces.map((x) => '<span><i style="background:' + x[2] + '"></i>' + x[0] + "</span>").join("") + "</div>" +
-      '<div class="kv" style="margin-top:8px">' + (a.r === "Main" ? "" : "<span>Arranque</span><span class=\"v\">" + fmtN(b.start) + "</span>") + "<span>Crecimiento del contexto</span><span class=\"v\">" + fmtN(b.growth) + "</span>" +
+      '<div class="kv" style="margin-top:8px">' + (a.r === "Main" ? "" : "<span>Arranque</span><span class=\"v\">" + fmtN(b.start) + "</span>") +
       (a.rew ? '<span class="hot">Reescritura de caché tras pausa<br><span style="font-weight:400">a las ' + a.rew.at + ", tras " + a.rew.pause + ' min parado</span></span><span class="v hot">' + fmtN(b.rew) + "</span>" : "") +
-      (b.rep ? "<span>Informe devuelto a Main</span><span class=\"v\">" + approx(b.rep) + "</span>" : "") + '<span class="sum">Total</span><span class="sumv">' + fmtN(a.tot) + "</span></div>" +
+      "<span>Crecimiento del contexto</span><span class=\"v\">" + fmtN(b.growth) + "</span><span>Caché leída (ponderada)</span><span class=\"v\">" + fmtN(b.cr) + "</span><span>Salida</span><span class=\"v\">" + fmtN(b.out) + "</span>" +
+      (b.rep ? '<span class="muted" style="padding-left:12px">de la cual, informe devuelto a Main (exacto)</span><span class="v muted">' + fmtN(b.rep) + "</span>" : "") + '<span class="sum">Total</span><span class="sumv">' + fmtN(a.tot) + "</span></div>" +
       (a.rew ? '<p class="hint">Los subagentes guardan su caché 5 min. Si se paran más que eso, al volver reescriben todo el contexto de una vez.</p>' : "") + "</details>";
   }).join("");
   return h;
@@ -932,6 +974,10 @@ function tabOpts() {
   h += '<section class="card"><h3 style="margin-top:0">Avisos de Windows</h3><ul style="margin:4px 0;padding-left:18px"><li>Permiso: <b>prendido</b></li><li>Límite de 5 h (umbral 80 %): <b>prendido</b></li><li>Pregunta: <b>' + (S.sim.nQ ? "prendido" : questionAutoOn() ? "prendido solo, mientras el control esté activo" : "apagado") + "</b> " + (S.sim.nQ ? "" : questionAutoOn() ? "(Claude no avisa mientras Agent Office retiene la pregunta; al deshacer el control vuelve a apagado)" : "(Claude ya avisa)") + "</li><li>Terminó: <b>" + (S.sim.nT ? "prendido" : "apagado") + "</b> (Claude ya avisa)</li></ul>" +
     '<p class="hint">Los avisos solo muestran el título de la sesión y el motivo, nunca preguntas, rutas ni comandos. Windows puede guardarlos en su centro de notificaciones. Avisan siempre que la ventana no tenga el foco (minimizada, visible al costado o tapada); con el foco alcanza con el panel. <b>Si la cerrás, Agent Office se cierra y no avisa</b>. Se cambian en <code>config.json</code>. Esta tarjeta solo informa.</p>' +
     (S.winNote ? '<p class="card info" role="status">Windows no entregó el último aviso (revisá Configuración &gt; Sistema &gt; Notificaciones). Igual lo ves en «Te esperan».</p>' : "") + "</section>";
+  // graficos (solo lectura)
+  const life = S.sim.noAnim ? "detenida: Windows tiene apagados los efectos de animación" : S.sim.ambientFps === "0" ? "detenida (ambientFps 0: modo de bajo consumo)" : "suave, hasta 24 fps (ambientFps)";
+  h += '<section class="card"><h3 style="margin-top:0">Gráficos</h3><ul style="margin:4px 0;padding-left:18px"><li>Vida en reposo: <b>' + life + "</b></li><li>Hora de la escena: <b>según el reloj</b> (cielo y luz cambian de a poco)</li></ul>" +
+    '<p class="hint">La vida en reposo (personas tecleando, pantallas, plantas, luces) solo corre con la ventana visible; minimizada no dibuja nada. Las caminatas de traspaso y la cámara siguen a 60 fps. Con <code>ambientFps: 0</code> la app vuelve al modo de bajo consumo. Esta tarjeta solo informa.</p></section>';
   // medicion
   h += '<section class="card"><h3 style="margin-top:0">Registro de uso (para medir si te sirve)</h3>' + (S.sim.logOff ? '<p><span class="tag">Apagado</span> No se anota nada. Las notificaciones salen igual. Como no sé cuándo miraste por última vez, «nuevo» marca todo lo que hay.</p>' : '<p><span class="tag">Prendido</span> Guarda solo hora, tipo y id de sesión: cuándo te avisó, cuándo tocaste un aviso, cuándo perdió o recuperó el foco la ventana y tus acciones (clics en tarjetas, píldoras o marcadores, cambio de pestaña, «Ir a Claude», respuestas). Nunca textos, rutas ni comandos. Pesa 1 MB como máximo.</p><p>Referencia de «nuevo»: la última vez que miraste la app, a las <b>' + fmtDay(S.lastBlur) + "</b>. Se guarda en este registro y sobrevive al reinicio.</p>") + '<p class="hint">Archivo: <code>%LOCALAPPDATA%\\agent-office\\usage.log</code>. Se apaga con <code>usageLog: false</code> en <code>config.json</code>.</p>' +
     (S.sim.logOff ? "" : '<details><summary class="lnk" style="display:inline">Ver las últimas marcas</summary><pre class="mono" style="margin:6px 0;white-space:pre-wrap">' + (S.log.slice(0, 6).map(esc).join("\n") || "(todavía sin marcas)") + "</pre></details>") + "</section>";

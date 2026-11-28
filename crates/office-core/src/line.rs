@@ -3,10 +3,18 @@
 use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::Deserialize;
 use serde_json::Value;
+use crate::model::{OptionView, QuestionView};
 use std::fmt;
 use std::marker::PhantomData;
 
 pub const MAX_STR: usize = 200;
+pub const MAX_QUESTIONS: usize = 8;
+pub const MAX_OPTIONS: usize = 12;
+pub const MAX_QUESTION_CHARS: usize = 1000;
+pub const MAX_HEADER_CHARS: usize = 60;
+pub const MAX_LABEL_CHARS: usize = 300;
+pub const MAX_DESC_CHARS: usize = 600;
+pub const MAX_COMMAND_CHARS: usize = 32_768;
 
 pub fn truncate(s: &str, max: usize) -> String {
     if s.len() <= max {
@@ -30,8 +38,19 @@ pub struct SpawnInfo {
     pub background: bool,
 }
 
+/// Read-only detail of a tool call, emitted right after its `ToolUse`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ToolDetail {
+    Questions(Vec<QuestionView>),
+    Command { text: String, truncated: bool },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LineEvent {
+    ToolDetail {
+        id: String,
+        detail: ToolDetail,
+    },
     ToolUse {
         id: String,
         name: String,
@@ -215,6 +234,7 @@ struct Input {
     subagent_type: Option<Value>,
     description: Option<Value>,
     run_in_background: Option<Value>,
+    questions: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -285,6 +305,42 @@ fn target_for(name: &str, i: &Input) -> Option<String> {
             .map(str::to_string),
     };
     t.map(|s| truncate(&s, MAX_STR))
+}
+
+fn str_field(v: &Value, key: &str, max: usize) -> Option<String> {
+    match v.get(key) {
+        Some(Value::String(s)) if !s.is_empty() => Some(truncate(s, max)),
+        _ => None,
+    }
+}
+
+/// Questions of an `AskUserQuestion` input; malformed items are skipped.
+fn parse_questions(v: &Value) -> Vec<QuestionView> {
+    let Value::Array(items) = v else { return Vec::new() };
+    let mut out = Vec::new();
+    for q in items {
+        let Some(question) = str_field(q, "question", MAX_QUESTION_CHARS) else { continue };
+        let mut options = Vec::new();
+        if let Some(Value::Array(opts)) = q.get("options") {
+            for o in opts {
+                let Some(label) = str_field(o, "label", MAX_LABEL_CHARS) else { continue };
+                options.push(OptionView { label, description: str_field(o, "description", MAX_DESC_CHARS) });
+                if options.len() >= MAX_OPTIONS {
+                    break;
+                }
+            }
+        }
+        out.push(QuestionView {
+            question,
+            header: str_field(q, "header", MAX_HEADER_CHARS),
+            multi_select: matches!(q.get("multiSelect"), Some(Value::Bool(true))),
+            options,
+        });
+        if out.len() >= MAX_QUESTIONS {
+            break;
+        }
+    }
+    out
 }
 
 /// ISO-8601 UTC ("2026-11-18T12:34:56.789Z") to epoch ms. 0 when unparsable.
@@ -385,6 +441,20 @@ pub fn parse_line(bytes: &[u8]) -> Result<Vec<LineEvent>, ParseError> {
                         } else {
                             None
                         };
+                        let detail = match name.as_str() {
+                            "AskUserQuestion" => input
+                                .questions
+                                .as_ref()
+                                .map(parse_questions)
+                                .filter(|q| !q.is_empty())
+                                .map(ToolDetail::Questions),
+                            "Bash" | "PowerShell" => sv(&input.command).map(|c| ToolDetail::Command {
+                                truncated: c.chars().count() > MAX_COMMAND_CHARS,
+                                text: truncate(c, MAX_COMMAND_CHARS),
+                            }),
+                            _ => None,
+                        };
+                        let detail_id = id.clone();
                         out.push(LineEvent::ToolUse {
                             id,
                             name,
@@ -393,6 +463,9 @@ pub fn parse_line(bytes: &[u8]) -> Result<Vec<LineEvent>, ParseError> {
                             ts,
                             spawn,
                         });
+                        if let Some(detail) = detail {
+                            out.push(LineEvent::ToolDetail { id: detail_id, detail });
+                        }
                     }
                 }
             } else {

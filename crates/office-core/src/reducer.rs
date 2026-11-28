@@ -9,6 +9,7 @@ pub const PENDING_CAP: usize = 256;
 pub const RECENT_CAP: usize = 20;
 pub const SEEN_IDS_CAP: usize = 64;
 pub const ERROR_MS: i64 = 10_000;
+pub const ASK_TOOL: &str = "AskUserQuestion";
 
 #[derive(Debug, Clone)]
 pub struct Pending {
@@ -45,6 +46,8 @@ pub struct AgentTracker {
     pub spawn_depth: u8,
     pub pending: VecDeque<Pending>,
     pub recent: VecDeque<Recent>,
+    /// Main only: when the current turn closed. Survives the Waiting -> Sleeping tick.
+    pub turn_ended_at: Option<i64>,
     seen_msg_ids: VecDeque<String>,
     prev: Option<(Activity, Option<String>, Option<String>)>,
     error_until: i64,
@@ -58,6 +61,7 @@ pub fn classify(tool: &str) -> Activity {
         "WebFetch" | "WebSearch" => Activity::Browsing,
         "Agent" | "Task" | "SendMessage" | "ListAgents" | "ReadNotifications" => Activity::Delegating,
         "TodoWrite" => Activity::Planning,
+        ASK_TOOL => Activity::Waiting,
         _ => Activity::Tool,
     }
 }
@@ -90,6 +94,7 @@ impl AgentTracker {
             spawn_depth: if is_main { 0 } else { 1 },
             pending: VecDeque::new(),
             recent: VecDeque::new(),
+            turn_ended_at: None,
             seen_msg_ids: VecDeque::new(),
             prev: None,
             error_until: 0,
@@ -156,6 +161,9 @@ impl AgentTracker {
             LineEvent::ToolUse { id, name, target, ts, .. } => {
                 let t = clamp_ts(*ts, now_ms);
                 self.last_activity_at = t;
+                if self.is_main {
+                    self.turn_ended_at = None;
+                }
                 if name == "SubagentHandback" {
                     self.pending.clear();
                     self.set(Activity::Done, None, None, t);
@@ -193,6 +201,13 @@ impl AgentTracker {
                         self.role = role_for(Some(a), false);
                     }
                 }
+                if self.is_main {
+                    if stop_reason.as_deref() == Some("end_turn") && self.pending.is_empty() {
+                        self.turn_ended_at.get_or_insert(t);
+                    } else {
+                        self.turn_ended_at = None;
+                    }
+                }
                 if stop_reason.as_deref() == Some("end_turn") && self.pending.is_empty() {
                     let a = if self.is_main { Activity::Waiting } else { Activity::Done };
                     self.set(a, None, None, t);
@@ -216,6 +231,9 @@ impl AgentTracker {
             LineEvent::UserPrompt { ts } => {
                 let t = clamp_ts(*ts, now_ms);
                 self.last_activity_at = t;
+                if self.is_main {
+                    self.turn_ended_at = None;
+                }
                 self.pending.clear();
                 self.set(Activity::Thinking, None, None, t);
                 true
@@ -223,6 +241,9 @@ impl AgentTracker {
             LineEvent::TurnEnd { ts } => {
                 let t = clamp_ts(*ts, now_ms);
                 self.last_activity_at = t;
+                if self.is_main {
+                    self.turn_ended_at.get_or_insert(t);
+                }
                 self.pending.clear();
                 let a = if self.is_main { Activity::Waiting } else { Activity::Done };
                 self.set(a, None, None, t);

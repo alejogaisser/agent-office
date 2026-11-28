@@ -48,6 +48,30 @@ export interface AgentView {
 
 export type SessionStatus = "working" | "waiting" | "idle" | "closed";
 
+export type WaitReason = "question" | "permission" | "finished";
+
+export interface WaitInfo {
+  reason: WaitReason;
+  /** epoch ms */
+  since: number;
+}
+
+export interface OptionView {
+  label: string;
+  description: string | null;
+}
+
+export interface QuestionView {
+  question: string;
+  header: string | null;
+  multiSelect: boolean;
+  options: OptionView[];
+}
+
+export type WaitDetail =
+  | { kind: "questions"; questions: QuestionView[] }
+  | { kind: "tool"; tool: string; command: string | null; target: string | null; truncated: boolean };
+
 export interface SessionView {
   id: string;
   title: string;
@@ -55,6 +79,8 @@ export interface SessionView {
   cwd: string;
   gitBranch: string | null;
   status: SessionStatus;
+  wait: WaitInfo | null;
+  waitDetail: WaitDetail | null;
   source: "registry" | "mtime";
   startedAt: number;
   lastActivityAt: number;

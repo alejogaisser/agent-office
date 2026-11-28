@@ -4,10 +4,10 @@ use crate::discovery::{
     self, find_transcript, list_subagents, mtime_ms, project_name, read_registry, scan_recent,
     RegistryEntry, SessionFiles, SubFiles,
 };
-use crate::line::{parse_into, truncate, LineEvent, ParseStats, SpawnInfo};
+use crate::line::{parse_into, truncate, LineEvent, ParseStats, SpawnInfo, ToolDetail, MAX_STR};
 use crate::model::*;
 use crate::probe::ProcessProbe;
-use crate::reducer::AgentTracker;
+use crate::reducer::{AgentTracker, ASK_TOOL};
 use crate::roles::{role_for, team_order};
 use crate::tail::{StartAt, TailReader};
 use serde::Deserialize;
@@ -16,6 +16,14 @@ use std::path::{Path, PathBuf};
 
 const RESCAN_MS: i64 = 15_000;
 const MAX_SPAWNS: usize = 2048;
+/// Quiet time after a background subagent finishes before Main's closed turn counts as a wait.
+const BG_SETTLE_MS: i64 = 15_000;
+/// Tolerance between Main's turn end and a subagent's last write.
+const BG_EPS_MS: i64 = 1_000;
+/// Tail read for stale sessions probed for a wait.
+const STALE_PROBE_BYTES: u64 = 1 << 20;
+const MAX_DETAILS: usize = 16;
+const MAX_REJECTED: usize = 1024;
 
 struct SpawnRec {
     owner: String,
@@ -60,6 +68,8 @@ struct Session {
     /// Last subagent return: (agent id, team, at_ms). Drives the relay rule.
     last_return: Option<(String, String, i64)>,
     stats: ParseStats,
+    /// Main's read-only tool details, keyed by pending tool id.
+    details: HashMap<String, ToolDetail>,
 }
 
 #[derive(Deserialize)]
@@ -130,6 +140,21 @@ impl Session {
                 self.on_event(agent, &ev);
             }
         }
+        if agent == "main" {
+            let Session { main, details, .. } = self;
+            details.retain(|id, _| main.pending.iter().any(|p| p.id == *id));
+            if details.len() > MAX_DETAILS {
+                let keep: Vec<String> = main
+                    .pending
+                    .iter()
+                    .rev()
+                    .filter(|p| details.contains_key(&p.id))
+                    .take(MAX_DETAILS)
+                    .map(|p| p.id.clone())
+                    .collect();
+                details.retain(|id, _| keep.contains(id));
+            }
+        }
         self.resolve(now);
     }
 
@@ -147,6 +172,9 @@ impl Session {
                         self.git_branch = Some(truncate(b, 200));
                     }
                 }
+            }
+            LineEvent::ToolDetail { id, detail } if main => {
+                self.details.insert(truncate(id, MAX_STR), detail.clone());
             }
             LineEvent::Title(t) if main => self.custom_title = Some(t.clone()),
             LineEvent::AgentName(t) if main => self.agent_name = Some(t.clone()),
@@ -286,12 +314,120 @@ impl Session {
         project_name(cwd, &self.slug)
     }
 
-    fn status(&self) -> SessionStatus {
+    /// Highest mtime among finished subagents that wrote after Main closed its turn.
+    fn last_bg_done(&self) -> Option<i64> {
+        let te = self.main.turn_ended_at?;
+        self.subs
+            .values()
+            .filter(|s| s.tracker.activity == Activity::Done && s.mtime > te + BG_EPS_MS)
+            .map(|s| s.mtime)
+            .max()
+    }
+
+    /// A subagent still working (or erroring) keeps Main's closed turn from counting.
+    fn subs_blocking(&self) -> bool {
+        self.subs
+            .values()
+            .any(|s| s.tracker.activity.is_working() || s.tracker.activity == Activity::Error)
+    }
+
+    /// What the session is waiting on the user for, in precedence order.
+    fn wait(&self, now: i64, finished_max_ms: i64) -> Option<WaitInfo> {
+        if self.closed_at.is_some() {
+            return None;
+        }
+        if let Some(since) = self
+            .main
+            .pending
+            .iter()
+            .filter(|p| p.name == ASK_TOOL)
+            .map(|p| p.ts)
+            .min()
+        {
+            return Some(WaitInfo { reason: WaitReason::Question, since });
+        }
+        if let Some(te) = self.main.turn_ended_at {
+            if self.subs_blocking() {
+                return None;
+            }
+            let since = match self.last_bg_done() {
+                Some(m) if now >= m + BG_SETTLE_MS => m,
+                Some(_) => return None,
+                None => te,
+            };
+            if now - since >= finished_max_ms {
+                return None;
+            }
+            return Some(WaitInfo { reason: WaitReason::Finished, since });
+        }
+        let reg_waiting = self.reg.as_ref().and_then(|r| r.status.as_deref()) == Some("waiting");
+        if reg_waiting {
+            let since = self
+                .main
+                .pending
+                .iter()
+                .map(|p| p.ts)
+                .min()
+                .or_else(|| self.reg.as_ref().map(|r| r.updated_at).filter(|u| *u > 0))
+                .unwrap_or(self.main.last_activity_at);
+            return Some(WaitInfo { reason: WaitReason::Permission, since });
+        }
+        None
+    }
+
+    /// When a finished wait expires (None when not applicable).
+    fn finished_deadline(&self, now: i64, fm: i64) -> Option<i64> {
+        match self.wait(now, i64::MAX) {
+            Some(WaitInfo { reason: WaitReason::Finished, since }) => Some(since + fm),
+            _ => None,
+        }
+    }
+
+    /// Read-only detail behind a wait: the questions or the pending tool call.
+    fn wait_detail(&self, wait: &Option<WaitInfo>) -> Option<WaitDetail> {
+        let w = wait.as_ref()?;
+        match w.reason {
+            WaitReason::Question => {
+                let p = self.main.pending.iter().filter(|p| p.name == ASK_TOOL).min_by_key(|p| p.ts)?;
+                match self.details.get(&p.id) {
+                    Some(ToolDetail::Questions(q)) => Some(WaitDetail::Questions { questions: q.clone() }),
+                    _ => None,
+                }
+            }
+            WaitReason::Permission => {
+                let p = self.main.pending.iter().min_by_key(|p| p.ts)?;
+                match self.details.get(&p.id) {
+                    Some(ToolDetail::Command { text, truncated }) => Some(WaitDetail::Tool {
+                        tool: p.name.clone(),
+                        command: Some(text.clone()),
+                        target: None,
+                        truncated: *truncated,
+                    }),
+                    _ => Some(WaitDetail::Tool {
+                        tool: p.name.clone(),
+                        command: None,
+                        target: p.target.clone(),
+                        truncated: false,
+                    }),
+                }
+            }
+            WaitReason::Finished => None,
+        }
+    }
+
+    /// When a pending background-settle turns into «Finished» (None when not applicable).
+    fn settle_deadline(&self) -> Option<i64> {
+        if self.closed_at.is_some() || self.main.turn_ended_at.is_none() || self.subs_blocking() {
+            return None;
+        }
+        self.last_bg_done().map(|m| m + BG_SETTLE_MS)
+    }
+
+    fn status(&self, wait: &Option<WaitInfo>) -> SessionStatus {
         if self.closed_at.is_some() {
             return SessionStatus::Closed;
         }
-        let reg_waiting = self.reg.as_ref().and_then(|r| r.status.as_deref()) == Some("waiting");
-        if self.main.activity == Activity::Waiting || reg_waiting {
+        if wait.is_some() {
             return SessionStatus::Waiting;
         }
         if self.main.activity.is_working() || self.subs.values().any(|s| s.tracker.activity.is_working()) {
@@ -301,7 +437,7 @@ impl Session {
     }
 
     /// Header (agents empty) plus the agents shown on the floor.
-    fn views(&self, cfg: &Config) -> (SessionView, Vec<AgentView>) {
+    fn views(&self, cfg: &Config, now: i64) -> (SessionView, Vec<AgentView>) {
         let mut agents = vec![self.main.view()];
         let mut active: Vec<AgentView> = Vec::new();
         let mut done: Vec<AgentView> = Vec::new();
@@ -345,13 +481,17 @@ impl Session {
         if active_teams.is_empty() {
             active_teams.push("general".into());
         }
+        let wait = self.wait(now, cfg.finished_max_ms());
+        let wait_detail = self.wait_detail(&wait);
         let header = SessionView {
             id: self.id.clone(),
             title: self.title(),
             project: self.project(),
             cwd,
             git_branch: self.git_branch.clone(),
-            status: self.status(),
+            status: self.status(&wait),
+            wait,
+            wait_detail,
             source: self.source,
             started_at: started,
             last_activity_at: last,
@@ -362,8 +502,8 @@ impl Session {
         (header, agents)
     }
 
-    fn diff(&mut self, cfg: &Config, delta: &mut Delta) {
-        let (header, visible) = self.views(cfg);
+    fn diff(&mut self, cfg: &Config, now: i64, delta: &mut Delta) {
+        let (header, visible) = self.views(cfg, now);
         let prev = self.emitted.take();
         let mut agents = HashMap::new();
         match prev {
@@ -492,6 +632,8 @@ pub struct Office {
     error: Option<String>,
     last_scan_ms: i64,
     last_now: i64,
+    /// Stale candidates read and dropped: id -> newest mtime seen.
+    rejected: HashMap<String, i64>,
 }
 
 impl Office {
@@ -505,6 +647,7 @@ impl Office {
             error: None,
             last_scan_ms: 0,
             last_now: 0,
+            rejected: HashMap::new(),
         }
     }
 
@@ -575,6 +718,7 @@ impl Office {
     pub fn initial_scan(&mut self, now_ms: i64) -> Snapshot {
         self.last_now = now_ms;
         self.sessions.clear();
+        self.rejected.clear();
         self.removed.clear();
         self.last_scan_ms = now_ms;
         self.error = None;
@@ -587,7 +731,7 @@ impl Office {
         let ids: Vec<String> = self.sessions.keys().cloned().collect();
         for id in ids {
             if let Some(s) = self.sessions.get_mut(&id) {
-                s.diff(&self.cfg, &mut sink);
+                s.diff(&self.cfg, now_ms, &mut sink);
             }
         }
         self.snapshot_at(now_ms)
@@ -596,6 +740,24 @@ impl Office {
     /// Registry sessions first, then recent transcripts. Adds only new sessions.
     fn scan(&mut self, now: i64) {
         self.reload_registry();
+        self.add_registry_candidates(now);
+        let fm = self.cfg.finished_max_ms();
+        let cutoff = now - self.window_ms().max(fm);
+        for f in scan_recent(&self.projects_dir(), cutoff) {
+            if self.sessions.contains_key(&f.session_id) {
+                continue;
+            }
+            if f.mtime_ms >= now - self.window_ms() {
+                self.add_session(f, now, self.cfg.max_initial_read_bytes);
+            } else {
+                self.try_add_waiting(f, now);
+            }
+        }
+    }
+
+    /// Live registry sessions: in use -> added; stale -> added only if waiting.
+    fn add_registry_candidates(&mut self, now: i64) {
+        let fm = self.cfg.finished_max_ms();
         let entries: Vec<RegistryEntry> = self.registry.values().cloned().collect();
         for e in entries {
             if self.sessions.contains_key(&e.session_id) || !self.alive(&e) {
@@ -603,20 +765,37 @@ impl Office {
             }
             if let Some(f) = find_transcript(&self.projects_dir(), &e.cwd, &e.session_id) {
                 if self.reg_in_use(&e, &f, now) {
-                    self.add_session(f, now);
+                    self.add_session(f, now, self.cfg.max_initial_read_bytes);
+                } else if newest(&f) >= now - fm {
+                    self.try_add_waiting(f, now);
                 }
-            }
-        }
-        let cutoff = now - self.window_ms();
-        for f in scan_recent(&self.projects_dir(), cutoff) {
-            if !self.sessions.contains_key(&f.session_id) {
-                self.add_session(f, now);
             }
         }
     }
 
+    /// Reads a stale session once (1 MiB tail) and keeps it only if it waits on the user.
+    fn try_add_waiting(&mut self, files: SessionFiles, now: i64) {
+        let id = files.session_id.clone();
+        let newest_m = newest(&files);
+        if self.rejected.get(&id).map_or(false, |m| *m >= newest_m) {
+            return;
+        }
+        if !self.add_session(files, now, STALE_PROBE_BYTES) {
+            return;
+        }
+        let fm = self.cfg.finished_max_ms();
+        let keep = self.sessions.get(&id).map_or(false, |s| s.wait(now, fm).is_some());
+        if !keep {
+            self.sessions.remove(&id);
+            if self.rejected.len() >= MAX_REJECTED {
+                self.rejected.clear();
+            }
+            self.rejected.insert(id, newest_m);
+        }
+    }
+
     /// Adds a session unless its registry entry says the process is gone.
-    fn add_session(&mut self, files: SessionFiles, now: i64) -> bool {
+    fn add_session(&mut self, files: SessionFiles, now: i64, initial_bytes: u64) -> bool {
         let reg = self.registry.get(&files.session_id).cloned();
         let source = match &reg {
             Some(e) if self.alive(e) => SessionSource::Registry,
@@ -624,7 +803,7 @@ impl Office {
             None => SessionSource::Mtime,
         };
         let cutoff = now - self.window_ms();
-        let main_tail = TailReader::new(&files.main_path, StartAt::LastBytes(self.cfg.max_initial_read_bytes));
+        let main_tail = TailReader::new(&files.main_path, StartAt::LastBytes(initial_bytes));
         let mut main = AgentTracker::new("main", true, now);
         main.tokens.partial = main_tail.truncated_start;
         let mut s = Session {
@@ -650,6 +829,7 @@ impl Office {
             emitted: None,
             last_return: None,
             stats: ParseStats::default(),
+            details: HashMap::new(),
         };
         s.load_title_json();
         s.read_agent("main", now);
@@ -722,7 +902,7 @@ impl Office {
             main_path,
             mtime_ms: m,
         };
-        self.add_session(files, now);
+        self.add_session(files, now, self.cfg.max_initial_read_bytes);
     }
 
     pub fn on_paths_changed(&mut self, paths: &[PathBuf], now_ms: i64) -> Option<Delta> {
@@ -851,23 +1031,14 @@ impl Office {
                 }
             }
         }
-        let entries: Vec<RegistryEntry> = self.registry.values().cloned().collect();
-        for e in entries {
-            if self.sessions.contains_key(&e.session_id) || !self.alive(&e) {
-                continue;
-            }
-            if let Some(f) = find_transcript(&self.projects_dir(), &e.cwd, &e.session_id) {
-                if self.reg_in_use(&e, &f, now) {
-                    self.add_session(f, now);
-                }
-            }
-        }
+        self.add_registry_candidates(now);
     }
 
     /// Process death, closed grace and mtime expiry. No file reads.
     fn lifecycle(&mut self, now: i64) {
         let window = self.window_ms();
         let grace = self.cfg.closed_grace_seconds as i64 * 1000;
+        let fm = self.cfg.finished_max_ms();
         let ids: Vec<String> = self.sessions.keys().cloned().collect();
         for id in ids {
             let Some(s) = self.sessions.get_mut(&id) else { continue };
@@ -892,14 +1063,14 @@ impl Office {
                     let busy = s.reg.as_ref().map(registry_busy).unwrap_or(false);
                     if s.closed_at.is_none() && !busy {
                         s.refresh_mtime();
-                        if now - s.newest_mtime > window {
+                        if now - s.newest_mtime > window && s.wait(now, fm).is_none() {
                             self.remove_session(&id);
                         }
                     }
                 }
                 SessionSource::Mtime => {
                     s.refresh_mtime();
-                    if now - s.newest_mtime > window {
+                    if now - s.newest_mtime > window && s.wait(now, fm).is_none() {
                         self.remove_session(&id);
                     }
                 }
@@ -982,6 +1153,7 @@ impl Office {
     pub fn next_deadline_ms(&self) -> Option<i64> {
         let window = self.window_ms();
         let grace = self.cfg.closed_grace_seconds as i64 * 1000;
+        let fm = self.cfg.finished_max_ms();
         let mut best: Option<i64> = None;
         let mut upd = |v: Option<i64>| {
             if let Some(v) = v {
@@ -993,9 +1165,15 @@ impl Office {
             for sub in s.subs.values() {
                 upd(sub.tracker.next_deadline_ms(&self.cfg));
             }
+            upd(s.settle_deadline().filter(|d| *d > self.last_now));
+            upd(s.finished_deadline(self.last_now, fm).filter(|d| *d > self.last_now));
             match s.source {
                 SessionSource::Registry => upd(s.closed_at.map(|c| c + grace)),
-                SessionSource::Mtime => upd(Some(s.newest_mtime + window + 1)),
+                SessionSource::Mtime => {
+                    if s.wait(self.last_now, fm).is_none() {
+                        upd(Some(s.newest_mtime + window + 1));
+                    }
+                }
             }
         }
         best
@@ -1006,10 +1184,9 @@ impl Office {
         for id in self.removed.drain(..) {
             delta.sessions_removed.push(id);
         }
-        let _ = now;
         for (id, s) in self.sessions.iter_mut() {
             if touched.map_or(true, |t| t.contains(id)) {
-                s.diff(&self.cfg, &mut delta);
+                s.diff(&self.cfg, now, &mut delta);
             }
         }
         if delta.is_empty() {
@@ -1028,7 +1205,7 @@ impl Office {
             .sessions
             .values()
             .map(|s| {
-                let (mut h, agents) = s.views(&self.cfg);
+                let (mut h, agents) = s.views(&self.cfg, generated_at);
                 h.agents = agents;
                 h
             })
@@ -1054,6 +1231,10 @@ impl Office {
             .values()
             .any(|s| s.main.activity.is_working() || s.subs.values().any(|x| x.tracker.activity.is_working()))
     }
+}
+
+fn newest(f: &SessionFiles) -> i64 {
+    f.subagents.iter().map(|s| s.mtime_ms).fold(f.mtime_ms, i64::max)
 }
 
 /// Registry says the session is doing something (not just parked).

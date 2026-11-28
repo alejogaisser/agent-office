@@ -83,6 +83,48 @@ pub enum SessionSource {
     Mtime,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WaitReason {
+    Question,
+    Permission,
+    Finished,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WaitInfo {
+    pub reason: WaitReason,
+    /// epoch ms
+    pub since: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OptionView {
+    pub label: String,
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuestionView {
+    pub question: String,
+    pub header: Option<String>,
+    pub multi_select: bool,
+    pub options: Vec<OptionView>,
+}
+
+/// Read-only detail of what the session waits on (shown on screen only).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum WaitDetail {
+    #[serde(rename_all = "camelCase")]
+    Questions { questions: Vec<QuestionView> },
+    #[serde(rename_all = "camelCase")]
+    Tool { tool: String, command: Option<String>, target: Option<String>, truncated: bool },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionView {
@@ -92,6 +134,12 @@ pub struct SessionView {
     pub cwd: String,
     pub git_branch: Option<String>,
     pub status: SessionStatus,
+    /// What the user is being waited for, if anything (derived in the core).
+    #[serde(default)]
+    pub wait: Option<WaitInfo>,
+    /// Questions or command behind `wait` (core-extracted, ADR 0003).
+    #[serde(default)]
+    pub wait_detail: Option<WaitDetail>,
     pub source: SessionSource,
     pub started_at: i64,
     pub last_activity_at: i64,

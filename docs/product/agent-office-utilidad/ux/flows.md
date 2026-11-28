@@ -61,7 +61,7 @@ Entrada: pestaña Ahora, sección «Límite de 5 h».
 
 Entrada: pestaña **Consumo**, o «Ver quién consume» desde F3.
 1. «Quién consume en esta ventana» muestra el total de la ventana y dos rankings: las 5 sesiones y los 5 agentes (rol + título de la sesión) que más consumieron, con tokens, % del total y barra. Al pie: «+2 sesiones», «+10 agentes» (los datos del prototipo difieren de AC17; Main cuenta como agente y dos agentes con el mismo rol en una sesión se distinguen por el título de la sesión, no por un sufijo).
-2. «Dónde se van los tokens» resume la ventana: subagentes lanzados, arranque, crecimiento del contexto, reescrituras de caché tras pausas (resaltadas), informes devueltos a Main, total y tokens por modelo.
+2. «Dónde se van los tokens» resume la ventana: subagentes lanzados y las cinco categorías (arranque, reescrituras de caché tras pausas resaltadas, crecimiento del contexto, caché leída, salida, con el detalle «de la cual, informes devueltos a Main»), el total como su suma y los tokens por modelo.
 3. El enlace «Ver el desglose por agente de la sesión seleccionada» lleva a Sesión > Tokens (F7).
 - **E1, sesión ya cerrada:** su consumo cuenta en el total y, si entra en el ranking, se rotula «(cerrada)».
 - **E2, sin choques (AC14):** el consumo se muestra igual en tokens; solo faltan los % de límite.
@@ -82,7 +82,7 @@ Entrada: pestaña **Sesión** > «Qué pasó» (también «Ver qué pasó» en u
 Entrada: Sesión > «Flujo».
 1. Una frase resume: «Main está en el centro: casi todo pasa por él, salvo 1 mensaje directo entre subagentes (resaltado).»
 2. Un diagrama en estrella: Main arriba; los subagentes debajo; flechas de lanzamiento («lanza ~1 k») y de informe (línea punteada, «informe ~1,5 k»). Un mensaje de subagente a subagente se dibuja en naranja, más grueso, con la etiqueta «subagente a subagente» (texto, no solo color). Un subagente lanzado por otro cuelga de su padre.
-3. «Mensajes entre agentes: ~9 k tokens, 2,5 % de los tokens de la sesión», con la aclaración de que es estimado a 4 caracteres por token.
+3. «Mensajes entre agentes: ~9 k tokens, 2,5 % de los tokens de la sesión», con la aclaración de que es estimado a 4 caracteres por token. El «~» de esta pestaña (también en las flechas de lanzamiento e informe) marca una **estimación por caracteres**: el tamaño de un informe puede diferir del valor exacto que muestra la pestaña Tokens (por ejemplo, «informe ~1,5 k» aquí y 1.480 `output_tokens` allá).
 4. Una tabla repite todo en texto (de → a, tipo, tamaño): es la versión accesible del diagrama.
 - **E1, sin subagentes:** «Main no lanzó subagentes».
 - **E2, informe pendiente:** el nodo lleva borde punteado y «informe pendiente»; en la tabla el tamaño dice «pendiente».
@@ -91,7 +91,7 @@ Entrada: Sesión > «Flujo».
 
 Entrada: Sesión > «Tokens».
 1. Arriba: «4 subagentes lanzados · arranque total 46.000 tokens» y tokens por modelo.
-2. Una tarjeta plegable por agente, de mayor a menor consumo. Cada una tiene una barra apilada con leyenda de texto y un desglose: arranque, crecimiento del contexto, reescritura de caché tras pausa (con la hora y los minutos parado), informe devuelto a Main (~) y **Total**, que es la suma exacta de las partes. El agente con reescritura viene abierto y aclara «Los subagentes guardan su caché 5 min…».
+2. Una tarjeta plegable por agente, de mayor a menor consumo. Cada una tiene una barra apilada con leyenda de texto y un desglose con las **cinco categorías de A11**, todas exactas de `message.usage` y ninguna calculada como resto: **arranque**, **reescritura de caché tras pausa** (con la hora y los minutos parado), **crecimiento del contexto**, **caché leída (ponderada)** y **salida**. Debajo de «Salida», en gris y con sangría, el detalle «de la cual, informe devuelto a Main (exacto)»: son los `output_tokens` del último mensaje del subagente (A9), sin «~», y **no es un sumando más**. **Total** es la suma de esas cinco categorías (AC34). El agente con reescritura viene abierto y aclara «Los subagentes guardan su caché 5 min…».
 - **E1, agente sin datos (AC36b):** la fila dice «sin datos de tokens» y el detalle «Todavía no hay mensajes con uso de este agente. No es un error.»
 - **E2, pausa corta (AC36a):** una pausa que no supera el TTL no genera fila de reescritura.
 
@@ -196,7 +196,7 @@ Todas viven en la ventana existente. Se agrega el panel a la derecha (390 px, co
 | S8 | Panel > Sesión > Qué pasó | Retomar sin releer | Línea de tiempo con marca «nuevo» y aviso de historia parcial | Leer | US6 |
 | S9 | Panel > Sesión > Flujo | Ver cómo se pasan el trabajo | Diagrama en estrella, total de mensajes, tabla de mensajes | Leer | US9 |
 | S10 | Panel > Sesión > Tokens | Ver causas por agente | Resumen de la sesión, tarjetas plegables por agente con desglose y total | Abrir/cerrar un agente | US10 |
-| S11 | Panel > Opciones | Prender y deshacer las dos opciones opt-in; ver qué avisa y qué registra | Tarjetas: % real (con su backup), control (con su backup y el timeout), avisos de Windows (solo lectura, incluye «Pregunta» prendida sola), registro de uso (solo lectura, con la hora de referencia de «nuevo») | Activar / Deshacer | US7, US8, US13 |
+| S11 | Panel > Opciones | Prender y deshacer las dos opciones opt-in; ver qué avisa y qué registra | Tarjetas: % real (con su backup), control (con su backup y el timeout), avisos de Windows (solo lectura, incluye «Pregunta» prendida sola), registro de uso (solo lectura, con la hora de referencia de «nuevo»), gráficos (solo lectura: vida en reposo activa, en bajo consumo con `ambientFps` 0, o detenida por Windows) | Activar / Deshacer | US7, US8, US13, US17 |
 | S12 | Diálogo «Activar el % real del límite» | Aviso previo, backup y confirmación | JSON a escribir, archivo, backup, encadenado, deshacer, garantías | Escribir y activar (o Cancelar) | US8 |
 | S13 | Diálogo «Activar el control desde Agent Office» | Aviso previo, canal local y confirmación | Hooks, canal local, funcionamiento, backup, deshacer, garantías | Escribir y activar (o Cancelar) | US13 |
 | S14 | Diálogo «Deshacer» (% real o control) | Deshacer sin pisar cambios | Variante con archivo sin cambios y variante con archivo editado | Deshacer (o Cancelar) | US8, US13 |
@@ -275,7 +275,7 @@ Tono: español rioplatense, voseo, directo, sin mayúsculas innecesarias. Cada e
 | Cálculo | «El techo es la mediana de lo que consumiste en las 5 h previas a cada choque registrado en disco (3 choques). El uso desde claude.ai u otros dispositivos no aparece acá, así que puede fallar. Todo se calcula en tu PC, sin red y sin tokens.» |
 | Línea de tiempo | «nuevo» · «Historia parcial: desde 10:31. El transcript es más grande que lo que leo de entrada; lo anterior no se muestra.» · «Todavía no pasó nada en esta sesión» · «Se arma en vivo desde los transcripts. Nada de esto se guarda en disco.» |
 | Flujo | «Mensajes entre agentes: ~9 k tokens, 2,5 % de los tokens de la sesión.» · «subagente a subagente» · «informe pendiente» · «Main no lanzó subagentes» |
-| Tokens | «Arranque», «Crecimiento del contexto», «Reescritura de caché tras pausa», «Informe devuelto a Main», «Total» · «sin datos de tokens» |
+| Tokens | Las cinco categorías, en este orden: «Arranque», «Reescritura de caché tras pausa», «Crecimiento del contexto», «Caché leída (ponderada)», «Salida»; detalle bajo «Salida»: «de la cual, informe devuelto a Main (exacto)»; «Total». Ayuda: «Todas las cifras son exactas, de lo que Claude Code anota en cada mensaje. El total es la suma de las cinco categorías; el informe devuelto es una parte de la salida y no se suma aparte. En la pestaña Flujo el «~» marca una estimación por caracteres y puede diferir de este valor exacto.» · «sin datos de tokens» |
 | Opciones, intro | «Por defecto Agent Office no escribe nada en tu configuración de Claude. Estas dos opciones son independientes, apagadas por defecto, y cada una te muestra qué hace antes de activarse.» |
 | Diálogo % real | Título «Activar el % real del límite»; secciones «Qué voy a escribir», «En qué archivo», «Backup», «Tu barra actual», «Cómo deshacer»; garantías «No gasta tokens.», «No usa internet: solo recibe datos de Claude Code en esta PC.», «Cambia solo la clave statusLine (la tuya se reemplaza por el encadenador); no toca las demás.» (sin barra propia: «Solo agrega la clave statusLine…»); botones «Cancelar» y «Escribir en settings.json y activar» |
 | Diálogo control | Título «Activar el control desde Agent Office»; secciones «Qué voy a escribir», «Qué queda afuera», «Canal local», «Cómo funciona», «Cómo deshacer»; garantía «Decidís vos cada pregunta y cada permiso, de a uno.» |
@@ -288,6 +288,48 @@ Tono: español rioplatense, voseo, directo, sin mayúsculas innecesarias. Cada e
 | Panel colapsado | «Panel · 2 te esperan · ~50 % (est.)» |
 | Tooltips de la ventana | Cerrar: «Cerrar: Agent Office se cierra y deja de avisar». Minimizar: «Minimizar: Agent Office sigue vigilando y te avisa con notificaciones de Windows» |
 
+## Dirección visual
+
+Para el architect y quien arme la escena (US17 a US19). El estilo sigue siendo **low poly con primitivas en código y colores por vértice**: nada de texturas, imágenes, modelos ni assets de terceros (AC71). Lo que sigue es una guía de intención, no medidas finales: los valores se afinan contra AC74 y AC75. El prototipo (`prototype.html`) tiene una maqueta 2D que sugiere pasillo con alfombra, luces de techo, ventanas con cielo, plantas, pantallas y la hora del día (selector «Hora de la escena» del simulador); no es el arte final.
+
+### Grupos de decoración
+
+| Grupo | Cómo se ve en low poly | Notas de lectura |
+|---|---|---|
+| **Pasillos** | Alfombra de pasillo: un prisma plano de 1 a 2 cm de alto, color del equipo con 45 % de opacidad visual y un borde 15 % más oscuro. Luces de techo: paneles planos emisivos, uno cada dos celdas a lo largo de los pasillos. Carteles de puerta: placa de color (plano) sobre cada puerta; **sin texto en la malla**, porque no hay texturas: el nombre del cuarto sigue siendo el rótulo HTML. Cartel del equipo junto a la escalera: un tablero vertical con el color del equipo y 3 franjas. Ventanas en las paredes exteriores: marco oscuro más un panel plano emisivo con el color del cielo de la hora. | La alfombra nunca es más clara que el piso de un cuarto iluminado, para no confundir un pasillo con un cuarto prendido. |
+| **Zonas comunes** (cuartos con rótulo, AC69) | **Café o cocina:** mesada (caja larga), cafetera (caja chica con luz), heladera (caja alta), dos taburetes. **Sala de reuniones:** mesa ovalada de 8 caras, 6 sillas, una pantalla en la pared. **Baños:** dos cuartos chicos con divisiones (planos finos). **Impresora:** caja con bandeja sobre una mesita. **Dispensador de agua:** caja con un cilindro celeste. **Recepción (solo piso 1):** mostrador en L, planta y un cartel. | Son cuartos «de sistema»: no se prenden ni se apagan por actividad de agentes; usan siempre el tono «atenuado» para no competir con los cuartos de rol. |
+| **Detalle por cuarto de rol** (AC70) | 3 o más objetos del tema, además de los escritorios. Architect: pizarra con planos enrollados. Coder: segundo monitor y mini rack. Tester: banco con dispositivos. Debugger: tablero de bichos. Security: armario con candado. Performance: paneles con medidores. DB engineer: pila de cilindros. DevOps: rack y tablero de pipeline. Docs: biblioteca. Diagrammer: atril. Other: archivero, planta y cajas. **Escritorio:** monitor con pantalla del color de la actividad, cables (cajas finas oscuras), papeles (planos claros inclinados) y una lámpara (tallo más cono). | Repetidos con instancias o geometría combinada (AC67). Si falta presupuesto, se recorta decoración, no legibilidad. |
+| **Exterior y ambiente** (US19) | Cielo visible solo a través de las ventanas (un color plano, o un degradado de 2 tonos por vértice). Sombras suaves de personas y muebles: manchas oscuras proyectadas con borde difuso, no sombras duras. Plantas en esquinas y pasillos. Sin luces dinámicas por cuarto: el estado se ve en el material (AC74). | El cielo y la luz se actualizan en los frames de la vida ambiente. Con `ambientFps` en 0 o con los efectos de animación de Windows apagados, nunca dibujan un frame propio: se aplican en el siguiente frame causado por un cambio real, o al mostrar o restaurar la ventana (AC72). |
+
+### Luz y color por hora
+
+Mismos tres estados de cuarto de v2: **iluminado** (trabaja), **atenuado** (espera) y **oscuro** (vacío). La guía fija colores de piso de partida; la medición de AC74 (iluminado ≥ 1,4 × atenuado ≥ 1,4 × oscuro, y de noche el vacío nunca más claro que el que espera) los confirma o los ajusta.
+
+| Hora | Cielo en ventanas | Luz general | Piso iluminado | Piso atenuado | Piso oscuro |
+|---|---|---|---|---|---|
+| 12:00 día | `#9fd3ff` | Neutra, brillo 100 % | `#6a7f6f` | `#56685b` | `#444f48` |
+| 19:30 atardecer | `#f2a46b` (cálido) | Tinte cálido, brillo 85 % | `#75806a` | `#55594e` | `#3b3d38` |
+| 00:30 noche | `#25365e` (azul profundo) | Tinte azul, brillo 65 %; las lámparas de cuartos iluminados y pasillos quedan prendidas | `#62705f` | `#3b4150` | `#262a36` |
+
+- **Los cuartos iluminados ganan calor de noche** con lámparas cálidas, así se distinguen mejor que de día. Los cuartos vacíos no reciben luz de pasillo ni de ventana.
+- **Un cuarto vacío nunca debe verse más claro que uno que espera**: la luz de luna por la ventana no puede subir el piso oscuro por encima del atenuado.
+- **Rótulos de cuartos** (HTML encima de la escena): texto blanco de 12 px o más sobre una placa `#11141a` al 75 % de opacidad (o contorno oscuro de 2 px), de modo que el contraste sea de 4,5:1 o más sobre cualquier fondo, de día y de noche (AC74, AC75). Ninguna decoración se dibuja encima.
+- **Marcador de espera, píldoras de la escena y píldora del panel colapsado** (también HTML encima del 3D, no afectados por la luz): placa **opaca** con borde claro y un halo oscuro de 2 px por fuera. Marcador: texto `#1b1f27` sobre `#ffffff` (16:1). Píldoras: texto `#e6e9ef` sobre `#232833` (11:1) y borde `#cfd6e2`. Insignias de motivo sobre `#232833`: Pregunta `#f2c94c` (9:1), Permiso `#f0a06a` (6:1), Terminó `#6fcf97` (7:1). El rótulo del edificio (`#sign`) también es opaco. Siempre se leen enteros, con cualquier hora y con decoración detrás (AC75).
+- **Estado más allá del color:** el ícono y el texto de los marcadores no cambian con la hora.
+
+### Movimientos ambientes
+
+Solo con la ventana **visible** (definición del spec, Constraints y F36: no minimizada y no informada como oculta u ocluida por WebView2 o por Windows; si la oclusión no se informa de forma confiable, la vida sigue corriendo y se mide dentro del presupuesto del 3 %) y `ambientFps` mayor que 0 (24 por defecto, tope 30). Se detienen con la ventana minimizada, con `ambientFps` en 0 y con los efectos de animación de Windows apagados (AC65, AC66). Las caminatas de traspaso y la cámara no son ambientes: siguen a 60 fps siempre.
+
+| Movimiento | Qué hace | Solo cuando |
+|---|---|---|
+| **Tecleo** | Las manos de las personas que trabajan suben y bajan 1 px a unos 2 Hz | El cuarto está iluminado |
+| **Pantallas** | El monitor titila entre su color y un 55 % de brillo cada 1 a 2 s | El agente trabaja; la pantalla de un cuarto atenuado queda fija |
+| **Plantas** | Se mecen unos 5 grados, ciclo de 4 s | Siempre (ambiente) |
+| **Luces de techo** | Respiración suave de ±5 % de brillo, ciclo largo; se apagan en cuartos oscuros | Siempre (ambiente) |
+
+Todo esto es transformación de vértices o de material sobre geometría ya existente: no suma triángulos ni objetos (AC67).
+
 ## Accessibility
 
 - **Nada solo con color.** Los motivos llevan ícono con forma distinta (?, !, ✓) y texto. El marcador 3D tiene texto. La barra lateral agrega texto al punto de color. El umbral del límite es una marca con la leyenda «umbral 80 %»; la zona en alerta usa barra rayada y el texto «Alerta». El flujo subagente a subagente tiene etiqueta de texto y la tabla repite el diagrama.
@@ -296,7 +338,8 @@ Tono: español rioplatense, voseo, directo, sin mayúsculas innecesarias. Cada e
 - **Lectores de pantalla.** «Te esperan» es una región con `aria-live="polite"`: se anuncian altas, bajas y confirmaciones. El tiempo que corre no se anuncia cada segundo (solo se anuncian los cambios de la lista). El diagrama de flujo tiene `role="img"` con descripción y la tabla es la versión leíble.
 - **Contraste.** Tema oscuro existente: texto principal `#e6e9ef` sobre `#232833` (más de 10:1); texto atenuado `#8d97a8` sobre `#232833` (más de 4,5:1). Los bordes ámbar y naranja de las alertas son decorativos; el significado está en el texto. Verificar con la herramienta de contraste del builder antes de cerrar.
 - **Tamaños táctiles y de clic.** Botones y filas con 32 px de alto como mínimo en escritorio y 40 px en la hoja inferior de ancho teléfono. Las tarjetas de espera son un solo botón de ancho completo.
-- **Movimiento.** El marcador del 3D rebota suavemente; con `prefers-reduced-motion` queda quieto.
+- **Movimiento.** El marcador del 3D rebota suavemente; con `prefers-reduced-motion` queda quieto. **Windows con «Efectos de animación» apagados (AC66):** la vida en reposo (tecleo, pantallas, plantas, luces) se detiene, igual que con `ambientFps` en 0; el marcador también queda quieto. Siguen funcionando las caminatas de traspaso y la cámara, porque informan estado. Opciones > Gráficos lo dice en texto («detenida: Windows tiene apagados los efectos de animación»).
+- **Legibilidad sobre la escena (AC75).** Marcador, píldoras, píldora del panel colapsado y rótulo del edificio van sobre una **placa opaca** con borde y halo oscuro, con contraste de 4,5:1 o más (valores en Dirección visual). No dependen de la hora ni de la decoración que haya detrás.
 - **Notificaciones.** Son texto plano: título de la sesión y motivo; se leen sin abrir la app.
 - **Panel colapsable.** «Ocultar» devuelve el espacio al 3D y deja una píldora con el resumen (S16).
 
@@ -308,10 +351,10 @@ Decisiones de diseño que hay que confirmar:
 2. **Ya resueltas por el spec (Gate 3), sin cambios en el diseño:** responder en dos pasos y aprobar de uno (A14, AC60), píldoras en la escena y píldora del panel colapsado (AC56, AC57), «Ir a Claude» en «Terminó» (AC58), nota neutra cuando Windows bloquea avisos y tarjetas de solo lectura en Opciones (AC61), pregunta en solo lectura si llegó antes de activar o con la app cerrada (AC59), texto nuevo en castellano y rótulos existentes en inglés (AC62).
 3. **Estados de la ventana.** El prototipo distingue cuatro: con foco, visible sin foco (la barra de título se atenúa y dice «sin foco»), tapada y minimizada. Dar clic en la ventana le da el foco. «Tapada» y «sin foco» no se pueden detectar igual en Windows; la implementación puede usar la visibilidad de la ventana y el foco del sistema, y el diseño solo exige que se notifique en los tres casos sin foco (AC9).
 4. **Pasos 0 simulados.** El simulador representa tres resultados de prueba que el diseño no puede conocer: 0B (el hook no contesta varias preguntas o `multiSelect`; Claude no avisa mientras el hook retiene la pregunta) y 0C (el clic en el aviso no puede elegir la sesión). Cada uno tiene su camino en el diseño, descrito en F2, F11 y F12.
-5. **Timeout visible.** La tarjeta interactiva muestra una cuenta regresiva del timeout del control (120 s por defecto). Es un agregado de la UX al spec (AC55 solo pide el estado final). Si no te gusta que haya un reloj más, se deja solo el motivo «Se venció el tiempo».
+5. **Timeout visible (confirmado por el usuario, «Confirmo los 4»).** La tarjeta interactiva muestra una cuenta regresiva del timeout del control (120 s por defecto, configurable entre 15 y 600 s). AC55 solo pide el estado final; la cuenta regresiva es un agregado de la UX que el usuario confirmó.
 6. **«Nuevo» en la línea de tiempo.** Una línea de ayuda arriba de la lista dice desde cuándo cuenta «nuevo», y Opciones muestra esa hora. Los eventos se comparan con la hora de la última pérdida de foco; el prototipo la deriva de su propio reloj, la app real la lee del registro de uso.
 7. **Ventana lateral (F26 de la revisión).** Con la ventana angosta (hasta 900 px) el panel pasa a una hoja inferior que tapa parte del 3D; con 600x900 «Te esperan» debería quedar visible sin scroll (no lo medí en un navegador). El spec todavía no tiene un criterio con ese tamaño (AC30 mide 1200x760 y 900x600); si se agrega, el diseño lo cumple con la hoja inferior.
-8. **«Terminó» a las 4 h.** La tarjeta lo avisa; el reloj de espera pasa a h:mm:ss desde la hora. Al vencer, la fila pasa a «inactiva» sin aviso ni nota.
+8. **«Terminó» a las 4 h (confirmado por el usuario, «Confirmo los 4»).** La tarjeta lo avisa; el reloj de espera pasa a h:mm:ss desde la hora. Al vencer, la fila pasa a «inactiva» sin aviso ni nota.
 9. **Nombres provisorios.** El helper `agent-office-statusline.exe`, los backups `settings.json.agent-office-statusline.bak` y `settings.json.agent-office-control.bak`, la configuración propia `%APPDATA%\agent-office\config.json`, el registro `%LOCALAPPDATA%\agent-office\usage.log` y los ids de sesión del registro (`s-3f9a`) son ejemplos. Los nombres finales los define el architect; los avisos de la app y el README deben usar los mismos (AC51).
 10. **Idioma.** Lo nuevo está en español rioplatense; los rótulos ya existentes (Buildings, Fit, F3) siguen en inglés. Traducirlos queda fuera de este diseño.
 11. **«Terminó» apagado.** Con la ventana minimizada no hay aviso de Agent Office cuando una sesión termina (lo avisa Claude, A4). La sesión sí aparece en «Te esperan» al volver.
@@ -319,6 +362,9 @@ Decisiones de diseño que hay que confirmar:
 13. **Ancho de teléfono.** Agent Office es una app de escritorio; el ancho de teléfono del prototipo equivale a una ventana lateral muy angosta. A ese ancho la barra lateral y el panel se vuelven superpuestos. No se prevé una app móvil.
 14. **Horas del límite.** «Se libera ~HH:MM» está en hora local y se redondea al minuto; el real es una hora exacta («16:00»).
 15. **Pausa del hook.** El texto del diálogo de control advierte que mientras el hook espera la sesión queda pausada (R7 y R9). Si el Paso 0B muestra otro comportamiento del diálogo de escritorio, ese texto cambia.
+16. **Valores por defecto confirmados por el usuario (elección textual: «Confirmo los 4»).** (a) Las esperas «Terminó» vencen a las 4 h y la sesión pasa a «inactiva» (F1 E5). (b) Se tienen 120 s para contestar desde Agent Office, con cuenta regresiva visible (F12, F13). (c) Se notifica siempre que la ventana no tenga el foco: minimizada, visible sin foco o tapada (F2). (d) El uso diario se mide con 3 o más acciones con intención por día (registro de uso, F8). Ya no son supuestos abiertos.
+17. **Tarjeta «Gráficos» en Opciones (opcional, US17).** Solo informa el modo de la vida en reposo (suave, bajo consumo o detenida por Windows). El spec no la pide (AC61 cubre avisos y registro); si no querés más texto en Opciones, se saca sin afectar nada.
+18. **Maqueta del 3D y valores de color.** La maqueta del prototipo es una sugerencia 2D de pasillos, luces, ventanas y hora del día, no arte final. Los colores de piso por hora de Dirección visual son de partida y se confirman con AC74.
 
 ## Traceability
 
@@ -408,9 +454,32 @@ Decisiones de diseño que hay que confirmar:
 | AC61 | S11: F2 E3, E3b y E4; F8 (tarjetas de solo lectura de avisos y de registro, nota neutra de Windows) |
 | AC62 | Todas las pantallas: texto nuevo en castellano rioplatense; los rótulos existentes (Buildings, Fit, F3) no cambian (Microcopy, assumption 10) |
 | AC63 | Sin UI propia (lo ejecuta el desinstalador). El diseño no agrega nada: S11 queda sin tarjetas activas después de desinstalar y la app avisa en el README (assumption 9) |
+| AC64 | Sin UI (medición de fps en la escena). Dirección visual: los movimientos ambientes no agregan geometría |
+| AC65 | Sin UI propia; Dirección visual > Movimientos ambientes (solo visible, 24 fps, nada minimizada) y S11 > Gráficos (modo de bajo consumo en solo lectura) |
+| AC66 | S11 > Gráficos («detenida: Windows tiene apagados los efectos de animación»), Accessibility > Movimiento; el marcador también queda quieto |
+| AC67 | Sin UI (presupuestos). Dirección visual: instancias y geometría combinada, sin sumar triángulos por movimiento |
+| AC68 | Escena (no es una pantalla del panel): Dirección visual > Pasillos |
+| AC69 | Escena: Dirección visual > Zonas comunes |
+| AC70 | Escena: Dirección visual > Detalle por cuarto de rol |
+| AC71 | Sin UI; Dirección visual (solo primitivas, sin assets de terceros). La maqueta del prototipo es un archivo aparte, descartable |
+| AC72 | Escena: Dirección visual > Luz y color por hora (cielo, luz); el selector «Hora de la escena» del prototipo lo sugiere |
+| AC73 | Escena: Dirección visual > Exterior y ambiente (sombras suaves); sin UI propia |
+| AC74 | Escena: Dirección visual > Luz y color por hora (tabla de pisos iluminado, atenuado y oscuro; rótulos con placa) |
+| AC75 | S3 y S16: marcador, píldoras y píldora del panel colapsado sobre placa opaca con halo (Dirección visual y Accessibility > Legibilidad sobre la escena); probar con «Hora de la escena» en 00:30 en el prototipo |
 
 ## Revisions
 
+- **Ajuste de Dirección visual (F36 y AC72).** El cielo y la luz ya no se actualizan «una vez por minuto» con `ambientFps` en 0: nunca dibujan un frame propio y se aplican en el siguiente frame causado por un cambio real o al mostrar o restaurar la ventana. «Visible» remite a la definición del spec (no minimizada y no oculta u ocluida; si la oclusión no se informa bien, sigue corriendo y se mide en el 3 %). El prototipo no tenía una actualización por minuto, así que no cambió.
+- **Revisión del plan cerrado: US17 a US19 (fluidez, decoración y ambiente; AC64 a AC75).**
+  - Nueva sección **Dirección visual**: qué aspecto tiene cada grupo de decoración en low poly, guía de color y luz para día, atardecer y noche que mantiene distinguibles iluminado, atenuado y oscuro, y los movimientos ambientes (tecleo, pantallas, plantas, luces de techo). Sin assets de terceros.
+  - Marcador, píldoras de la escena, píldora del panel colapsado y rótulo del edificio pasan a placa opaca con borde y halo oscuro (4,5:1 o más), también en el prototipo (AC75).
+  - Accessibility: efectos de animación de Windows apagados detienen la vida en reposo (AC66) y legibilidad sobre la escena.
+  - Opciones: tarjeta de solo lectura «Gráficos» (modo de bajo consumo con `ambientFps` 0, o detenido por Windows). Assumptions 17 y 18.
+  - Prototipo: la maqueta 3D suma alfombra de pasillo, luces de techo, ventanas con cielo, plantas, pantallas y manos que titilan; el simulador tiene «Hora de la escena» (día, atardecer, noche), `ambientFps` y «efectos de animación apagados».
+  - Traza: AC64 a AC75 agregados.
+- **Ciclo 2 (F27 de la revisión, y confirmación de valores por defecto).**
+  - **Tokens (F27):** el desglose de S10 y el resumen de S7 muestran las cinco categorías de A11 (arranque, reescritura tras pausa, crecimiento del contexto, caché leída y salida), todas exactas y ninguna calculada como resto; el total es su suma. El informe devuelto pasa a ser un detalle exacto dentro de «Salida» («de la cual, informe devuelto a Main»), no un sumando estimado aparte. La pestaña Flujo aclara que el «~» es una estimación por caracteres que puede diferir del valor exacto de Tokens. Cambios en F4, F6, F7, Microcopy > Tokens y el prototipo.
+  - **Valores confirmados por el usuario («Confirmo los 4»):** «Terminó» vence a las 4 h, 120 s para contestar con cuenta regresiva visible, notificar siempre que la ventana no tenga foco, y uso diario = 3 o más acciones con intención por día (Assumptions 5, 8 y 16).
 - **Ciclo 1 (revisión `review.md` y spec con AC52 a AC63).** Prototipo y flujos actualizados en el lugar:
   - **Backups por opción (F1 de la revisión, AC52):** rutas distintas para % real y control en los diálogos, en Opciones y en las notas; cuatro variantes de deshacer (exacto, la otra opción sigue activa, archivo editado, statusLine cambiada) con la copia «quité solo lo mío». F10 y F14.
   - **statusLine reemplazada (F2, AC39 y AC40c):** el aviso dice que se reemplaza por el encadenador y dónde queda el original; aviso «Tu status line cambió después de activar; la dejé como está»; estado «Dejó de llegar» en Opciones y en el límite. F9 y F10.

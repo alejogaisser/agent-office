@@ -25,15 +25,19 @@
 - US14 (`could`): Como dev, quiero indicadores de consumo dentro del 3D (por ejemplo, un medidor por edificio o por sala), para ver el costo sin abrir el panel.
 - US15 (`must`; se usa siempre que US13 no esté disponible: con la opción de control apagada o para la parte que falle en el Paso 0B): Como dev, quiero ver en Agent Office la pregunta o el permiso pendiente en solo lectura, con sus opciones, y un botón «Ir a Claude» que traiga al frente la app de escritorio, para decidir rápido aunque tenga que contestar allá.
 - US16 (`could`): Como dev, quiero contestar las preguntas de Main con texto libre (la opción «Otra») desde Agent Office, para no tener que ir a Claude cuando ninguna opción me sirve.
+- US17 (`must`): Como dev que tiene Agent Office abierto al costado todo el día, quiero que la parte gráfica sea fluida (animaciones a 60 fps y una vida suave en reposo mientras la ventana está visible) sin que la app se vuelva pesada, para que dé gusto mirarla como tablero.
+- US18 (`must`): Como dev, quiero una oficina low poly más completa (pasillos con vida, zonas comunes y más detalle en cada cuarto), para que cada piso se sienta una oficina de verdad y no un plano.
+- US19 (`must`): Como dev, quiero ventanas con cielo, una luz que cambie con la hora del día y sombras suaves, sin perder la lectura de qué cuarto trabaja, cuál espera y cuál está vacío, para que la escena tenga ambiente.
 
 ## MVP scope
 
 MVP:
 - **Siempre (solo lectura):** US1 (panel y marcador «te espera»), US2 (notificación de Windows), US3 (tokens de la ventana y % estimado), US4 (alerta de umbral), US5 (quién consume), US6 (línea de tiempo por sesión), US7 (log local de uso para medir), US9 (flujo entre agentes) y US10 (dónde se van los tokens).
+- **Gráficos, independientes de los Pasos 0:** US17 (fluidez), US18 (decoración: pasillos, zonas comunes y detalle por cuarto) y US19 (exterior, luz según la hora y sombras suaves). Siguen siendo low poly, hechos con primitivas en código y sin assets de terceros.
 - **Opt-in, según el Paso 0:** US8 (% real con status line encadenada) si pasa el Paso 0A. US13 (responder y aprobar desde la app) en las partes que pasen el Paso 0B.
 - **Respaldo de US13:** US15 (pregunta o permiso en solo lectura, con «Ir a Claude»). Es de solo lectura, así que funciona también con la opción de control apagada y para las partes que fallen el Paso 0B.
 
-**Listo significa:** al abrir el panel ves cuál sesión te espera, qué pasó en ella, cómo se pasaron el trabajo sus agentes, cuánto llevás del límite de 5 h y dónde se fueron los tokens. La app te avisó antes de pasar el 80 %. Con las opciones opt-in apagadas, todo funciona sin tokens, sin red y sin escribir en `~/.claude`. Si las prendés (con aviso, backup y deshacer), ves el % real y contestás o aprobás desde Agent Office (o, si el Paso 0B falló, ves la pregunta y saltás a Claude con un clic).
+**Listo significa:** al abrir el panel ves cuál sesión te espera, qué pasó en ella, cómo se pasaron el trabajo sus agentes, cuánto llevás del límite de 5 h y dónde se fueron los tokens. La app te avisó antes de pasar el 80 %. Con las opciones opt-in apagadas, todo funciona sin tokens, sin red y sin escribir en `~/.claude`. Si las prendés (con aviso, backup y deshacer), ves el % real y contestás o aprobás desde Agent Office (o, si el Paso 0B falló, ves la pregunta y saltás a Claude con un clic). La oficina low poly se mueve a 60 fps en las animaciones, tiene vida suave en reposo y está decorada en todos los pisos, dentro de los presupuestos de AC67.
 
 El orden de construcción está en Build handoff: primero los Pasos 0A, 0B y 0C, después la base de solo lectura y al final las opciones opt-in.
 
@@ -55,10 +59,11 @@ El orden de construcción está en Build handoff: primero los Pasos 0A, 0B y 0C,
 7. Cifras en USD como medida principal: para suscriptores no cuentan en la facturación. Lo que cuenta es el % del plan.
 8. Red de cualquier tipo, Remote Control, acceso desde el teléfono o la web, y un receptor de OpenTelemetry.
 9. macOS, Linux y el segmento secundario (otros usuarios del plugin).
-10. Una pantalla completa de ajustes. En el MVP, la pestaña Opciones tiene dos cosas: los controles para prender y deshacer las dos opciones opt-in (status line y control), con su aviso, y tarjetas de solo lectura que muestran el estado de los avisos de Windows y del registro de uso (AC61). Ninguna de esas tarjetas cambia un ajuste: el umbral, los motivos de aviso y el registro se cambian en el archivo de configuración existente.
+10. Una pantalla completa de ajustes. En el MVP, la pestaña Opciones tiene dos cosas: los controles para prender y deshacer las dos opciones opt-in (status line y control), con su aviso, y tarjetas de solo lectura que muestran el estado de los avisos de Windows, del registro de uso y de los gráficos (AC61). Ninguna de esas tarjetas cambia un ajuste: el umbral, los motivos de aviso y el registro se cambian en el archivo de configuración existente.
 11. Sonido en las notificaciones más allá del sonido por defecto de Windows.
 12. Escribirle un prompt nuevo a una sesión (por ejemplo, contestar un fin de turno) desde Agent Office. Solo se responden preguntas y permisos pendientes, a través de los hooks de US13.
 13. Aprobar permisos o responder preguntas en lote, o con reglas automáticas («aprobar siempre X»). Cada decisión la toma el usuario, de a una.
+14. En los gráficos: texturas, imágenes, modelos importados o assets de terceros; luces dinámicas por cuarto; clima; cámara orbital libre; ver varios pisos a la vez; y animación mientras la app está minimizada.
 
 ## Success metrics
 
@@ -127,8 +132,8 @@ Los comandos se corren desde `C:\dev\agent-office`. «Escenario simulado» se re
 - AC26 (US1–US7, US9, US10, US15): Sin red. Check: `pwsh scripts/measure-resources.ps1 -Name agent-office -Seconds 120 -Network` mientras corren AC7 y AC15. Pass: `remoteConnections` del proceso de la app es 0 (el método y la limitación conocida de WebView2 son los de v2-AC11). Los chequeos de v1-AC19 siguen pasando.
 - AC27 (US1–US7, US9, US10, US15): Solo lectura sobre `~/.claude` con las opciones opt-in apagadas, que es el valor por defecto. Check: con el escenario `static` (sin escrituras), guardar `Get-FileHash` de todos los archivos de `<tmp>` y del `settings.json` real, usar la app 10 min (panel, notificaciones, línea de tiempo) y volver a calcular. Pass: los hashes son idénticos y no hay archivos nuevos.
 - AC28 (US1–US15): Nunca abre `*.key`. Check: Process Monitor con el filtro «Process Name is agent-office.exe» y «Path ends with .key» durante AC1 a AC7 y AC37 a AC50 (incluidos los procesos de la status line y del hook). Pass: 0 eventos.
-- AC29 (US1–US15): Presupuestos. Check: v1-AC15 con el panel abierto y con la app minimizada mientras detecta esperas, y v2-AC22 con el panel abierto, con las opciones opt-in apagadas y otra vez con las dos activas. Pass: CPU de 1,0 % o menos con agentes trabajando y de 0,3 % o menos en reposo o minimizada; memoria privada total de 500 MB o menos y del host de 40 MB o menos.
-- AC30 (US1–US7): Regresión de v2. Check: `cargo test -p office-core`, `npm --prefix ui run build` y los v2-AC de render bajo demanda (v2-AC20) y de cámara (v2-AC19), con el panel abierto a 1200x760 y colapsado a 900x600. Pass: todo pasa; el overlay F3 muestra `fit ok` en los dos tamaños, y con el panel abierto y sin cambios no se dibujan frames.
+- AC29 (US1–US15): Presupuestos. Check: v1-AC15 con el panel abierto y con la app minimizada mientras detecta esperas, y v2-AC22 con el panel abierto, con las opciones opt-in apagadas y otra vez con las dos activas. Pass: con la vida ambiente por defecto, la CPU visible cumple AC67 (3,0 % o menos). Con `ambientFps` en 0 (modo de bajo consumo), sigue valiendo v1-AC15: 1,0 % o menos con agentes trabajando y 0,3 % o menos en reposo. Minimizada, 0,3 % o menos en los dos modos. Memoria privada total de 500 MB o menos y del host de 40 MB o menos.
+- AC30 (US1–US7): Regresión de v2. Check: `cargo test -p office-core`, `npm --prefix ui run build` y los v2-AC de render bajo demanda (v2-AC20) y de cámara (v2-AC19), con el panel abierto a 1200x760 y colapsado a 900x600. Pass: todo pasa; el overlay F3 muestra `fit ok` en los dos tamaños, y con el panel abierto, `ambientFps` en 0 y sin cambios no se dibujan frames.
 - AC31 (US1–US7): El README dice la verdad. Check: leer `## Data access and privacy`. Pass: menciona las notificaciones de Windows y qué muestran (título y motivo, sin contenido), que Windows puede guardarlas en su centro de notificaciones, el log de uso (qué guarda, dónde y cómo apagarlo) y que el % del límite es una estimación. Además, la frase «Nothing is persisted» se reescribe para que sea exacta.
 
 **US9: flujo entre agentes**
@@ -216,7 +221,7 @@ Los comandos se corren desde `C:\dev\agent-office`. «Escenario simulado» se re
   - Pasado el tiempo máximo de «Terminó» (4 h por defecto, configurable), C sale de «Te esperan» y queda «inactiva». Desde ahí vale `activeWindowMinutes` para mostrarla o no.
   - Si el usuario le escribe antes, sale de la lista como en AC2.
 - AC55 (US13): Ni el timeout ni un canal caído traban la sesión. Check: con el control activo, (a) Main hace una pregunta y nadie contesta durante el timeout de control (120 s por defecto, configurable entre 15 y 600 s); (b) con Agent Office abierto, cortar el canal local y provocar una pregunta; (c) volver a habilitar el canal y tocar «Reintentar canal». Pass:
-  - (a) A más tardar 2 s después del timeout, el hook se libera sin decidir, la app de escritorio muestra su diálogo y la tarjeta pasa a solo lectura con el motivo «Se venció el tiempo: contestá en Claude».
+  - (a) Mientras espera, la tarjeta muestra una cuenta regresiva visible, en texto, que baja hasta 0. A más tardar 2 s después del timeout, el hook se libera sin decidir, la app de escritorio muestra su diálogo y la tarjeta pasa a solo lectura con el motivo «Se venció el tiempo: contestá en Claude».
   - (b) En 2 s o menos el hook se libera sin decidir, la app de escritorio muestra su diálogo y la tarjeta pasa a solo lectura con «El canal con Claude no responde. Contestá en Claude: tu sesión no queda trabada.» y el botón «Reintentar canal».
   - (c) Opciones vuelve a «Activo», y la pregunta siguiente se puede contestar desde la app.
 - AC56 (US1): La escena muestra las otras sesiones que esperan. Check: escenario de AC1 con el edificio A seleccionado; después, tocar la píldora de C. Pass:
@@ -238,8 +243,9 @@ Los comandos se corren desde `C:\dev\agent-office`. «Escenario simulado» se re
   - Elegir no manda nada: durante esos 10 s, Main sigue esperando y el transcript no cambia.
   - Al tocar «Enviar respuesta», el botón dice «Enviando…» y se aplica como en AC44.
   - Los permisos se deciden con un solo toque, como en AC45.
-- AC61 (US2, US7): Opciones informa sin cambiar nada. Check: abrir Opciones con la configuración por defecto; después, apagar en `config.json` el registro de uso y prender «Pregunta», reiniciar y volver a abrir Opciones; por último, repetir AC11. Pass:
+- AC61 (US2, US7, US17): Opciones informa sin cambiar nada. Check: abrir Opciones con la configuración por defecto; después, apagar en `config.json` el registro de uso, prender «Pregunta» y poner `ambientFps` en 0, reiniciar y volver a abrir Opciones; después, repetir AC11; por último, con `ambientFps` por defecto, apagar los efectos de animación de Windows (AC66) y volver a abrir Opciones. Pass:
   - Hay tarjetas de solo lectura que muestran el estado de cada motivo de aviso (Pregunta, Terminó, Permiso, alerta de límite) y del registro de uso (prendido o apagado, dónde está y sus últimas marcas, sin contenido).
+  - Hay una tarjeta «Gráficos» de solo lectura que dice, en texto, en cuál de tres estados está la vida en reposo: activa (con su tope de fps), en bajo consumo (`ambientFps` en 0) o detenida porque Windows tiene apagados los efectos de animación.
   - Reflejan los cambios de `config.json` después del reinicio.
   - Después de AC11 aparece la nota neutra «Windows no entregó el último aviso (revisá Configuración > Sistema > Notificaciones)».
   - Ninguna de esas tarjetas tiene controles que cambien un ajuste.
@@ -249,6 +255,52 @@ Los comandos se corren desde `C:\dev\agent-office`. «Escenario simulado» se re
   - La `statusLine` del usuario funciona.
   - No queda ningún hook ni ninguna `statusLine` que apunte a un ejecutable de Agent Office.
   - La pregunta aparece en la app de escritorio como sin hooks.
+
+**US17: fluidez**
+
+Las mediciones de US17 a US19 se hacen en la máquina del usuario (la misma de AC29), con un build release y el overlay F3. El architect extiende F3 con los campos `frameMs p95`, `slowFrames` (frames de más de 33 ms), `fps` y `decor` (conteo de elementos por grupo en el piso actual), y con un ajuste de hora de prueba en la configuración.
+- AC64 (US17): Las animaciones van a 60 fps, y nunca a más. Check: escenario `overflow` (12 personas) en el piso Software, primero a 1200x760 y después con la ventana maximizada con el escalado de Windows al 150 % (el DPI con que se midió el ADR 0004). En cada tamaño, medir por separado: 4 rotaciones de cámara, zoom con la rueda de punta a punta, el escenario `walk` con 6 caminantes a la vez y un cambio de piso. Repetir una rotación en un monitor de 120 Hz o más; si no hay ninguno disponible, revisar en el código que el bucle de animación limita a 60 fps. Pass:
+  - En cada animación, `fps` medio de 58 o más, `frameMs p95` de 20 ms o menos y `slowFrames` del 1 % o menos de los frames.
+  - En el monitor de 120 Hz o más, `fps` no pasa de 61.
+  - Si falla con la ventana maximizada, se recorta en este orden, midiendo después de cada paso y sin bajar nunca el objetivo de fluidez: (1) un tope a la resolución interna de render (pixel ratio, sin bajar de 1,0); (2) sombras más simples (si se usa un shadow map, se pasa a sombras de contacto, A17); (3) menos detalle en la vida ambiente (menos objetos animados); (4) menos densidad de decoración.
+- AC65 (US17): La vida en reposo respeta su tope y no corre minimizada. Check: con `ambientFps` por defecto (24, configurable de 0 a 30), la ventana visible sin foco y sin animaciones, contar `frames` durante 30 s con al menos un agente trabajando y otra vez sin ninguno. Después, minimizar 30 s. Después, restaurarla y taparla del todo con otra ventana maximizada durante 30 s, midiendo también con `measure-resources.ps1`. Por último, poner `ambientFps` en 0 y esperar 30 s visible. Pass:
+  - Visible: se ve vida suave (personas tecleando, pantallas que titilan, plantas que se mueven) y `frames` crece entre 684 y 756 (24 × 30 ± 5 %), sin pasar nunca de 30 por segundo.
+  - Minimizada: `frames` no crece (0).
+  - Tapada (regla de «visible» en Constraints): si WebView2 o Windows informan la oclusión, `frames` no crece (0). Si el architect comprobó que la oclusión no se informa de forma confiable, la vida sigue y `cpuPercent` queda en 3,0 % o menos. El plan dice cuál de los dos casos aplica.
+  - Con `ambientFps` en 0: 0 frames sin cambios, como v2-AC20, también cuando cambia la luz de la hora (AC72).
+- AC66 (US17, borde): Se respeta la preferencia de menos movimiento. Check: apagar en Windows Configuración > Accesibilidad > Efectos visuales > «Efectos de animación» y abrir la app. Pass: la vida en reposo se detiene (0 frames sin cambios, como con `ambientFps` en 0, también cuando cambia la luz de la hora). Las caminatas de traspaso y los movimientos de cámara siguen funcionando.
+- AC67 (US17): Presupuestos con la oficina nueva. Check: `measure-resources.ps1` durante 60 s con el escenario `static` y un agente trabajando, ventana visible sin foco, vida ambiente por defecto. Después, 60 s minimizada mientras detecta esperas. Después, 5 min de `multi-team` visitando cada piso de cada edificio. Por último, contar `calls` en el piso más cargado de `overflow`. Pass:
+  - `cpuPercent` de 3,0 % o menos visible y de 0,3 % o menos minimizada.
+  - `privateMB` de 500 o menos y `hostPrivateMB` de 40 o menos (ADR 0004).
+  - `calls` de 400 o menos por frame, contando todas las pasadas: también la del shadow map, si se usa uno (A17). Con sombras de contacto, sus mallas cuentan como cualquier otra. Para lograrlo, la decoración repetida usa instancias o geometría combinada.
+  - Después de visitar los 5 pisos dos veces, `geometries` es como mucho el valor de la primera vuelta + 10 (sin fugas, como v2-AC22).
+
+**US18: decoración**
+- AC68 (US18): Los pasillos tienen vida en todos los pisos. Check: recorrer los 5 pisos de un edificio y leer `decor` en F3 en cada uno. Pass: cada piso tiene alfombras de pasillo, carteles en la puerta de cada cuarto, luces de techo a lo largo de los pasillos, un cartel del equipo junto a la escalera y ventanas en las paredes exteriores, cada uno con un conteo de 1 o más.
+- AC69 (US18): Cada piso tiene zonas comunes. Check: `cargo test -p office-core` (con `floor_plan_valid` de v2-AC4 extendido) y recorrer los 5 pisos. Pass:
+  - Cada piso tiene, como cuartos con rótulo, una cocina o café y una sala de reuniones, más baños, una impresora y un dispensador de agua. El piso 1 también tiene una recepción.
+  - Siguen valiendo los chequeos de v2-AC4 y v2-AC5: sin superposiciones, la escalera alineada en todos los pisos y todas las puertas alcanzables desde la escalera.
+- AC70 (US18): Cada cuarto tiene más detalle. Check: recorrer todos los cuartos de rol de los 5 pisos y revisar la tabla de temas en el código. Pass:
+  - Cada cuarto de rol tiene 3 o más objetos de su tema, además de los escritorios.
+  - Cada escritorio tiene un monitor con pantalla (que muestra el color de la actividad, como hoy), cables, papeles y una lámpara.
+  - Los cuartos «Other» tienen objetos genéricos de oficina.
+- AC71 (US18, US19): Todo sigue siendo low poly y hecho en código. Check: v2-AC24. Pass: no hay archivos `.glb`, `.gltf`, `.fbx`, `.obj`, `.png`, `.jpg` ni `.svg` en `ui` fuera de `node_modules`, y las dependencias de `ui/package.json` siguen siendo solo `@tauri-apps/api` y `three`. Toda la decoración se arma con primitivas y colores por vértice.
+
+**US19: exterior y ambiente**
+- AC72 (US19): La luz y el cielo siguen la hora. Check: con el ajuste de hora de prueba en 12:00, 19:30 y 00:30, sacar una captura del mismo piso en cada una. Después, sin ajuste, dejar la app abierta durante un cambio de hora real. Pass:
+  - Las ventanas muestran un cielo de día, de atardecer y de noche, y la luz general cambia de acuerdo.
+  - Con la hora real y la vida ambiente activa, el cambio es gradual (sin saltos visibles) y viaja en los frames de la vida ambiente, sin agregar frames propios.
+  - Con `ambientFps` en 0, o con los efectos de animación de Windows apagados (AC66), la luz nunca dispara un frame propio. Se aplica solo en el siguiente frame causado por un cambio real (un delta, una interacción o una animación) o al volver a mostrar o restaurar la ventana. Check adicional: con `ambientFps` en 0, cambiar la hora de prueba de 12:00 a 19:30 sin otros cambios y contar `frames` 30 s: no crece. Después, provocar un delta: ese frame ya muestra la luz de las 19:30.
+- AC73 (US19): Las sombras suaves no rompen nada. Check: escenario `overflow` en el piso Software; rotar la cámara 4 veces. Pass: personas y muebles tienen una sombra suave en el piso (con la técnica de A17), sin parpadeos ni bordes dentados visibles al rotar, y AC64 y AC67 siguen pasando con las sombras activas.
+- AC74 (US19, US1): Los estados de los cuartos se distinguen a toda hora. Check: escenario `multi-team`, piso Software, con un cuarto trabajando (iluminado), uno esperando (atenuado) y uno vacío (oscuro), con la hora de prueba en 12:00, 19:30 y 00:30. Un script mide el brillo medio del piso de cada cuarto en cada captura. Pass:
+  - A cada hora, iluminado ≥ 1,4 × atenuado y atenuado ≥ 1,4 × oscuro.
+  - De noche, un cuarto vacío nunca se ve más claro que uno que espera.
+  - Los rótulos de los cuartos tienen un contraste de 4,5:1 o más contra su fondo a las 3 horas.
+- AC75 (US17, US18, US19): La escena se sigue leyendo bien. Check: a 1200x760, en el piso Software de `overflow`, con la hora de prueba en 12:00 y en 00:30, y el escenario de AC1 activo. Pass:
+  - Una persona sentada mide 16 px de alto o más en pantalla.
+  - Los rótulos de los cuartos tienen 12 px o más y ninguna decoración los tapa.
+  - El marcador de espera (AC3) y las píldoras (AC56) se ven enteros, sin quedar tapados por la decoración ni perderse con la luz de la noche.
+  - v2-AC19 (`fit ok` a 1200x760 y 900x600) sigue pasando con los pisos nuevos.
 
 ## Constraints
 
@@ -268,13 +320,22 @@ Los comandos se corren desde `C:\dev\agent-office`. «Escenario simulado» se re
   5. **Desinstalar:** el desinstalador corre el deshacer de las dos opciones (AC63).
   6. **Timeout del control:** mientras el hook espera una decisión de Agent Office, el timeout es de 120 s por defecto, configurable entre 15 y 600 s. Con la app cerrada o el canal caído, el hook se libera sin decidir en 2 s o menos (AC46 y AC55).
 - **Secretos:** nunca abrir `*.key`.
-- **Recursos:** memoria privada total de 500 MB o menos y del host de 40 MB o menos (ADR 0004). CPU dentro de v1-AC15, también minimizada mientras vigila. Render bajo demanda.
+- **Recursos:** memoria privada total de 500 MB o menos y del host de 40 MB o menos (ADR 0004). CPU visible de 3,0 % o menos con la vida ambiente por defecto, y de 0,3 % o menos minimizada mientras vigila (AC67). Con `ambientFps` en 0 sigue valiendo v1-AC15. Render bajo demanda, más la vida ambiente con tope (24 fps por defecto, configurable de 0 a 30) solo con la ventana visible. Animaciones a 60 fps, con tope de 60 fps aunque el monitor sea más rápido.
+- **Visible:** la ventana no está minimizada y WebView2 o Windows no la informan como oculta. Si la oclusión total (tapada por otras ventanas) se informa de forma confiable, la vida ambiente también se pausa tapada. Si no, corre mientras no esté minimizada, y ese caso se mide dentro del 3 % (AC65). El architect verifica cuál aplica y lo deja escrito en el plan.
+- **Luz de la hora sin frames propios:** con la vida ambiente activa, la luz se actualiza en sus frames. Con `ambientFps` en 0 o con los efectos de animación de Windows apagados, solo se aplica en el siguiente frame causado por un cambio real, o al mostrar o restaurar la ventana. Así se mantiene el «0 frames en 30 s» de AC30, AC65, AC66 y v2-AC20.
+- **Gráficos:** low poly, con primitivas armadas en código y colores por vértice, sin texturas ni assets de terceros (v2-AC24). US17 a US19 reemplazan cinco cosas de v1 y v2:
+  - el `ambientFps` por defecto de 2;
+  - la regla de v1 de que la vida ambiente corre solo con un agente trabajando: ahora corre también sin ninguno (AC65);
+  - el tope de v2 de 300 draw calls (v2-AC23, y su restricción): ahora es 400 (AC67);
+  - el presupuesto de CPU en reposo de v1-AC15 (queda solo para `ambientFps` en 0);
+  - las restricciones de v2 «sombras apagadas» y «sin ciclo de día y noche».
+  Siguen sin luces dinámicas por cuarto, y el estado del cuarto se sigue mostrando con el material.
 - **Historia:** sin historia propia de largo plazo. Solo los transcripts, más el log de uso sin contenido de US7 (que incluye la hora de la última vez que miraste la app, usada por «nuevo»).
 - **Escaneo histórico:** calibrar el % (A1) exige leer los transcripts completos de hasta 30 días, de todos los proyectos y subagentes. Hoy el core lee como máximo los últimos 8 MiB de cada transcript y solo sigue las sesiones activas. Ese escaneo va aparte del seguimiento en vivo, se rehace en cada arranque (no se guarda) y tiene topes: el % sale en 30 s o menos y el host no pasa de 40 MB (AC53).
 - **Ubicación de la información:** panel 2D al costado del 3D, más elementos dentro de la escena: el marcador sobre la oficina del jefe, las píldoras de las otras sesiones que esperan y la píldora del panel colapsado. Sin ícono en la bandeja: las notificaciones son de Windows (toast).
-- **Cuándo notificar:** siempre que la ventana de Agent Office no tenga el foco: minimizada, visible al costado o tapada (AC9). Con el foco, no se notifica y alcanza con el panel.
+- **Cuándo notificar (confirmado por el usuario):** siempre que la ventana de Agent Office no tenga el foco: minimizada, visible al costado o tapada (AC9). Con el foco, no se notifica y alcanza con el panel.
 - **Idioma:** todo texto nuevo va en castellano rioplatense, con voseo. Los rótulos que ya existen (Buildings, Fit, F3) quedan en inglés (AC62).
-- **Accesibilidad:** ningún estado se transmite solo con color (siempre hay texto o un ícono con etiqueta). Las notificaciones son texto legible. El panel se puede colapsar para devolverle espacio al 3D.
+- **Accesibilidad:** ningún estado se transmite solo con color (siempre hay texto o un ícono con etiqueta). Las notificaciones son texto legible. El panel se puede colapsar para devolverle espacio al 3D. Si Windows tiene apagados los efectos de animación, la vida en reposo se detiene (AC66).
 - **Legal y privacidad:** ningún dato sale de la máquina. Las notificaciones no llevan prompts, rutas ni comandos, porque Windows las guarda en su centro de notificaciones.
 - **Plazo y presupuesto:** no se conocen.
 
@@ -297,15 +358,20 @@ Los comandos se corren desde `C:\dev\agent-office`. «Escenario simulado» se re
   - **Caché leída:** la suma de `cache_read_input_tokens`, ponderada como en A2.
   - **Salida:** la suma de `output_tokens` (incluye el pensamiento). El informe devuelto es una parte de la salida y no se suma aparte.
   - **Total del agente:** la suma de los tokens contados (A2) de todas sus llamadas. Es igual a arranque + reescrituras + crecimiento + caché leída ponderada + salida.
-- A12 (decisión mía): una espera «Terminó» deja de contar cuando el usuario le escribe a la sesión, o cuando pasa el tiempo máximo de «Terminó» (4 h por defecto, configurable). Mientras cuenta, la sesión se muestra aunque supere `activeWindowMinutes`. Después pasa a «inactiva» (AC54).
-- A13 (decisión mía): el timeout del control es de 120 s por defecto, configurable entre 15 y 600 s. Es un equilibrio: con un timeout corto, la pregunta pasa rápido a Claude si no estás en Agent Office; con uno largo, tenés más tiempo para contestar acá. Si el Paso 0B muestra que el diálogo de escritorio aparece igual mientras el hook espera, el architect puede subir el valor por defecto.
+- A12 (confirmado por el usuario, «Confirmo los 4»): una espera «Terminó» deja de contar cuando el usuario le escribe a la sesión, o cuando pasa el tiempo máximo de «Terminó» (4 h por defecto, configurable). Mientras cuenta, la sesión se muestra aunque supere `activeWindowMinutes`. Después pasa a «inactiva» (AC54).
+- A13 (confirmado por el usuario, «Confirmo los 4»): el timeout del control es de 120 s por defecto, configurable entre 15 y 600 s. La tarjeta interactiva muestra una cuenta regresiva visible con el tiempo que queda (AC55). Es un equilibrio: con un timeout corto, la pregunta pasa rápido a Claude si no estás en Agent Office; con uno largo, tenés más tiempo para contestar acá. Si el Paso 0B muestra que el diálogo de escritorio aparece igual mientras el hook espera, el architect puede subir el valor por defecto.
 - A14 (decisión del usuario, Gate 3): responder es de dos pasos (elegir y «Enviar respuesta»), porque no hay deshacer. Aprobar o rechazar es de un toque, con el comando completo a la vista (AC45 y AC60).
 - R1: la estimación puede fallar. Hay pocos choques en disco, el uso desde claude.ai u otros dispositivos también consume el límite y no aparece en los transcripts, y el peso real de la caché no está documentado. Mitigación: la etiqueta «estimado», el Paso 0A y US8. La métrica de choques sin aviso lo detecta.
 - R7: mientras un hook espera la decisión de Agent Office, la app de escritorio podría no mostrar su diálogo (ni su notificación), o mostrarlo y competir con el hook. El Paso 0B lo mide antes de construir. AC46, AC47 y AC55 lo cubren («Contestar en Claude» y el timeout liberan el hook), y si Claude no avisa, AC10 (c) prende el aviso por «Pregunta» mientras el control está activo.
 - R10: para que el clic en una notificación devuelva la app con la sesión elegida (AC8), Windows necesita activación de toasts con una identidad de app registrada por el instalador. No está verificado que funcione con la vía de notificaciones que se elija, y en `tauri dev` las notificaciones pueden salir a nombre de otro proceso. Mitigación: el Paso 0C y su plan B (AC8).
 - R11: si el usuario borra o mueve a mano el ejecutable de Agent Office sin desinstalar, con una opción activa, la `statusLine` encadenada y los hooks quedan apuntando a algo que no existe. El desinstalador lo cubre (AC63). El caso manual se explica en el README: hay que deshacer las opciones antes de borrar.
+- A15 (decisión del usuario: «Vida en reposo suave»): animaciones a 60 fps, vida ambiente de 20 a 30 fps con la ventana visible (24 por defecto, decisión mía) y nada minimizada. El usuario acepta que la CPU visible suba hasta un 3 % aproximadamente (hoy es de 0,1 a 0,3 % con 2 fps).
+- A16 (decisión mía): la hora del día sale del reloj local de Windows, sin red. La recepción va solo en el piso 1. Los demás grupos de decoración van en todos los pisos.
+- A17 (decisión mía): las sombras suaves son, por defecto, sombras de contacto falsas: mallas planas oscuras con borde difuso bajo personas y muebles, combinadas o con instancias. Cumplen AC73 y son lo más barato. Un shadow map real es opcional: solo con una luz direccional, un mapa de 1024 × 1024 como máximo, y si AC64 y AC67 siguen pasando con él.
+- R12: en una notebook, la vida ambiente a 24 fps puede gastar más batería y calentar la GPU, algo que la CPU no muestra. Mitigación: `ambientFps` configurable (0 = bajo consumo, con el presupuesto de v1), la preferencia de Windows de menos movimiento (AC66) y nada de render minimizada.
+- R13: más decoración y zonas comunes agrandan los pisos, y con el ajuste de cámara las personas y los rótulos pueden quedar chicos, o la luz de noche puede confundir los estados. Mitigación: AC74 y AC75, y achicar la decoración antes que sacrificar la lectura.
 - R8: en modo `auto` los permisos son raros, así que «aprobar» se va a usar poco. El valor principal de US13 está en responder preguntas.
-- R9: si en algún momento el hook no se libera, una sesión podría quedar trabada hasta el timeout del hook. Mitigación: AC46 y AC47, más un timeout corto que define el architect.
+- R9: si en algún momento el hook no se libera, una sesión podría quedar trabada hasta el timeout del hook. Mitigación: AC46, AC47 y AC55, más el timeout de A13 (120 s por defecto, configurable entre 15 y 600 s).
 - R2: si el usuario cierra la ventana en vez de minimizarla, no hay notificaciones (no hay bandeja). Se explica en el README.
 - R3: el registro de sesiones no está documentado y tiene un bug conocido que deja el estado `busy` pegado. La espera se deriva también del transcript (pregunta pendiente o fin de turno), y v1 ya cubre el fallback.
 - R4: lo nativo crece (`/usage`, agent view, recap). La app de escritorio ya avisa las preguntas, así que el valor de Agent Office ahí está en contestar desde la app (US13 y US15), no en el aviso. La métrica de uso diario lo muestra.
@@ -328,11 +394,12 @@ None. Las preguntas del Gate 1 quedaron resueltas en el Gate 2:
 1. **Pasos 0A, 0B y 0C, antes de construir nada.** El 0A y el 0B los hace el usuario, o el tester con él presente; el 0C lo puede hacer el architect solo. Ver el detalle abajo. Sus resultados deciden qué partes de US8 y US13 entran y cómo se cumple AC8.
 2. **Base de solo lectura:** US1, US2, US6, US7 y US15, más los agregados de la UX. Termina cuando pasan AC1 a AC11, AC19 a AC22, AC24, AC50, AC54, AC56 a AC58, AC61 y AC62. AC23 y AC25 se cierran en la fase 3, porque usan las alertas de US4.
 3. **Consumo y flujo, también de solo lectura:** US3, US4, US5, US10 y US9, con el escaneo histórico. Termina cuando pasan AC12 a AC18, AC32 a AC36 y AC53.
+3b. **Gráficos y fluidez:** US17, US18 y US19. No depende de los Pasos 0. Puede arrancar en paralelo a las fases 2 y 3, pero se cierra después de la fase 2, porque AC75 revisa el marcador y las píldoras de la escena. Orden interno sugerido: primero la fluidez y los presupuestos (AC64 a AC67), después la decoración (AC68 a AC71) y al final la luz y las sombras (AC72 a AC75). Si AC67 falla, se recorta la decoración antes de tocar la fluidez. Si falla AC64 con la ventana maximizada al 150 %, se sigue el orden de recorte de AC64: resolución interna, sombras, detalle ambiente y densidad de decoración.
 4. **Mecanismo opt-in común:** el aviso previo, un backup por opción, el deshacer con la regla de Constraints, el encadenado de la `statusLine` y el deshacer en el desinstalador. Sobre ese mecanismo va US8 si pasó el Paso 0A. Termina con AC37 a AC42, AC51 y, si hay una sola opción, AC63.
 5. **US13**, solo en las partes que pasaron el Paso 0B. Termina con AC43 a AC49, AC55, AC59, AC60 y, con las dos opciones, AC52 y AC63. Las partes que fallaron quedan cubiertas por US15.
 6. **Transversales:** AC26 a AC31 se corren al final de cada fase.
 
-Si fallan los dos Pasos 0, las fases 4 y 5 no existen, y el MVP son las fases 2 y 3 (con US15 como única forma de ver preguntas y permisos).
+Si fallan los dos Pasos 0, las fases 4 y 5 no existen, y el MVP son las fases 2, 3 y 3b (con US15 como única forma de ver preguntas y permisos).
 
 **Paso 0A, status line (unos 15 min):** en un proyecto descartable, configurar en su `.claude/settings.json` de proyecto una `statusLine` mínima que vuelque su stdin a un archivo. Si la app de escritorio no la toma ahí, usar `~/.claude/settings.json` con un backup previo. Abrir una sesión de ese proyecto en la app de escritorio, mandar un mensaje y revisar el archivo. Después borrar la clave.
 - **Pasa** si el archivo aparece con `rate_limits.five_hour.used_percentage` y `resets_at`. Entonces US8 entra al MVP (fase 4).
@@ -358,13 +425,18 @@ Si fallan los dos Pasos 0, las fases 4 y 5 no existen, y el MVP son las fases 2 
 - **Falla** si el clic no llega a la app o llega sin el argumento. Plan B: el clic solo restaura la app con la pestaña Ahora abierta (AC8). Si ni siquiera restaura la app, frenar y avisar al usuario antes de seguir.
 
 **Restricciones:** todas las de Constraints. Además:
-- Siguen valiendo los ADR 0001 a 0006 y los presupuestos de v1 y v2.
+- Siguen valiendo los ADR 0001 a 0006 y los presupuestos de v1 y v2, salvo lo que reemplazan US17 a US19:
+  - el `ambientFps` por defecto;
+  - la vida ambiente solo con agentes trabajando (v1);
+  - el presupuesto de CPU en reposo de v1-AC15, que queda para `ambientFps` en 0;
+  - el tope de 300 draw calls de v2-AC23, que pasa a 400 (AC67);
+  - las restricciones de v2 de sombras apagadas y sin ciclo de día y noche. El architect tiene que dejarlo escrito en una enmienda del ADR 0004 (presupuesto de CPU visible del 3 %) o en un ADR nuevo de fluidez y ambiente, con la decisión del usuario del 2026-11-18.
 - Con las opciones opt-in apagadas, la app no escribe en `~/.claude`, no instala hooks y no abre canales locales.
 - Usar una API de notificaciones de Windows (o el primer plugin de Tauri que haga falta) es una decisión del architect, siempre que no agregue red y quede en el README.
 - Hay que enmendar el ADR 0002 («no hooks»): la decisión del usuario del 2026-11-18 permite hooks y status line solo como opt-in, con matcher limitado a esos eventos, aviso, backup y deshacer.
 - Los hooks son de tipo `command` o `http`. Nunca `prompt` ni `agent`.
 
-**Para el architect del software team:** conservá los IDs AC1 a AC63 tal como están en el plan y en los tests. No los renumeres. Si un criterio no se puede cumplir, marcalo y avisá, en lugar de reescribirlo.
+**Para el architect del software team:** conservá los IDs AC1 a AC75 tal como están en el plan y en los tests. No los renumeres. Si un criterio no se puede cumplir, marcalo y avisá, en lugar de reescribirlo.
 
 ## Revisions
 
@@ -404,3 +476,26 @@ Si fallan los dos Pasos 0, las fases 4 y 5 no existen, y el MVP son las fases 2 
   - **F20 (decisión del usuario: «Desde la última vez»):** «nuevo» cuenta desde la última vez que miraste la app, con la hora guardada en el log de uso. A7 y AC20 editados.
   - **Hallazgos menores sin corregir:** F17, F18, F19, F21, F22, F23, F24, F25 y F26 de `review.md` siguen abiertos.
   - Fases del Build handoff actualizadas. El architect conserva AC1 a AC63.
+- 2026-11-18, confirmación del usuario («Confirmo los 4»):
+  - Quedan confirmados los cuatro valores por defecto:
+    - las esperas «Terminó» vencen a las 4 h (A12);
+    - el timeout del control es de 120 s, configurable entre 15 y 600 s, con una cuenta regresiva visible (A13; sumada a AC55 (a));
+    - se notifica siempre que la ventana no tenga el foco (Constraints);
+    - la métrica de uso diario cuenta 3 o más acciones con intención por día (Success metrics).
+  - F28 (minor): R9 alineado con A13.
+- 2026-11-18, gráficos fluidos y oficina más completa (pedido del usuario: «que sea fluida la parte gráfica… low poly, pero mejorar los pasillos, agregarle más partes de oficina, más decoraciones»; elecciones: «Vida en reposo suave» y los cuatro grupos de decoración):
+  - Se agregaron US17 (fluidez), US18 (decoración) y US19 (exterior y ambiente) como `must` del MVP, independientes de los Pasos 0.
+  - Se agregaron AC64 a AC75: ritmo de frames, tope de la vida ambiente, menos movimiento, presupuestos, cada grupo de decoración en cada piso, sin assets de terceros, luz según la hora, sombras suaves, estados distinguibles a toda hora y lectura de la escena.
+  - AC29 y AC30 editados en el lugar: el presupuesto de v1-AC15 y los 0 frames en reposo valen ahora con `ambientFps` en 0.
+  - Constraints: se actualizaron Recursos y Accesibilidad y se agregó Gráficos, con lo que reemplazan US17 a US19 de v1 y v2.
+  - Out of scope 14 nuevo, con lo que sigue afuera en los gráficos.
+  - Se agregaron A15, A16, R12 y R13.
+  - Build handoff: nueva fase 3b. Hace falta una enmienda de ADR, y el architect conserva AC1 a AC75.
+- 2026-11-18, correcciones de la revisión visual (`review.md`, 4.ª pasada):
+  - **F31 (major):** con `ambientFps` en 0 o con los efectos de animación de Windows apagados, la luz de la hora ya no dispara frames propios. Se aplica en el siguiente frame causado por un cambio real o al mostrar o restaurar la ventana. Con la vida ambiente activa, viaja en sus frames. AC72 editado (con un check de 0 frames). AC65 y AC66 aclaran que el «0 frames en 30 s» vale también cuando cambia la hora. Nueva restricción «Luz de la hora sin frames propios».
+  - **F32:** la lista de reemplazos (Constraints y enmienda del ADR) suma dos puntos: el tope de 300 draw calls de v2-AC23 pasa a 400 (AC67), y la vida ambiente de v1 solo con agentes trabajando pasa a correr también sin ninguno (AC65).
+  - **F33:** A17 nuevo. Las sombras por defecto son de contacto falsas; un shadow map real es opcional (una luz, 1024 × 1024 como máximo, y solo si pasan AC64 y AC67). AC67 dice qué pasadas cuentan y AC73 remite a A17.
+  - **F34:** AC64 mide maximizada al 150 %, pone un tope de 60 fps en monitores más rápidos y fija el orden de recorte: resolución interna, sombras, detalle ambiente y densidad de decoración, sin bajar la fluidez. La fase 3b lo remite.
+  - **F36:** definición de «visible» en Constraints. AC65 suma el caso de la ventana tapada, con sus dos resultados posibles, y el plan dice cuál aplica.
+  - **F37:** la tarjeta «Gráficos» de solo lectura en Opciones se sumó a Out of scope 10 y a AC61, con sus tres estados.
+  - Los minor F35 y F26 (ampliado), y los demás abiertos, quedan sin cambios.

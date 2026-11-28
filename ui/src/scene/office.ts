@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { buildFloorScene, screenMaterial, type FloorScene, type Light } from "./floorplan";
 import { Labels } from "./labels";
+import { WaitMarker } from "./marker";
 import { animateTyping, buildPerson, disposePerson, setActivity, type Person } from "./person";
 import { camera, fitToBox, requestRender, scene } from "./renderer";
 import { popIn } from "./tweens";
@@ -93,15 +94,17 @@ export class OfficeScene {
   private popNext = new Set<string>();
   private gen = 0;
   private labels: Labels;
+  private marker: WaitMarker;
   private sign: HTMLElement;
   private overlay: HTMLElement;
   private tmp = new THREE.Vector3();
   private courierSeq = 0;
 
-  constructor(overlay: HTMLElement, sign: HTMLElement) {
+  constructor(overlay: HTMLElement, sign: HTMLElement, onMarker: (sid: string) => void) {
     this.overlay = overlay;
     this.sign = sign;
     this.labels = new Labels(overlay);
+    this.marker = new WaitMarker(overlay, onMarker);
   }
 
   setCatalog(c: Catalog): void {
@@ -123,6 +126,7 @@ export class OfficeScene {
     this.pending.clear();
     this.popNext.clear();
     this.labels.clear();
+    this.marker.clear();
     this.fs?.dispose();
     this.fs = null;
   }
@@ -135,6 +139,7 @@ export class OfficeScene {
     this.floorKey = floor;
     this.team = this.teamSpec(floor);
     if (!s || !this.team) {
+      this.marker.update(null, null);
       this.updateSign(null);
       requestRender();
       return;
@@ -266,6 +271,8 @@ export class OfficeScene {
       this.labels.setTally(c.key, doneByRoom.get(c.key) ?? 0);
     }
     this.updateSign(s); // also refreshes the head count after walks end
+    this.marker.update(s, boss);
+    this.marker.reposition(this.overlay.clientWidth, this.overlay.clientHeight);
   }
 
   // ---- handoff animations -----------------------------------------------
@@ -414,6 +421,7 @@ export class OfficeScene {
 
   repositionLabels(width: number, height: number): void {
     this.labels.reposition(width, height);
+    this.marker.reposition(width, height);
   }
 
   debug(): { floor: string; lit: number; dim: number; dark: number; walkers: number; cells: number } {

@@ -1,5 +1,14 @@
 import "./styles.css";
-import { getAmbientFps, getCatalog, getSnapshot, onDelta, onMinimized, setVisible } from "./ipc";
+import {
+  focusClaude,
+  getAmbientFps,
+  getCatalog,
+  getFinishedMaxMinutes,
+  getSnapshot,
+  onDelta,
+  onMinimized,
+  setVisible,
+} from "./ipc";
 import { Store } from "./store";
 import { flashArrow, renderSidebar } from "./sidebar";
 import { initTooltip } from "./tooltip";
@@ -15,6 +24,9 @@ import {
   setMinimized,
 } from "./scene/renderer";
 import { OfficeScene } from "./scene/office";
+import { Panel } from "./panel";
+import { WaitPills } from "./pills";
+import { syncWaitClock } from "./waits";
 import type { Catalog, Delta, Handoff } from "./types";
 
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
@@ -29,7 +41,26 @@ const empty = $("empty");
 let ambientFps = 2;
 let catalog: Catalog | null = null;
 let catalogFailed = false;
-const office = new OfficeScene(overlay, $("sign"));
+const panel = new Panel($("panel"), $<HTMLButtonElement>("panel-pill"), store, {
+  onSelect: (id) => {
+    selectBuilding(id);
+    panel.render();
+  },
+  onGoClaude: async (id) => {
+    const r = await focusClaude().catch(() => "refused" as const);
+    if (r !== "focused") panel.showBanner(id, r);
+  },
+  onTimeline: (id) => {
+    selectBuilding(id);
+    panel.openTab("sesion");
+  },
+});
+const pills = new WaitPills($("wait-pills"), (id) => {
+  selectBuilding(id);
+  panel.render();
+  if (!panel.collapsed) panel.focusWait(id);
+});
+const office = new OfficeScene(overlay, $("sign"), (id) => panel.focusWait(id));
 
 initRenderer(canvas, stage, (now) => office.frame(now, stage.clientWidth, stage.clientHeight));
 onCameraChange(() => office.repositionLabels(stage.clientWidth, stage.clientHeight));
@@ -64,6 +95,12 @@ function drawSidebar(): void {
   renderSidebar(sidebar, store, catalog, { onBuilding: selectBuilding, onFloor: selectFloor });
 }
 
+function refreshWaits(): void {
+  panel.render();
+  pills.update(store.waiting(), store.selectedId);
+  syncWaitClock(store.waiting().length > 0 && !isHidden());
+}
+
 function buildScene(): void {
   office.buildFloor(catalogFailed ? null : store.selected(), store.selectedFloor);
 }
@@ -71,6 +108,7 @@ function buildScene(): void {
 function selectBuilding(id: string): void {
   if (store.selectedId === id && office.sessionId === id) return;
   store.selectBuilding(id);
+  refreshWaits();
   drawSidebar();
   buildScene();
   updateAmbient();
@@ -79,12 +117,14 @@ function selectBuilding(id: string): void {
 function selectFloor(team: string): void {
   if (store.selectedFloor === team && office.floorKey === team) return;
   store.selectFloor(team);
+  refreshWaits();
   drawSidebar();
   buildScene();
   updateAmbient();
 }
 
 function rebuildAll(): void {
+  refreshWaits();
   drawSidebar();
   buildScene();
   updateEmpty();
@@ -118,6 +158,7 @@ function onDeltaMsg(d: Delta): void {
   const sel = store.selected();
   if (sel) flashHandoffs(sel.id, handoffs);
   drawSidebar();
+  refreshWaits();
   updateEmpty();
   if (!sel) {
     office.buildFloor(null, null);
@@ -141,6 +182,7 @@ document.addEventListener("visibilitychange", () => {
   void setVisible(!document.hidden);
   if (document.hidden) {
     store.pendingHandoffs = [];
+    syncWaitClock(false);
     updateAmbient();
   } else {
     void reloadSnapshot();
@@ -154,6 +196,11 @@ async function start(): Promise<void> {
     // keep the default
   }
   try {
+    panel.setFinishedLimit(await getFinishedMaxMinutes());
+  } catch {
+    // keep the default (240)
+  }
+  try {
     catalog = await getCatalog();
     office.setCatalog(catalog);
   } catch {
@@ -163,7 +210,10 @@ async function start(): Promise<void> {
   await onDelta(onDeltaMsg);
   await onMinimized((m) => {
     setMinimized(m);
-    if (m) store.pendingHandoffs = [];
+    if (m) {
+      store.pendingHandoffs = [];
+      syncWaitClock(false);
+    }
     updateAmbient();
     if (!m) void reloadSnapshot();
   });

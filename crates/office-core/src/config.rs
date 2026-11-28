@@ -38,6 +38,9 @@ fn d_initial() -> u64 {
 fn d_relay() -> u32 {
     600
 }
+fn d_finished() -> u32 {
+    240
+}
 fn d_true() -> bool {
     true
 }
@@ -65,6 +68,9 @@ pub struct Config {
     pub use_session_registry: bool,
     #[serde(default = "d_relay")]
     pub relay_window_seconds: u32,
+    /// A «finished» wait leaves the list after this long (minutes).
+    #[serde(default = "d_finished")]
+    pub finished_max_minutes: u32,
 }
 
 impl Default for Config {
@@ -80,11 +86,17 @@ impl Default for Config {
             max_initial_read_bytes: d_initial(),
             use_session_registry: true,
             relay_window_seconds: d_relay(),
+            finished_max_minutes: d_finished(),
         }
     }
 }
 
 impl Config {
+    /// «Finished» wait limit in ms, clamped to 1..=10080 minutes.
+    pub fn finished_max_ms(&self) -> i64 {
+        self.finished_max_minutes.clamp(1, 10_080) as i64 * 60_000
+    }
+
     /// Loads the config file. Missing or invalid -> defaults plus one warning.
     /// `claude_dir` precedence: env AGENT_OFFICE_CLAUDE_DIR > config > default.
     pub fn load(path: &Path) -> (Config, Option<String>) {

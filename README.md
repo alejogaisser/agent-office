@@ -9,6 +9,7 @@ Agent Office is a small Windows 11 desktop app that shows every open Claude Code
 - The access is read-only. The app never modifies, creates, or deletes anything under `~/.claude`.
 - The app itself makes no network connections and sends none of your data anywhere, and it uses no LLM tokens. (The WebView2 runtime that hosts the page may still make its own background connections; see "Network lockdown".) There is no HTTP client in the app, the page has a strict content security policy, and no Tauri plugins are enabled.
 - It never opens `*.key` files (the secrets that sit next to the registry files).
+- "Ir a Claude" brings the already-open Claude desktop window to the front using Windows window APIs (it lists top-level windows and activates one). It launches nothing, reads and writes no files and uses no network. If the window cannot be found or Windows refuses, the app shows a notice instead.
 - The only files it writes are its own config in `%APPDATA%\agent-office\` and the optional debug log in `%LOCALAPPDATA%\agent-office\`. (The WebView2 runtime keeps its own browser cache under `%LOCALAPPDATA%\dev.agent-office.app\`; the app itself does not write there.)
 
 Prompts, file paths, and commands from your sessions are shown on screen only. Nothing is persisted.
@@ -52,7 +53,7 @@ cargo test -p office-core        # core tests (no GUI needed)
 Other tools:
 
 - `cargo run -p office-core --bin office-dump -- --once` prints the current state as JSON. `--follow` streams each change as NDJSON, so another renderer could consume the same contract.
-- `node scripts/simulate.mjs --root <tmp> --scenario spawn|multi|static|basic|soak` writes fake sessions into a temp folder. Point the app at it with `AGENT_OFFICE_CLAUDE_DIR=<tmp>`.
+- `node scripts/simulate.mjs --root <tmp> --scenario spawn|multi|static|basic|soak|multi-team|walk|relay|overflow|waiting|waiting-background|waiting-finished|waiting-readonly` writes fake sessions into a temp folder. Point the app at it with `AGENT_OFFICE_CLAUDE_DIR=<tmp>`.
 - `pwsh scripts/measure-resources.ps1 -Name agent-office -Seconds 60` prints `{cpuPercent, privateMB, hostPrivateMB, processCount}` for the app and its WebView2 children.
 
 ## Config
@@ -62,7 +63,8 @@ Optional file `%APPDATA%\agent-office\config.json`. Missing or invalid files fal
 | Key | Default | Meaning |
 |---|---|---|
 | `claudeDir` | `%USERPROFILE%\.claude` | Claude Code data folder |
-| `activeWindowMinutes` | `30` | A session is shown while its transcript changed within this window, or while the registry says it is busy or waiting. A live but idle process alone is not enough (the desktop app keeps recent sessions running in the background) |
+| `activeWindowMinutes` | `30` | A session is shown while its transcript changed within this window, or while the registry says it is busy or waiting. A live but idle process alone is not enough (the desktop app keeps recent sessions running in the background). A session that waits for you (question, permission, finished) is shown even beyond this window |
+| `finishedMaxMinutes` | `240` | A "finished" wait leaves the list after this long (1 to 10080 minutes) and the session becomes idle; the active window applies from then on. Questions and permissions do not expire |
 | `sleepAfterSeconds` | `300` | An idle agent (waiting or thinking) becomes sleeping after this |
 | `closedGraceSeconds` | `30` | A closed session stays visible this long |
 | `maxDoneShown` | `8` | Finished subagents shown per floor; the rest become `+N archived` |

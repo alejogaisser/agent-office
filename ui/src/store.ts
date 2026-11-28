@@ -69,6 +69,13 @@ export class Store {
     this.ensureFloor();
   }
 
+  /** Sessions that wait for the user, longest wait first. */
+  waiting(): SessionView[] {
+    return [...this.sessions.values()]
+      .filter((s) => s.wait && s.status !== "closed")
+      .sort((a, b) => a.wait!.since - b.wait!.since || a.id.localeCompare(b.id));
+  }
+
   /** Newest first. */
   sorted(): SessionView[] {
     return [...this.sessions.values()].sort(

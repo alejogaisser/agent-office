@@ -1,3 +1,5 @@
+use crate::focus::{self, FocusResult};
+use crate::logging;
 use crate::worker::WorkerMsg;
 use office_core::{Catalog, Snapshot};
 use std::sync::mpsc::{channel, Sender};
@@ -7,6 +9,7 @@ use tauri::State;
 pub struct AppState {
     pub tx: Sender<WorkerMsg>,
     pub ambient_fps: u32,
+    pub finished_max_minutes: u32,
 }
 
 #[tauri::command]
@@ -29,4 +32,17 @@ pub fn get_ambient_fps(state: State<'_, AppState>) -> u32 {
 #[tauri::command]
 pub fn get_catalog() -> Catalog {
     office_core::roles::catalog()
+}
+
+#[tauri::command]
+pub fn get_finished_max_minutes(state: State<'_, AppState>) -> u32 {
+    state.finished_max_minutes
+}
+
+/// Brings the open Claude desktop window to the front. Logs only the result.
+#[tauri::command]
+pub fn focus_claude() -> FocusResult {
+    let r = focus::focus_claude();
+    logging::log(&format!("focus_claude {r:?}"));
+    r
 }

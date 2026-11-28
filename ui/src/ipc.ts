@@ -14,6 +14,17 @@ export function getAmbientFps(): Promise<number> {
   return invoke<number>("get_ambient_fps");
 }
 
+export function getFinishedMaxMinutes(): Promise<number> {
+  return invoke<number>("get_finished_max_minutes");
+}
+
+export type FocusResult = "focused" | "refused" | "notFound";
+
+/** Brings the open Claude desktop window to the front (host-side, no launch, no network). */
+export function focusClaude(): Promise<FocusResult> {
+  return invoke<FocusResult>("focus_claude");
+}
+
 export function setVisible(visible: boolean): Promise<void> {
   return invoke<void>("set_visible", { visible });
 }
