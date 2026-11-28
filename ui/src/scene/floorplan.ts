@@ -1,7 +1,9 @@
 import * as THREE from "three";
+import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { MONITOR_COLOR } from "./palette";
-import { Mesher, P, chair, desk, stairs } from "./props";
+import { Mesher, P, chair, desk, foliage, stairs } from "./props";
 import { THEMES } from "./themes";
+import { WORKING } from "../types";
 import type { Activity, Cell, Rect, TeamSpec } from "../types";
 
 export type Light = "lit" | "dim" | "dark";
@@ -18,22 +20,15 @@ function lightMat(factor: number): THREE.MeshLambertMaterial {
   m.color.setScalar(factor);
   return m;
 }
-const MATS: Record<Light, THREE.MeshLambertMaterial> = { lit: lightMat(1), dim: lightMat(0.6), dark: lightMat(0.28) };
+const roomLightFactor: Record<Light, number> = { lit: 1, dim: 0.6, dark: 0.28 };
+const litMat = lightMat(roomLightFactor.lit);
+const dimMat = lightMat(roomLightFactor.dim);
 
 const screenGeo = new THREE.BoxGeometry(0.6, 0.38, 0.04);
 const bulbGeo = new THREE.IcosahedronGeometry(0.13, 0);
 const bulbMat = new THREE.MeshBasicMaterial({ color: 0xffe08a });
-const screenMats = new Map<string, THREE.MeshBasicMaterial>();
-
-/** Screen material: "off" or an activity color. */
-export function screenMaterial(a: Activity | "off"): THREE.MeshBasicMaterial {
-  let m = screenMats.get(a);
-  if (!m) {
-    m = new THREE.MeshBasicMaterial({ color: a === "off" ? 0x20242c : MONITOR_COLOR[a] });
-    screenMats.set(a, m);
-  }
-  return m;
-}
+const screenPanelMat = new THREE.MeshBasicMaterial();
+const screenOff = 0x20242c;
 
 function mix(a: number, b: number, t: number): number {
   return new THREE.Color(a).lerp(new THREE.Color(b), t).getHex();
@@ -50,10 +45,11 @@ export function localToWorld(c: Cell, lx: number, lz: number): [number, number] 
 
 export interface CellObj {
   cell: Cell;
-  mesh: THREE.Mesh;
+  colorOffset: number;
+  baseColors: Float32Array;
   light: Light;
   bulb: THREE.Mesh | null;
-  monitors: THREE.Mesh[];
+  monitors: number[];
 }
 
 export interface FloorScene {
@@ -63,10 +59,12 @@ export interface FloorScene {
   cells: Map<string, CellObj>;
   corridors: THREE.Mesh;
   setRoomLight(key: string, light: Light): void;
-  /** Desk monitor mesh (activity color); the mesh stays, only its material changes. */
-  monitor(cellKey: string, i: number): THREE.Mesh | undefined;
+  /** Index of this desk's instance in the floor-wide screen batch. */
+  monitor(cellKey: string, i: number): number | undefined;
+  setMonitorActivities(activities: ReadonlyMap<number, Activity>): void;
   /** Counts of lit/dim/dark among the boss and role rooms. */
   lightCounts(): { lit: number; dim: number; dark: number };
+  animateAmbient(now: number, enabled: boolean): void;
   dispose(): void;
 }
 
@@ -84,7 +82,7 @@ function walls(m: Mesher, w: number, d: number, color: number): void {
   m.box(w / 2 + gap, 0, d - WALL_T / 2, 0.1, 1.2, 0.2, P.darkWood);
 }
 
-function buildCell(c: Cell, color: number, floor: number): THREE.Mesh {
+function buildCell(c: Cell, color: number, floor: number): THREE.BufferGeometry {
   const south = doorSouth(c);
   const { w, d } = c.rect;
   const m = new Mesher();
@@ -95,6 +93,10 @@ function buildCell(c: Cell, color: number, floor: number): THREE.Mesh {
   m.box(w / 2, -0.1, d / 2, w, 0.1, d, tint);
   walls(m, w, d, mix(color, 0xb8c0cc, 0.45));
   theme?.props(m);
+  if (c.kind === "lounge") {
+    m.push(0, 0);
+    m.cyl(0.5, 0, d / 2, 0.22, 0.3, P.pot);
+  }
   if (c.kind === "stairs") stairs(m, floor < 5, floor > 1);
   if (c.kind === "role" || c.kind === "other" || c.kind === "boss") {
     const xs = c.kind === "boss" ? [6] : LOCAL_DESK_X;
@@ -107,39 +109,66 @@ function buildCell(c: Cell, color: number, floor: number): THREE.Mesh {
     m.cyl(0.4, 0, 0.45, 0.14, 0.04, P.dark);
     m.cyl(0.4, 0.04, 0.45, 0.025, 1.3, P.metal);
   }
-  const mesh = new THREE.Mesh(m.build(), MATS.dim);
-  return mesh;
+  return m.build();
 }
 
-/** One merged mesh per room plus one for the corridors; people and monitors are separate. */
+/** Merged room geometry and an instanced batch for all the desk screens. */
 export function buildFloorScene(team: TeamSpec): FloorScene {
   const plan = team.plan;
   const group = new THREE.Group();
   const cells = new Map<string, CellObj>();
   const colorOf = new Map(team.rooms.map((r) => [r.key, parseInt(r.color.replace("#", ""), 16)]));
+  const screenCount = plan.cells.reduce((count, cell) => count + cell.desks.length, 0);
+  const screens = new THREE.InstancedMesh(screenGeo, screenPanelMat, screenCount);
+  const screenTransform = new THREE.Object3D();
+  const screenColor = new THREE.Color();
+  const screenActivities: (Activity | "off")[] = Array.from({ length: screenCount }, () => "off");
+  const activeScreens = new Map<number, Activity>();
+  let screenIndex = 0;
+  let colorOffset = 0;
+  const roomGeometries: THREE.BufferGeometry[] = [];
 
   for (const c of plan.cells) {
     const color = colorOf.get(c.key) ?? (c.kind === "boss" ? 0xf2c14e : c.kind === "stairs" ? 0x9aa3b0 : 0x7a8a7a);
-    const mesh = buildCell(c, color, team.floor);
-    group.add(mesh);
-    const obj: CellObj = { cell: c, mesh, light: "dim", bulb: null, monitors: [] };
+    const geometry = buildCell(c, color, team.floor);
+    const baseColors = geometry.getAttribute("color").array as Float32Array;
+    const light = c.kind === "lounge" || c.kind === "stairs" ? "dim" : "dark";
+    const obj: CellObj = { cell: c, colorOffset, baseColors, light, bulb: null, monitors: [] };
+    colorOffset += baseColors.length;
+    roomGeometries.push(geometry);
     if (c.kind === "role" || c.kind === "other" || c.kind === "boss") {
       const [bx, bz] = localToWorld(c, 0.4, 0.45);
       obj.bulb = new THREE.Mesh(bulbGeo, bulbMat);
       obj.bulb.position.set(bx, 1.42, bz);
       obj.bulb.visible = false;
       group.add(obj.bulb);
-      c.desks.forEach(([x, z, r]) => {
-        const s = new THREE.Mesh(screenGeo, screenMaterial("off"));
-        s.position.set(x - Math.sin(r) * 0.2, 1.08, z - Math.cos(r) * 0.2);
-        s.rotation.y = r;
-        group.add(s);
-        obj.monitors.push(s);
-      });
+      for (const [x, z, r] of c.desks) {
+        screenTransform.position.set(x - Math.sin(r) * 0.2, 1.08, z - Math.cos(r) * 0.2);
+        screenTransform.rotation.y = r;
+        screenTransform.updateMatrix();
+        screens.setMatrixAt(screenIndex, screenTransform.matrix);
+        screens.setColorAt(screenIndex, screenColor.setHex(screenOff));
+        obj.monitors.push(screenIndex);
+        screenIndex++;
+      }
     }
     cells.set(c.key, obj);
-    setLight(obj, c.kind === "lounge" || c.kind === "stairs" ? "dim" : "dark");
   }
+
+  const roomGeometry = mergeGeometries(roomGeometries);
+  if (!roomGeometry) throw new Error("Cannot merge office room geometry");
+  for (const geometry of roomGeometries) geometry.dispose();
+  roomGeometries.length = 0;
+  const roomColors = roomGeometry.getAttribute("color") as THREE.BufferAttribute;
+  roomColors.setUsage(THREE.DynamicDrawUsage);
+  const rooms = new THREE.Mesh(roomGeometry, litMat);
+  rooms.matrixAutoUpdate = false;
+  group.add(rooms);
+  for (const room of cells.values()) setLight(room, room.light);
+
+  screens.count = screenIndex;
+  if (screens.instanceColor) screens.instanceColor.setUsage(THREE.DynamicDrawUsage);
+  if (screenIndex > 0) group.add(screens);
 
   // corridors, lane marks and the slab under the building
   const cm = new Mesher();
@@ -155,14 +184,30 @@ export function buildFloorScene(team: TeamSpec): FloorScene {
       else cm.box(r.x + r.w / 2, 0, r.z + t, 0.08, 0.01, 0.8, 0xdfe3ea);
     }
   }
-  const corridors = new THREE.Mesh(cm.build(), MATS.lit);
+  const corridors = new THREE.Mesh(cm.build(), litMat);
   group.add(corridors);
+
+  const lounge = plan.cells.find((cell) => cell.kind === "lounge");
+  let ambientPlant: THREE.Mesh | null = null;
+  if (lounge) {
+    const leaves = new Mesher();
+    foliage(leaves, 0);
+    ambientPlant = new THREE.Mesh(leaves.build(), dimMat);
+    const [x, z] = localToWorld(lounge, 0.5, lounge.rect.d / 2);
+    ambientPlant.position.set(x, 0.3, z);
+    group.add(ambientPlant);
+  }
 
   const box = new THREE.Box3(new THREE.Vector3(0, -0.5, 0), new THREE.Vector3(plan.width, TOP, plan.depth));
 
   function setLight(o: CellObj, l: Light): void {
     o.light = l;
-    o.mesh.material = MATS[l];
+    const factor = roomLightFactor[l];
+    const colors = roomColors.array as Float32Array;
+    for (let i = 0; i < o.baseColors.length; i++) {
+      colors[o.colorOffset + i] = o.baseColors[i] * factor;
+    }
+    roomColors.needsUpdate = true;
     if (o.bulb) o.bulb.visible = l === "lit";
   }
 
@@ -179,6 +224,19 @@ export function buildFloorScene(team: TeamSpec): FloorScene {
     monitor(key, i) {
       return cells.get(key)?.monitors[i];
     },
+    setMonitorActivities(activities) {
+      activeScreens.clear();
+      let changed = false;
+      for (let i = 0; i < screenIndex; i++) {
+        const activity = activities.get(i) ?? "off";
+        if (activity !== "off" && WORKING.has(activity)) activeScreens.set(i, activity);
+        if (screenActivities[i] === activity) continue;
+        screenActivities[i] = activity;
+        screens.setColorAt(i, screenColor.setHex(activity === "off" ? screenOff : MONITOR_COLOR[activity]));
+        changed = true;
+      }
+      if (changed && screens.instanceColor) screens.instanceColor.needsUpdate = true;
+    },
     lightCounts() {
       const n = { lit: 0, dim: 0, dark: 0 };
       for (const o of cells.values()) {
@@ -186,8 +244,19 @@ export function buildFloorScene(team: TeamSpec): FloorScene {
       }
       return n;
     },
+    animateAmbient(now, enabled) {
+      if (ambientPlant) ambientPlant.rotation.z = enabled ? Math.sin(now * Math.PI / 2000) * 0.085 : 0;
+      if (activeScreens.size === 0) return;
+      const fade = enabled ? 0.775 + 0.225 * Math.cos(now * Math.PI / 850) : 1;
+      for (const [index, activity] of activeScreens) {
+        screens.setColorAt(index, screenColor.setHex(MONITOR_COLOR[activity]).multiplyScalar(fade));
+      }
+      if (screens.instanceColor) screens.instanceColor.needsUpdate = true;
+    },
     dispose() {
-      for (const o of cells.values()) o.mesh.geometry.dispose();
+      screens.dispose();
+      ambientPlant?.geometry.dispose();
+      roomGeometry.dispose();
       corridors.geometry.dispose();
       group.removeFromParent();
       group.clear();

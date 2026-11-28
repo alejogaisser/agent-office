@@ -25,9 +25,9 @@ export const P = {
   cardboard: 0xb98a55,
 };
 
-const boxG = new THREE.BoxGeometry(1, 1, 1).toNonIndexed();
-const cylG = new THREE.CylinderGeometry(1, 1, 1, 8).toNonIndexed();
-const icoG = new THREE.IcosahedronGeometry(1, 0).toNonIndexed();
+const boxG = new THREE.BoxGeometry(1, 1, 1);
+const cylG = new THREE.CylinderGeometry(1, 1, 1, 8);
+const icoG = new THREE.IcosahedronGeometry(1, 0);
 
 /**
  * Collects transformed, vertex-colored primitives into one BufferGeometry.
@@ -35,6 +35,7 @@ const icoG = new THREE.IcosahedronGeometry(1, 0).toNonIndexed();
  */
 export class Mesher {
   private pos: number[] = [];
+  private indices: number[] = [];
   private nor: number[] = [];
   private col: number[] = [];
   private origin = new THREE.Matrix4();
@@ -83,6 +84,11 @@ export class Mesher {
     this.c.setHex(color);
     const p = g.getAttribute("position");
     const n = g.getAttribute("normal");
+    const offset = this.pos.length / 3;
+    const index = g.getIndex();
+    for (let i = 0; i < (index?.count ?? p.count); i++) {
+      this.indices.push(offset + (index ? index.getX(i) : i));
+    }
     for (let i = 0; i < p.count; i++) {
       this.out.fromBufferAttribute(p, i).applyMatrix4(this.m);
       this.pos.push(this.out.x, this.out.y, this.out.z);
@@ -111,6 +117,7 @@ export class Mesher {
     g.setAttribute("position", new THREE.Float32BufferAttribute(this.pos, 3));
     g.setAttribute("normal", new THREE.Float32BufferAttribute(this.nor, 3));
     g.setAttribute("color", new THREE.Float32BufferAttribute(this.col, 3));
+    g.setIndex(this.indices);
     g.computeBoundingSphere();
     return g;
   }
@@ -138,8 +145,13 @@ export function chair(m: Mesher, x: number, z: number, ry = 0, color: number = P
 export function plant(m: Mesher, x: number, z: number): void {
   m.push(x, z);
   m.cyl(0, 0, 0, 0.22, 0.3, P.pot);
-  m.ico(0, 0.55, 0, 0.3, P.green);
-  m.ico(0.1, 0.82, 0.05, 0.2, P.leaf);
+  foliage(m, 0.3);
+}
+
+/** Leaves relative to the rim of the pot, so the pot can stay still. */
+export function foliage(m: Mesher, y: number): void {
+  m.ico(0, y + 0.25, 0, 0.3, P.green);
+  m.ico(0.1, y + 0.52, 0.05, 0.2, P.leaf);
 }
 
 export function sofa(m: Mesher, x: number, z: number, ry = 0, w = 2, color: number = P.cloth): void {

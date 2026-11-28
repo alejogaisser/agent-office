@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { addTween, killTween, stepTweens, type Tween } from "./tweens";
+import { addTween, hasTweens, killTween, stepTweens, type Tween } from "./tweens";
 
 /** `frames` is shown in the F3 overlay and used to verify render-on-demand. */
 export const stats = { frames: 0 };
@@ -13,6 +13,38 @@ let scheduled = false;
 let onFrame: ((now: number) => void) | null = null;
 let ambientTimer: number | null = null;
 let minimized = false;
+let ambientFps = 0;
+let ambientRequested = false;
+let reducedMotion: MediaQueryList | null = null;
+
+const FRAME_INTERVAL = 1000 / 60;
+const FRAME_JITTER = 0.75;
+const MAX_LATE_FRAME = FRAME_INTERVAL;
+let nextFrameAt = 0;
+let lastFrameAt: number | null = null;
+const FRAME_SAMPLES = 180;
+const ambientIntervals: number[] = [];
+const motionIntervals: number[] = [];
+let lastFrameMode: "motion" | "ambient" | null = null;
+
+export function clearFrameTiming(): void {
+  ambientIntervals.length = 0;
+  motionIntervals.length = 0;
+  lastFrameAt = null;
+}
+
+export function frameTiming(motion: boolean): { fps: number; p95: number; slow: number; samples: number } {
+  const intervals = motion ? motionIntervals : ambientIntervals;
+  const samples = intervals.length;
+  if (!samples) return { fps: 0, p95: 0, slow: 0, samples: 0 };
+  const sorted = [...intervals].sort((a, b) => a - b);
+  return {
+    fps: 1000 * samples / intervals.reduce((sum, interval) => sum + interval, 0),
+    p95: sorted[Math.ceil(samples * 0.95) - 1],
+    slow: sorted.filter((interval) => interval > 33).length,
+    samples,
+  };
+}
 
 const ZOOM_MIN = 0.6;
 const ZOOM_MAX = 2.5;
@@ -21,6 +53,8 @@ const MARGIN = 1.05;
 const INITIAL_AZIMUTH = Math.PI / 4;
 
 let zoom = 1;
+let zoomTarget = 1;
+let zoomTween: Tween | null = null;
 let azimuth = INITIAL_AZIMUTH;
 let azTarget = INITIAL_AZIMUTH;
 let azTween: Tween | null = null;
@@ -37,8 +71,8 @@ export function isHidden(): boolean {
 
 export function setMinimized(v: boolean): void {
   minimized = v;
-  if (v) setAmbient(0, false);
-  else requestRender();
+  syncAmbient();
+  if (!v) requestRender();
 }
 
 /** Called after every camera change (fit, rotate, zoom, resize). */
@@ -116,18 +150,36 @@ function checkFit(): void {
   fit.ok = ok && fill >= 0.7;
 }
 
-/** Sets the floor bounding box the camera frames, and refits (zoom 1). */
-export function fitToBox(box: THREE.Box3): void {
+function animateZoom(target: number, duration: number): void {
+  if (zoomTween) killTween(zoomTween);
+  zoomTarget = target;
+  const from = zoom;
+  zoomTween = runTween(duration, (t) => {
+    zoom = t === 1 ? target : from + (target - from) * (1 - (1 - t) ** 3);
+    applyCamera();
+  }, () => {
+    zoomTween = null;
+  });
+}
+
+/** Frames the new floor. Between floors, settle into the fitted zoom. */
+export function fitToBox(box: THREE.Box3, changingFloor = false): void {
   floorBox.copy(box);
-  zoom = 1;
-  if (host) applyCamera();
-  requestRender();
+  if (changingFloor && !reducedMotion?.matches) {
+    zoom = 0.96;
+    animateZoom(1, 200);
+    applyCamera();
+  } else {
+    resetZoom();
+  }
 }
 
 /** Restores the fit zoom (the azimuth stays). */
 export function resetZoom(): void {
-  zoom = 1;
-  applyCamera();
+  if (zoomTween) killTween(zoomTween);
+  zoomTween = null;
+  zoom = zoomTarget = 1;
+  if (host) applyCamera();
   requestRender();
 }
 
@@ -160,6 +212,9 @@ export function renderInfo(): { calls: number; geometries: number } {
 export function initRenderer(canvas: HTMLCanvasElement, stage: HTMLElement, frameHook: (now: number) => void): void {
   host = stage;
   onFrame = frameHook;
+  reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+  reducedMotion.addEventListener("change", syncAmbient);
+  document.addEventListener("visibilitychange", syncAmbient);
   renderer = new THREE.WebGLRenderer({ canvas, antialias: false, alpha: false, powerPreference: "low-power" });
   // GPU memory scales with canvas pixels; cap the ratio at 1 (flat low-poly art stays readable)
   renderer.setPixelRatio(1);
@@ -181,9 +236,9 @@ export function initRenderer(canvas: HTMLCanvasElement, stage: HTMLElement, fram
     "wheel",
     (e) => {
       e.preventDefault();
-      zoom = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, zoom * (e.deltaY < 0 ? 1.1 : 1 / 1.1)));
-      applyCamera();
-      requestRender();
+      if (e.deltaY === 0) return;
+      const target = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, zoomTarget * (e.deltaY < 0 ? 1.1 : 1 / 1.1)));
+      if (target !== zoomTarget) animateZoom(target, 160);
     },
     { passive: false },
   );
@@ -193,6 +248,23 @@ export function initRenderer(canvas: HTMLCanvasElement, stage: HTMLElement, fram
 function frame(now: number): void {
   scheduled = false;
   if (isHidden() || !renderer) return;
+  if (now + FRAME_JITTER < nextFrameAt) {
+    requestRender();
+    return;
+  }
+
+  // Carry the deadline across normal refresh jitter. Reset it after a missed
+  // frame or idle period so there is no burst of catch-up renders.
+  nextFrameAt = (now > nextFrameAt + MAX_LATE_FRAME ? now : nextFrameAt) + FRAME_INTERVAL;
+  const mode = hasTweens() ? "motion" : ambientEnabled() ? "ambient" : null;
+  if (mode && mode === lastFrameMode && lastFrameAt !== null) {
+    const intervals = mode === "motion" ? motionIntervals : ambientIntervals;
+    if (intervals.length === FRAME_SAMPLES) intervals.shift();
+    intervals.push(now - lastFrameAt);
+  }
+  lastFrameAt = now;
+  lastFrameMode = mode;
+
   const more = stepTweens(now);
   onFrame?.(now);
   renderer.render(scene, camera);
@@ -214,16 +286,26 @@ export function runTween(ms: number, update: (t: number) => void, done?: () => v
   return tw;
 }
 
-/** Ambient animation: an interval (not a rAF loop), only while `active()` holds. */
-export function setAmbient(fps: number, active: boolean): void {
-  const want = active && fps > 0 && !isHidden();
-  if (!want) {
-    if (ambientTimer !== null) {
-      clearInterval(ambientTimer);
-      ambientTimer = null;
-    }
-    return;
+/** Whether idle motion is currently allowed by the app, Windows and visibility. */
+export function ambientEnabled(): boolean {
+  return ambientRequested && ambientFps > 0 && !reducedMotion?.matches && !isHidden();
+}
+
+function syncAmbient(): void {
+  if (lastFrameMode === "ambient") lastFrameAt = null;
+  if (ambientTimer !== null) {
+    window.clearInterval(ambientTimer);
+    ambientTimer = null;
   }
-  if (ambientTimer !== null) return;
-  ambientTimer = window.setInterval(requestRender, 1000 / fps);
+  if (!ambientEnabled()) return;
+  ambientTimer = window.setInterval(requestRender, Math.ceil(1000 / ambientFps));
+}
+
+/** Keep the configured rate while hidden, so restoring can restart the timer. */
+export function setAmbient(fps: number, active: boolean): void {
+  const rate = Math.min(30, Math.max(0, Number.isFinite(fps) ? fps : 0));
+  if (ambientFps === rate && ambientRequested === active) return;
+  ambientFps = rate;
+  ambientRequested = active;
+  syncAmbient();
 }

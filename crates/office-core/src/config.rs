@@ -27,7 +27,7 @@ fn d_done() -> u32 {
     8
 }
 fn d_fps() -> u32 {
-    2
+    24
 }
 fn d_poll() -> u32 {
     3000
