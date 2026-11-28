@@ -9,6 +9,7 @@ use tauri::State;
 pub struct AppState {
     pub tx: Sender<WorkerMsg>,
     pub ambient_fps: u32,
+    /// Effective limit (clamped by the core), so the UI text matches the behaviour.
     pub finished_max_minutes: u32,
 }
 
@@ -45,4 +46,10 @@ pub fn focus_claude() -> FocusResult {
     let r = focus::focus_claude();
     logging::log(&format!("focus_claude {r:?}"));
     r
+}
+
+/// Re-reads the real minimized state (the UI calls this on its first interaction while it thinks it is minimized).
+#[tauri::command]
+pub fn sync_window_state(window: tauri::Window) {
+    crate::apply_minimized(&window, window.is_minimized().unwrap_or(false));
 }

@@ -1,0 +1,5 @@
+# 0009. «Ir a Claude» activates the existing Claude desktop window through Win32
+- Date: 2026-11-28
+- Status: accepted
+- Decision: The Tauri host (`src-tauri/src/focus.rs`) runs `EnumWindows` and picks the first visible, unowned, non-tool, titled window with class `Chrome_WidgetWin_1` whose process image is `claude.exe`, excluding its own pid. It restores the window if minimized, calls `SetForegroundWindow` and verifies with `GetForegroundWindow`. The result is `focused`, `refused` or `notFound`; the last two show the panel notice «Abrí Claude: <sesión> te espera». There is no deep link, no process launch, no file access and no network. The decision logic sits behind `trait WindowApi` with unit tests on a fake.
+- Reason: No deep link is documented (spec Out of scope 2), and launching Claude could open a second instance. Windows may refuse foreground changes, so the fallback notice is part of the design. Verified in S2 (AC50, AC89, AC96, AC97); AC89 (c) with Claude closed was not verified.

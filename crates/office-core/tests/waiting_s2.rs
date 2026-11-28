@@ -377,3 +377,80 @@ fn stale_waiting_discovered_on_start() {
         assert!(find(&o, "s2").is_none() && find(&o, "s3").is_none());
     }
 }
+
+fn bash(ts: i64, id: &str, cmd: &str) -> String {
+    tool_use(ts, id, "Bash", &format!("{{\"command\":\"{cmd}\"}}"))
+}
+
+#[test]
+fn detail_retention_ask_behind_many() {
+    let env = Env::new();
+    let now = now_ms();
+    let t = now - 60_000;
+    let mut lines = vec![user_prompt(t - 5_000, "go")];
+    for i in 0..20 {
+        lines.push(bash(t + i, &format!("b{i}"), &format!("cmd-{i}")));
+    }
+    lines.push(ask(t + 100, "q1"));
+    append(&env.path("s1"), &lines);
+    let mut o = env.office(30, 240);
+    o.initial_scan(now);
+    let s = session(&o);
+    assert_eq!(s.wait.map(|w| w.reason), Some(WaitReason::Question));
+    match s.wait_detail {
+        Some(WaitDetail::Questions { questions }) => assert_eq!(questions[0].options.len(), 3),
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+#[test]
+fn detail_retention_next_oldest() {
+    let env = Env::new();
+    env.registry(31, "s1", "waiting");
+    let now = now_ms();
+    let t = now - 60_000;
+    let long = "y".repeat(250);
+    let mut lines = vec![user_prompt(t - 5_000, "go")];
+    for i in 0..30 {
+        let c = if i == 1 { long.clone() } else { format!("cmd-{i}") };
+        lines.push(bash(t + i, &format!("b{i}"), &c));
+    }
+    append(&env.path("s1"), &lines);
+    let mut o = env.office(30, 240);
+    o.initial_scan(now);
+    append(&env.path("s1"), &[tool_result(now_ms(), "b0")]);
+    o.on_paths_changed(&[env.path("s1")], now_ms());
+    match session(&o).wait_detail {
+        Some(WaitDetail::Tool { command: Some(c), target: None, truncated: false, .. }) => assert_eq!(c, long),
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+#[test]
+fn detail_retention_fallback_flags_truncation() {
+    let env = Env::new();
+    env.registry(32, "s1", "waiting");
+    let now = now_ms();
+    let t = now - 60_000;
+    let long = "z".repeat(250);
+    let mut lines = vec![user_prompt(t - 5_000, "go")];
+    for i in 0..16 {
+        lines.push(bash(t + i, &format!("b{i}"), &format!("cmd-{i}")));
+    }
+    lines.push(bash(t + 16, "big", &long));
+    for i in 17..22 {
+        lines.push(bash(t + i, &format!("b{i}"), &format!("cmd-{i}")));
+    }
+    append(&env.path("s1"), &lines);
+    let mut o = env.office(30, 240);
+    o.initial_scan(now);
+    let results: Vec<String> = (0..16).map(|i| tool_result(now_ms(), &format!("b{i}"))).collect();
+    append(&env.path("s1"), &results);
+    o.on_paths_changed(&[env.path("s1")], now_ms());
+    match session(&o).wait_detail {
+        Some(WaitDetail::Tool { command: None, target: Some(t), truncated: true, .. }) => {
+            assert_eq!(t.chars().count(), 200)
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+}

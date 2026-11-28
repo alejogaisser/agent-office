@@ -1,0 +1,5 @@
+# 0010. Waits keep a session visible, «Terminó» expires, and the wait detail travels in the header
+- Date: 2026-11-28
+- Status: accepted
+- Decision: This extends 0007. Any wait (question, permission, finished) keeps its session visible past `activeWindowMinutes` (user decision 2026-11-18). «Terminó» expires after `finishedMaxMinutes` (default 240, clamped to 1–10080), and the session then becomes idle («inactiva»). Questions and permissions never expire. Sessions outside the window are rediscovered with a 1 MiB tail and a reject memo keyed by mtime. `SessionView.waitDetail` carries the questions or the full command (up to 32768 chars, flagged `truncated`). It always keeps the detail of the oldest pending calls.
+- Reason: This implements A12 and the user's decision while keeping the read-only, transcript-first core (ADR 0002, 0003). The new deadline and the skipped window deadline avoid worker spin. Verified in S2 (AC6, AC54, AC86, AC90, AC91, AC98, AC99). The UI link to the timeline («Ver qué pasó») completes in S4.

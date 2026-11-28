@@ -12,6 +12,66 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{Emitter, Manager, WindowEvent};
 
 static MINIMIZED: AtomicBool = AtomicBool::new(false);
+static RECHECK_PENDING: AtomicBool = AtomicBool::new(false);
+static WATCH_RUNNING: AtomicBool = AtomicBool::new(false);
+
+/// Real minimized state, read without the main thread. None when the window is gone.
+fn real_minimized(window: &tauri::Window) -> Option<bool> {
+    #[cfg(windows)]
+    {
+        let hwnd = window.hwnd().ok()?;
+        Some(unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsIconic(hwnd.0 as _) } != 0)
+    }
+    #[cfg(not(windows))]
+    {
+        window.is_minimized().ok()
+    }
+}
+
+/// Backup while the window is believed minimized: once a second, ask Windows whether it
+/// still is. Only ever reports a restore; stops as soon as the window is restored or gone.
+fn start_restore_watch(window: &tauri::Window) {
+    if WATCH_RUNNING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    logging::log("restore watch started");
+    let w = window.clone();
+    let spawned = std::thread::Builder::new().name("restore-watch".into()).spawn(move || {
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(1000));
+            if !MINIMIZED.load(Ordering::SeqCst) {
+                break;
+            }
+            match real_minimized(&w) {
+                None => break,
+                Some(false) => {
+                    apply_minimized(&w, false);
+                    break;
+                }
+                Some(true) => {}
+            }
+        }
+        WATCH_RUNNING.store(false, Ordering::SeqCst);
+        logging::log("restore watch stopped");
+    });
+    if spawned.is_err() {
+        WATCH_RUNNING.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Single path for minimize/restore: on a change, tells the UI and the worker.
+pub(crate) fn apply_minimized(window: &tauri::Window, min: bool) {
+    if MINIMIZED.swap(min, Ordering::SeqCst) != min {
+        logging::log(&format!("minimized {min}"));
+        let _ = window.emit("office://minimized", min);
+        if let Some(state) = window.try_state::<AppState>() {
+            let _ = state.tx.send(worker::WorkerMsg::Visible(!min));
+        }
+        if min {
+            start_restore_watch(window);
+        }
+    }
+}
 
 /// `%APPDATA%\agent-office\config.json` (the only file the app may write is
 /// inside this folder, and v1 never writes it).
@@ -22,17 +82,27 @@ fn config_path() -> PathBuf {
 
 pub fn run() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![commands::get_snapshot, commands::set_visible, commands::get_ambient_fps, commands::get_catalog, commands::get_finished_max_minutes, commands::focus_claude])
+        .invoke_handler(tauri::generate_handler![commands::get_snapshot, commands::set_visible, commands::get_ambient_fps, commands::get_catalog, commands::get_finished_max_minutes, commands::focus_claude, commands::sync_window_state])
         .on_window_event(|window, event| {
-            // WebView2 never reports minimize as page-hidden, so detect it here,
-            // tell the UI to stop rendering, and let the worker stop emitting.
-            if let WindowEvent::Resized(_) = event {
-                let min = window.is_minimized().unwrap_or(false);
-                if MINIMIZED.swap(min, Ordering::SeqCst) != min {
-                    let _ = window.emit("office://minimized", min);
-                    if let Some(state) = window.try_state::<AppState>() {
-                        let _ = state.tx.send(worker::WorkerMsg::Visible(!min));
-                    }
+            // WebView2 never reports minimize as page-hidden, so detect it here, tell the UI
+            // to stop rendering, and let the worker stop emitting. `is_minimized()` can still
+            // show the old state inside the callback, so re-check once the event is over.
+            let min = match event {
+                WindowEvent::Focused(true) => Some(false),
+                WindowEvent::Focused(false) | WindowEvent::Resized(_) | WindowEvent::Moved(_) => {
+                    Some(window.is_minimized().unwrap_or(false))
+                }
+                _ => None,
+            };
+            if let Some(min) = min {
+                apply_minimized(window, min);
+                if !RECHECK_PENDING.swap(true, Ordering::SeqCst) {
+                    let w = window.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_millis(150));
+                        RECHECK_PENDING.store(false, Ordering::SeqCst);
+                        apply_minimized(&w, w.is_minimized().unwrap_or(false));
+                    });
                 }
             }
         })
@@ -49,7 +119,7 @@ pub fn run() {
                     None
                 }
             };
-            app.manage(AppState { tx, ambient_fps: cfg.ambient_fps, finished_max_minutes: cfg.finished_max_minutes });
+            app.manage(AppState { tx, ambient_fps: cfg.ambient_fps, finished_max_minutes: (cfg.finished_max_ms() / 60_000) as u32 });
             let handle = app.handle().clone();
             std::thread::Builder::new()
                 .name("office-worker".into())

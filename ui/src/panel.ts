@@ -18,8 +18,9 @@ interface Banner {
   result: Exclude<FocusResult, "focused">;
 }
 
-/** «a la 1 h», «a las N h» or «a los N min». */
+/** "a 1 min", "a los N min", "a la 1 h" or "a las N h" (hours when N is a multiple of 60). */
 function limitPhrase(min: number): string {
+  if (min === 1) return "a 1 min";
   if (min === 60) return "a la 1 h";
   if (min % 60 === 0) return `a las ${min / 60} h`;
   return `a los ${min} min`;
@@ -292,13 +293,13 @@ export class Panel {
     pre.setAttribute("aria-label", "Comando completo");
     pre.dataset.fid = `cmd:${s.id}`;
     body.append(intro, pre);
-    if (text.length > CMD_HINT_CHARS) {
+    if (d.truncated) {
+      const what = d.tool === "Bash" || d.tool === "PowerShell" ? "el comando" : "el detalle";
+      body.append(el("p", "whint", `Recorté ${what} a ${text.length} caracteres: el resto lo ves en Claude.`));
+    } else if (text.length > CMD_HINT_CHARS) {
       body.append(
         el("p", "whint", `Ves el comando completo (${text.length} caracteres). Recorrelo hasta el final antes de decidir.`),
       );
-    }
-    if (d.truncated) {
-      body.append(el("p", "whint", `Recorté el comando a ${text.length} caracteres: el resto lo ves en Claude.`));
     }
   }
 

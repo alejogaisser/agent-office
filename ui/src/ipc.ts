@@ -25,6 +25,11 @@ export function focusClaude(): Promise<FocusResult> {
   return invoke<FocusResult>("focus_claude");
 }
 
+/** Asks the host to re-read whether the window is minimized (backup for a missed restore event). */
+export function syncWindowState(): Promise<void> {
+  return invoke<void>("sync_window_state");
+}
+
 export function setVisible(visible: boolean): Promise<void> {
   return invoke<void>("set_visible", { visible });
 }

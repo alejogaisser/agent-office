@@ -14,7 +14,7 @@ Run folder: `docs/product/agent-office-utilidad/`. Spec: `spec.md` (AC1–AC75).
 | ID | Título | Historias | Spec ACs | Depende de | Estado |
 |---|---|---|---|---|---|
 | S1 | «Te esperan» de punta a punta | US1 | AC1, AC2, AC3, AC4, AC5 | - | done |
-| S2 | Bordes de espera, píldoras y solo lectura | US1, US15 | AC6, AC50, AC54, AC56, AC58 | S1 | building |
+| S2 | Bordes de espera, píldoras y solo lectura | US1, US15 | AC6, AC50, AC54, AC56, AC58 | S1 | done |
 | S3 | Notificaciones de Windows | US2 | AC7, AC8, AC9, AC10, AC11 | S1 (Paso 0C antes) | approved |
 | S4 | Línea de tiempo y log de uso | US6, US7 | AC19, AC20, AC21, AC22, AC24 | S1 | approved |
 | S4b | Qué hace cada persona, filtrar sesiones viejas, pisos vacíos | nuevo (pedido del usuario) | a definir por el architect (IDs nuevos, sin chocar con AC1–AC75 ni los ya usados) | S4 | approved |
@@ -22,7 +22,7 @@ Run folder: `docs/product/agent-office-utilidad/`. Spec: `spec.md` (AC1–AC75).
 | S6 | Alerta de umbral, quién consume y píldora | US4, US5, US1, US3 | AC15, AC16, AC17, AC18, AC57 | S5 | approved |
 | S7 | Flujo entre agentes y dónde se van los tokens | US9, US10 | AC32, AC33, AC34, AC35, AC36 | S5 | approved |
 | S8 | Métricas, Opciones de solo lectura e idioma | US7, US2, US17, US1–US15 | AC23, AC25, AC61, AC62 | S4 S6 | approved |
-| S9 | Fluidez y presupuestos | US17 | AC64, AC65, AC66, AC67 | - (puede ir en paralelo) | approved |
+| S9 | Fluidez y presupuestos | US17 | AC64, AC65, AC66, AC67 | - (puede ir en paralelo) | done (Codex, rama graphics) |
 | S10 | Decoración de la oficina | US18, US19 | AC68, AC69, AC70, AC71 | S9 | approved |
 | S11 | Luz según la hora, sombras y legibilidad | US19, US1, US17, US18 | AC72, AC73, AC74, AC75 | S10 S2 | approved |
 | S12 | Mecanismo opt-in y % real | US8 | AC37, AC38, AC39, AC40, AC41 | S5 (Paso 0A antes; se saltea si falla) | approved |
@@ -41,7 +41,7 @@ Run folder: `docs/product/agent-office-utilidad/`. Spec: `spec.md` (AC1–AC75).
 | AC3 | US1 | S1 | pass |
 | AC4 | US1 | S1 | pass |
 | AC5 | US1, borde | S1 | pass |
-| AC6 | US1, borde | S2 | pendiente |
+| AC6 | US1, borde | S2 | pass |
 | AC7 | US2 | S3 | pendiente |
 | AC8 | US2 | S3 | pendiente |
 | AC9 | US2, borde | S3 | pendiente |
@@ -85,15 +85,15 @@ Run folder: `docs/product/agent-office-utilidad/`. Spec: `spec.md` (AC1–AC75).
 | AC47 | US13, borde | S13 | pendiente |
 | AC48 | US13 | S14 | pendiente |
 | AC49 | US13 | S14 | pendiente |
-| AC50 | US15 | S2 | pendiente |
+| AC50 | US15 | S2 | pass |
 | AC51 | US8, US13 | S15 | pendiente |
 | AC52 | US8, US13 | S15 | pendiente |
 | AC53 | US3, US10 | S5 | pendiente |
-| AC54 | US1 | S2 | pendiente |
+| AC54 | US1 | S2 | pass |
 | AC55 | US13 | S13 | pendiente |
-| AC56 | US1 | S2 | pendiente |
+| AC56 | US1 | S2 | pass |
 | AC57 | US1, US3 | S6 | pendiente |
-| AC58 | US1, US15 | S2 (parcial: «Ir a Claude») + S4 (completo) | pendiente |
+| AC58 | US1, US15 | S2 (parcial: «Ir a Claude») + S4 (completo) | parcial (S2 pass; falta S4) |
 | AC59 | US13, US15 | S14 | pendiente |
 | AC60 | US13 | S14 | pendiente |
 | AC61 | US2, US7, US17 | S8 | pendiente |
@@ -607,3 +607,7 @@ Los demás slices, Later (US11, US12, US14, US16) y el Out of scope del spec.
 - 2026-11-18, para S2: una sesión que espera por «Pregunta» o «Permiso» sigue visible aunque supere `activeWindowMinutes`, igual que «Terminó» (A12). Respuesta: «Sí, sigue visible».
 - 2026-11-27, nuevo slice S4b (después de S4) con 3 ideas del usuario: qué hace cada persona, filtrar sesiones viejas/archivadas, pisos vacíos atenuados o colapsados. Respuesta: «Sí, sumalas». Frenar y mostrar el plan antes de construirlo.
 - 2026-11-27, plan de S2: aprobado tal cual. AC58 queda parcial en S2 («Ir a Claude») y S4 lo vuelve a correr completo («Ver qué pasó» abre la línea de tiempo). Respuesta: «Sí, S2 parcial + S4».
+- 2026-11-28, AC67 (S9, carril de Codex): el límite de CPU visible sube del 3 % al 4 %. Respuesta: «Subir límite a 4 %». S9 lo cerró Codex en la rama graphics (commit dfd1ee0) con 3,3 % en multi-team.
+- 2026-11-28, el usuario pausó el build hasta mañana. Estado: S2 con el fix cycle 1 implementado, re-verificación del tester en pausa (retomar con el mismo tester). Pendiente del usuario: AC100 (a)(b), 10 restauraciones a mano.
+- 2026-11-28, S2: AC100 (c) falló después de los 2 ciclos de arreglo (3 de 5 restauraciones desde otro proceso quedaron congeladas). El usuario aprobó un ciclo extra: «Un ciclo extra». Arreglo: mientras el host cree que la ventana está minimizada, chequear el estado real 1 vez por segundo.
+- 2026-11-28, S2 terminado. El usuario hizo AC100 (a)(b) a mano: 5 restauraciones desde la barra de tareas y 5 con Win+D, todas bien. Respuesta: «All worked».

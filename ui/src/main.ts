@@ -8,6 +8,7 @@ import {
   onDelta,
   onMinimized,
   setVisible,
+  syncWindowState,
 } from "./ipc";
 import { Store } from "./store";
 import { flashArrow, renderSidebar } from "./sidebar";
@@ -178,6 +179,20 @@ async function reloadSnapshot(): Promise<void> {
   rebuildAll();
 }
 
+let minimized = false;
+let lastWake = 0;
+/** The window cannot get focus or input while minimized: if it does, the host flag is stale, so resync. */
+function wakeIfStuck(): void {
+  if (!minimized) return;
+  const now = performance.now();
+  if (now - lastWake < 500) return;
+  lastWake = now;
+  void syncWindowState().catch(() => {});
+}
+window.addEventListener("focus", wakeIfStuck, { capture: true, passive: true });
+document.addEventListener("pointerdown", wakeIfStuck, { capture: true, passive: true });
+document.addEventListener("keydown", wakeIfStuck, { capture: true, passive: true });
+
 document.addEventListener("visibilitychange", () => {
   void setVisible(!document.hidden);
   if (document.hidden) {
@@ -209,6 +224,7 @@ async function start(): Promise<void> {
   }
   await onDelta(onDeltaMsg);
   await onMinimized((m) => {
+    minimized = m;
     setMinimized(m);
     if (m) {
       store.pendingHandoffs = [];

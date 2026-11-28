@@ -144,14 +144,24 @@ impl Session {
             let Session { main, details, .. } = self;
             details.retain(|id, _| main.pending.iter().any(|p| p.id == *id));
             if details.len() > MAX_DETAILS {
-                let keep: Vec<String> = main
-                    .pending
-                    .iter()
-                    .rev()
-                    .filter(|p| details.contains_key(&p.id))
-                    .take(MAX_DETAILS)
-                    .map(|p| p.id.clone())
-                    .collect();
+                // keep what the card reads (oldest ask, oldest call), then the oldest next in line
+                let mut keep: Vec<&str> = Vec::new();
+                let oldest_ask = main.pending.iter().filter(|p| p.name == ASK_TOOL).min_by_key(|p| p.ts);
+                let oldest = main.pending.iter().min_by_key(|p| p.ts);
+                for p in [oldest_ask, oldest].into_iter().flatten() {
+                    if details.contains_key(&p.id) && !keep.contains(&p.id.as_str()) {
+                        keep.push(p.id.as_str());
+                    }
+                }
+                for p in main.pending.iter() {
+                    if keep.len() >= MAX_DETAILS {
+                        break;
+                    }
+                    if details.contains_key(&p.id) && !keep.contains(&p.id.as_str()) {
+                        keep.push(p.id.as_str());
+                    }
+                }
+                let keep: HashSet<String> = keep.into_iter().map(str::to_string).collect();
                 details.retain(|id, _| keep.contains(id));
             }
         }
@@ -406,8 +416,8 @@ impl Session {
                     _ => Some(WaitDetail::Tool {
                         tool: p.name.clone(),
                         command: None,
+                        truncated: p.target.as_ref().map_or(false, |t| t.chars().count() >= MAX_STR),
                         target: p.target.clone(),
-                        truncated: false,
                     }),
                 }
             }
