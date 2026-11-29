@@ -11,6 +11,8 @@ pub struct AppState {
     pub ambient_fps: u32,
     /// Effective limit (clamped by the core), so the UI text matches the behaviour.
     pub finished_max_minutes: u32,
+    // graphics: present if a test clock was configured at startup.
+    pub test_hour_path: Option<std::path::PathBuf>,
 }
 
 #[tauri::command]
@@ -52,4 +54,11 @@ pub fn focus_claude() -> FocusResult {
 #[tauri::command]
 pub fn sync_window_state(window: tauri::Window) {
     crate::apply_minimized(&window, window.is_minimized().unwrap_or(false));
+}
+
+// graphics: test data is only re-read when explicitly enabled at startup.
+#[tauri::command]
+pub fn get_graphics_test_hour(state: State<'_, AppState>) -> Option<String> {
+    let path = state.test_hour_path.as_ref()?;
+    office_core::Config::load(path).0.test_hour
 }

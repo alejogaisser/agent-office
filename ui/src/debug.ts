@@ -1,4 +1,5 @@
-import { fit, isHidden, renderInfo, stats } from "./scene/renderer";
+import { clearFrameTiming, fit, frameTiming, isHidden, renderInfo, stats } from "./scene/renderer";
+import { lighting } from "./scene/lighting";
 import type { OfficeScene } from "./scene/office";
 import type { Store } from "./store";
 
@@ -19,13 +20,24 @@ export function initDebug(el: HTMLElement, store: Store, office: OfficeScene): v
     const last = lastDeltaAt ? new Date(lastDeltaAt).toISOString().slice(11, 23) : "-";
     const d = office.debug();
     const r = renderInfo();
+    const moving = frameTiming(true);
+    const idle = frameTiming(false);
     el.textContent = [
       `frames ${stats.frames}`,
+      `hora ${lighting.time} (${lighting.source})`,
+      `fps ${moving.fps.toFixed(1)} · reposo ${idle.fps.toFixed(1)}`,
+      `frameMs p95 ${moving.p95.toFixed(1)} · ${moving.samples} muestras`,
+      `slowFrames ${moving.slow} (${(moving.samples ? 100 * moving.slow / moving.samples : 0).toFixed(1)}%)`,
       `last delta ${last} (${lastDeltaSize})`,
       `sessions ${store.sessions.size}`,
       `agents ${agents}`,
       `floor ${d.floor}`,
       `cells ${d.cells}`,
+      ...(d.decor ? [
+        `decor rugs=${d.decor.rugs} doors=${d.decor.doors} windows=${d.decor.windows}`,
+        `  ceiling=${d.decor.ceiling} teamSign=${d.decor.teamSign} common=${d.decor.common}`,
+        `  roleRooms=${d.decor.roleRooms} themed=${d.decor.themed} desks=${d.decor.equippedDesks}`,
+      ] : ["decor -"]),
       `lit ${d.lit} dim ${d.dim} dark ${d.dark}`,
       `walkers ${d.walkers}`,
       `calls ${r.calls}`,
@@ -36,6 +48,11 @@ export function initDebug(el: HTMLElement, store: Store, office: OfficeScene): v
   window.addEventListener("keydown", (e) => {
     if (e.key !== "F3") return;
     e.preventDefault();
+    if (e.shiftKey) {
+      clearFrameTiming();
+      if (!el.hidden) draw();
+      return;
+    }
     el.hidden = !el.hidden;
     if (!el.hidden) {
       draw();

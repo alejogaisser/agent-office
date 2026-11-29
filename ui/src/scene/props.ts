@@ -25,9 +25,10 @@ export const P = {
   cardboard: 0xb98a55,
 };
 
-const boxG = new THREE.BoxGeometry(1, 1, 1).toNonIndexed();
-const cylG = new THREE.CylinderGeometry(1, 1, 1, 8).toNonIndexed();
-const icoG = new THREE.IcosahedronGeometry(1, 0).toNonIndexed();
+const boxG = new THREE.BoxGeometry(1, 1, 1);
+const cylG = new THREE.CylinderGeometry(1, 1, 1, 8);
+const coneG = new THREE.ConeGeometry(1, 1, 6);
+const icoG = new THREE.IcosahedronGeometry(1, 0);
 
 /**
  * Collects transformed, vertex-colored primitives into one BufferGeometry.
@@ -35,6 +36,19 @@ const icoG = new THREE.IcosahedronGeometry(1, 0).toNonIndexed();
  */
 export class Mesher {
   private pos: number[] = [];
+
+  get colorLength(): number { return this.col.length; }
+
+  measure(draw: () => void): THREE.Box3 {
+    const start = this.pos.length;
+    draw();
+    const box = new THREE.Box3(), vertex = new THREE.Vector3();
+    for (let i = start; i < this.pos.length; i += 3) {
+      box.expandByPoint(vertex.set(this.pos[i], this.pos[i + 1], this.pos[i + 2]));
+    }
+    return box;
+  }
+  private indices: number[] = [];
   private nor: number[] = [];
   private col: number[] = [];
   private origin = new THREE.Matrix4();
@@ -83,6 +97,11 @@ export class Mesher {
     this.c.setHex(color);
     const p = g.getAttribute("position");
     const n = g.getAttribute("normal");
+    const offset = this.pos.length / 3;
+    const index = g.getIndex();
+    for (let i = 0; i < (index?.count ?? p.count); i++) {
+      this.indices.push(offset + (index ? index.getX(i) : i));
+    }
     for (let i = 0; i < p.count; i++) {
       this.out.fromBufferAttribute(p, i).applyMatrix4(this.m);
       this.pos.push(this.out.x, this.out.y, this.out.z);
@@ -101,6 +120,14 @@ export class Mesher {
     this.add(cylG, x, y + h / 2, z, r, h, r, color, rx, 0, rz);
   }
 
+  oval(x: number, y: number, z: number, rx: number, rz: number, h: number, color: number): void {
+    this.add(cylG, x, y + h / 2, z, rx, h, rz, color, 0, 0, 0);
+  }
+
+  cone(x: number, y: number, z: number, r: number, h: number, color: number): void {
+    this.add(coneG, x, y + h / 2, z, r, h, r, color, 0, 0, 0);
+  }
+
   /** Icosahedron centered at (x, y, z). */
   ico(x: number, y: number, z: number, r: number, color: number, sy = 1): void {
     this.add(icoG, x, y, z, r, r * sy, r, color, 0, 0, 0);
@@ -111,6 +138,7 @@ export class Mesher {
     g.setAttribute("position", new THREE.Float32BufferAttribute(this.pos, 3));
     g.setAttribute("normal", new THREE.Float32BufferAttribute(this.nor, 3));
     g.setAttribute("color", new THREE.Float32BufferAttribute(this.col, 3));
+    g.setIndex(this.indices);
     g.computeBoundingSphere();
     return g;
   }
@@ -125,6 +153,13 @@ export function desk(m: Mesher, x: number, z: number, ry = 0, top: number = P.wo
   m.box(0.68, 0, 0, 0.07, 0.66, 0.7, P.darkWood);
   m.box(0, 0.73, 0.15, 0.5, 0.03, 0.18, P.dark); // keyboard
   m.cyl(0, 0.73, -0.2, 0.07, 0.16, P.dark); // monitor stand
+  m.box(-0.26, 0.734, -0.29, 0.53, 0.02, 0.035, P.darker);
+  m.box(-0.52, 0.12, -0.29, 0.035, 0.62, 0.035, P.darker);
+  m.box(-0.48, 0.74, 0.13, 0.28, 0.023, 0.22, P.paper, -0.22);
+  m.box(-0.43, 0.763, 0.14, 0.22, 0.015, 0.16, P.white, 0.12);
+  m.cyl(0.55, 0.73, -0.23, 0.075, 0.035, P.dark);
+  m.cyl(0.55, 0.76, -0.23, 0.026, 0.36, P.metal);
+  m.cone(0.55, 1.08, -0.23, 0.12, 0.16, P.yellow);
 }
 
 export function chair(m: Mesher, x: number, z: number, ry = 0, color: number = P.navy): void {
@@ -138,8 +173,13 @@ export function chair(m: Mesher, x: number, z: number, ry = 0, color: number = P
 export function plant(m: Mesher, x: number, z: number): void {
   m.push(x, z);
   m.cyl(0, 0, 0, 0.22, 0.3, P.pot);
-  m.ico(0, 0.55, 0, 0.3, P.green);
-  m.ico(0.1, 0.82, 0.05, 0.2, P.leaf);
+  foliage(m, 0.3);
+}
+
+/** Leaves relative to the rim of the pot, so the pot can stay still. */
+export function foliage(m: Mesher, y: number): void {
+  m.ico(0, y + 0.25, 0, 0.3, P.green);
+  m.ico(0.1, y + 0.52, 0.05, 0.2, P.leaf);
 }
 
 export function sofa(m: Mesher, x: number, z: number, ry = 0, w = 2, color: number = P.cloth): void {

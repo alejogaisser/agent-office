@@ -1,4 +1,7 @@
 import "./styles.css";
+// graphics: local test clock
+import { getGraphicsTestHour } from "./ipc";
+import { setTestHour } from "./scene/lighting";
 import {
   focusClaude,
   getAmbientFps,
@@ -40,7 +43,7 @@ const canvas = $<HTMLCanvasElement>("scene");
 const overlay = $("overlay");
 const empty = $("empty");
 
-let ambientFps = 2;
+let ambientFps = 24; // graphics: fallback if the render setting is unavailable
 let catalog: Catalog | null = null;
 let catalogFailed = false;
 const panel = new Panel($("panel"), $<HTMLButtonElement>("panel-pill"), store, {
@@ -78,7 +81,8 @@ $("rot-right").addEventListener("click", () => rotate(1));
 $("fit").addEventListener("click", () => resetZoom());
 
 function updateAmbient(): void {
-  setAmbient(ambientFps, !isHidden() && office.hasWorking());
+  // graphics: the visible office has ambient motion even when nobody is working.
+  setAmbient(ambientFps, !isHidden() && office.floorKey !== null);
 }
 
 function updateEmpty(): void {
@@ -164,6 +168,7 @@ function onDeltaMsg(d: Delta): void {
   updateEmpty();
   if (!sel) {
     office.buildFloor(null, null);
+    updateAmbient(); // graphics: stop the idle timer when the last floor disappears.
     return;
   }
   if (catalogFailed) return;
@@ -218,7 +223,22 @@ document.addEventListener("visibilitychange", () => {
   }
 });
 
+// graphics: update the pending override without requesting a frame.
+async function syncGraphicsTestHour(): Promise<void> {
+  const initial = await getGraphicsTestHour().catch(() => null);
+  setTestHour(initial);
+  if (initial === null) return;
+  const refresh = async (): Promise<void> => {
+    if (!isHidden()) {
+      try { setTestHour(await getGraphicsTestHour()); } catch { /* Keep the last value. */ }
+    }
+    window.setTimeout(refresh, 300);
+  };
+  window.setTimeout(refresh, 300);
+}
+
 async function start(): Promise<void> {
+  await syncGraphicsTestHour();
   try {
     ambientFps = await getAmbientFps();
   } catch {

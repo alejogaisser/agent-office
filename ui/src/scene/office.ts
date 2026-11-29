@@ -1,12 +1,14 @@
 import * as THREE from "three";
-import { buildFloorScene, screenMaterial, type FloorScene, type Light } from "./floorplan";
+import { buildFloorScene, type FloorScene, type Light } from "./floorplan";
 import { Labels } from "./labels";
+import { lighting } from "./lighting";
+import { PeopleShadows } from "./shadows";
 import { WaitMarker } from "./marker";
 import { animateTyping, buildPerson, disposePerson, setActivity, type Person } from "./person";
-import { camera, fitToBox, requestRender, scene } from "./renderer";
-import { popIn } from "./tweens";
+import { ambientEnabled, camera, fitToBox, requestRender, scene } from "./renderer";
+import { hasTweens, popIn } from "./tweens";
 import { cancelAll, canWalk, routeFor, seatOf, walk, walkers, type Spot } from "./walk";
-import type { AgentView, Catalog, Cell, Handoff, RoleInfo, SessionView, TeamSpec } from "../types";
+import type { Activity, AgentView, Catalog, Cell, Handoff, RoleInfo, SessionView, TeamSpec } from "../types";
 import { WORKING } from "../types";
 
 interface Entry {
@@ -90,6 +92,8 @@ export class OfficeScene {
   private people = new Map<string, Entry>();
   private slots = new Map<string, number>();
   private couriers = new Set<Person>();
+  private peopleShadows = new PeopleShadows();
+  private lightRevision = -1;
   private pending = new Set<string>();
   private popNext = new Set<string>();
   private gen = 0;
@@ -99,6 +103,8 @@ export class OfficeScene {
   private overlay: HTMLElement;
   private tmp = new THREE.Vector3();
   private courierSeq = 0;
+  private ambientWasEnabled = false;
+  private bubblePositionsDirty = true;
 
   constructor(overlay: HTMLElement, sign: HTMLElement, onMarker: (sid: string) => void) {
     this.overlay = overlay;
@@ -116,6 +122,8 @@ export class OfficeScene {
   }
 
   private clear(): void {
+    this.peopleShadows.dispose();
+    this.lightRevision = -1;
     cancelAll();
     this.gen++;
     for (const e of this.people.values()) disposePerson(e.person);
@@ -133,6 +141,7 @@ export class OfficeScene {
 
   /** Full rebuild for a (newly selected) building and floor. */
   buildFloor(s: SessionView | null, floor: string | null): void {
+    const changingFloor = this.sessionId !== null && this.sessionId === s?.id && this.floorKey !== floor;
     this.clear();
     this.session = s;
     this.sessionId = s?.id ?? null;
@@ -146,8 +155,8 @@ export class OfficeScene {
     }
     this.fs = buildFloorScene(this.team);
     scene.add(this.fs.group);
-    this.labels.build(this.team.plan.cells);
-    fitToBox(this.fs.box);
+    this.labels.build(this.team.plan.cells, this.team.label);
+    fitToBox(this.fs.box, changingFloor);
     this.sync(s);
     this.updateSign(s);
     requestRender();
@@ -246,14 +255,13 @@ export class OfficeScene {
       setActivity(e.person, agent, pl.atDesk);
     }
 
-    // monitors
-    for (const o of fs.cells.values()) for (const m of o.monitors) m.material = screenMaterial("off");
+    const monitorActivities = new Map<number, Activity>();
     for (const [id, e] of this.people) {
-      const o = fs.cells.get(e.room);
+      const monitor = fs.monitor(e.room, e.slot);
       const occ = occupants.get(id);
-      const mon = o?.monitors[e.slot];
-      if (mon && occ && o && e.slot < o.cell.desks.length) mon.material = screenMaterial(occ.agent.activity);
+      if (monitor !== undefined && occ) monitorActivities.set(monitor, occ.agent.activity);
     }
+    fs.setMonitorActivities(monitorActivities);
 
     // lights and tallies
     for (const o of fs.cells.values()) {
@@ -270,6 +278,7 @@ export class OfficeScene {
       fs.setRoomLight(c.key, light);
       this.labels.setTally(c.key, doneByRoom.get(c.key) ?? 0);
     }
+    this.bubblePositionsDirty = true;
     this.updateSign(s); // also refreshes the head count after walks end
     this.marker.update(s, boss);
     this.marker.reposition(this.overlay.clientWidth, this.overlay.clientHeight);
@@ -389,6 +398,7 @@ export class OfficeScene {
 
   private dropCourier(c: Person): void {
     this.couriers.delete(c);
+    this.bubblePositionsDirty = true;
     disposePerson(c);
     requestRender();
   }
@@ -407,10 +417,6 @@ export class OfficeScene {
     this.sign.textContent = `${s.title}  ·  ${s.project}  ·  floor ${this.team.floor} ${this.team.label}  ·  ${n} ${n === 1 ? "person" : "people"}${extra}`;
   }
 
-  hasWorking(): boolean {
-    for (const e of this.people.values()) if (e.person.working) return true;
-    return false;
-  }
 
   pickables(): THREE.Object3D[] {
     const out: THREE.Object3D[] = [];
@@ -420,23 +426,38 @@ export class OfficeScene {
   }
 
   repositionLabels(width: number, height: number): void {
+    this.bubblePositionsDirty = true;
     this.labels.reposition(width, height);
     this.marker.reposition(width, height);
   }
 
-  debug(): { floor: string; lit: number; dim: number; dark: number; walkers: number; cells: number } {
+  debug(): { floor: string; lit: number; dim: number; dark: number; walkers: number; cells: number; decor: FloorScene["decor"] | null } {
     const n = this.fs?.lightCounts() ?? { lit: 0, dim: 0, dark: 0 };
-    return { floor: this.floorKey ?? "-", ...n, walkers: walkers(), cells: this.labels.count() };
+    return { floor: this.floorKey ?? "-", ...n, walkers: walkers(), cells: this.labels.count(), decor: this.fs?.decor ?? null };
   }
 
-  /** Per-frame: typing arms and speech bubble positions. */
+  /** Per-frame: ambient motion and speech bubble positions. */
   frame(now: number, width: number, height: number): void {
+    if (this.lightRevision !== lighting.revision) {
+      this.fs?.applyLighting();
+      this.lightRevision = lighting.revision;
+    }
+    const ambient = ambientEnabled();
+    if (ambient || this.ambientWasEnabled) this.fs?.animateAmbient(now, ambient);
+    const resetTyping = this.ambientWasEnabled && !ambient;
+    this.ambientWasEnabled = ambient;
+    const updateBubbles = this.bubblePositionsDirty || hasTweens();
+    this.bubblePositionsDirty = false;
+    if (this.fs && (updateBubbles || walkers() > 0)) {
+      const roots = [...this.people.values()].map(({ person }) => person.root);
+      for (const courier of this.couriers) roots.push(courier.root);
+      this.peopleShadows.update(scene, roots);
+    }
     for (const e of this.people.values()) {
       const p = e.person;
-      animateTyping(p, now);
-      if (!p.bubble || p.bubble.style.display === "none") continue;
-      p.root.updateWorldMatrix(true, false);
-      this.tmp.set(0, 1.75, 0);
+      if (ambient || resetTyping) animateTyping(p, ambient ? now : 0);
+      if (!updateBubbles || !p.bubble || p.bubble.style.display === "none") continue;
+      this.tmp.set(0, 1.98, 0);
       p.root.localToWorld(this.tmp);
       this.tmp.project(camera);
       p.bubble.style.transform = `translate(${((this.tmp.x + 1) / 2) * width}px, ${((1 - this.tmp.y) / 2) * height}px) translate(-50%, -100%)`;

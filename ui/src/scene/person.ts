@@ -73,6 +73,7 @@ export function buildPerson(role: RoleInfo, seed: string, overlay: HTMLElement |
   const shirt = material(roleColor(role));
   const root = new THREE.Group();
   const rig = new THREE.Group();
+  rig.scale.y = 1.16;
   root.add(rig);
 
   const torso = new THREE.Mesh(torsoGeo, shirt);
@@ -185,7 +186,7 @@ export function setActivity(p: Person, a: AgentView, atDesk: boolean): void {
 /** Arm typing at the keyboard while seated and working. */
 export function animateTyping(p: Person, now: number): void {
   if (p.busy || p.pose !== "sit" || !p.working || p.activity === "delegating") return;
-  const s = Math.sin(now / 110) * 0.12;
+  const s = Math.sin(now * Math.PI / 250) * 0.12;
   p.armL.rotation.x = -1.0 + s;
   p.armR.rotation.x = -1.0 - s;
 }

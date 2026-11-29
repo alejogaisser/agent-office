@@ -47,3 +47,8 @@ export function onMinimized(cb: (minimized: boolean) => void): Promise<UnlistenF
 export function onNotifyClick(cb: (sessionId: string | null) => void): Promise<UnlistenFn> {
   return listen<{ sessionId: string | null }>("office://notify-click", (e) => cb(e.payload?.sessionId ?? null));
 }
+
+// graphics: local clock override for visual tests.
+export function getGraphicsTestHour(): Promise<string | null> {
+  return invoke<string | null>("get_graphics_test_hour");
+}

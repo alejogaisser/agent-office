@@ -28,7 +28,7 @@ fn d_done() -> u32 {
     8
 }
 fn d_fps() -> u32 {
-    2
+    24
 }
 fn d_poll() -> u32 {
     3000
@@ -99,6 +99,9 @@ pub struct Config {
     pub finished_max_minutes: u32,
     #[serde(default)]
     pub notify: NotifyConfig,
+    // graphics: optional clock override in HH:MM.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub test_hour: Option<String>,
 }
 
 impl Default for Config {
@@ -116,6 +119,7 @@ impl Default for Config {
             relay_window_seconds: d_relay(),
             finished_max_minutes: d_finished(),
             notify: NotifyConfig::default(),
+            test_hour: None,
         }
     }
 }
