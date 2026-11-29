@@ -22,9 +22,9 @@ Run folder: `docs/product/agent-office-utilidad/`. Spec: `spec.md` (AC1–AC75).
 | S6 | Alerta de umbral, quién consume y píldora | US4, US5, US1, US3 | AC15, AC16, AC17, AC18, AC57 | S5 | approved |
 | S7 | Flujo entre agentes y dónde se van los tokens | US9, US10 | AC32, AC33, AC34, AC35, AC36 | S5 | approved |
 | S8 | Métricas, Opciones de solo lectura e idioma | US7, US2, US17, US1–US15 | AC23, AC25, AC61, AC62 | S4 S6 | approved |
-| S9 | Fluidez y presupuestos | US17 | AC64, AC65, AC66, AC67 | - (puede ir en paralelo) | done (Codex, rama graphics) |
-| S10 | Decoración de la oficina | US18, US19 | AC68, AC69, AC70, AC71 | S9 | approved |
-| S11 | Luz según la hora, sombras y legibilidad | US19, US1, US17, US18 | AC72, AC73, AC74, AC75 | S10 S2 | approved |
+| S9 | Fluidez y presupuestos | US17 | AC64, AC65, AC66, AC67 | - (puede ir en paralelo) | done (Codex, merged dbd431d) |
+| S10 | Decoración de la oficina | US18, US19 | AC68, AC69, AC70, AC71 | S9 | done (Codex, merged dbd431d) |
+| S11 | Luz según la hora, sombras y legibilidad | US19, US1, US17, US18 | AC72, AC73, AC74, AC75 | S10 S2 | done (Codex, merged dbd431d) |
 | S12 | Mecanismo opt-in y % real | US8 | AC37, AC38, AC39, AC40, AC41 | S5 (Paso 0A antes; se saltea si falla) | approved |
 | S13 | Responder preguntas desde la app | US13 | AC43, AC44, AC46, AC47, AC55 | S2 S12 (Paso 0B antes; partes que fallen → US15) | approved |
 | S14 | Aprobar permisos y deshacer el control | US13, US15 | AC45, AC48, AC49, AC59, AC60 | S13 | approved |
@@ -99,18 +99,18 @@ Run folder: `docs/product/agent-office-utilidad/`. Spec: `spec.md` (AC1–AC75).
 | AC61 | US2, US7, US17 | S8 | pendiente |
 | AC62 | US1–US15 | S8 | pendiente |
 | AC63 | US8, US13 | S15 | pendiente |
-| AC64 | US17 | S9 | pendiente |
-| AC65 | US17 | S9 | pendiente |
-| AC66 | US17, borde | S9 | pendiente |
-| AC67 | US17 | S9 | pendiente |
-| AC68 | US18 | S10 | pendiente |
-| AC69 | US18 | S10 | pendiente |
-| AC70 | US18 | S10 | pendiente |
-| AC71 | US18, US19 | S10 | pendiente |
-| AC72 | US19 | S11 | pendiente |
-| AC73 | US19 | S11 | pendiente |
-| AC74 | US19, US1 | S11 | pendiente |
-| AC75 | US17, US18, US19 | S11 | pendiente |
+| AC64 | US17 | S9 | pass (Codex) |
+| AC65 | US17 | S9 | pass (Codex) |
+| AC66 | US17, borde | S9 | pass (Codex) |
+| AC67 | US17 | S9 | pass (Codex) |
+| AC68 | US18 | S10 | pass (Codex) |
+| AC69 | US18 | S10 | pass (Codex) |
+| AC70 | US18 | S10 | pass (Codex) |
+| AC71 | US18, US19 | S10 | pass (Codex) |
+| AC72 | US19 | S11 | pass (Codex) |
+| AC73 | US19 | S11 | pass (Codex) |
+| AC74 | US19, US1 | S11 | pass (Codex) |
+| AC75 | US17, US18, US19 | S11 | pass (Codex) |
 
 MVP ACs sin slice: ninguno.
 
@@ -613,3 +613,4 @@ Los demás slices, Later (US11, US12, US14, US16) y el Out of scope del spec.
 - 2026-11-28, S2 terminado. El usuario hizo AC100 (a)(b) a mano: 5 restauraciones desde la barra de tareas y 5 con Win+D, todas bien. Respuesta: «All worked».
 - 2026-11-28, plan de S3: aprobado («Aprobar»). AC10 (c) pasa a S13. Paso 0C: el usuario autorizó la instalación temporal aparte «Agent Office 0C» («Sí, autorizo») y pidió saltear C6, que no toca su configuración de Windows («Saltearlo»).
 - 2026-11-28, Paso 0C: PASA (ver paso-0c.md). AC8 se exige en la rama con la sesión seleccionada. El clic desde el centro de notificaciones (banner vencido) y con la app cerrada no llega: queda fuera de alcance. La instalación temporal 0C se desinstaló y limpió por completo.
+- 2026-11-28, merge del carril gráfico (S9–S11, Codex) en functional: commit dbd431d. Respuesta del usuario: «Yes, merge». Conflictos aditivos en config.rs, commands.rs, lib.rs e ipc.ts, resueltos conservando los dos lados. Pasan todos los tests y los builds.
