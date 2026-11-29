@@ -207,6 +207,14 @@ export function rotate(dir: 1 | -1): void {
   );
 }
 
+/** Composites only the canvas; HTML overlays and render cadence are unaffected. */
+export function setFloorDimmed(dimmed: boolean): void {
+  if (!renderer) return;
+  const style = renderer.domElement.style;
+  const filter = dimmed ? "brightness(0.82)" : "";
+  if (style.filter !== filter) style.filter = filter;
+}
+
 export function renderInfo(): { calls: number; geometries: number } {
   return renderer
     ? { calls: renderer.info.render.calls, geometries: renderer.info.memory.geometries }
