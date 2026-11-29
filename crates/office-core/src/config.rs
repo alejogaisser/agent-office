@@ -1,3 +1,4 @@
+use crate::model::WaitReason;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -45,6 +46,31 @@ fn d_true() -> bool {
     true
 }
 
+/// Which waits raise a Windows notification (A4: only «Permiso» is on by default).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct NotifyConfig {
+    pub permission: bool,
+    pub question: bool,
+    pub finished: bool,
+}
+
+impl Default for NotifyConfig {
+    fn default() -> Self {
+        NotifyConfig { permission: true, question: false, finished: false }
+    }
+}
+
+impl NotifyConfig {
+    pub fn allows(&self, r: WaitReason) -> bool {
+        match r {
+            WaitReason::Permission => self.permission,
+            WaitReason::Question => self.question,
+            WaitReason::Finished => self.finished,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Config {
@@ -71,6 +97,8 @@ pub struct Config {
     /// A «finished» wait leaves the list after this long (minutes).
     #[serde(default = "d_finished")]
     pub finished_max_minutes: u32,
+    #[serde(default)]
+    pub notify: NotifyConfig,
 }
 
 impl Default for Config {
@@ -87,6 +115,7 @@ impl Default for Config {
             use_session_registry: true,
             relay_window_seconds: d_relay(),
             finished_max_minutes: d_finished(),
+            notify: NotifyConfig::default(),
         }
     }
 }

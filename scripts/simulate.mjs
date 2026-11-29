@@ -2,7 +2,7 @@
 // Writes synthetic Claude Code sessions into a temp "claude dir" so the app can be
 // exercised without real sessions. No dependencies.
 //
-//   node scripts/simulate.mjs --root <dir> --scenario static|basic|spawn|multi|soak|multi-team|walk|relay|overflow|waiting|waiting-background|waiting-finished|waiting-readonly
+//   node scripts/simulate.mjs --root <dir> --scenario static|basic|spawn|multi|soak|multi-team|walk|relay|overflow|waiting|waiting-background|waiting-finished|waiting-readonly|waiting-permission|waiting-burst
 //        [--subs 4] [--sessions 5] [--idle] [--minutes 10] [--rate 20] [--seconds 600]
 //        basic:              [--hold <s>]  keep the registry file alive s seconds after end of turn
 //        waiting:            [--quiet] [--question-age <s>] [--answer-after 180]   (prints C_PID; C has its own process)
@@ -10,6 +10,8 @@
 //        waiting-finished:   [--reason finished|question|permission] [--age <s>] [--reply-after <s>]
 //                            [--no-registry] [--distractors] [--seconds 4000]
 //        waiting-readonly:   [--command-length 320] [--malformed] [--seconds 600]   (prints CMD_LEN)
+//        waiting-permission: [--answer-after <s>] [--seconds 600]   (A busy, B waits for permission 3 s in; prints CHECK AC7)
+//        waiting-burst:      [--spread 2.5] [--seconds 300]   (A works; P1..P3 wait for permission within --spread s; prints T0 and CHECK AC9b end)
 //
 // Run the app with AGENT_OFFICE_CLAUDE_DIR=<dir>. Prints `WRITE <iso> <what>` per write.
 import fs from "node:fs";
@@ -28,7 +30,7 @@ const args = Object.fromEntries(
 const root = args.root;
 const scenario = args.scenario ?? "basic";
 if (!root || typeof root !== "string") {
-  console.error("usage: simulate.mjs --root <dir> --scenario static|basic|spawn|multi|soak|multi-team|walk|relay|overflow|waiting|waiting-background|waiting-finished|waiting-readonly");
+  console.error("usage: simulate.mjs --root <dir> --scenario static|basic|spawn|multi|soak|multi-team|walk|relay|overflow|waiting|waiting-background|waiting-finished|waiting-readonly|waiting-permission|waiting-burst");
   process.exit(2);
 }
 const projectsDir = path.join(root, "projects");
@@ -483,6 +485,54 @@ async function waitingReadonlyScenario() {
   await hold(seconds);
 }
 
+/** A is busy with a pending Read (something to select); B then waits for permission on a Bash command. */
+async function waitingPermissionScenario() {
+  const seconds = Number(args.seconds ?? 600);
+  const answerAfter = args["answer-after"] === undefined ? null : Number(args["answer-after"]);
+  const a = makeSession(0, "A");
+  const b = makeSession(1, "B");
+  append(a.main, [toolUse(uid("toolu"), "Read", { file_path: "src/a.ts" })], "A main running");
+  console.log("READY waiting-permission");
+  await sleep(3000);
+  const id = uid("toolu");
+  append(b.main, [toolUse(id, "Bash", { command: "echo SECRET-CMD-AC7 > C:\sim\secret\out.txt" })], "B asked permission");
+  setRegistry(b, "waiting");
+  console.log(`CHECK AC7 ${iso()}`);
+  if (answerAfter !== null) {
+    await sleep(answerAfter * 1000);
+    append(b.main, [toolResult(id)], "B permission answered");
+    setRegistry(b, "busy");
+  }
+  await hold(seconds);
+}
+
+/** A works with a delta every 1.5 s; P1..P3 enter permission waits at t0, t0+spread/2, t0+spread. */
+async function waitingBurstScenario() {
+  const seconds = Number(args.seconds ?? 300);
+  const spread = Number(args.spread ?? 2.5) * 1000;
+  const a = makeSession(0, "A");
+  const ps = [1, 2, 3].map((i) => makeSession(i, `P${i}`));
+  console.log("READY waiting-burst");
+  const t0 = Date.now();
+  console.log(`T0 ${new Date(t0).toISOString()}`);
+  const runA = async () => {
+    while (Date.now() < t0 + seconds * 1000) {
+      const id = uid("toolu");
+      append(a.main, [toolUse(id, "Edit", { file_path: "src/app.ts", old_string: "a", new_string: "b" })], "A edit");
+      await sleep(1500);
+      append(a.main, [toolResult(id)], "A edit result");
+      await sleep(1500);
+    }
+  };
+  const runP = async (p, k) => {
+    await sleep(Math.max(0, t0 + (k * spread) / 2 - Date.now()));
+    append(p.main, [toolUse(uid("toolu"), "Bash", { command: "echo burst" })], `P${k + 1} asked permission`);
+    setRegistry(p, "waiting");
+  };
+  await Promise.all([runA(), ...ps.map(runP), sleep(seconds * 1000)]);
+  console.log(`CHECK AC9b end ${iso()}`);
+}
+
 switch (scenario) {
   case "waiting":
     await waitingScenario();
@@ -492,6 +542,12 @@ switch (scenario) {
     break;
   case "waiting-finished":
     await waitingFinishedScenario();
+    break;
+  case "waiting-permission":
+    await waitingPermissionScenario();
+    break;
+  case "waiting-burst":
+    await waitingBurstScenario();
     break;
   case "waiting-readonly":
     await waitingReadonlyScenario();

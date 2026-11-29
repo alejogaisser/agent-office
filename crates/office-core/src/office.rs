@@ -315,6 +315,20 @@ impl Session {
         self.project()
     }
 
+    /// Title safe to leave the window (notifications, logs): never the last prompt.
+    fn notify_title(&self) -> String {
+        if let Some(n) = self.reg.as_ref().and_then(|r| r.name.clone()) {
+            return n;
+        }
+        if let Some(t) = self.custom_title.as_ref().filter(|t| !t.is_empty()) {
+            return t.clone();
+        }
+        if let Some(t) = self.agent_name.as_ref().filter(|t| !t.is_empty()) {
+            return t.clone();
+        }
+        self.project()
+    }
+
     fn project(&self) -> String {
         let cwd = if self.cwd.is_empty() {
             self.reg.as_ref().map(|r| r.cwd.as_str()).unwrap_or("")
@@ -1204,6 +1218,22 @@ impl Office {
         } else {
             Some(delta)
         }
+    }
+
+    /// Current waits with a title that is safe to show outside the window.
+    pub fn current_waits(&self) -> Vec<crate::notify::WaitEntry> {
+        let fm = self.cfg.finished_max_ms();
+        self.sessions
+            .values()
+            .filter_map(|s| {
+                s.wait(self.last_now, fm).map(|w| crate::notify::WaitEntry {
+                    session_id: s.id.clone(),
+                    title: s.notify_title(),
+                    reason: w.reason,
+                    since: w.since,
+                })
+            })
+            .collect()
     }
 
     pub fn snapshot(&self) -> Snapshot {

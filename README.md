@@ -12,7 +12,15 @@ Agent Office is a small Windows 11 desktop app that shows every open Claude Code
 - "Ir a Claude" brings the already-open Claude desktop window to the front using Windows window APIs (it lists top-level windows and activates one). It launches nothing, reads and writes no files and uses no network. If the window cannot be found or Windows refuses, the app shows a notice instead.
 - The only files it writes are its own config in `%APPDATA%\agent-office\` and the optional debug log in `%LOCALAPPDATA%\agent-office\`. (The WebView2 runtime keeps its own browser cache under `%LOCALAPPDATA%\dev.agent-office.app\`; the app itself does not write there.)
 
-Prompts, file paths, and commands from your sessions are shown on screen only. Nothing is persisted.
+Prompts, file paths, and commands from your sessions are shown on screen only and never put in notifications; the app persists none of them.
+
+### Windows notifications
+
+- What they show: the session title and the reason (Permiso, Pregunta or Terminó), or the project folder name when the session has no title. Never questions, paths, commands or prompts.
+- When: only while the Agent Office window does not have the focus (minimized, beside another window or covered by one). Waits that already exist when the app opens do not notify, and a wait notifies once while it lasts. A burst within a few seconds becomes a single notice ("N sesiones te esperan").
+- Windows keeps them in its notification center. They use the Windows notification API directly: no plugin and no network.
+- With the window closed there are no notices (the app does not run in the background). Do Not Disturb or Focus Assist can silence the banner (the notice still lands in the notification center). If Windows blocks the notices for the app, the app keeps working and leaves one warning line in the debug log.
+- Clicking a banner brings the app to the front on the "Ahora" tab with that session selected. Clicking from the notification center after the banner expired, or with the app closed, does not reach the app.
 
 ## Floors and teams
 
@@ -50,10 +58,12 @@ npx --prefix ui tauri build      # NSIS installer in target/release/bundle/nsis/
 cargo test -p office-core        # core tests (no GUI needed)
 ```
 
+Windows notifications need the app installed with the NSIS installer: the installer creates the Start menu shortcut whose identity Windows uses to show them. A bare `agent-office.exe` that was never installed may show nothing. Under `tauri dev` they appear under the name "Windows PowerShell".
+
 Other tools:
 
 - `cargo run -p office-core --bin office-dump -- --once` prints the current state as JSON. `--follow` streams each change as NDJSON, so another renderer could consume the same contract.
-- `node scripts/simulate.mjs --root <tmp> --scenario spawn|multi|static|basic|soak|multi-team|walk|relay|overflow|waiting|waiting-background|waiting-finished|waiting-readonly` writes fake sessions into a temp folder. Point the app at it with `AGENT_OFFICE_CLAUDE_DIR=<tmp>`.
+- `node scripts/simulate.mjs --root <tmp> --scenario spawn|multi|static|basic|soak|multi-team|walk|relay|overflow|waiting|waiting-background|waiting-finished|waiting-readonly|waiting-permission|waiting-burst` writes fake sessions into a temp folder. Point the app at it with `AGENT_OFFICE_CLAUDE_DIR=<tmp>`.
 - `pwsh scripts/measure-resources.ps1 -Name agent-office -Seconds 60` prints `{cpuPercent, privateMB, hostPrivateMB, processCount}` for the app and its WebView2 children.
 
 ## Config
@@ -73,6 +83,7 @@ Optional file `%APPDATA%\agent-office\config.json`. Missing or invalid files fal
 | `maxInitialReadBytes` | `8388608` | At most this many trailing bytes of a transcript are read at startup |
 | `useSessionRegistry` | `true` | Use `~/.claude/sessions/<pid>.json` to detect open and closed sessions |
 | `relayWindowSeconds` | `600` | A subagent spawned by Main within this window after a subagent of another team returned counts as a cross-floor relay |
+| `notify` | `{"permission": true, "question": false, "finished": false}` | Which waits raise a Windows notification while the window has no focus: `permission` (Permiso), `question` (Pregunta) and `finished` (Terminó). Every key is optional |
 
 ## Environment variables
 

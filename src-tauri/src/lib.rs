@@ -1,6 +1,7 @@
 mod commands;
 mod focus;
 mod logging;
+mod toast;
 mod watcher;
 mod worker;
 

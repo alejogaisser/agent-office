@@ -15,7 +15,7 @@ Run folder: `docs/product/agent-office-utilidad/`. Spec: `spec.md` (AC1–AC75).
 |---|---|---|---|---|---|
 | S1 | «Te esperan» de punta a punta | US1 | AC1, AC2, AC3, AC4, AC5 | - | done |
 | S2 | Bordes de espera, píldoras y solo lectura | US1, US15 | AC6, AC50, AC54, AC56, AC58 | S1 | done |
-| S3 | Notificaciones de Windows | US2 | AC7, AC8, AC9, AC10, AC11 | S1 (Paso 0C antes) | approved |
+| S3 | Notificaciones de Windows | US2 | AC7, AC8, AC9, AC10, AC11 | S1 (Paso 0C antes) | done |
 | S4 | Línea de tiempo y log de uso | US6, US7 | AC19, AC20, AC21, AC22, AC24 | S1 | approved |
 | S4b | Qué hace cada persona, filtrar sesiones viejas, pisos vacíos | nuevo (pedido del usuario) | a definir por el architect (IDs nuevos, sin chocar con AC1–AC75 ni los ya usados) | S4 | approved |
 | S5 | Ventana de 5 h y escaneo histórico | US3, US10 | AC12, AC13, AC14, AC53 | S1 | approved |
@@ -42,11 +42,11 @@ Run folder: `docs/product/agent-office-utilidad/`. Spec: `spec.md` (AC1–AC75).
 | AC4 | US1 | S1 | pass |
 | AC5 | US1, borde | S1 | pass |
 | AC6 | US1, borde | S2 | pass |
-| AC7 | US2 | S3 | pendiente |
-| AC8 | US2 | S3 | pendiente |
-| AC9 | US2, borde | S3 | pendiente |
-| AC10 | US2, borde | S3 | pendiente |
-| AC11 | US2, borde | S3 | pendiente |
+| AC7 | US2 | S3 | pass |
+| AC8 | US2 | S3 | pass |
+| AC9 | US2, borde | S3 | pass |
+| AC10 | US2, borde | S3 (parcial: a, b) + S13 (c) | parcial (a, b pass; c en S13) |
+| AC11 | US2, borde | S3 | pass (camino real con la notificación apagada en Windows sin verificar, a pedido del usuario) |
 | AC12 | US3 | S5 | pendiente |
 | AC13 | US3 | S5 | pendiente |
 | AC14 | US3, borde | S5 | pendiente |
@@ -611,3 +611,5 @@ Los demás slices, Later (US11, US12, US14, US16) y el Out of scope del spec.
 - 2026-11-28, el usuario pausó el build hasta mañana. Estado: S2 con el fix cycle 1 implementado, re-verificación del tester en pausa (retomar con el mismo tester). Pendiente del usuario: AC100 (a)(b), 10 restauraciones a mano.
 - 2026-11-28, S2: AC100 (c) falló después de los 2 ciclos de arreglo (3 de 5 restauraciones desde otro proceso quedaron congeladas). El usuario aprobó un ciclo extra: «Un ciclo extra». Arreglo: mientras el host cree que la ventana está minimizada, chequear el estado real 1 vez por segundo.
 - 2026-11-28, S2 terminado. El usuario hizo AC100 (a)(b) a mano: 5 restauraciones desde la barra de tareas y 5 con Win+D, todas bien. Respuesta: «All worked».
+- 2026-11-28, plan de S3: aprobado («Aprobar»). AC10 (c) pasa a S13. Paso 0C: el usuario autorizó la instalación temporal aparte «Agent Office 0C» («Sí, autorizo») y pidió saltear C6, que no toca su configuración de Windows («Saltearlo»).
+- 2026-11-28, Paso 0C: PASA (ver paso-0c.md). AC8 se exige en la rama con la sesión seleccionada. El clic desde el centro de notificaciones (banner vencido) y con la app cerrada no llega: queda fuera de alcance. La instalación temporal 0C se desinstaló y limpió por completo.

@@ -1,0 +1,356 @@
+//! Windows toasts for waiting sessions (S3). The policy (what, when, grouping, texts) lives in
+//! `office_core::notify`; this file only asks for the focus and shows the toast, straight
+//! through the Windows API (no plugin, no network, ADR 0001).
+//!
+//! Every decision that does not need Windows is pure and lives behind `ToastApi`
+//! (`deliver_with`, `parse_launch`), so unit tests run it on a fake.
+//! The log never carries titles or texts, only ids, counts and reasons.
+use crate::logging::log;
+use office_core::notify::ToastText;
+use office_core::WaitReason;
+use serde::Serialize;
+use std::sync::mpsc::{channel, Sender};
+use tauri::{AppHandle, Emitter, Manager};
+
+const LAUNCH_PREFIX: &str = "ao-session=";
+const LAUNCH_MAX: usize = 128;
+
+/// `ao-session=<id>` -> `<id>`, only for 1..=128 chars of `[A-Za-z0-9_-]`.
+pub(crate) fn parse_launch(args: &str) -> Option<String> {
+    let id = args.strip_prefix(LAUNCH_PREFIX)?;
+    let ok = !id.is_empty()
+        && id.len() <= LAUNCH_MAX
+        && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    ok.then(|| id.to_string())
+}
+
+pub(crate) fn launch_arg(id: &str) -> String {
+    format!("{LAUNCH_PREFIX}{id}")
+}
+
+pub(crate) enum Delivery {
+    Shown,
+    NotDelivered(String),
+}
+
+pub(crate) trait ToastApi {
+    /// `Some(why)` when Windows will not show toasts for this app.
+    fn blocked(&mut self) -> Option<String>;
+    fn show(&mut self, t: &ToastText, launch: &str) -> Result<(), String>;
+}
+
+/// Asks Windows first and only then shows. A blocked app never reaches `show`.
+pub(crate) fn deliver_with(api: &mut impl ToastApi, t: &ToastText) -> Delivery {
+    if let Some(why) = api.blocked() {
+        return Delivery::NotDelivered(format!("disabled {why}"));
+    }
+    match api.show(t, &launch_arg(&t.launch_session)) {
+        Ok(()) => Delivery::Shown,
+        Err(e) => Delivery::NotDelivered(format!("show error {e}")),
+    }
+}
+
+fn reason_name(r: Option<WaitReason>) -> &'static str {
+    match r {
+        Some(WaitReason::Permission) => "permission",
+        Some(WaitReason::Question) => "question",
+        Some(WaitReason::Finished) => "finished",
+        None => "mixed",
+    }
+}
+
+fn log_delivery(t: &ToastText, d: &Delivery) {
+    match d {
+        Delivery::Shown => log(&format!(
+            "notify shown n={} reason={} sessions={}",
+            t.sessions.len(),
+            reason_name(t.reason),
+            t.sessions.join(",")
+        )),
+        Delivery::NotDelivered(why) => log(&format!("notify not delivered: {why}")),
+    }
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct NotifyClick {
+    session_id: Option<String>,
+}
+
+/// A click on a toast: restore the window, then tell the UI which session to select.
+/// Runs on a Windows thread-pool thread.
+fn on_click(app: &AppHandle, session: Option<String>) {
+    log(&format!("notify click session={}", session.as_deref().unwrap_or("none")));
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+        crate::apply_minimized(&w.as_ref().window(), false);
+    }
+    let _ = app.emit("office://notify-click", NotifyClick { session_id: session });
+}
+
+/// True when the main window is the foreground window and not minimized.
+/// Any error answers `false` (better a notice too many than none).
+pub fn app_has_focus(app: &AppHandle) -> bool {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsIconic};
+        let Some(w) = app.get_webview_window("main") else { return false };
+        let Ok(hwnd) = w.hwnd() else { return false };
+        unsafe {
+            let fg = GetForegroundWindow();
+            !fg.is_null() && fg as usize == hwnd.0 as usize && IsIconic(hwnd.0 as _) == 0
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = app;
+        false
+    }
+}
+
+/// Handle to the toast thread. The worker never blocks on Windows: it only sends.
+pub struct Toasts {
+    tx: Option<Sender<ToastText>>,
+}
+
+impl Toasts {
+    pub fn start(app: AppHandle) -> Toasts {
+        Toasts { tx: imp::spawn(app) }
+    }
+
+    pub fn show(&self, t: ToastText) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(t);
+        } else {
+            log("notify not delivered: no toast thread");
+        }
+    }
+}
+
+#[cfg(windows)]
+mod imp {
+    use super::*;
+    use std::collections::VecDeque;
+    use windows::core::{Interface, HSTRING};
+    use windows::Data::Xml::Dom::{XmlDocument, XmlElement};
+    use windows::Foundation::TypedEventHandler;
+    use windows::UI::Notifications::{
+        NotificationSetting, ToastActivatedEventArgs, ToastFailedEventArgs, ToastNotification,
+        ToastNotificationManager, ToastNotifier,
+    };
+    use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+
+    const POWERSHELL_AUMID: &str =
+        "{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe";
+    const KEEP: usize = 16;
+
+    /// Fixed template; titles and texts go in as text nodes and the launch string as an
+    /// attribute, never concatenated into the XML.
+    pub(super) fn build_doc(t: &ToastText, launch: &str) -> windows::core::Result<XmlDocument> {
+        let doc = XmlDocument::new()?;
+        doc.LoadXml(&HSTRING::from(
+            "<toast><visual><binding template=\"ToastGeneric\"><text/><text/></binding></visual></toast>",
+        ))?;
+        let root = doc.GetElementsByTagName(&HSTRING::from("toast"))?.Item(0)?;
+        root.cast::<XmlElement>()?.SetAttribute(&HSTRING::from("launch"), &HSTRING::from(launch))?;
+        let texts = doc.GetElementsByTagName(&HSTRING::from("text"))?;
+        for (i, s) in [&t.title, &t.body].into_iter().enumerate() {
+            let node = texts.Item(i as u32)?;
+            node.AppendChild(&doc.CreateTextNode(&HSTRING::from(s.as_str()))?)?;
+        }
+        Ok(doc)
+    }
+
+    struct WinRtApi {
+        app: AppHandle,
+        notifier: ToastNotifier,
+        /// Keeps the last toasts alive so `Activated` still fires.
+        kept: VecDeque<ToastNotification>,
+    }
+
+    fn setting_name(s: NotificationSetting) -> String {
+        match s.0 {
+            1 => "DisabledForApplication".into(),
+            2 => "DisabledForUser".into(),
+            3 => "DisabledByGroupPolicy".into(),
+            4 => "DisabledByManifest".into(),
+            n => format!("Setting({n})"),
+        }
+    }
+
+    impl ToastApi for WinRtApi {
+        fn blocked(&mut self) -> Option<String> {
+            match self.notifier.Setting() {
+                Ok(s) if s == NotificationSetting::Enabled => None,
+                Ok(s) => Some(setting_name(s)),
+                Err(e) => {
+                    // The first call for a freshly installed AUMID can fail (0x80070490):
+                    // unknown, so try to show anyway.
+                    log(&format!("notify setting unknown {}", e.code()));
+                    None
+                }
+            }
+        }
+
+        fn show(&mut self, t: &ToastText, launch: &str) -> Result<(), String> {
+            let doc = build_doc(t, launch).map_err(|e| e.code().to_string())?;
+            let toast = ToastNotification::CreateToastNotification(&doc).map_err(|e| e.code().to_string())?;
+            let app = self.app.clone();
+            toast
+                .Activated(&TypedEventHandler::new(move |_, args: windows::core::Ref<'_, windows::core::IInspectable>| {
+                    let session = args
+                        .as_ref()
+                        .and_then(|a| a.cast::<ToastActivatedEventArgs>().ok())
+                        .and_then(|a| a.Arguments().ok())
+                        .and_then(|h| parse_launch(&h.to_string()));
+                    on_click(&app, session);
+                    Ok(())
+                }))
+                .map_err(|e| e.code().to_string())?;
+            toast
+                .Failed(&TypedEventHandler::new(move |_, args: windows::core::Ref<'_, ToastFailedEventArgs>| {
+                    let hr = args.as_ref().and_then(|a| a.ErrorCode().ok()).map(|c| c.to_string());
+                    log(&format!("notify not delivered: failed {}", hr.unwrap_or_default()));
+                    Ok(())
+                }))
+                .map_err(|e| e.code().to_string())?;
+            self.notifier.Show(&toast).map_err(|e| e.code().to_string())?;
+            self.kept.push_back(toast);
+            while self.kept.len() > KEEP {
+                self.kept.pop_front();
+            }
+            Ok(())
+        }
+    }
+
+    pub(super) fn spawn(app: AppHandle) -> Option<Sender<ToastText>> {
+        let (tx, rx) = channel::<ToastText>();
+        let spawned = std::thread::Builder::new().name("toasts".into()).spawn(move || {
+            unsafe {
+                let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            }
+            let aumid = if cfg!(debug_assertions) {
+                POWERSHELL_AUMID.to_string()
+            } else {
+                app.config().identifier.clone()
+            };
+            log(&format!("notify aumid={aumid}"));
+            let notifier = match ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(aumid.as_str())) {
+                Ok(n) => n,
+                Err(e) => {
+                    log(&format!("notify not delivered: notifier error {}", e.code()));
+                    // Keep draining so every toast still leaves one line.
+                    while let Ok(t) = rx.recv() {
+                        log_delivery(&t, &Delivery::NotDelivered(format!("notifier error {}", e.code())));
+                    }
+                    return;
+                }
+            };
+            let mut api = WinRtApi { app, notifier, kept: VecDeque::new() };
+            while let Ok(t) = rx.recv() {
+                let d = deliver_with(&mut api, &t);
+                log_delivery(&t, &d);
+            }
+        });
+        spawned.ok().map(|_| tx)
+    }
+}
+
+#[cfg(not(windows))]
+mod imp {
+    use super::*;
+    pub(super) fn spawn(_app: AppHandle) -> Option<Sender<ToastText>> {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct FakeApi {
+        blocked: Option<String>,
+        fail: bool,
+        calls: Vec<&'static str>,
+    }
+
+    impl ToastApi for FakeApi {
+        fn blocked(&mut self) -> Option<String> {
+            self.calls.push("blocked");
+            self.blocked.clone()
+        }
+        fn show(&mut self, _t: &ToastText, _launch: &str) -> Result<(), String> {
+            self.calls.push("show");
+            if self.fail {
+                Err("0x80004005".into())
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    fn text() -> ToastText {
+        ToastText {
+            title: "Sim B".into(),
+            body: "Te espera · Permiso".into(),
+            launch_session: "00000000-0000-4000-8000-000000001001".into(),
+            sessions: vec!["00000000-0000-4000-8000-000000001001".into()],
+            reason: Some(WaitReason::Permission),
+        }
+    }
+
+    #[test]
+    fn toast_blocked_does_not_show() {
+        let mut api = FakeApi { blocked: Some("DisabledForUser".into()), fail: false, calls: vec![] };
+        match deliver_with(&mut api, &text()) {
+            Delivery::NotDelivered(m) => assert_eq!(m, "disabled DisabledForUser"),
+            Delivery::Shown => panic!("must not show"),
+        }
+        assert_eq!(api.calls, vec!["blocked"]);
+    }
+
+    #[test]
+    fn toast_show_error_is_not_delivered() {
+        let mut api = FakeApi { blocked: None, fail: true, calls: vec![] };
+        match deliver_with(&mut api, &text()) {
+            Delivery::NotDelivered(m) => assert!(m.starts_with("show error "), "{m}"),
+            Delivery::Shown => panic!("show failed"),
+        }
+        assert_eq!(api.calls, vec!["blocked", "show"]);
+    }
+
+    #[test]
+    fn toast_ok_is_shown() {
+        let mut api = FakeApi { blocked: None, fail: false, calls: vec![] };
+        assert!(matches!(deliver_with(&mut api, &text()), Delivery::Shown));
+    }
+
+    #[test]
+    fn toast_parse_launch() {
+        let id = "00000000-0000-4000-8000-000000001001";
+        assert_eq!(parse_launch(&format!("ao-session={id}")), Some(id.to_string()));
+        assert_eq!(parse_launch(&launch_arg(id)), Some(id.to_string()));
+        for bad in ["", "ao-session=", "x=1", "ao-session=a\"b", "ao-session=a<b", "ao-session=a b"] {
+            assert_eq!(parse_launch(bad), None, "{bad:?}");
+        }
+        assert_eq!(parse_launch(&format!("ao-session={}", "a".repeat(128))).map(|s| s.len()), Some(128));
+        assert_eq!(parse_launch(&format!("ao-session={}", "a".repeat(129))), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn toast_xml_escapes_text() {
+        use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        }
+        let mut t = text();
+        t.title = "<b>&\"x\"".into();
+        let doc = imp::build_doc(&t, "ao-session=abc").unwrap();
+        let xml = doc.GetXml().unwrap().to_string();
+        assert!(xml.contains("&lt;b&gt;&amp;"), "{xml}");
+        assert!(xml.contains("launch=\"ao-session=abc\""), "{xml}");
+    }
+}

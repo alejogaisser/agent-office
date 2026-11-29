@@ -4,6 +4,7 @@ pub mod discovery;
 pub mod layout;
 pub mod line;
 pub mod model;
+pub mod notify;
 pub mod office;
 pub mod probe;
 pub mod reducer;

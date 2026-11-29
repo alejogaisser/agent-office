@@ -1,7 +1,9 @@
 //! One thread owns the Office. It blocks on `recv_timeout` until the nearest
 //! deadline, so there is no fixed tick. Emits are coalesced to one per 100 ms.
 use crate::logging::log;
+use crate::toast;
 use crate::watcher::OfficeWatcher;
+use office_core::notify::{Flush, Notifier};
 use office_core::{Config, Delta, Office, Snapshot, SystemProbe};
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -35,6 +37,9 @@ pub fn run(app: AppHandle, cfg: Config, rx: Receiver<WorkerMsg>, mut watcher: Op
     let mut office = Office::new(cfg, Box::new(SystemProbe));
     let snap = office.initial_scan(now_ms());
     log(&format!("initial scan sessions={}", snap.sessions.len()));
+    let mut notifier = Notifier::new(office.config().notify);
+    notifier.seed(&office.current_waits());
+    let toasts = toast::Toasts::start(app.clone());
     let mut visible = true;
     let mut dirty = false;
     let mut pending: HashSet<PathBuf> = HashSet::new();
@@ -55,6 +60,9 @@ pub fn run(app: AppHandle, cfg: Config, rx: Receiver<WorkerMsg>, mut watcher: Op
         let now = now_ms();
         let mut wake = next_poll;
         if let Some(dl) = office.next_deadline_ms() {
+            wake = wake.min(dl);
+        }
+        if let Some(dl) = notifier.deadline() {
             wake = wake.min(dl);
         }
         if !pending.is_empty() {
@@ -91,13 +99,24 @@ pub fn run(app: AppHandle, cfg: Config, rx: Receiver<WorkerMsg>, mut watcher: Op
         if !pending.is_empty() && now - first_pending >= DEBOUNCE_MS {
             let paths: Vec<PathBuf> = pending.drain().collect();
             emit(office.on_paths_changed(&paths, now), visible, &mut dirty);
+            notifier.observe(&office.current_waits(), now);
         }
         if now >= next_poll {
             let interval = if visible && office.any_working() { poll_working } else { IDLE_POLL_MS };
             next_poll = now + interval;
             emit(office.poll(now), visible, &mut dirty);
+            notifier.observe(&office.current_waits(), now);
         } else if office.next_deadline_ms().map_or(false, |dl| now >= dl) {
             emit(office.tick(now), visible, &mut dirty);
+            notifier.observe(&office.current_waits(), now);
+        }
+        // Notifications keep working while the window is minimized (no emits, same detection).
+        if notifier.deadline().map_or(false, |dl| dl <= now) {
+            match notifier.flush(&office.current_waits(), now, toast::app_has_focus(&app)) {
+                Flush::Toast(t) => toasts.show(t),
+                Flush::Suppressed(k) => log(&format!("notify suppressed focused n={k}")),
+                Flush::NotDue | Flush::Empty => {}
+            }
         }
     }
 }

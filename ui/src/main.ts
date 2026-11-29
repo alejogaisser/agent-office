@@ -7,6 +7,7 @@ import {
   getSnapshot,
   onDelta,
   onMinimized,
+  onNotifyClick,
   setVisible,
   syncWindowState,
 } from "./ipc";
@@ -179,6 +180,19 @@ async function reloadSnapshot(): Promise<void> {
   rebuildAll();
 }
 
+/** A notification was clicked: reload, then show that session on Ahora (or just open Ahora). */
+async function handleNotifyClick(id: string | null): Promise<void> {
+  await reloadSnapshot().catch(() => {});
+  if (typeof id === "string" && store.sessions.has(id)) {
+    selectBuilding(id);
+    panel.render();
+    panel.focusWait(id);
+    return;
+  }
+  if (panel.collapsed) panel.setCollapsed(false);
+  panel.openTab("ahora");
+}
+
 let minimized = false;
 let lastWake = 0;
 /** The window cannot get focus or input while minimized: if it does, the host flag is stale, so resync. */
@@ -233,6 +247,7 @@ async function start(): Promise<void> {
     updateAmbient();
     if (!m) void reloadSnapshot();
   });
+  await onNotifyClick((id) => void handleNotifyClick(id));
   await reloadSnapshot();
 }
 

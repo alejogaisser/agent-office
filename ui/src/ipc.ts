@@ -42,3 +42,8 @@ export function onDelta(cb: (d: Delta) => void): Promise<UnlistenFn> {
 export function onMinimized(cb: (minimized: boolean) => void): Promise<UnlistenFn> {
   return listen<boolean>("office://minimized", (e) => cb(e.payload));
 }
+
+/** A Windows notification was clicked: the session to select, or null when unknown. */
+export function onNotifyClick(cb: (sessionId: string | null) => void): Promise<UnlistenFn> {
+  return listen<{ sessionId: string | null }>("office://notify-click", (e) => cb(e.payload?.sessionId ?? null));
+}
