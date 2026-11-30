@@ -7,6 +7,7 @@ import {
   getAmbientFps,
   getCatalog,
   getFinishedMaxMinutes,
+  getStaleAfterMinutes,
   getSnapshot,
   getUsageStatus,
   onDelta,
@@ -117,7 +118,14 @@ function updateEmpty(): void {
 }
 
 function drawSidebar(): void {
-  renderSidebar(sidebar, store, catalog, { onBuilding: selectBuilding, onFloor: selectFloor });
+  renderSidebar(sidebar, store, catalog, {
+    onBuilding: selectBuilding,
+    onFloor: selectFloor,
+    onToggleStale: () => {
+      store.showStale = !store.showStale;
+      drawSidebar();
+    },
+  });
 }
 
 function refreshWaits(): void {
@@ -264,6 +272,11 @@ async function start(): Promise<void> {
     ambientFps = await getAmbientFps();
   } catch {
     // keep the default
+  }
+  try {
+    store.staleAfterMinutes = await getStaleAfterMinutes();
+  } catch {
+    // keep the default (60)
   }
   try {
     panel.setFinishedLimit(await getFinishedMaxMinutes());

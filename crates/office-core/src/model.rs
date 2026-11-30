@@ -151,6 +151,19 @@ pub struct SessionView {
     /// Bumps with every timeline entry, so the UI knows when to ask for it again.
     #[serde(default)]
     pub timeline_rev: u64,
+    /// «Vieja»: hidden from the building list by default (S4b).
+    #[serde(default)]
+    pub stale: Option<StaleReason>,
+}
+
+/// Why a session counts as «vieja».
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum StaleReason {
+    /// No activity for `staleAfterMinutes`.
+    Quiet,
+    /// Claude has no open process for it (closed or archived).
+    NoProcess,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

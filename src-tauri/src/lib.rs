@@ -85,7 +85,7 @@ fn config_path() -> PathBuf {
 
 pub fn run() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![commands::get_snapshot, commands::set_visible, commands::get_ambient_fps, commands::get_catalog, commands::get_finished_max_minutes, commands::focus_claude, commands::sync_window_state, commands::get_graphics_test_hour, commands::get_timeline, usage::usage_mark, usage::get_usage_status])
+        .invoke_handler(tauri::generate_handler![commands::get_snapshot, commands::set_visible, commands::get_ambient_fps, commands::get_catalog, commands::get_finished_max_minutes, commands::focus_claude, commands::sync_window_state, commands::get_graphics_test_hour, commands::get_timeline, usage::usage_mark, usage::get_usage_status, commands::get_stale_after_minutes])
         .on_window_event(|window, event| {
             usage::on_window_event(window, event);
             // WebView2 never reports minimize as page-hidden, so detect it here, tell the UI
@@ -126,7 +126,7 @@ pub fn run() {
             };
             // graphics: opt-in test clock only reads the existing local config.
             let test_hour_path = cfg.test_hour.as_ref().map(|_| config_path());
-            app.manage(AppState { tx, ambient_fps: cfg.ambient_fps, finished_max_minutes: (cfg.finished_max_ms() / 60_000) as u32, test_hour_path });
+            app.manage(AppState { tx, ambient_fps: cfg.ambient_fps, finished_max_minutes: (cfg.finished_max_ms() / 60_000) as u32, stale_after_minutes: (cfg.stale_after_ms() / 60_000) as u32, test_hour_path });
             let handle = app.handle().clone();
             std::thread::Builder::new()
                 .name("office-worker".into())

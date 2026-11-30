@@ -14,6 +14,10 @@ export function getAmbientFps(): Promise<number> {
   return invoke<number>("get_ambient_fps");
 }
 
+export function getStaleAfterMinutes(): Promise<number> {
+  return invoke<number>("get_stale_after_minutes");
+}
+
 export function getFinishedMaxMinutes(): Promise<number> {
   return invoke<number>("get_finished_max_minutes");
 }

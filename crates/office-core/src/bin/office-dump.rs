@@ -17,6 +17,7 @@ fn main() {
     let mut timeline: Option<String> = None;
     let mut usage_dir: Option<PathBuf> = None;
     let mut fixed_now: Option<i64> = None;
+    let mut stale_minutes: Option<u32> = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -26,10 +27,11 @@ fn main() {
             "--catalog" => catalog = true,
             "--timeline" => timeline = args.next(),
             "--usage-dir" => usage_dir = args.next().map(PathBuf::from),
+            "--stale-minutes" => stale_minutes = args.next().and_then(|v| v.parse().ok()),
             "--now-ms" => fixed_now = args.next().and_then(|v| v.parse().ok()),
             "-h" | "--help" => {
                 eprintln!(
-                    "office-dump [--claude-dir DIR] [--once] [--follow] [--now-ms N] [--catalog]
+                    "office-dump [--claude-dir DIR] [--once] [--follow] [--now-ms N] [--stale-minutes N] [--catalog]
             [--timeline SESSION_ID [--usage-dir DIR]]"
                 );
                 return;
@@ -50,6 +52,9 @@ fn main() {
     }
     if let Some(d) = claude_dir {
         cfg.claude_dir = d;
+    }
+    if let Some(m) = stale_minutes {
+        cfg.stale_after_minutes = m;
     }
     if fixed_now.is_some() {
         // With a fixed clock, file mtimes are meaningless: disable the active window.

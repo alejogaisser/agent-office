@@ -107,3 +107,6 @@ html, body { margin: 0; height: 100%; background: #1b1f27; color: #e6e9ef; font:
 .tlnew { padding: 0 8px; border: 1px solid #6fcf97; border-radius: 8px; color: #6fcf97; font-size: 11px; font-weight: 700; }
 .tlpartial { margin: 0 0 6px; padding: 6px 8px; border: 1px solid #4f7cac; border-radius: 6px; background: #1b1f27; color: #cfd6e2; font-size: 12px; }
 .tlref, .tlfoot { margin: 6px 0; color: #8d97a8; font-size: 12px; }
+/* S4b: sesiones viejas (functional first, no polish) */
+.stale-toggle { display: block; width: 100%; margin-top: 8px; padding: 6px 8px; background: transparent; border: 1px dashed #4a5568; border-radius: 6px; color: #aeb8c8; font: inherit; font-size: 12px; cursor: pointer; }
+.building.stale .floor-title { color: #aeb8c8; }

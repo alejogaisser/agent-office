@@ -42,6 +42,9 @@ fn d_relay() -> u32 {
 fn d_finished() -> u32 {
     240
 }
+fn d_stale() -> u32 {
+    60
+}
 fn d_true() -> bool {
     true
 }
@@ -105,6 +108,10 @@ pub struct Config {
     /// Local usage log (no content). On by default; `usageLog: false` turns it off.
     #[serde(default = "d_true")]
     pub usage_log: bool,
+    /// A session with no activity for this long (minutes) is «vieja» and hidden
+    /// from the building list by default (S4b).
+    #[serde(default = "d_stale")]
+    pub stale_after_minutes: u32,
 }
 
 impl Default for Config {
@@ -124,6 +131,7 @@ impl Default for Config {
             notify: NotifyConfig::default(),
             test_hour: None,
             usage_log: true,
+            stale_after_minutes: d_stale(),
         }
     }
 }
@@ -132,6 +140,11 @@ impl Config {
     /// «Finished» wait limit in ms, clamped to 1..=10080 minutes.
     pub fn finished_max_ms(&self) -> i64 {
         self.finished_max_minutes.clamp(1, 10_080) as i64 * 60_000
+    }
+
+    /// «Vieja» threshold in ms, clamped to 1..=10080 minutes.
+    pub fn stale_after_ms(&self) -> i64 {
+        self.stale_after_minutes.clamp(1, 10_080) as i64 * 60_000
     }
 
     /// Loads the config file. Missing or invalid -> defaults plus one warning.

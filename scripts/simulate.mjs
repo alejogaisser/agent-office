@@ -2,7 +2,7 @@
 // Writes synthetic Claude Code sessions into a temp "claude dir" so the app can be
 // exercised without real sessions. No dependencies.
 //
-//   node scripts/simulate.mjs --root <dir> --scenario static|basic|spawn|multi|soak|multi-team|walk|relay|overflow|waiting|waiting-background|waiting-finished|waiting-readonly|waiting-permission|waiting-burst
+//   node scripts/simulate.mjs --root <dir> --scenario static|basic|spawn|multi|soak|multi-team|walk|relay|overflow|waiting|waiting-background|waiting-finished|waiting-readonly|waiting-permission|waiting-burst|stale
 //        [--subs 4] [--sessions 5] [--idle] [--minutes 10] [--rate 20] [--seconds 600]
 //        basic:              [--hold <s>]  keep the registry file alive s seconds after end of turn
 //        waiting:            [--quiet] [--question-age <s>] [--answer-after 180]   (prints C_PID; C has its own process)
@@ -16,6 +16,9 @@
 //                            prints EXPECT report120 / cmd60 / resets and CHECK AC19)
 //        timeline-new:       [--step-file <file> | --gap 30] [--seconds 1800]   (session A: phase 0 now, phase 1 and 2 each after <file> exists,
 //                            which is deleted when consumed; prints PHASE n done)
+//        stale:              [--flip 120] [--stale-minutes 60] [--revive <s>] [--only-stale] [--seconds 1800]
+//                            (F works, Q asks 2 h ago, T finished 25 min ago, V turns stale after --flip s, O finished 90 min ago, P busy and quiet
+//                            150 min, X finished 10 min ago without registry; prints READY stale, EXPECT listed/stale, CHECK flip and CHECK revive)
 //        timeline-big:       [--seconds 600]   (session Big: about 9 MiB transcript with backdated lines; prints EXPECT partial HH:MM and READY)
 //
 // Run the app with AGENT_OFFICE_CLAUDE_DIR=<dir>. Prints `WRITE <iso> <what>` per write.
@@ -35,7 +38,7 @@ const args = Object.fromEntries(
 const root = args.root;
 const scenario = args.scenario ?? "basic";
 if (!root || typeof root !== "string") {
-  console.error("usage: simulate.mjs --root <dir> --scenario static|basic|spawn|multi|soak|multi-team|walk|relay|overflow|waiting|waiting-background|waiting-finished|waiting-readonly|waiting-permission|waiting-burst|timeline|timeline-new|timeline-big");
+  console.error("usage: simulate.mjs --root <dir> --scenario static|basic|spawn|multi|soak|multi-team|walk|relay|overflow|waiting|waiting-background|waiting-finished|waiting-readonly|waiting-permission|waiting-burst|stale|timeline|timeline-new|timeline-big");
   process.exit(2);
 }
 const projectsDir = path.join(root, "projects");
@@ -663,6 +666,63 @@ async function timelineBigScenario() {
   await hold(seconds);
 }
 
+/** «Vieja» list (S4b): F works, Q asks, T and V finish recently, O/P/X are old or without a process. */
+async function staleScenario() {
+  const flip = Number(args.flip ?? 120);
+  const staleMin = Number(args["stale-minutes"] ?? 60);
+  const revive = args.revive === undefined ? null : Number(args.revive);
+  const onlyStale = args["only-stale"] === true;
+  const seconds = Number(args.seconds ?? 1800);
+  const t0 = Date.now();
+  /** Writes the lines as if written `ageSec` ago (the file mtime too). */
+  const aged = (s, ageSec, build) => {
+    const base = t0 - ageSec * 1000;
+    fs.writeFileSync(s.main, build(base).join("\n") + "\n");
+    if (ageSec > 0) fs.utimesSync(s.main, new Date(base), new Date(base));
+    log(`${s.name} written ${ageSec}s ago`);
+  };
+  const finished = (s, ageSec) =>
+    aged(s, ageSec, (base) => [userPrompt(s.cwd, "simulated prompt", base - 5000), endTurn(base), stopHook(base + 100)]);
+  const sessions = {};
+  if (!onlyStale) {
+    sessions.F = makeSession(0, "F", { registry: "busy" });
+    sessions.Q = makeSession(1, "Q", { registry: "waiting" });
+    aged(sessions.Q, 7200, (base) => [userPrompt(sessions.Q.cwd, "simulated prompt", base - 5000), askQuestions(uid("toolu"), [DEFAULT_QUESTION], 7200)]);
+    sessions.T = makeSession(2, "T", { registry: "idle" });
+    finished(sessions.T, 25 * 60);
+    sessions.V = makeSession(3, "V", { registry: "idle" });
+    finished(sessions.V, Math.max(1, staleMin * 60 - flip));
+  }
+  sessions.O = makeSession(4, "O", { registry: "idle" });
+  finished(sessions.O, 90 * 60);
+  sessions.P = makeSession(5, "P", { registry: "busy" });
+  aged(sessions.P, 150 * 60, (base) => {
+    const id = uid("toolu");
+    return [userPrompt(sessions.P.cwd, "simulated prompt", base - 5000), toolUse(id, "Read", { file_path: "src/a.ts" }, "tool_use", base - 1000), toolResult(id, "ok", base)];
+  });
+  sessions.X = makeSession(6, "X", { registry: false });
+  finished(sessions.X, 10 * 60);
+  console.log("READY stale");
+  console.log(onlyStale ? "EXPECT listed Sim O" : "EXPECT listed Sim F, Sim Q, Sim T, Sim V (hidden: Sim O, Sim P, X)");
+  console.log("EXPECT stale O=quiet P=quiet X=noProcess");
+  if (!onlyStale) setTimeout(() => console.log(`CHECK flip ${iso()}`), flip * 1000);
+  const jobs = [sleep(seconds * 1000)];
+  if (!onlyStale) jobs.push(basicScenario(sessions.F, seconds));
+  if (revive !== null) {
+    jobs.push(
+      (async () => {
+        await sleep(revive * 1000);
+        append(sessions.O.main, [userPrompt(sessions.O.cwd, "back again")], "O wrote");
+        setRegistry(sessions.O, "busy");
+        append(sessions.X.main, [userPrompt(sessions.X.cwd, "back again")], "X wrote");
+        setRegistry(sessions.X, "busy");
+        console.log(`CHECK revive ${iso()}`);
+      })(),
+    );
+  }
+  await Promise.all(jobs);
+}
+
 switch (scenario) {
   case "timeline":
     await timelineScenario();
@@ -678,6 +738,9 @@ switch (scenario) {
     break;
   case "waiting-background":
     await waitingBackgroundScenario();
+    break;
+  case "stale":
+    await staleScenario();
     break;
   case "waiting-finished":
     await waitingFinishedScenario();

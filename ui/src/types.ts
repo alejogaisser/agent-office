@@ -72,6 +72,8 @@ export type WaitDetail =
   | { kind: "questions"; questions: QuestionView[] }
   | { kind: "tool"; tool: string; command: string | null; target: string | null; truncated: boolean };
 
+export type StaleReason = "quiet" | "noProcess";
+
 export interface SessionView {
   id: string;
   title: string;
@@ -89,6 +91,8 @@ export interface SessionView {
   activeTeams: string[];
   /** Bumps with every timeline entry; the Sesión tab asks again when it changes. */
   timelineRev?: number;
+  /** «Vieja» (S4b): hidden from the building list by default. */
+  stale?: StaleReason | null;
 }
 
 export interface Snapshot {

@@ -12,6 +12,8 @@ pub struct AppState {
     pub ambient_fps: u32,
     /// Effective limit (clamped by the core), so the UI text matches the behaviour.
     pub finished_max_minutes: u32,
+    /// Effective «vieja» threshold (clamped by the core), for the button's tooltip.
+    pub stale_after_minutes: u32,
     // graphics: present if a test clock was configured at startup.
     pub test_hour_path: Option<std::path::PathBuf>,
 }
@@ -41,6 +43,11 @@ pub fn get_catalog() -> Catalog {
 #[tauri::command]
 pub fn get_finished_max_minutes(state: State<'_, AppState>) -> u32 {
     state.finished_max_minutes
+}
+
+#[tauri::command]
+pub fn get_stale_after_minutes(state: State<'_, AppState>) -> u32 {
+    state.stale_after_minutes
 }
 
 /// Brings the open Claude desktop window to the front. Logs only the result.

@@ -590,8 +590,42 @@ impl Session {
         SessionStatus::Idle
     }
 
+    /// Latest sign of life: transcript mtime or any agent's last activity.
+    fn last_seen(&self) -> i64 {
+        std::iter::once(self.newest_mtime)
+            .chain(std::iter::once(self.main.last_activity_at))
+            .chain(self.subs.values().map(|s| s.tracker.last_activity_at))
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// «Vieja» (S4b): closed and question/permission waits never are; otherwise
+    /// no process (Mtime source with the registry in use) or quiet for `stale_ms`.
+    fn stale(
+        &self,
+        now: i64,
+        wait: &Option<WaitInfo>,
+        status: SessionStatus,
+        stale_ms: i64,
+        registry_ok: bool,
+    ) -> Option<StaleReason> {
+        if self.closed_at.is_some() {
+            return None;
+        }
+        if matches!(wait, Some(w) if w.reason != WaitReason::Finished) {
+            return None;
+        }
+        if registry_ok && self.source == SessionSource::Mtime && status != SessionStatus::Working {
+            return Some(StaleReason::NoProcess);
+        }
+        if now - self.last_seen() >= stale_ms {
+            return Some(StaleReason::Quiet);
+        }
+        None
+    }
+
     /// Header (agents empty) plus the agents shown on the floor.
-    fn views(&self, cfg: &Config, now: i64) -> (SessionView, Vec<AgentView>) {
+    fn views(&self, cfg: &Config, now: i64, registry_ok: bool) -> (SessionView, Vec<AgentView>) {
         let mut agents = vec![self.main.view()];
         let mut active: Vec<AgentView> = Vec::new();
         let mut done: Vec<AgentView> = Vec::new();
@@ -637,13 +671,15 @@ impl Session {
         }
         let wait = self.wait(now, cfg.finished_max_ms());
         let wait_detail = self.wait_detail(&wait);
+        let status = self.status(&wait);
+        let stale = self.stale(now, &wait, status, cfg.stale_after_ms(), registry_ok);
         let header = SessionView {
             id: self.id.clone(),
             title: self.title(),
             project: self.project(),
             cwd,
             git_branch: self.git_branch.clone(),
-            status: self.status(&wait),
+            status,
             wait,
             wait_detail,
             source: self.source,
@@ -653,12 +689,13 @@ impl Session {
             archived_done: archived,
             active_teams,
             timeline_rev: self.timeline.rev,
+            stale,
         };
         (header, agents)
     }
 
-    fn diff(&mut self, cfg: &Config, now: i64, delta: &mut Delta) {
-        let (header, visible) = self.views(cfg, now);
+    fn diff(&mut self, cfg: &Config, now: i64, registry_ok: bool, delta: &mut Delta) {
+        let (header, visible) = self.views(cfg, now, registry_ok);
         let prev = self.emitted.take();
         let mut agents = HashMap::new();
         match prev {
@@ -789,6 +826,8 @@ pub struct Office {
     last_now: i64,
     /// Stale candidates read and dropped: id -> newest mtime seen.
     rejected: HashMap<String, i64>,
+    /// The session registry is on and its folder exists (enables «sin proceso»).
+    registry_ok: bool,
 }
 
 impl Office {
@@ -803,6 +842,7 @@ impl Office {
             last_scan_ms: 0,
             last_now: 0,
             rejected: HashMap::new(),
+            registry_ok: false,
         }
     }
 
@@ -853,6 +893,7 @@ impl Office {
 
     fn reload_registry(&mut self) {
         self.registry.clear();
+        self.registry_ok = self.cfg.use_session_registry && self.sessions_dir().is_dir();
         if !self.cfg.use_session_registry {
             return;
         }
@@ -886,7 +927,7 @@ impl Office {
         let ids: Vec<String> = self.sessions.keys().cloned().collect();
         for id in ids {
             if let Some(s) = self.sessions.get_mut(&id) {
-                s.diff(&self.cfg, now_ms, &mut sink);
+                s.diff(&self.cfg, now_ms, self.registry_ok, &mut sink);
             }
         }
         self.snapshot_at(now_ms)
@@ -1312,6 +1353,7 @@ impl Office {
         let window = self.window_ms();
         let grace = self.cfg.closed_grace_seconds as i64 * 1000;
         let fm = self.cfg.finished_max_ms();
+        let stale_ms = self.cfg.stale_after_ms();
         let mut best: Option<i64> = None;
         let mut upd = |v: Option<i64>| {
             if let Some(v) = v {
@@ -1325,6 +1367,14 @@ impl Office {
             }
             upd(s.settle_deadline().filter(|d| *d > self.last_now));
             upd(s.finished_deadline(self.last_now, fm).filter(|d| *d > self.last_now));
+            if s.closed_at.is_none() {
+                let wait = s.wait(self.last_now, fm);
+                let status = s.status(&wait);
+                let ask = matches!(&wait, Some(w) if w.reason != WaitReason::Finished);
+                if !ask && s.stale(self.last_now, &wait, status, stale_ms, self.registry_ok).is_none() {
+                    upd(Some(s.last_seen() + stale_ms + 1).filter(|d| *d > self.last_now));
+                }
+            }
             match s.source {
                 SessionSource::Registry => upd(s.closed_at.map(|c| c + grace)),
                 SessionSource::Mtime => {
@@ -1344,7 +1394,7 @@ impl Office {
         }
         for (id, s) in self.sessions.iter_mut() {
             if touched.map_or(true, |t| t.contains(id)) {
-                s.diff(&self.cfg, now, &mut delta);
+                s.diff(&self.cfg, now, self.registry_ok, &mut delta);
             }
         }
         if delta.is_empty() {
@@ -1384,7 +1434,7 @@ impl Office {
             .sessions
             .values()
             .map(|s| {
-                let (mut h, agents) = s.views(&self.cfg, generated_at);
+                let (mut h, agents) = s.views(&self.cfg, generated_at, self.registry_ok);
                 h.agents = agents;
                 h
             })

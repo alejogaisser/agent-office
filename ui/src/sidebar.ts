@@ -4,10 +4,12 @@ import { floorHasAgents } from "./scene/floor-occupancy";
 import type { Catalog } from "./types";
 import { WORKING } from "./types";
 import { REASON_LABEL, timeEl } from "./waits";
+import { appendStaleToggle, STALE_TOGGLE_ID, staleRowTitle } from "./stale";
 
 export interface SidebarHandlers {
   onBuilding: (id: string) => void;
   onFloor: (team: string) => void;
+  onToggleStale?: () => void;
 }
 
 const ARROW_MS = 3000;
@@ -37,7 +39,7 @@ export function renderSidebar(el: HTMLElement, store: Store, catalog: Catalog | 
   head.className = "elev-head";
   head.textContent = "Buildings";
   el.appendChild(head);
-  for (const s of store.sorted()) {
+  for (const s of store.listed()) {
     const selected = s.id === store.selectedId;
     const row = document.createElement("button");
     row.type = "button";
@@ -59,6 +61,11 @@ export function renderSidebar(el: HTMLElement, store: Store, catalog: Catalog | 
       status.append("te espera ", timeEl(s.wait.since), ` · ${REASON_LABEL[s.wait.reason]}`);
     } else {
       status.textContent = s.status === "working" ? "trabajando" : s.status === "closed" ? "cerrada" : "inactiva";
+    }
+    if (s.stale) {
+      status.append(" · vieja");
+      row.classList.add("stale");
+      row.title = staleRowTitle(s, store.staleAfterMinutes);
     }
     text.append(title, proj, status);
     row.append(dot, text);
@@ -115,6 +122,7 @@ export function renderSidebar(el: HTMLElement, store: Store, catalog: Catalog | 
     }
     el.appendChild(floors);
   }
+  appendStaleToggle(el, store, h.onToggleStale, focused?.id === STALE_TOGGLE_ID);
   el.scrollTop = scrollTop;
   if (focused?.id) {
     const sel = focused.team

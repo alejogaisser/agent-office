@@ -254,3 +254,54 @@ Preparación:
   - Plan: «Aprobado (Recommended)». El botón no se recuerda al reiniciar. Se construye después de commitear S4.
   - Pregunta 3 (una pregunta sin contestar en una sesión cerrada no cuenta como vieja): sin objeción del usuario, queda como estaba asumido.
   - AC137 queda para una prueba manual del usuario al final del slice.
+
+## Verification (2026-11-30)
+
+Tester: QA de S4b funcional, sobre `functional` en `650d820` con el cambio sin commitear. Evidencia en `target/qa-s4b/`. Build: `CARGO_TARGET_DIR=%TEMP%\ao-claude-target`, `npx --prefix ui tauri build --no-bundle`. Carpetas, `APPDATA`, `LOCALAPPDATA` y carpeta de uso temporales; nunca `~/.claude`. Se manejó la página por `--remote-debugging-port` en loopback (CDP): clics por `element.click()` y teclas Tab y Enter por `Input.dispatchKeyEvent`, sin mouse ni teclado reales ni la sección «Pantalla». Las corridas «P» se hicieron con el exe de release (`WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`), no con `tauri dev`. CPU medida con una copia por PID de `measure-resources.ps1` (`target/qa-s4b/measure-pid.ps1`), porque el original elige el `agent-office` más viejo por nombre y podía medir una instancia ajena.
+
+**Veredicto: pass en AC124 a AC136 (AC137 pendiente del usuario). Sin fallas.** AC133 se corrió acelerado (ver su fila).
+
+| AC | Resultado | Evidencia |
+|---|---|---|
+| AC124 | pass | `cargo test -p office-core` sale con 0; los tests nuevos de `tests/stale.rs` y los existentes pasan (`ac124-core-test.txt`). |
+| AC125 | pass | `office-dump --once` antes de `CHECK flip`: `"stale":null` en Sim F, Q, T y V; `"quiet"` en O y P; `"noProcess"` en X; O y X con `"reason":"finished"`, Q con `"question"` (`ac125-dump.json`). |
+| AC126 | pass | Lista `["Sim F","Sim Q","Sim T","Sim V"]`, F elegida, botón «Mostrar sesiones viejas (3)» con `aria-expanded="false"`, 5 `.wait-pill` (`ac126.txt`, `ac126.png`). |
+| AC127 | pass | (1) Al tocar: 7 filas, O, P y X con clase `stale`, «· vieja» y `title` «Sin actividad hace más de 1 h» o «Claude ya no la tiene abierta (cerrada o archivada)»; botón «Ocultar sesiones viejas (3)», `aria-expanded="true"` (`ac127-1.txt`). (2) Al volver a tocar, vuelve a AC126 (`ac127-2.txt`). (3) Tab x10 llega al botón, Enter, y a los 10 s con F escribiendo `document.activeElement.dataset.id === "stale-toggle"`; el nodo del botón se había reemplazado, o sea que el foco se restauró con `refocus` (`ac127-tab.txt`, `ac127-3b.txt`, `ac127-redraw.txt`). |
+| AC128 | pass | Con el botón en «oculto», `CHECK flip` 22:56:15.206Z y la lista pasó a F,Q,T con «(4)» a las 22:56:15.253Z, 47 ms después (`ac128-flip.txt`). Con la ventana minimizada (EnumWindows, clase «Tauri Window», mi PID), 60 s: `cpuPercent` 0,03, carga total del sistema 11 % antes y 0 % después (`ac128-resources.json`). `stale_deadline_never_past` pasa (AC124). |
+| AC129 | pass | Con «oculto»: tocar el encabezado de O deja O al final con «· vieja» y `#sign` «Sim O»; tocar la píldora de X deja X y no O; tocar Sim F vuelve a la lista de AC126 (`ac129.txt`). |
+| AC130 | pass | `--revive 20`: en `CHECK revive` 23:00:15.811Z, la lista pasó a `F,Q,T,V,O,X` sin marca de vieja y botón «(1)» a las 23:00:15.980Z (169 ms). `office-dump --once`: O y X `null`, P `quiet` (`ac130-log.txt`, `ac130-dump.json`). |
+| AC131 | pass | `--only-stale`: `["Sim O"]` elegida con «· vieja», botón «Mostrar sesiones viejas (2)», `#empty.hidden` true, la escena muestra a Sim O, 0 eventos `Uncaught` ni `console.error` en una recarga con CDP activo (`ac131.txt`, `ac131-reload.txt`, `ac131.png`). |
+| AC132 | pass | (a) `{"staleAfterMinutes":120}`: F,Q,T,V,O, ocultas P y X, `title` «más de 2 h». (b) `{"staleAfterMinutes":0}`: `invoke('get_stale_after_minutes')` da 1, `title` «más de 1 min», lista solo F y Q. (c) `office-dump --stale-minutes 120`: O `null`, P `quiet`, X `noProcess` (`ac132a.txt`, `ac132b.txt`, `ac132c.txt`). |
+| AC133 | pass (acelerado) | AC3 (`--scenario waiting`): marcadores «? Pregunta · 1:36» y «✓ Terminó · 0:37», filas «te espera … · Pregunta/Terminó», A sin marcador, sin botón de viejas (`ac3.txt`). AC54 corrida 1: con `--age 2700`, C «te espera 45:00 · Terminó» en la lista y en «Te esperan» (`ac54-run1.txt`). AC54 corrida 2 (`{"activeWindowMinutes":90,"finishedMaxMinutes":60}`, `--age 3540`): en `CHECK AC54 61min`, C «inactiva · vieja» en la lista por estar elegida, 0 tarjetas en «Te esperan» (`ac54-run2.txt`). AC86 corridas a, b y c (config 30/60, app abierta antes): C visible con «Pregunta» 1:01:43, «Permiso» 45:03 y «Pregunta» sin registro, sin cortes hasta `C replied`, y la fila pasa a «trabajando» y sale de «Te esperan» unos 100 a 250 ms después; ninguna fue vieja (`ac86a.txt`, `ac86b.txt`, `ac86c.txt`). AC90: sidebar en 1,1 s con solo C «Terminó 45:01»; el JSON solo tiene a C (`ac90.txt`, `ac90-dump.json`). |
+| AC134 | pass | `npm --prefix ui run build` 0; `cargo build -p agent-office` 0; `cargo test -p agent-office --lib` 17 pasan y 1 ignorado. Sin `+name =` en `Cargo.lock`; `git diff --stat` de los archivos prohibidos, vacío. `sidebar.ts`: 10 líneas cambiadas (9 más, 1 menos), hunks en las líneas 7, 12, 42, 65 y 125, ninguno dentro del bloque `for (const t of [...catalog.teams]` (`ac134-*.txt`). El único warning de `cargo build` es del linker (`linker_messages`, «Creando biblioteca …dll.lib»); no viene de este cambio. |
+| AC135 | pass | R con el escenario: 6 toques, WM_CLOSE (el proceso termina) y reinicio. 14 archivos antes y después, sin archivos nuevos en `$tmp` ni en `%APPDATA%\agent-office` (solo `config.json`, mismo hash). Único hash distinto: la transcripción de Sim F, que escribe el simulador cada 1,5 s. `usage.log` sin líneas `act` (solo `focus start` y `close`). `localStorage.length` 0. Tras reiniciar, «Mostrar sesiones viejas (3)» con `aria-expanded="false"`. |
+| AC136 | pass | `README.md`: la tabla de Config tiene `staleAfterMinutes` (`60`, de 1 a 10080, con su significado); «Floors and teams» explica sin actividad o sin proceso, que «Pregunta» y «Permiso» nunca son viejas, que siguen en «Te esperan» y en las píldoras y notificaciones, que el botón no se recuerda y que no hay señal de «archivada»; están el escenario `stale` y `--stale-minutes`. |
+| AC137 | pendiente (usuario) | No se corrió. Pasos abajo. |
+
+### Convivencia con Codex en `sidebar.ts`
+- El botón no rompe el foco de teclado: con Tab se recorrió edificio, 5 filas de piso (`.floor[data-id][data-team]`), 3 edificios más y el botón. Con F escribiendo cada 1,5 s, el foco de una fila de piso (`content`), de un edificio y del botón se mantuvo tras 5 s con redibujo confirmado (nodo reemplazado en los tres casos) (`ac-focus-floor.txt`, `ac-focus-building.txt`, `ac127-redraw.txt`).
+- Las filas de piso de Codex siguen bien: clase `dim` en los pisos sin agentes, «Sin agentes» visible, piso elegido sin atenuar, y el edificio viejo elegido muestra sus pisos igual (`ac131.png`).
+
+### Fallas
+Ninguna.
+
+### Observaciones (no son fallas de S4b)
+- La corrida 2 de AC54 en `S2-plan.md` dice que `office-dump --once` da `"wait":null,"status":"idle"`, pero `office-dump` usa `Config::default()` (`crates/office-core/src/bin/office-dump.rs:49`) y no lee `config.json`, así que con `finishedMaxMinutes` en 60 no puede dar eso (dio `"reason":"finished"`, `stale: quiet`). Es previo a S4b y el cambio solo suma `--stale-minutes`. Defecto de diseño del Check de S2, si se quiere corregir.
+- En la primera corrida, Sim P (registro `busy`, quieta hace 150 min) figuró «trabajando» en `office-dump` y «inactiva» en la app. No toca ningún AC de S4b: su `stale` es `quiet` en ambos.
+- Una sesión sin registro tarda hasta 15 s en aparecer en la app abierta (poll de descubrimiento), visto en AC86 c. Previo a S4b.
+
+### No probado
+- **AC137:** lo hace el usuario.
+- **AC54 corridas 1 y 2 en tiempo real (45 y 61 min):** se corrieron acelerados con `--age 2700` y `--age 3540` (la segunda cruza 1 h dentro de la corrida). La lógica es la misma; no se esperaron los 45 y 61 min seguidos. AC86 se corrió con `--reply-after 90` en vez de 240.
+- **Notificaciones de Windows de las viejas (AC133):** no se disparó ninguna notificación real. `wait()`, `lifecycle()` y el código de notificaciones del host no cambian en el diff (`commands.rs` y `lib.rs` solo suman el comando y el campo).
+- **`tauri dev`:** se usó el exe de release en lugar de `npm --prefix ui run tauri dev`.
+- Teclado: Tab y Enter se enviaron por CDP a la página, no por el teclado real.
+
+### AC137: pasos exactos para el usuario
+1. Elegí una sesión de Claude ya terminada que no te importe (de prueba) y anotá su título y su `sessionId` (el nombre del `.jsonl` en `~/.claude/projects/<proyecto>/`).
+2. Con Agent Office abierta o no, en la app de escritorio de Claude archivá esa sesión.
+3. Esperá 20 s.
+4. En PowerShell, desde `C:\dev\agent-office`: `cargo run -q -p office-core --bin office-dump -- --once > $env:TEMP\ao-137.json`. Es solo lectura sobre tu carpeta real; no definas `AGENT_OFFICE_CLAUDE_DIR`. Si compilás mientras corre otra cosa, usá un `CARGO_TARGET_DIR` propio.
+5. Buscá la sesión: `(Get-Content $env:TEMP\ao-137.json -Raw | ConvertFrom-Json).sessions | ? { $_.id -eq '<sessionId>' } | select title,status,stale,source`.
+6. Pass: `stale` es `noProcess`, o la sesión no aparece. Si `stale` es `null`, la señal «sin proceso» no cubre el archivo: anotalo en Revisions y en Memory, y la edad queda como única señal.
+7. Opcional: en la app, esa sesión debería quedar detrás de «Mostrar sesiones viejas» y, al tocarlo, mostrarse con «· vieja» y el motivo «Claude ya no la tiene abierta (cerrada o archivada)».
