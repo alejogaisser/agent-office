@@ -213,3 +213,21 @@ export interface UsageStatus {
   newSince: number | null;
   path: string | null;
 }
+
+// codex: compact consumption state, independent of office deltas.
+export type QuotaStatus = "scanning" | "unavailable" | "noHits" | "noActivity" | "estimated" | "reached";
+
+export interface QuotaSnapshot {
+  status: QuotaStatus;
+  start: number | null;
+  resetsAt: number | null;
+  usage: { input: number; cacheWrite: number; cacheRead: number; output: number };
+  countedTenths: number;
+  estimatedPercent: number | null;
+  calibrationSamples: number;
+}
+
+export interface QuotaUpdate {
+  revision: number;
+  snapshot: QuotaSnapshot;
+}

@@ -18,7 +18,7 @@ Run folder: `docs/product/agent-office-utilidad/`. Spec: `spec.md` (AC1–AC75).
 | S3 | Notificaciones de Windows | US2 | AC7, AC8, AC9, AC10, AC11 | S1 (Paso 0C antes) | done |
 | S4 | Línea de tiempo y log de uso | US6, US7 | AC19, AC20, AC21, AC22, AC24 | S1 | done |
 | S4b | Qué hace cada persona, filtrar sesiones viejas, pisos vacíos | nuevo (pedido del usuario) | visual (Codex): AC208–AC211; funcional (Claude): AC124–AC137 | S4 | done (visual: Codex `740a657`; funcional: AC124–AC136 pass, AC137 pendiente de prueba manual del usuario) |
-| S5 | Ventana de 5 h y escaneo histórico | US3, US10 | AC12, AC13, AC14, AC53 | S1 | approved |
+| S5 | Ventana de 5 h y escaneo histórico | US3, US10 | AC12, AC13, AC14, AC53 | S1 | done (Codex `775944e`) |
 | S6 | Alerta de umbral, quién consume y píldora | US4, US5, US1, US3 | AC15, AC16, AC17, AC18, AC57 | S5 | approved |
 | S7 | Flujo entre agentes y dónde se van los tokens | US9, US10 | AC32, AC33, AC34, AC35, AC36 | S5 | approved |
 | S8 | Métricas, Opciones de solo lectura e idioma | US7, US2, US17, US1–US15 | AC23, AC25, AC61, AC62 | S4 S6 | approved |
@@ -47,9 +47,9 @@ Run folder: `docs/product/agent-office-utilidad/`. Spec: `spec.md` (AC1–AC75).
 | AC9 | US2, borde | S3 | pass |
 | AC10 | US2, borde | S3 (parcial: a, b) + S13 (c) | parcial (a, b pass; c en S13) |
 | AC11 | US2, borde | S3 | pass (camino real con la notificación apagada en Windows sin verificar, a pedido del usuario) |
-| AC12 | US3 | S5 | pendiente |
-| AC13 | US3 | S5 | pendiente |
-| AC14 | US3, borde | S5 | pendiente |
+| AC12 | US3 | S5 | pass (Codex) |
+| AC13 | US3 | S5 | pass (Codex) |
+| AC14 | US3, borde | S5 | pass (Codex) |
 | AC15 | US4 | S6 | pendiente |
 | AC16 | US4, borde | S6 | pendiente |
 | AC17 | US5 | S6 | pendiente |
@@ -88,7 +88,7 @@ Run folder: `docs/product/agent-office-utilidad/`. Spec: `spec.md` (AC1–AC75).
 | AC50 | US15 | S2 | pass |
 | AC51 | US8, US13 | S15 | pendiente |
 | AC52 | US8, US13 | S15 | pendiente |
-| AC53 | US3, US10 | S5 | pendiente |
+| AC53 | US3, US10 | S5 | pass (Codex) |
 | AC54 | US1 | S2 | pass |
 | AC55 | US13 | S13 | pendiente |
 | AC56 | US1 | S2 | pass |

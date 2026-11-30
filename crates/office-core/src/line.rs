@@ -681,3 +681,67 @@ pub fn parse_line(bytes: &[u8]) -> Result<Vec<LineEvent>, ParseError> {
     }
     Ok(out)
 }
+
+
+// codex: project only the fields needed by the quota scan. Serde skips the
+// message content, tool payloads and user prompts without materializing them.
+#[derive(Deserialize)]
+struct QuotaLine<'a> {
+    #[serde(rename = "type", borrow)]
+    kind: Option<std::borrow::Cow<'a, str>>,
+    #[serde(borrow)]
+    timestamp: Option<std::borrow::Cow<'a, str>>,
+    #[serde(borrow)]
+    message: Option<QuotaMessage<'a>>,
+    #[serde(rename = "quotaLimits")]
+    limits: Option<Lenient<QuotaRaw>>,
+}
+
+#[derive(Deserialize)]
+struct QuotaMessage<'a> {
+    #[serde(borrow)]
+    id: Option<std::borrow::Cow<'a, str>>,
+    usage: Option<Lenient<UsageRaw>>,
+}
+
+pub(crate) enum QuotaEvent {
+    Activity { id: Option<String>, sample: crate::quota::Activity },
+    Hit(crate::quota::RateHit),
+}
+
+pub(crate) fn parse_quota_line(bytes: &[u8]) -> Option<QuotaEvent> {
+    let row: QuotaLine<'_> = serde_json::from_slice(bytes).ok()?;
+    if row.kind.as_deref() != Some("assistant") {
+        return None;
+    }
+    let at = parse_ts(row.timestamp.as_deref()?);
+    if at <= 0 {
+        return None;
+    }
+    if let Some(Lenient(Some(limits))) = row.limits {
+        if limits.status.as_ref().and_then(Value::as_str) == Some("rejected") {
+            let kind = limits.rate_limit_type.as_ref().and_then(Value::as_str);
+            if kind != Some("five_hour") {
+                return None;
+            }
+            let seconds = limits.resets_at.as_ref()?.as_f64()?;
+            if !seconds.is_finite() || seconds <= 0.0 || seconds.fract() != 0.0 {
+                return None;
+            }
+            let hit = crate::quota::RateHit { at, resets_at: (seconds as i64).checked_mul(1000)? };
+            return hit.valid().then_some(QuotaEvent::Hit(hit));
+        }
+    }
+    let message = row.message?;
+    let id = message.id.filter(|id| !id.is_empty() && id.len() <= 160).map(|id| id.into_owned());
+    let usage = match message.usage {
+        Some(Lenient(Some(u))) => Some(crate::quota::Usage {
+            input: u.input_tokens.unwrap_or(0),
+            cache_write: u.cache_creation_input_tokens.unwrap_or(0),
+            cache_read: u.cache_read_input_tokens.unwrap_or(0),
+            output: u.output_tokens.unwrap_or(0),
+        }),
+        _ => None,
+    };
+    Some(QuotaEvent::Activity { id, sample: crate::quota::Activity { at, usage } })
+}
