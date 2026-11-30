@@ -2,7 +2,7 @@ import * as THREE from "three";
 import { buildFloorScene, type FloorScene, type Light } from "./floorplan";
 import { Labels } from "./labels";
 import { lighting } from "./lighting";
-import { floorHasAgents } from "./floor-occupancy";
+import { floorHasAgents, mainOccupiesFloor } from "./floor-occupancy";
 import { PeopleShadows } from "./shadows";
 import { WaitMarker } from "./marker";
 import { animateTyping, buildPerson, disposePerson, setActivity, type Person } from "./person";
@@ -212,7 +212,7 @@ export class OfficeScene {
       list.push(a);
     }
     const main = s.agents.find((a) => a.id === "main");
-    const mainHere = !!main && s.activeTeams.includes(team.key);
+    const mainHere = !!main && mainOccupiesFloor(s, team.key);
     const boss = this.bossCell();
     if (main && mainHere) occupants.set("main", { agent: main, cell: boss });
 

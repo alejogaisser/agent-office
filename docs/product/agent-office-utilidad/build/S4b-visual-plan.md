@@ -56,6 +56,8 @@ Filtrado de sesiones viejas o archivadas, cambios de core, tipos o IPC, notifica
 
 - Ciclo 1. En el release a 1200×760 y DPI 144, el texto «Sin agentes» en la línea del nombre se cortó en Content, Product y General. Usar una segunda línea y mantener legible el contraste de las filas atenuadas.
 
+- Ciclo de integración 1. Con maxDoneShown en 24, el historial mantiene Game en activeTeams. La escena dibujaba allí a Main aunque el único agente de Game ya había terminado. Compartir la presencia de Main entre la atenuación y el dibujo: Main aparece donde hay un subagente presente, o en General si no hay ninguno. Conservar el tally y el marcador del piso seleccionado.
+
 ## Resultados de la verificación independiente
 
 Release offline de Tauri sobre Windows a 150 % (DPI 144). Se usaron instancias propias con Claude, APPDATA y WebView2 temporales. Las rutas de evidencia son relativas a `target/qa-s4b-visual/`. La verificación conjunta con S4 queda pendiente hasta que esté disponible en `graphics`.
@@ -81,6 +83,29 @@ Release offline de Tauri sobre Windows a 150 % (DPI 144). Se usaron instancias p
 | `static-final/`, 60 s visible sin foco | 1,14 % | 234,7 MB | 6,1 MB | 18 % / 36 % |
 | `minimized-final/`, 60 s minimizada con espera simulada | 0,05 % | 226,1 MB | 6,2 MB | 26 % / 16 % |
 | `multi-final/`, 5 min | 1,34 % | 264,1 MB | 6,7 MB | 14 % / 16 % |
+
+
+## Verificación conjunta con S4
+
+Base integrada 650d820, que contiene S4 c463082 y S4b visual ace5d47. Release Windows con el ajuste de presencia de Main en esta rama. DPI 144. Pruebas con raíz de transcripts, APPDATA y WebView2 aislados. Evidencia relativa a `target/qa-s4b-visual/`.
+
+| Criterio | Resultado | Evidencia |
+| --- | --- | --- |
+| AC208 | PASS | En `joint-final-occupancy/hover-labels.txt` se ven Coder editando panel.ts, Tester leyendo spec.md y luego Coder leyendo changed.md con el puntero quieto. El cambio se observó en 841 ms desde el disparo sintético. Las pruebas puras de la pasada anterior cubren el agente sin target y el truncado. |
+| AC209 | PASS | `joint-r2-lifecycle-removal/lifecycle.json` confirma hover con panel abierto y cerrado, salida de puntero, limpieza al minimizar y al retirar el agente, y clics del marcador y la píldora. Las capturas muestran la placa fuera de los controles. |
+| AC210 | PASS | `joint-final-occupancy/game-empty-labels.txt` contiene simultáneamente «5 Game Sin agentes», «Programmer ✓1» y «floor 5 Game · 0 people · Sin agentes», con `maxDoneShown` en 24. Las capturas y F3 muestran Game vacío, ocupado y vacío después del retorno. Una comprobación de la función cubrió Main solo en General, un agente en espera y el piso que conserva solo un ✓. |
+| AC211 | PASS | `joint-r2-keyboard/keyboard-relay.json` confirma Tab y Enter, foco en Game y flecha Product que aparece y expira. `joint-final-occupancy/f3.json` registra 19 → 19 frames en 31 s con ambiente apagado. |
+| AC75 | PASS | `joint-r2-ac1-day/` y `joint-r2-ac1-night/` muestran la sesión trabajando, el marcador de Pregunta y la píldora Terminó completos. Se conserva la altura del avatar y los rótulos de 12 px CSS. F3 registró `fit ok (95%)` a 1200×760 y 900×600 en ambas fases. |
+
+Pasaron el build de UI, las 128 pruebas activas del core y el release offline. El test de S4 del informe duplicado cuando falta `toolUseId` sigue ignorado en la base integrada. F3 registró 60,0 fps en el cambio de piso de la prueba de ocupación y 109 draw calls en Software. En el recorrido de 30 visitas se guardó texto F3 en 26, todas con 14 geometrías y ajuste correcto.
+
+| Pasada | CPU del árbol propio | RAM privada total | Host | CPU del sistema inicio / fin |
+| --- | ---: | ---: | ---: | ---: |
+| `joint-final-static/`, 60 s visible sin foco | 1,37 % | 233,2 MB | 6,1 MB | 21 % / 29 % |
+| `joint-final-minimized/`, 60 s | 0,06 % | 225,2 MB | 6,0 MB | 17 % / 9 % |
+| `joint-final-multi/`, 5 min | 1,73 % | 259,3 MB | 6,6 MB | 18 % / 18 % |
+
+La primera ronda detectó el error de ocupación de Game. Se corrigió en el primer ciclo de código. Los reintentos de QA aislaron las limitaciones de F3, la entrega de Tab y el tiempo de espera del delta con el mismo release corregido.
 
 
 ## Memory
