@@ -1,4 +1,6 @@
 import type { Store } from "./store";
+// graphics: occupancy matches the people represented in the scene.
+import { floorHasAgents } from "./scene/floor-occupancy";
 import type { Catalog } from "./types";
 import { WORKING } from "./types";
 import { REASON_LABEL, timeEl } from "./waits";
@@ -67,11 +69,11 @@ export function renderSidebar(el: HTMLElement, store: Store, catalog: Catalog | 
     const floors = document.createElement("div");
     floors.className = "floors";
     for (const t of [...catalog.teams].sort((a, b) => b.floor - a.floor)) {
-      const active = s.activeTeams.includes(t.key);
+      const occupied = floorHasAgents(s, t); // graphics: finished tallies do not occupy the floor.
       const working = s.agents.filter((a) => a.id !== "main" && a.role.team === t.key && WORKING.has(a.activity)).length;
       const fr = document.createElement("button");
       fr.type = "button";
-      fr.className = "floor" + (t.key === store.selectedFloor ? " selected" : "") + (active ? "" : " dim");
+      fr.className = "floor" + (t.key === store.selectedFloor ? " selected" : "") + (occupied ? "" : " dim");
       fr.dataset.team = t.key;
       fr.dataset.id = s.id;
       const num = document.createElement("span");
@@ -80,6 +82,18 @@ export function renderSidebar(el: HTMLElement, store: Store, catalog: Catalog | 
       const label = document.createElement("span");
       label.className = "floor-title";
       label.textContent = t.label;
+      // graphics: keep the empty state readable even on narrow floor rows.
+      const floorText = document.createElement("span");
+      floorText.className = "floor-text";
+      floorText.append(label);
+      if (!occupied) {
+        const status = document.createElement("span");
+        status.className = "floor-status";
+        status.style.color = "inherit";
+        status.textContent = "Sin agentes";
+        floorText.append(status);
+        if (t.key !== store.selectedFloor) fr.style.opacity = "0.72";
+      }
       const count = document.createElement("span");
       count.className = "floor-count";
       count.textContent = working > 0 ? String(working) : "";
@@ -95,7 +109,7 @@ export function renderSidebar(el: HTMLElement, store: Store, catalog: Catalog | 
           arrow.style.animationDelay = `-${Math.round(elapsed)}ms`;
         }
       }
-      fr.append(num, label, count, arrow);
+      fr.append(num, floorText, count, arrow);
       fr.addEventListener("click", () => h.onFloor(t.key));
       floors.appendChild(fr);
     }

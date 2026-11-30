@@ -2,10 +2,11 @@ import * as THREE from "three";
 import { buildFloorScene, type FloorScene, type Light } from "./floorplan";
 import { Labels } from "./labels";
 import { lighting } from "./lighting";
+import { floorHasAgents } from "./floor-occupancy";
 import { PeopleShadows } from "./shadows";
 import { WaitMarker } from "./marker";
 import { animateTyping, buildPerson, disposePerson, setActivity, type Person } from "./person";
-import { ambientEnabled, camera, fitToBox, requestRender, scene } from "./renderer";
+import { ambientEnabled, camera, fitToBox, requestRender, scene, setFloorDimmed } from "./renderer";
 import { hasTweens, popIn } from "./tweens";
 import { cancelAll, canWalk, routeFor, seatOf, walk, walkers, type Spot } from "./walk";
 import type { Activity, AgentView, Catalog, Cell, Handoff, RoleInfo, SessionView, TeamSpec } from "../types";
@@ -407,14 +408,17 @@ export class OfficeScene {
 
   private updateSign(s: SessionView | null): void {
     if (!s || !this.team) {
+      setFloorDimmed(false);
       this.sign.textContent = "";
       this.sign.hidden = true;
       return;
     }
+    const occupied = floorHasAgents(s, this.team);
+    setFloorDimmed(!occupied);
     this.sign.hidden = false;
     const extra = s.archivedDone > 0 ? ` +${s.archivedDone} archived` : "";
     const n = this.people.size;
-    this.sign.textContent = `${s.title}  ·  ${s.project}  ·  floor ${this.team.floor} ${this.team.label}  ·  ${n} ${n === 1 ? "person" : "people"}${extra}`;
+    this.sign.textContent = `${s.title}  ·  ${s.project}  ·  floor ${this.team.floor} ${this.team.label}  ·  ${n} ${n === 1 ? "person" : "people"}${extra}${occupied ? "" : " · Sin agentes"}`;
   }
 
 
