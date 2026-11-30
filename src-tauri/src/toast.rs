@@ -7,6 +7,7 @@
 //! The log never carries titles or texts, only ids, counts and reasons.
 use crate::logging::log;
 use office_core::notify::ToastText;
+use office_core::usage::UsageEvent;
 use office_core::WaitReason;
 use serde::Serialize;
 use std::sync::mpsc::{channel, Sender};
@@ -81,6 +82,7 @@ struct NotifyClick {
 /// Runs on a Windows thread-pool thread.
 fn on_click(app: &AppHandle, session: Option<String>) {
     log(&format!("notify click session={}", session.as_deref().unwrap_or("none")));
+    crate::usage::mark(app, UsageEvent::NotifyClick { session: session.clone() });
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.unminimize();
         let _ = w.show();
@@ -252,6 +254,12 @@ mod imp {
             while let Ok(t) = rx.recv() {
                 let d = deliver_with(&mut api, &t);
                 log_delivery(&t, &d);
+                if matches!(d, Delivery::Shown) {
+                    crate::usage::mark(
+                        &api.app,
+                        UsageEvent::Notify { reason: t.reason, sessions: t.sessions.clone() },
+                    );
+                }
             }
         });
         spawned.ok().map(|_| tx)

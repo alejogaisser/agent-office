@@ -87,6 +87,8 @@ export interface SessionView {
   agents: AgentView[];
   archivedDone: number;
   activeTeams: string[];
+  /** Bumps with every timeline entry; the Sesión tab asks again when it changes. */
+  timelineRev?: number;
 }
 
 export interface Snapshot {
@@ -179,3 +181,31 @@ export const WORKING: ReadonlySet<Activity> = new Set<Activity>([
   "planning",
   "tool",
 ]);
+
+export type TimelineKind = "spawn" | "report" | "file" | "command" | "error" | "limit" | "compact";
+
+export interface TimelineEntry {
+  ts: number;
+  kind: TimelineKind;
+  agentId: string;
+  agent: string;
+  summary: string;
+  /** Limit only: when the limit frees up (epoch ms). */
+  resetsAt: number | null;
+  isNew: boolean;
+}
+
+export interface TimelineView {
+  sessionId: string;
+  /** Newest first. */
+  entries: TimelineEntry[];
+  /** Set when the history does not reach back to the start (epoch ms). */
+  partialSince: number | null;
+  newSince: number | null;
+}
+
+export interface UsageStatus {
+  enabled: boolean;
+  newSince: number | null;
+  path: string | null;
+}

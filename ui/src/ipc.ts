@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import type { Catalog, Delta, Snapshot } from "./types";
+import type { Catalog, Delta, Snapshot, TimelineView, UsageStatus } from "./types";
 
 export function getSnapshot(): Promise<Snapshot> {
   return invoke<Snapshot>("get_snapshot");
@@ -51,4 +51,20 @@ export function onNotifyClick(cb: (sessionId: string | null) => void): Promise<U
 // graphics: local clock override for visual tests.
 export function getGraphicsTestHour(): Promise<string | null> {
   return invoke<string | null>("get_graphics_test_hour");
+}
+
+/** «Qué pasó» of one session, built by the core from memory (null when unknown). */
+export function getTimeline(sessionId: string): Promise<TimelineView | null> {
+  return invoke<TimelineView | null>("get_timeline", { sessionId });
+}
+
+export type UsageAction = "card" | "pill" | "marker" | "tab" | "goto-claude";
+
+/** Notes an intentional action in the usage log (ids only, never text). Never rejects. */
+export function usageMark(what: UsageAction, sessionId?: string | null, tab?: string): Promise<void> {
+  return invoke<void>("usage_mark", { what, sessionId: sessionId ?? null, tab: tab ?? null }).catch(() => {});
+}
+
+export function getUsageStatus(): Promise<UsageStatus> {
+  return invoke<UsageStatus>("get_usage_status");
 }

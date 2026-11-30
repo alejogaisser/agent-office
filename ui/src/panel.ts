@@ -9,7 +9,11 @@ export interface PanelHandlers {
   onSelect: (id: string) => void;
   onGoClaude: (id: string) => void;
   onTimeline: (id: string) => void;
+  /** The user switched to another tab by clicking its button (not by code). */
+  onTab?: (key: TabKey) => void;
 }
+
+const TAB_ORDER: TabKey[] = ["ahora", "consumo", "sesion", "opciones"];
 
 const CMD_HINT_CHARS = 120;
 
@@ -26,10 +30,12 @@ function limitPhrase(min: number): string {
   return `a los ${min} min`;
 }
 
-interface Tab {
+export interface PanelTab {
   key: TabKey;
   label: string;
   render: (body: HTMLElement) => void;
+  /** Extra state of the tab: when it changes, the panel renders again. */
+  signature?: () => string;
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] {
@@ -43,7 +49,7 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: 
 export class Panel {
   collapsed = false;
   private tab: TabKey = "ahora";
-  private tabs: Tab[];
+  private tabs: PanelTab[];
   private body: HTMLElement;
   private tablist: HTMLElement;
   private live: HTMLElement;
@@ -60,7 +66,7 @@ export class Panel {
     private store: Store,
     private h: PanelHandlers,
   ) {
-    // S4 to S8 register their tabs here.
+    // S4 to S8 register their tabs with registerTab.
     this.tabs = [{ key: "ahora", label: "Ahora", render: (b) => this.renderAhora(b) }];
     root.lang = "es-AR";
     const head = el("header", "phead");
@@ -88,6 +94,26 @@ export class Panel {
     this.tab = key;
     this.signature = "";
     this.render();
+  }
+
+  /** Adds (or replaces) a tab, keeping the order Ahora, Consumo, Sesión, Opciones. */
+  registerTab(t: PanelTab): void {
+    this.tabs = this.tabs.filter((x) => x.key !== t.key);
+    this.tabs.push(t);
+    this.tabs.sort((a, b) => TAB_ORDER.indexOf(a.key) - TAB_ORDER.indexOf(b.key));
+    this.signature = "";
+    this.render();
+  }
+
+  /** Draws again even if nothing the panel tracks changed (a tab's data arrived). */
+  invalidate(key?: TabKey): void {
+    if (key !== undefined && key !== this.tab) return;
+    this.signature = "";
+    this.render();
+  }
+
+  get activeTab(): TabKey {
+    return this.tab;
   }
 
   hasTab(key: TabKey): boolean {
@@ -150,6 +176,7 @@ export class Panel {
       this.store.selectedId ?? "",
       `${expanded}|${detail}|${this.banner ? this.banner.id + this.banner.result : ""}|${this.finishedLimit}`,
       ...waiting.map((s) => `${s.id}|${s.wait!.reason}|${s.wait!.since}|${s.title}|${s.project}`),
+      this.tabs.find((t) => t.key === this.tab)?.signature?.() ?? "",
     ].join("\n");
     if (sig === this.signature) return;
     this.signature = sig;
@@ -170,7 +197,11 @@ export class Panel {
       b.setAttribute("role", "tab");
       b.setAttribute("aria-selected", String(t.key === this.tab));
       if (t.key === "ahora" && n > 0) b.append(el("span", "pcount", String(n)));
-      b.addEventListener("click", () => this.openTab(t.key));
+      b.addEventListener("click", () => {
+        const changed = t.key !== this.tab;
+        this.openTab(t.key);
+        if (changed) this.h.onTab?.(t.key);
+      });
       this.tablist.append(b);
     }
   }

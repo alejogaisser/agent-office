@@ -16,7 +16,7 @@ Run folder: `docs/product/agent-office-utilidad/`. Spec: `spec.md` (AC1–AC75).
 | S1 | «Te esperan» de punta a punta | US1 | AC1, AC2, AC3, AC4, AC5 | - | done |
 | S2 | Bordes de espera, píldoras y solo lectura | US1, US15 | AC6, AC50, AC54, AC56, AC58 | S1 | done |
 | S3 | Notificaciones de Windows | US2 | AC7, AC8, AC9, AC10, AC11 | S1 (Paso 0C antes) | done |
-| S4 | Línea de tiempo y log de uso | US6, US7 | AC19, AC20, AC21, AC22, AC24 | S1 | approved |
+| S4 | Línea de tiempo y log de uso | US6, US7 | AC19, AC20, AC21, AC22, AC24 | S1 | done |
 | S4b | Qué hace cada persona, filtrar sesiones viejas, pisos vacíos | nuevo (pedido del usuario) | a definir por el architect (IDs nuevos, sin chocar con AC1–AC75 ni los ya usados) | S4 | approved |
 | S5 | Ventana de 5 h y escaneo histórico | US3, US10 | AC12, AC13, AC14, AC53 | S1 | approved |
 | S6 | Alerta de umbral, quién consume y píldora | US4, US5, US1, US3 | AC15, AC16, AC17, AC18, AC57 | S5 | approved |
@@ -54,12 +54,12 @@ Run folder: `docs/product/agent-office-utilidad/`. Spec: `spec.md` (AC1–AC75).
 | AC16 | US4, borde | S6 | pendiente |
 | AC17 | US5 | S6 | pendiente |
 | AC18 | US5, borde | S6 | pendiente |
-| AC19 | US6 | S4 | pendiente |
-| AC20 | US6 | S4 | pendiente |
-| AC21 | US6, borde | S4 | pendiente |
-| AC22 | US6, borde | S4 | pendiente |
+| AC19 | US6 | S4 | pass |
+| AC20 | US6 | S4 | pass |
+| AC21 | US6, borde | S4 | pass |
+| AC22 | US6, borde | S4 | pass |
 | AC23 | US7 | S8 | pendiente |
-| AC24 | US7, borde | S4 | pendiente |
+| AC24 | US7, borde | S4 | pass (tope de 2 MB, decisión del usuario) |
 | AC25 | US7 | S8 | pendiente |
 | AC26 | US1–US7, US9, US10, US15 | S16 | pendiente |
 | AC27 | US1–US7, US9, US10, US15 | S16 | pendiente |
@@ -93,7 +93,7 @@ Run folder: `docs/product/agent-office-utilidad/`. Spec: `spec.md` (AC1–AC75).
 | AC55 | US13 | S13 | pendiente |
 | AC56 | US1 | S2 | pass |
 | AC57 | US1, US3 | S6 | pendiente |
-| AC58 | US1, US15 | S2 (parcial: «Ir a Claude») + S4 (completo) | parcial (S2 pass; falta S4) |
+| AC58 | US1, US15 | S2 (parcial: «Ir a Claude») + S4 (completo) | pass |
 | AC59 | US13, US15 | S14 | pendiente |
 | AC60 | US13 | S14 | pendiente |
 | AC61 | US2, US7, US17 | S8 | pendiente |
@@ -614,3 +614,4 @@ Los demás slices, Later (US11, US12, US14, US16) y el Out of scope del spec.
 - 2026-11-28, plan de S3: aprobado («Aprobar»). AC10 (c) pasa a S13. Paso 0C: el usuario autorizó la instalación temporal aparte «Agent Office 0C» («Sí, autorizo») y pidió saltear C6, que no toca su configuración de Windows («Saltearlo»).
 - 2026-11-28, Paso 0C: PASA (ver paso-0c.md). AC8 se exige en la rama con la sesión seleccionada. El clic desde el centro de notificaciones (banner vencido) y con la app cerrada no llega: queda fuera de alcance. La instalación temporal 0C se desinstaló y limpió por completo.
 - 2026-11-28, merge del carril gráfico (S9–S11, Codex) en functional: commit dbd431d. Respuesta del usuario: «Yes, merge». Conflictos aditivos en config.rs, commands.rs, lib.rs e ipc.ts, resueltos conservando los dos lados. Pasan todos los tests y los builds.
+- 2026-11-29, plan de S4: aprobado («Aprobar»). El tope del log de uso sube de 1 MB a 2 MB para garantizar 30 días (F21). Respuesta: «Subir a 2 MB». Esto cambia el límite de AC24 del spec, y queda anotado en el plan de S4.

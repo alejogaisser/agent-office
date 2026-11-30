@@ -10,6 +10,7 @@ use crate::probe::ProcessProbe;
 use crate::reducer::{AgentTracker, ASK_TOOL};
 use crate::roles::{role_for, team_order};
 use crate::tail::{StartAt, TailReader};
+use crate::timeline::{self, Timeline};
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -37,6 +38,8 @@ struct Sub {
     tool_use_id: Option<String>,
     announced: bool,
     mtime: i64,
+    /// Transcript was cut at the start when first read (timeline «Historia parcial»).
+    tl_truncated: bool,
 }
 
 struct Emitted {
@@ -70,6 +73,9 @@ struct Session {
     stats: ParseStats,
     /// Main's read-only tool details, keyed by pending tool id.
     details: HashMap<String, ToolDetail>,
+    /// What happened, newest last (bounded, in memory only).
+    timeline: Timeline,
+    tl_truncated: bool,
 }
 
 #[derive(Deserialize)]
@@ -137,7 +143,7 @@ impl Session {
                 } else if let Some(s) = self.subs.get_mut(agent) {
                     s.tracker.apply(&ev, now);
                 }
-                self.on_event(agent, &ev);
+                self.on_event(agent, &ev, now);
             }
         }
         if agent == "main" {
@@ -168,7 +174,122 @@ impl Session {
         self.resolve(now);
     }
 
-    fn on_event(&mut self, agent: &str, ev: &LineEvent) {
+    /// Id and label of the agent that owns a transcript.
+    fn agent_label(&self, agent: &str) -> (String, String) {
+        if agent == "main" {
+            return ("main".to_string(), "Main".to_string());
+        }
+        let label = self.subs.get(agent).map(|s| s.tracker.role.label.clone()).unwrap_or_default();
+        (agent.to_string(), label)
+    }
+
+    /// Feeds the timeline ring from one event (spec: «Qué pasó»).
+    fn timeline_event(&mut self, agent: &str, ev: &LineEvent, now: i64) {
+        let clamp = |ts: i64| if ts <= 0 || ts > now { now } else { ts };
+        match ev {
+            LineEvent::ToolUse { name, target, ts, spawn, .. } => {
+                let (aid, label) = self.agent_label(agent);
+                let ts = clamp(*ts);
+                if let Some(info) = spawn {
+                    let ty = timeline::strip_plugin(&info.subagent_type);
+                    let ty = if ty.is_empty() { "agent" } else { ty };
+                    let sum = if info.description.is_empty() {
+                        ty.to_string()
+                    } else {
+                        format!("{ty} · {}", info.description)
+                    };
+                    self.timeline.push(ts, TimelineKind::Spawn, &aid, &label, &sum, None);
+                    return;
+                }
+                let Some(target) = target.as_deref().filter(|t| !t.is_empty()) else { return };
+                match name.as_str() {
+                    "Write" | "Edit" | "MultiEdit" | "NotebookEdit" => {
+                        self.timeline.push(ts, TimelineKind::File, &aid, &label, target, None)
+                    }
+                    "Bash" | "PowerShell" => {
+                        let sum = timeline::command_summary(target);
+                        self.timeline.push(ts, TimelineKind::Command, &aid, &label, &sum, None)
+                    }
+                    _ => {}
+                }
+            }
+            LineEvent::ResultText { tool_use_id, first_line, ts } => {
+                // Only the result of a foreground launch is a report.
+                let Some(rec) = self.spawns.get(tool_use_id.as_str()) else { return };
+                if rec.info.background || !self.timeline.mark_reported(tool_use_id) {
+                    return;
+                }
+                let key = truncate(tool_use_id, 200);
+                let owner = self
+                    .subs
+                    .iter()
+                    .find(|(_, s)| s.tool_use_id.as_deref() == Some(key.as_str()))
+                    .map(|(id, s)| (id.clone(), s.tracker.role.label.clone()));
+                let (aid, label) = owner.unwrap_or_else(|| {
+                    let ty = if rec.info.subagent_type.is_empty() { None } else { Some(rec.info.subagent_type.as_str()) };
+                    (format!("spawn:{tool_use_id}"), role_for(ty, false).label)
+                });
+                self.timeline.push(clamp(*ts), TimelineKind::Report, &aid, &label, first_line, None);
+            }
+            LineEvent::Handback { first_line, ts } if agent != "main" => {
+                let Some(sub) = self.subs.get(agent) else { return };
+                let key = match sub.tool_use_id.as_deref() {
+                    Some(t) => {
+                        if self.spawns.get(t).map_or(false, |r| !r.info.background) {
+                            return; // the foreground result reports it
+                        }
+                        t.to_string()
+                    }
+                    None => format!("agent:{agent}"),
+                };
+                if !self.timeline.mark_reported(&key) {
+                    return;
+                }
+                let label = sub.tracker.role.label.clone();
+                self.timeline.push(clamp(*ts), TimelineKind::Report, agent, &label, first_line, None);
+            }
+            LineEvent::ApiError { ts } => {
+                let (aid, label) = self.agent_label(agent);
+                self.timeline.push(clamp(*ts), TimelineKind::Error, &aid, &label, "Error de API", None);
+            }
+            LineEvent::QuotaRejected { limit_type, resets_at, ts } => {
+                let (aid, label) = self.agent_label(agent);
+                let sum = timeline::limit_summary(limit_type);
+                self.timeline.push(clamp(*ts), TimelineKind::Limit, &aid, &label, &sum, *resets_at);
+            }
+            LineEvent::Compact { ts } => {
+                let (aid, label) = self.agent_label(agent);
+                self.timeline.push(clamp(*ts), TimelineKind::Compact, &aid, &label, "Compactó el contexto", None);
+            }
+            _ => {}
+        }
+    }
+
+    fn timeline_view(&self, new_since: Option<i64>) -> TimelineView {
+        let cwd = if self.cwd.is_empty() {
+            self.reg.as_ref().map(|r| r.cwd.clone()).unwrap_or_default()
+        } else {
+            self.cwd.clone()
+        };
+        let mut from: Option<i64> = None;
+        if self.tl_truncated {
+            from = Some(self.main.started_at);
+        }
+        for s in self.subs.values().filter(|s| s.tl_truncated) {
+            from = Some(from.map_or(s.tracker.started_at, |f| f.max(s.tracker.started_at)));
+        }
+        let label_of = |id: &str| -> Option<String> {
+            if id == "main" {
+                Some("Main".to_string())
+            } else {
+                self.subs.get(id).map(|s| s.tracker.role.label.clone())
+            }
+        };
+        self.timeline.view(&self.id, &cwd, &label_of, from, new_since)
+    }
+
+    fn on_event(&mut self, agent: &str, ev: &LineEvent, now: i64) {
+        self.timeline_event(agent, ev, now);
         let main = agent == "main";
         match ev {
             LineEvent::Context { cwd, git_branch } => {
@@ -235,7 +356,16 @@ impl Session {
             if parse { StartAt::LastBytes(max_initial) } else { StartAt::End },
         );
         tracker.tokens.partial = tail.truncated_start || !parse;
-        let mut sub = Sub { tracker, tail, meta_path: None, tool_use_id: None, announced, mtime: sf.mtime_ms };
+        let tl_truncated = tail.truncated_start;
+        let mut sub = Sub {
+            tracker,
+            tail,
+            meta_path: None,
+            tool_use_id: None,
+            announced,
+            mtime: sf.mtime_ms,
+            tl_truncated,
+        };
         if let Some(mp) = &sf.meta_path {
             apply_meta(&mut sub, mp);
         }
@@ -522,6 +652,7 @@ impl Session {
             agents: Vec::new(),
             archived_done: archived,
             active_teams,
+            timeline_rev: self.timeline.rev,
         };
         (header, agents)
     }
@@ -830,6 +961,7 @@ impl Office {
         let main_tail = TailReader::new(&files.main_path, StartAt::LastBytes(initial_bytes));
         let mut main = AgentTracker::new("main", true, now);
         main.tokens.partial = main_tail.truncated_start;
+        let tl_truncated = main_tail.truncated_start;
         let mut s = Session {
             id: files.session_id.clone(),
             session_dir: files.main_path.with_extension(""),
@@ -854,6 +986,8 @@ impl Office {
             last_return: None,
             stats: ParseStats::default(),
             details: HashMap::new(),
+            timeline: Timeline::new(),
+            tl_truncated,
         };
         s.load_title_json();
         s.read_agent("main", now);
@@ -1234,6 +1368,11 @@ impl Office {
                 })
             })
             .collect()
+    }
+
+    /// «Qué pasó» of one session, built from memory. `new_since` marks newer entries.
+    pub fn timeline(&self, id: &str, new_since: Option<i64>) -> Option<TimelineView> {
+        self.sessions.get(id).map(|s| s.timeline_view(new_since))
     }
 
     pub fn snapshot(&self) -> Snapshot {

@@ -4,7 +4,7 @@ use crate::logging::log;
 use crate::toast;
 use crate::watcher::OfficeWatcher;
 use office_core::notify::{Flush, Notifier};
-use office_core::{Config, Delta, Office, Snapshot, SystemProbe};
+use office_core::{Config, Delta, Office, Snapshot, SystemProbe, TimelineView};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
@@ -18,6 +18,7 @@ pub enum WorkerMsg {
     Paths(Vec<PathBuf>),
     Visible(bool),
     Snapshot(Sender<Snapshot>),
+    Timeline { session_id: String, new_since: Option<i64>, reply: Sender<Option<TimelineView>> },
 }
 
 fn now_ms() -> i64 {
@@ -91,6 +92,9 @@ pub fn run(app: AppHandle, cfg: Config, rx: Receiver<WorkerMsg>, mut watcher: Op
             }
             Ok(WorkerMsg::Snapshot(reply)) => {
                 let _ = reply.send(office.snapshot());
+            }
+            Ok(WorkerMsg::Timeline { session_id, new_since, reply }) => {
+                let _ = reply.send(office.timeline(&session_id, new_since));
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,

@@ -10,9 +10,20 @@ Agent Office is a small Windows 11 desktop app that shows every open Claude Code
 - The app itself makes no network connections and sends none of your data anywhere, and it uses no LLM tokens. (The WebView2 runtime that hosts the page may still make its own background connections; see "Network lockdown".) There is no HTTP client in the app, the page has a strict content security policy, and no Tauri plugins are enabled.
 - It never opens `*.key` files (the secrets that sit next to the registry files).
 - "Ir a Claude" brings the already-open Claude desktop window to the front using Windows window APIs (it lists top-level windows and activates one). It launches nothing, reads and writes no files and uses no network. If the window cannot be found or Windows refuses, the app shows a notice instead.
-- The only files it writes are its own config in `%APPDATA%\agent-office\` and the optional debug log in `%LOCALAPPDATA%\agent-office\`. (The WebView2 runtime keeps its own browser cache under `%LOCALAPPDATA%\dev.agent-office.app\`; the app itself does not write there.)
+- The only files it writes are its own config in `%APPDATA%\agent-office\`, and in `%LOCALAPPDATA%\agent-office\` the usage log (`usage.log` and `usage.1.log`, see "Usage log") and the optional debug log. (The WebView2 runtime keeps its own browser cache under `%LOCALAPPDATA%\dev.agent-office.app\`; the app itself does not write there.)
 
 Prompts, file paths, and commands from your sessions are shown on screen only and never put in notifications; the app persists none of them.
+
+### Session timeline
+
+The "Sesión" tab shows what happened in the selected session (launches, reports, edited files, commands, API errors, limit hits and compactions), newest first. It is built in memory from the transcripts the app already reads and is never written to disk: after a restart it is rebuilt from the same transcripts. If a transcript is larger than `maxInitialReadBytes`, the list says "Historia parcial: desde HH:MM". Entries marked "nuevo" are the ones after the last time the window lost focus, was minimized or was closed; that reference comes from the usage log.
+
+### Usage log
+
+- The app writes a small usage log to `%LOCALAPPDATA%\agent-office\usage.log` (and `usage.1.log` once it rotates). It is on by default and is turned off with `"usageLog": false` in the config.
+- It stores only the time, the kind of event, session ids, the reason and the number of sessions: when the window gained or lost focus, was minimized or closed, when a notification was shown or clicked, and your intentional actions (opening a card, a pill or a marker, switching tab, "Ir a Claude"). It never stores titles, file paths, commands, prompts or any text, and it never leaves your machine.
+- It weighs 2 MB at most between the two files (two files of 1 MiB): when `usage.log` is full it becomes `usage.1.log` and the older one is deleted. That is 30 days of marks or more with normal use.
+- It lives in the app's own folder, never inside `~/.claude` or the configured `claudeDir`. The environment variable `AGENT_OFFICE_USAGE_DIR` moves it (meant for tests); a folder inside the Claude folder turns the log off.
 
 ### Windows notifications
 
@@ -62,8 +73,8 @@ Windows notifications need the app installed with the NSIS installer: the instal
 
 Other tools:
 
-- `cargo run -p office-core --bin office-dump -- --once` prints the current state as JSON. `--follow` streams each change as NDJSON, so another renderer could consume the same contract.
-- `node scripts/simulate.mjs --root <tmp> --scenario spawn|multi|static|basic|soak|multi-team|walk|relay|overflow|waiting|waiting-background|waiting-finished|waiting-readonly|waiting-permission|waiting-burst` writes fake sessions into a temp folder. Point the app at it with `AGENT_OFFICE_CLAUDE_DIR=<tmp>`.
+- `cargo run -p office-core --bin office-dump -- --once` prints the current state as JSON. `--follow` streams each change as NDJSON, so another renderer could consume the same contract. `--timeline <sessionId>` prints the timeline of one session (`null` if unknown); add `--usage-dir <dir>` to mark what is new since the last blur, minimize or close in that folder's `usage.log`.
+- `node scripts/simulate.mjs --root <tmp> --scenario spawn|multi|static|basic|soak|multi-team|walk|relay|overflow|waiting|waiting-background|waiting-finished|waiting-readonly|waiting-permission|waiting-burst|timeline|timeline-new|timeline-big` writes fake sessions into a temp folder. Point the app at it with `AGENT_OFFICE_CLAUDE_DIR=<tmp>`. The timeline scenarios: `timeline` (the seven kinds of entry), `timeline-new` (events in phases driven by `--step-file <file>`, to check "nuevo") and `timeline-big` (a transcript larger than the initial read).
 - `pwsh scripts/measure-resources.ps1 -Name agent-office -Seconds 60` prints `{cpuPercent, privateMB, hostPrivateMB, processCount}` for the app and its WebView2 children.
 
 ## Config
@@ -84,10 +95,12 @@ Optional file `%APPDATA%\agent-office\config.json`. Missing or invalid files fal
 | `useSessionRegistry` | `true` | Use `~/.claude/sessions/<pid>.json` to detect open and closed sessions |
 | `relayWindowSeconds` | `600` | A subagent spawned by Main within this window after a subagent of another team returned counts as a cross-floor relay |
 | `notify` | `{"permission": true, "question": false, "finished": false}` | Which waits raise a Windows notification while the window has no focus: `permission` (Permiso), `question` (Pregunta) and `finished` (Terminó). Every key is optional |
+| `usageLog` | `true` | Writes the usage log (times, kinds and session ids, no content; 2 MB at most). `false` turns it off: nothing is written and the timeline marks everything as "nuevo" |
 
 ## Environment variables
 
 - `AGENT_OFFICE_CLAUDE_DIR`: overrides `claudeDir` (config and default).
+- `AGENT_OFFICE_USAGE_DIR`: folder of the usage log (default `%LOCALAPPDATA%\agent-office`). Meant for tests; it must not be inside the Claude folder.
 - `AGENT_OFFICE_LOG=debug`: logs to stderr and `%LOCALAPPDATA%\agent-office\agent-office.log`.
 
 Press `F3` in the app for a debug overlay (frames rendered, last update, session and agent counts).

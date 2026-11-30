@@ -15,6 +15,8 @@ pub const MAX_HEADER_CHARS: usize = 60;
 pub const MAX_LABEL_CHARS: usize = 300;
 pub const MAX_DESC_CHARS: usize = 600;
 pub const MAX_COMMAND_CHARS: usize = 32_768;
+/// First line of a subagent report kept for the timeline.
+pub const REPORT_MAX: usize = 120;
 
 pub fn truncate(s: &str, max: usize) -> String {
     if s.len() <= max {
@@ -87,6 +89,27 @@ pub enum LineEvent {
     Context {
         cwd: Option<String>,
         git_branch: Option<String>,
+    },
+    /// First line of the text of a `tool_result` (timeline reports).
+    ResultText {
+        tool_use_id: String,
+        first_line: String,
+        ts: i64,
+    },
+    /// First line of the `message` a subagent hands back with `SubagentHandback`.
+    Handback {
+        first_line: String,
+        ts: i64,
+    },
+    /// The API rejected the call because of a usage limit (`quotaLimits.status == "rejected"`).
+    QuotaRejected {
+        limit_type: String,
+        resets_at: Option<i64>,
+        ts: i64,
+    },
+    /// `system/compact_boundary`.
+    Compact {
+        ts: i64,
     },
 }
 
@@ -211,6 +234,97 @@ impl<'de> Deserialize<'de> for Content {
     }
 }
 
+/// First non-empty line of a string, cut to `REPORT_MAX` chars. Never fails:
+/// any other JSON shape becomes `None`.
+struct FirstLine(Option<String>);
+
+fn first_line_of(s: &str) -> Option<String> {
+    s.lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .map(|l| truncate(l, REPORT_MAX))
+}
+
+/// Visitor shared by `FirstLine` and `ResultFirst`: strings go through `on_str`,
+/// every other shape is consumed and becomes `None`.
+macro_rules! lenient_text {
+    ($name:ident, $on_seq:path) => {
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                struct V;
+                impl<'de> Visitor<'de> for V {
+                    type Value = $name;
+                    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                        f.write_str("any json value")
+                    }
+                    fn visit_str<E>(self, s: &str) -> Result<$name, E> {
+                        Ok($name(first_line_of(s)))
+                    }
+                    fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<$name, A::Error> {
+                        $on_seq(seq).map($name)
+                    }
+                    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<$name, A::Error> {
+                        while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                        Ok($name(None))
+                    }
+                    fn visit_bool<E>(self, _: bool) -> Result<$name, E> {
+                        Ok($name(None))
+                    }
+                    fn visit_i64<E>(self, _: i64) -> Result<$name, E> {
+                        Ok($name(None))
+                    }
+                    fn visit_u64<E>(self, _: u64) -> Result<$name, E> {
+                        Ok($name(None))
+                    }
+                    fn visit_f64<E>(self, _: f64) -> Result<$name, E> {
+                        Ok($name(None))
+                    }
+                    fn visit_unit<E>(self) -> Result<$name, E> {
+                        Ok($name(None))
+                    }
+                    fn visit_none<E>(self) -> Result<$name, E> {
+                        Ok($name(None))
+                    }
+                }
+                d.deserialize_any(V)
+            }
+        }
+    };
+}
+
+fn skip_seq<'de, A: SeqAccess<'de>>(mut seq: A) -> Result<Option<String>, A::Error> {
+    while seq.next_element::<IgnoredAny>()?.is_some() {}
+    Ok(None)
+}
+
+lenient_text!(FirstLine, skip_seq);
+
+#[derive(Deserialize)]
+struct TextBlock {
+    #[serde(rename = "type")]
+    ty: Option<String>,
+    text: Option<FirstLine>,
+}
+
+/// `tool_result.content`: a string, or an array of blocks (first text block wins).
+struct ResultFirst(Option<String>);
+
+fn first_text_block<'de, A: SeqAccess<'de>>(mut seq: A) -> Result<Option<String>, A::Error> {
+    let mut found: Option<String> = None;
+    while let Some(b) = seq.next_element::<Lenient<TextBlock>>()? {
+        if found.is_none() {
+            if let Some(b) = b.0 {
+                if b.ty.as_deref() == Some("text") {
+                    found = b.text.and_then(|t| t.0);
+                }
+            }
+        }
+    }
+    Ok(found)
+}
+
+lenient_text!(ResultFirst, first_text_block);
+
 #[derive(Deserialize)]
 struct Block {
     #[serde(rename = "type")]
@@ -220,6 +334,7 @@ struct Block {
     input: Option<Lenient<Input>>,
     tool_use_id: Option<String>,
     is_error: Option<bool>,
+    content: Option<ResultFirst>,
 }
 
 #[derive(Deserialize, Default)]
@@ -235,6 +350,7 @@ struct Input {
     description: Option<Value>,
     run_in_background: Option<Value>,
     questions: Option<Value>,
+    message: Option<FirstLine>,
 }
 
 #[derive(Deserialize)]
@@ -272,6 +388,17 @@ struct Raw {
     agent_name: Option<String>,
     #[serde(rename = "lastPrompt")]
     last_prompt: Option<String>,
+    #[serde(rename = "quotaLimits")]
+    quota_limits: Option<Lenient<QuotaRaw>>,
+}
+
+#[derive(Deserialize)]
+struct QuotaRaw {
+    status: Option<Value>,
+    #[serde(rename = "rateLimitType")]
+    rate_limit_type: Option<Value>,
+    #[serde(rename = "resetsAt")]
+    resets_at: Option<Value>,
 }
 
 fn sv(v: &Option<Value>) -> Option<&str> {
@@ -389,12 +516,31 @@ pub fn parse_ts(s: &str) -> i64 {
 }
 
 pub fn parse_line(bytes: &[u8]) -> Result<Vec<LineEvent>, ParseError> {
-    let raw: Raw = serde_json::from_slice(bytes).map_err(|e| ParseError(e.to_string()))?;
+    let mut raw: Raw = serde_json::from_slice(bytes).map_err(|e| ParseError(e.to_string()))?;
     let ts = raw.timestamp.as_deref().map(parse_ts).unwrap_or(0);
     let mut out = Vec::new();
     let ty = raw.ty.as_deref().unwrap_or("");
     match ty {
         "assistant" | "user" => {
+            if ty == "assistant" {
+                if let Some(Lenient(Some(q))) = raw.quota_limits.take() {
+                    if matches!(&q.status, Some(Value::String(st)) if st == "rejected") {
+                        let limit_type = match &q.rate_limit_type {
+                            Some(Value::String(t)) => truncate(t, 40),
+                            _ => String::new(),
+                        };
+                        let resets_at = match &q.resets_at {
+                            Some(Value::Number(n)) => n
+                                .as_i64()
+                                .or_else(|| n.as_f64().map(|f| f as i64))
+                                .and_then(|secs| secs.checked_mul(1000))
+                                .filter(|ms| *ms > 0),
+                            _ => None,
+                        };
+                        out.push(LineEvent::QuotaRejected { limit_type, resets_at, ts });
+                    }
+                }
+            }
             let Some(Lenient(Some(msg))) = raw.message else {
                 return Ok(out);
             };
@@ -455,6 +601,11 @@ pub fn parse_line(bytes: &[u8]) -> Result<Vec<LineEvent>, ParseError> {
                             _ => None,
                         };
                         let detail_id = id.clone();
+                        let handback = if name == "SubagentHandback" {
+                            input.message.as_ref().and_then(|m| m.0.clone())
+                        } else {
+                            None
+                        };
                         out.push(LineEvent::ToolUse {
                             id,
                             name,
@@ -465,6 +616,9 @@ pub fn parse_line(bytes: &[u8]) -> Result<Vec<LineEvent>, ParseError> {
                         });
                         if let Some(detail) = detail {
                             out.push(LineEvent::ToolDetail { id: detail_id, detail });
+                        }
+                        if let Some(first_line) = handback {
+                            out.push(LineEvent::Handback { first_line, ts });
                         }
                     }
                 }
@@ -479,11 +633,15 @@ pub fn parse_line(bytes: &[u8]) -> Result<Vec<LineEvent>, ParseError> {
                                 Some("tool_result") => {
                                     if let Some(id) = b.tool_use_id {
                                         has_result = true;
+                                        let first_line = b.content.and_then(|c| c.0);
                                         out.push(LineEvent::ToolResult {
-                                            tool_use_id: id,
+                                            tool_use_id: id.clone(),
                                             is_error: b.is_error.unwrap_or(false),
                                             ts,
                                         });
+                                        if let Some(first_line) = first_line {
+                                            out.push(LineEvent::ResultText { tool_use_id: id, first_line, ts });
+                                        }
                                     }
                                 }
                                 Some("text") => has_text = true,
@@ -501,6 +659,7 @@ pub fn parse_line(bytes: &[u8]) -> Result<Vec<LineEvent>, ParseError> {
         "system" => match raw.subtype.as_deref() {
             Some("stop_hook_summary") => out.push(LineEvent::TurnEnd { ts }),
             Some("api_error") => out.push(LineEvent::ApiError { ts }),
+            Some("compact_boundary") => out.push(LineEvent::Compact { ts }),
             _ => {}
         },
         "custom-title" => {

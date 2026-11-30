@@ -12,6 +12,11 @@
 //        waiting-readonly:   [--command-length 320] [--malformed] [--seconds 600]   (prints CMD_LEN)
 //        waiting-permission: [--answer-after <s>] [--seconds 600]   (A busy, B waits for permission 3 s in; prints CHECK AC7)
 //        waiting-burst:      [--spread 2.5] [--seconds 300]   (A works; P1..P3 wait for permission within --spread s; prints T0 and CHECK AC9b end)
+//        timeline:           [--seconds 600]   (session TL: architect launch, Edit, Bash, report, API error, five_hour rejection, compaction;
+//                            prints EXPECT report120 / cmd60 / resets and CHECK AC19)
+//        timeline-new:       [--step-file <file> | --gap 30] [--seconds 1800]   (session A: phase 0 now, phase 1 and 2 each after <file> exists,
+//                            which is deleted when consumed; prints PHASE n done)
+//        timeline-big:       [--seconds 600]   (session Big: about 9 MiB transcript with backdated lines; prints EXPECT partial HH:MM and READY)
 //
 // Run the app with AGENT_OFFICE_CLAUDE_DIR=<dir>. Prints `WRITE <iso> <what>` per write.
 import fs from "node:fs";
@@ -30,7 +35,7 @@ const args = Object.fromEntries(
 const root = args.root;
 const scenario = args.scenario ?? "basic";
 if (!root || typeof root !== "string") {
-  console.error("usage: simulate.mjs --root <dir> --scenario static|basic|spawn|multi|soak|multi-team|walk|relay|overflow|waiting|waiting-background|waiting-finished|waiting-readonly|waiting-permission|waiting-burst");
+  console.error("usage: simulate.mjs --root <dir> --scenario static|basic|spawn|multi|soak|multi-team|walk|relay|overflow|waiting|waiting-background|waiting-finished|waiting-readonly|waiting-permission|waiting-burst|timeline|timeline-new|timeline-big");
   process.exit(2);
 }
 const projectsDir = path.join(root, "projects");
@@ -533,7 +538,141 @@ async function waitingBurstScenario() {
   console.log(`CHECK AC9b end ${iso()}`);
 }
 
+const hm = (ms) => {
+  const d = new Date(ms);
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+};
+const compactBoundary = (at) => JSON.stringify({ type: "system", subtype: "compact_boundary", timestamp: iso(at) });
+const apiError = (at) => JSON.stringify({ type: "system", subtype: "api_error", timestamp: iso(at) });
+/** The API rejected the call because of the five-hour limit (assistant line with quotaLimits one level up). */
+const quotaRejected = (resetsAtSec, at) =>
+  JSON.stringify({
+    type: "assistant",
+    timestamp: iso(at),
+    error: "rate_limit",
+    isApiErrorMessage: true,
+    quotaLimits: { status: "rejected", rateLimitType: "five_hour", resetsAt: resetsAtSec },
+    message: { id: uid("msg"), model: "sim-model", stop_reason: "stop_sequence", usage: usage(), content: [{ type: "text", text: "limit reached" }] },
+  });
+const toolResultBlocks = (id, text, at) =>
+  JSON.stringify({
+    type: "user",
+    timestamp: iso(at),
+    message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: [{ type: "text", text }] }] },
+  });
+
+/** Session TL: the 7 kinds of the timeline, about 1.2 s apart (AC19, AC22, AC119, AC123). */
+async function timelineScenario() {
+  const seconds = Number(args.seconds ?? 600);
+  const step = 1200;
+  const s = makeSession(0, "TL");
+  const sub = spawnSub(s, 0, { role: ["gaisser-agents:software-architect", "Plan the change"] });
+  await sleep(step);
+  append(sub.file, [toolUse(uid("toolu"), "Edit", { file_path: "C:\\sim\\TL\\src\\app.ts", old_string: "a", new_string: "b" })], "TL architect edit");
+  await sleep(step);
+  const cmd = "echo SECRET-TL-CMD && npm --prefix ui run build -- --mode production --emptyOutDir";
+  append(sub.file, [toolUse(uid("toolu"), "Bash", { command: cmd })], "TL architect command");
+  await sleep(step);
+  const report = ("SECRET-TL-REPORT " + "r".repeat(200)).slice(0, 150);
+  append(s.main, [toolResultBlocks(sub.toolUseId, report + "\nsegunda")], "TL architect report");
+  await sleep(step);
+  append(s.main, [apiError()], "TL api error");
+  await sleep(step);
+  const resetsMs = Date.now() + 2 * 3600 * 1000;
+  append(s.main, [quotaRejected(Math.floor(resetsMs / 1000))], "TL limit rejected");
+  await sleep(step);
+  append(s.main, [compactBoundary()], "TL compaction");
+  console.log(`EXPECT report120 ${report.slice(0, 120)}`);
+  console.log(`EXPECT cmd60 ${cmd.slice(0, 60)}`);
+  console.log(`EXPECT resets ${hm(Math.floor(resetsMs / 1000) * 1000)}`);
+  console.log(`CHECK AC19 ${iso()}`);
+  console.log("READY timeline");
+  await hold(seconds);
+}
+
+/** Session A: phase 0 now; phase 1 (an event plus a compaction) and phase 2 each after the step file exists. */
+async function timelineNewScenario() {
+  const seconds = Number(args.seconds ?? 1800);
+  const stepFile = typeof args["step-file"] === "string" ? args["step-file"] : null;
+  const gap = Number(args.gap ?? 30) * 1000;
+  const s = makeSession(0, "A");
+  const echo = (n) => toolUse(uid("toolu"), "Bash", { command: `echo ${n}` });
+  const next = async () => {
+    if (!stepFile) return sleep(gap);
+    while (!fs.existsSync(stepFile)) await sleep(250);
+    try {
+      fs.unlinkSync(stepFile);
+    } catch {}
+  };
+  append(s.main, [echo("fase0-1")], "A phase 0 event 1");
+  await sleep(300);
+  append(s.main, [echo("fase0-2")], "A phase 0 event 2");
+  await sleep(300);
+  append(s.main, [echo("fase0-3")], "A phase 0 event 3");
+  console.log("PHASE 0 done");
+  console.log("READY timeline-new");
+  await next();
+  append(s.main, [echo("fase1-1")], "A phase 1 event");
+  await sleep(300);
+  append(s.main, [compactBoundary()], "A phase 1 compaction");
+  console.log("PHASE 1 done");
+  await next();
+  append(s.main, [echo("fase2-1")], "A phase 2 event");
+  console.log("PHASE 2 done");
+  await hold(seconds);
+}
+
+/** Session Big: a transcript over 8 MiB, so the first read is cut and the timeline says «Historia parcial» (AC21). */
+async function timelineBigScenario() {
+  const seconds = Number(args.seconds ?? 600);
+  const s = makeSession(0, "Big");
+  const t0 = Date.now() - 400 * 1000;
+  const lines = [toolUse(uid("toolu"), "Bash", { command: "echo antes-del-corte" }, "tool_use", t0 - 1000)];
+  const filler = "x".repeat(60 * 1024);
+  // backdated one second apart (instead of waiting 150 s); the file still gets its mtime now
+  for (let i = 0; i < 150; i++) lines.push(userPrompt(s.cwd, filler, t0 + i * 1000));
+  const t1 = t0 + 150 * 1000;
+  lines.push(toolUse(uid("toolu"), "Bash", { command: "echo despues-1" }, "tool_use", t1));
+  lines.push(JSON.stringify({ type: "mystery", timestamp: iso(t1 + 100) }));
+  lines.push("{this is not json");
+  lines.push(toolUse(uid("toolu"), "Bash", { command: "echo despues-2" }, "tool_use", t1 + 200));
+  lines.push(toolUse(uid("toolu"), "Edit", { file_path: "C:\\sim\\Big\\src\\big.ts", old_string: "a", new_string: "b" }, "tool_use", t1 + 300));
+  append(s.main, lines, `Big transcript ${lines.length} lines`);
+  // the reader starts 8 MiB from the end and drops the line it lands in: the first line after that offset is the first one read
+  const buf = fs.readFileSync(s.main);
+  const cut = buf.length - 8 * 1024 * 1024;
+  let start = 0;
+  let expect = null;
+  while (start < buf.length) {
+    let end = buf.indexOf(10, start);
+    if (end < 0) end = buf.length;
+    if (start > cut) {
+      try {
+        const ts = JSON.parse(buf.subarray(start, end).toString("utf8")).timestamp;
+        if (ts) {
+          expect = new Date(ts).getTime();
+          break;
+        }
+      } catch {}
+    }
+    start = end + 1;
+  }
+  console.log(`SIZE ${buf.length}`);
+  console.log(`EXPECT partial ${expect === null ? "none" : hm(expect)}`);
+  console.log("READY timeline-big");
+  await hold(seconds);
+}
+
 switch (scenario) {
+  case "timeline":
+    await timelineScenario();
+    break;
+  case "timeline-new":
+    await timelineNewScenario();
+    break;
+  case "timeline-big":
+    await timelineBigScenario();
+    break;
   case "waiting":
     await waitingScenario();
     break;

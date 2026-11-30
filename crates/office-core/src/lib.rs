@@ -10,6 +10,8 @@ pub mod probe;
 pub mod reducer;
 pub mod roles;
 pub mod tail;
+pub mod timeline;
+pub mod usage;
 
 pub use config::Config;
 pub use model::*;

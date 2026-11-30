@@ -1,7 +1,8 @@
 use crate::focus::{self, FocusResult};
 use crate::logging;
 use crate::worker::WorkerMsg;
-use office_core::{Catalog, Snapshot};
+use crate::usage::UsageHost;
+use office_core::{Catalog, Snapshot, TimelineView};
 use std::sync::mpsc::{channel, Sender};
 use std::time::Duration;
 use tauri::State;
@@ -61,4 +62,23 @@ pub fn sync_window_state(window: tauri::Window) {
 pub fn get_graphics_test_hour(state: State<'_, AppState>) -> Option<String> {
     let path = state.test_hour_path.as_ref()?;
     office_core::Config::load(path).0.test_hour
+}
+
+/// «Qué pasó» of one session, built by the core from memory (never stored). `Ok(None)` for
+/// an unknown or malformed id. «nuevo» counts from the usage log's last look-away.
+#[tauri::command]
+pub async fn get_timeline(
+    state: State<'_, AppState>,
+    usage: State<'_, UsageHost>,
+    session_id: String,
+) -> Result<Option<TimelineView>, String> {
+    if !office_core::usage::safe_id(&session_id) {
+        return Ok(None);
+    }
+    let (tx, rx) = channel();
+    state
+        .tx
+        .send(WorkerMsg::Timeline { session_id, new_since: usage.new_since(), reply: tx })
+        .map_err(|e| e.to_string())?;
+    rx.recv_timeout(Duration::from_secs(5)).map_err(|e| e.to_string())
 }

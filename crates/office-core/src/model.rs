@@ -148,6 +148,9 @@ pub struct SessionView {
     /// Teams with visible subagents, in floor order (`["general"]` when none).
     #[serde(default)]
     pub active_teams: Vec<String>,
+    /// Bumps with every timeline entry, so the UI knows when to ask for it again.
+    #[serde(default)]
+    pub timeline_rev: u64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -277,4 +280,41 @@ pub struct TeamSpec {
 #[serde(rename_all = "camelCase")]
 pub struct Catalog {
     pub teams: Vec<TeamSpec>,
+}
+
+/// What kind of thing happened, for the session timeline («Qué pasó»).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TimelineKind {
+    Spawn,
+    Report,
+    File,
+    Command,
+    Error,
+    Limit,
+    Compact,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TimelineEntry {
+    pub ts: i64,
+    pub kind: TimelineKind,
+    pub agent_id: String,
+    pub agent: String,
+    pub summary: String,
+    /// Limit only: when the limit frees up (epoch ms).
+    pub resets_at: Option<i64>,
+    pub is_new: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TimelineView {
+    pub session_id: String,
+    /// Newest first.
+    pub entries: Vec<TimelineEntry>,
+    /// Set when the history does not reach back to the start (epoch ms).
+    pub partial_since: Option<i64>,
+    pub new_since: Option<i64>,
 }

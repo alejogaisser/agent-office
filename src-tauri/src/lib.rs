@@ -2,6 +2,7 @@ mod commands;
 mod focus;
 mod logging;
 mod toast;
+mod usage;
 mod watcher;
 mod worker;
 
@@ -69,6 +70,7 @@ pub(crate) fn apply_minimized(window: &tauri::Window, min: bool) {
             let _ = state.tx.send(worker::WorkerMsg::Visible(!min));
         }
         if min {
+            usage::mark(window.app_handle(), office_core::usage::UsageEvent::Minimize);
             start_restore_watch(window);
         }
     }
@@ -83,8 +85,9 @@ fn config_path() -> PathBuf {
 
 pub fn run() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![commands::get_snapshot, commands::set_visible, commands::get_ambient_fps, commands::get_catalog, commands::get_finished_max_minutes, commands::focus_claude, commands::sync_window_state, commands::get_graphics_test_hour])
+        .invoke_handler(tauri::generate_handler![commands::get_snapshot, commands::set_visible, commands::get_ambient_fps, commands::get_catalog, commands::get_finished_max_minutes, commands::focus_claude, commands::sync_window_state, commands::get_graphics_test_hour, commands::get_timeline, usage::usage_mark, usage::get_usage_status])
         .on_window_event(|window, event| {
+            usage::on_window_event(window, event);
             // WebView2 never reports minimize as page-hidden, so detect it here, tell the UI
             // to stop rendering, and let the worker stop emitting. `is_minimized()` can still
             // show the old state inside the callback, so re-check once the event is over.
@@ -112,6 +115,7 @@ pub fn run() {
             if let Some(w) = warning {
                 logging::log(&format!("config: {w}"));
             }
+            app.manage(usage::UsageHost::open(&cfg));
             let (tx, rx) = channel();
             let watcher = match watcher::OfficeWatcher::start(&cfg.claude_dir, tx.clone()) {
                 Ok(w) => Some(w),

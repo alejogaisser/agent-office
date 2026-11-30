@@ -14,6 +14,8 @@ fn main() {
     let mut once = false;
     let mut catalog = false;
     let mut follow = false;
+    let mut timeline: Option<String> = None;
+    let mut usage_dir: Option<PathBuf> = None;
     let mut fixed_now: Option<i64> = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -22,9 +24,14 @@ fn main() {
             "--once" => once = true,
             "--follow" => follow = true,
             "--catalog" => catalog = true,
+            "--timeline" => timeline = args.next(),
+            "--usage-dir" => usage_dir = args.next().map(PathBuf::from),
             "--now-ms" => fixed_now = args.next().and_then(|v| v.parse().ok()),
             "-h" | "--help" => {
-                eprintln!("office-dump [--claude-dir DIR] [--once] [--follow] [--now-ms N] [--catalog]");
+                eprintln!(
+                    "office-dump [--claude-dir DIR] [--once] [--follow] [--now-ms N] [--catalog]
+            [--timeline SESSION_ID [--usage-dir DIR]]"
+                );
                 return;
             }
             other => {
@@ -51,6 +58,13 @@ fn main() {
     let now = || fixed_now.unwrap_or_else(real_now);
     let mut office = Office::new(cfg, Box::new(SystemProbe));
     let snap = office.initial_scan(now());
+    if let Some(sid) = timeline {
+        // «nuevo» reference: the last blur/minimize/close of the usage log in --usage-dir.
+        let ns = usage_dir.as_deref().and_then(office_core::usage::last_look_away);
+        let view = office.timeline(&sid, ns);
+        println!("{}", serde_json::to_string(&view).unwrap_or_default());
+        return;
+    }
     let out = std::io::stdout();
     if once || !follow {
         println!("{}", serde_json::to_string(&snap).unwrap_or_default());

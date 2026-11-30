@@ -8,11 +8,13 @@ import {
   getCatalog,
   getFinishedMaxMinutes,
   getSnapshot,
+  getUsageStatus,
   onDelta,
   onMinimized,
   onNotifyClick,
   setVisible,
   syncWindowState,
+  usageMark,
 } from "./ipc";
 import { Store } from "./store";
 import { flashArrow, renderSidebar } from "./sidebar";
@@ -30,6 +32,7 @@ import {
 } from "./scene/renderer";
 import { OfficeScene } from "./scene/office";
 import { Panel } from "./panel";
+import { TimelineTab } from "./timeline";
 import { WaitPills } from "./pills";
 import { syncWaitClock } from "./waits";
 import type { Catalog, Delta, Handoff } from "./types";
@@ -48,24 +51,40 @@ let catalog: Catalog | null = null;
 let catalogFailed = false;
 const panel = new Panel($("panel"), $<HTMLButtonElement>("panel-pill"), store, {
   onSelect: (id) => {
+    void usageMark("card", id);
     selectBuilding(id);
     panel.render();
   },
   onGoClaude: async (id) => {
+    void usageMark("goto-claude", id);
     const r = await focusClaude().catch(() => "refused" as const);
     if (r !== "focused") panel.showBanner(id, r);
   },
   onTimeline: (id) => {
+    void usageMark("card", id);
     selectBuilding(id);
     panel.openTab("sesion");
   },
+  onTab: (key) => void usageMark("tab", null, key),
+});
+let usageOn = false;
+const timeline = new TimelineTab(store, () => panel.invalidate("sesion"), () => usageOn);
+panel.registerTab({
+  key: "sesion",
+  label: "Sesión",
+  render: (b) => timeline.render(b),
+  signature: () => timeline.signature(),
 });
 const pills = new WaitPills($("wait-pills"), (id) => {
+  void usageMark("pill", id);
   selectBuilding(id);
   panel.render();
   if (!panel.collapsed) panel.focusWait(id);
 });
-const office = new OfficeScene(overlay, $("sign"), (id) => panel.focusWait(id));
+const office = new OfficeScene(overlay, $("sign"), (id) => {
+  void usageMark("marker", id);
+  panel.focusWait(id);
+});
 
 initRenderer(canvas, stage, (now) => office.frame(now, stage.clientWidth, stage.clientHeight));
 onCameraChange(() => office.repositionLabels(stage.clientWidth, stage.clientHeight));
@@ -183,6 +202,7 @@ function onDeltaMsg(d: Delta): void {
 async function reloadSnapshot(): Promise<void> {
   store.load(await getSnapshot());
   rebuildAll();
+  timeline.markStale();
 }
 
 /** A notification was clicked: reload, then show that session on Ahora (or just open Ahora). */
@@ -209,6 +229,7 @@ function wakeIfStuck(): void {
   void syncWindowState().catch(() => {});
 }
 window.addEventListener("focus", wakeIfStuck, { capture: true, passive: true });
+window.addEventListener("focus", () => timeline.markStale(), { passive: true });
 document.addEventListener("pointerdown", wakeIfStuck, { capture: true, passive: true });
 document.addEventListener("keydown", wakeIfStuck, { capture: true, passive: true });
 
@@ -248,6 +269,12 @@ async function start(): Promise<void> {
     panel.setFinishedLimit(await getFinishedMaxMinutes());
   } catch {
     // keep the default (240)
+  }
+  try {
+    usageOn = (await getUsageStatus()).enabled;
+    timeline.markStale();
+  } catch {
+    // keep «registro apagado»: every entry shows as new
   }
   try {
     catalog = await getCatalog();

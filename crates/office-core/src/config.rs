@@ -102,6 +102,9 @@ pub struct Config {
     // graphics: optional clock override in HH:MM.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub test_hour: Option<String>,
+    /// Local usage log (no content). On by default; `usageLog: false` turns it off.
+    #[serde(default = "d_true")]
+    pub usage_log: bool,
 }
 
 impl Default for Config {
@@ -120,6 +123,7 @@ impl Default for Config {
             finished_max_minutes: d_finished(),
             notify: NotifyConfig::default(),
             test_hour: None,
+            usage_log: true,
         }
     }
 }
