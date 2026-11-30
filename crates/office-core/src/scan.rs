@@ -1,0 +1,527 @@
+//! The quota scan owns a separate set of cursors, independent of scene discovery.
+use crate::line::{parse_quota_line, QuotaEvent};
+use crate::quota::{self, Activity, Calibration, QuotaSnapshot, QuotaStatus, RateHit};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fs::{self, DirEntry, File, Metadata};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const MAX_FILES: usize = 4096;
+const MAX_RECORDS: usize = 50_000;
+const MAX_LINE_BYTES: u64 = 2 * 1024 * 1024;
+const CLOCK_SKEW_MS: i64 = 60_000;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct Stamp {
+    created: Option<SystemTime>,
+    modified: Option<SystemTime>,
+    len: u64,
+}
+
+impl Stamp {
+    fn of(meta: &Metadata) -> Self {
+        Self {
+            created: meta.created().ok(),
+            modified: meta.modified().ok(),
+            len: meta.len(),
+        }
+    }
+
+    fn eligible(self, since: i64) -> bool {
+        self.modified
+            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+            .map_or(true, |age| age.as_millis() >= since.max(0) as u128)
+    }
+}
+
+#[derive(Default)]
+struct Transcript {
+    stamp: Option<Stamp>,
+    cursor: u64,
+    by_id: HashMap<String, Activity>,
+    without_id: Vec<Activity>,
+    hits: Vec<RateHit>,
+    skipped: bool,
+}
+
+impl Transcript {
+    fn records(&self) -> usize {
+        self.by_id.len() + self.without_id.len() + self.hits.len()
+    }
+
+    fn retain_since(&mut self, bound: i64) {
+        self.by_id.retain(|_, row| row.at >= bound);
+        self.without_id.retain(|row| row.at >= bound);
+        self.hits.retain(|hit| hit.at >= bound);
+    }
+
+    fn insert(&mut self, event: QuotaEvent) {
+        match event {
+            QuotaEvent::Activity {
+                id: Some(id),
+                sample,
+            } => {
+                self.by_id
+                    .entry(id)
+                    .and_modify(|existing| {
+                        existing.at = existing.at.min(sample.at);
+                        if sample.usage.is_some() {
+                            existing.usage = sample.usage;
+                        }
+                    })
+                    .or_insert(sample);
+            }
+            QuotaEvent::Activity { id: None, sample } => self.without_id.push(sample),
+            QuotaEvent::Hit(hit) => self.hits.push(hit),
+        }
+    }
+
+    fn sync(
+        &mut self,
+        path: &Path,
+        stamp: Stamp,
+        bound: i64,
+        now: i64,
+        records: &mut usize,
+    ) -> io::Result<()> {
+        if self.stamp == Some(stamp) {
+            return Ok(());
+        }
+        if self.stamp.is_some_and(|old| {
+            old.created != stamp.created
+                || old.len > stamp.len
+                || (old.len == stamp.len && old.modified != stamp.modified)
+        }) {
+            *records -= self.records();
+            *self = Self::default();
+        }
+        let mut file = File::open(path)?;
+        file.seek(SeekFrom::Start(self.cursor))?;
+        let mut reader =
+            BufReader::with_capacity(64 * 1024, file.take(stamp.len.saturating_sub(self.cursor)));
+        let mut line = Vec::new();
+        let mut offset = self.cursor;
+        let mut oversize = false;
+        loop {
+            line.clear();
+            let size = (&mut reader)
+                .take(MAX_LINE_BYTES + 1)
+                .read_until(b'\n', &mut line)?;
+            if size == 0 {
+                break;
+            }
+            offset += size as u64;
+            oversize |= size as u64 > MAX_LINE_BYTES;
+            if !line.ends_with(b"\n") {
+                continue;
+            }
+            if oversize {
+                self.skipped = true;
+            } else if let Some(event) = parse_quota_line(&line) {
+                let at = match &event {
+                    QuotaEvent::Activity { sample, .. } => sample.at,
+                    QuotaEvent::Hit(hit) => hit.at,
+                };
+                if at >= bound && at <= now.saturating_add(CLOCK_SKEW_MS) {
+                    let old_total = self.records();
+                    self.insert(event);
+                    *records += self.records() - old_total;
+                    if *records > MAX_RECORDS {
+                        return Err(limit_error());
+                    }
+                }
+            }
+            self.cursor = offset;
+            oversize = false;
+        }
+        self.stamp = Some(stamp);
+        Ok(())
+    }
+}
+
+fn limit_error() -> io::Error {
+    io::Error::other("quota scan memory limit")
+}
+
+fn dir_entries(path: &Path) -> io::Result<Option<fs::ReadDir>> {
+    match fs::read_dir(path) {
+        Ok(entries) => Ok(Some(entries)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn is_transcript(entry: &DirEntry, subagent: bool) -> bool {
+    let name = entry.file_name();
+    name.to_str()
+        .is_some_and(|name| name.ends_with(".jsonl") && (!subagent || name.starts_with("agent-")))
+}
+
+fn list_files(root: &Path, bound: i64) -> io::Result<BTreeMap<PathBuf, Stamp>> {
+    let mut found = BTreeMap::new();
+    let mut add = |entry: DirEntry| -> io::Result<()> {
+        let metadata = fs::metadata(entry.path())?;
+        let stamp = Stamp::of(&metadata);
+        if stamp.eligible(bound) {
+            if found.len() >= MAX_FILES {
+                return Err(limit_error());
+            }
+            found.insert(entry.path(), stamp);
+        }
+        Ok(())
+    };
+    for folder in dir_entries(root)?.into_iter().flatten() {
+        let folder = folder?;
+        if !folder.file_type()?.is_dir() {
+            continue;
+        }
+        for entry in dir_entries(&folder.path())?.into_iter().flatten() {
+            let entry = entry?;
+            let kind = entry.file_type()?;
+            if kind.is_file() && is_transcript(&entry, false) {
+                add(entry)?;
+            } else if kind.is_dir() {
+                let subdir = entry.path().join("subagents");
+                if !fs::symlink_metadata(&subdir).is_ok_and(|m| m.file_type().is_dir()) {
+                    continue;
+                }
+                for sub in dir_entries(&subdir)?.into_iter().flatten() {
+                    let sub = sub?;
+                    if sub.file_type()?.is_file() && is_transcript(&sub, true) {
+                        add(sub)?;
+                    }
+                }
+            }
+        }
+    }
+    Ok(found)
+}
+
+pub struct Scanner {
+    projects: PathBuf,
+    files: BTreeMap<PathBuf, Transcript>,
+    retention: i64,
+    calibration: Calibration,
+    samples: BTreeMap<i64, u128>,
+    calibrated: bool,
+}
+
+impl Scanner {
+    pub fn new(projects: PathBuf) -> Self {
+        Self {
+            projects,
+            files: BTreeMap::new(),
+            retention: 0,
+            calibration: Calibration::default(),
+            samples: BTreeMap::new(),
+            calibrated: false,
+        }
+    }
+
+    fn sync_files(&mut self, bound: i64, now: i64) -> io::Result<()> {
+        let files = list_files(&self.projects, bound)?;
+        let found: BTreeSet<_> = files.keys().collect();
+        self.files.retain(|path, _| found.contains(path));
+        let mut records = self.files.values().map(Transcript::records).sum();
+        for (path, stamp) in files {
+            let stream = self.files.entry(path.clone()).or_default();
+            if let Err(error) = stream.sync(&path, stamp, bound, now, &mut records) {
+                if error.kind() == io::ErrorKind::NotFound {
+                    self.files.remove(&path);
+                    records = self.files.values().map(Transcript::records).sum();
+                    continue;
+                }
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
+    fn sorted(&self) -> (Vec<Activity>, Vec<RateHit>) {
+        let mut events = Vec::new();
+        let mut hits = Vec::new();
+        for file in self.files.values() {
+            events.extend(file.by_id.values().copied());
+            events.extend(file.without_id.iter().copied());
+            hits.extend(file.hits.iter().copied());
+        }
+        events.sort_unstable_by_key(|sample| sample.at);
+        hits.sort_unstable_by_key(|hit| (hit.at, hit.resets_at));
+        (events, hits)
+    }
+
+    pub fn provisional(&mut self, now: i64) -> QuotaSnapshot {
+        let cutoff = now.saturating_sub(quota::WINDOW_MS);
+        if self.sync_files(cutoff, now).is_err() {
+            self.files.clear();
+        }
+        let (events, hits) = self.sorted();
+        quota::snapshot(
+            &events,
+            &hits,
+            cutoff,
+            now,
+            Calibration::default(),
+            Some(QuotaStatus::Scanning),
+        )
+    }
+
+    pub fn initialize(&mut self, now: i64) -> QuotaSnapshot {
+        self.files.clear();
+        self.retention = now.saturating_sub(quota::HISTORY_MS);
+        self.calibrated = self.sync_files(self.retention, now).is_ok()
+            && self.files.values().all(|stream| !stream.skipped);
+        let (events, hits) = self.sorted();
+        if self.calibrated {
+            self.samples.clear();
+            self.update_calibration(&events, &hits, now);
+        }
+        let view = self.view(&events, &hits, now, self.calibrated);
+        self.prune(&events, &hits, now);
+        self.files.retain(|_, stream| {
+            stream
+                .stamp
+                .is_some_and(|stamp| stamp.eligible(self.retention))
+        });
+        for stream in self.files.values_mut() {
+            stream.by_id.shrink_to_fit();
+            stream.without_id.shrink_to_fit();
+            stream.hits.shrink_to_fit();
+        }
+        view
+    }
+
+    pub fn poll(&mut self, now: i64) -> QuotaSnapshot {
+        let healthy = self.sync_files(self.retention, now).is_ok();
+        self.finish_poll(now, healthy)
+    }
+
+    fn finish_poll(&mut self, now: i64, healthy: bool) -> QuotaSnapshot {
+        let healthy = healthy && self.files.values().all(|stream| !stream.skipped);
+        let (events, hits) = self.sorted();
+        if healthy && self.calibrated {
+            self.update_calibration(&events, &hits, now);
+        }
+        let view = self.view(&events, &hits, now, healthy && self.calibrated);
+        self.prune(&events, &hits, now);
+        view
+    }
+
+    /// Refresh active files and the specific paths reported by the office watcher.
+    pub fn poll_paths(
+        &mut self,
+        now: i64,
+        changed: impl IntoIterator<Item = PathBuf>,
+    ) -> QuotaSnapshot {
+        let mut paths: BTreeSet<_> = self.files.keys().cloned().collect();
+        paths.extend(changed.into_iter().filter(|path| self.accepts_path(path)));
+        let result = self.sync_paths(paths, now);
+        self.finish_poll(now, result.is_ok())
+    }
+
+    fn accepts_path(&self, path: &Path) -> bool {
+        let Ok(relative) = path.strip_prefix(&self.projects) else {
+            return false;
+        };
+        let parts: Vec<_> = relative.components().collect();
+        use std::path::Component::Normal;
+        match parts.as_slice() {
+            [Normal(_), Normal(file)] => file.to_str().is_some_and(|s| s.ends_with(".jsonl")),
+            [Normal(_), Normal(_), Normal(folder), Normal(file)] if *folder == "subagents" => file
+                .to_str()
+                .is_some_and(|s| s.starts_with("agent-") && s.ends_with(".jsonl")),
+            _ => false,
+        }
+    }
+
+    fn sync_paths(&mut self, paths: BTreeSet<PathBuf>, now: i64) -> io::Result<()> {
+        let mut records = self.files.values().map(Transcript::records).sum::<usize>();
+        for path in paths {
+            let stamp = match fs::symlink_metadata(&path) {
+                Ok(meta) if meta.file_type().is_file() => Some(Stamp::of(&meta)),
+                Ok(_) => None,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+                Err(e) => return Err(e),
+            };
+            if let Some(stamp) = stamp.filter(|stamp| stamp.eligible(self.retention)) {
+                if self.files.len() >= MAX_FILES && !self.files.contains_key(&path) {
+                    return Err(limit_error());
+                }
+                let stream = self.files.entry(path.clone()).or_default();
+                match stream.sync(&path, stamp, self.retention, now, &mut records) {
+                    Ok(()) => continue,
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(e),
+                }
+            }
+            if let Some(previous) = self.files.remove(&path) {
+                records -= previous.records();
+            }
+        }
+        Ok(())
+    }
+
+    fn update_calibration(&mut self, events: &[Activity], hits: &[RateHit], now: i64) {
+        let oldest = now.saturating_sub(quota::HISTORY_MS);
+        self.samples
+            .retain(|reset, _| reset.saturating_sub(quota::WINDOW_MS) >= oldest);
+        for (reset, total) in quota::calibration_samples(events, hits, self.retention.max(oldest)) {
+            self.samples.insert(reset, total);
+        }
+        self.calibration = quota::median(self.samples.values().copied().collect());
+    }
+
+    fn view(
+        &self,
+        events: &[Activity],
+        hits: &[RateHit],
+        now: i64,
+        healthy: bool,
+    ) -> QuotaSnapshot {
+        quota::snapshot(
+            events,
+            hits,
+            self.retention,
+            now,
+            self.calibration,
+            (!healthy).then_some(QuotaStatus::Unavailable),
+        )
+    }
+
+    fn prune(&mut self, events: &[Activity], hits: &[RateHit], now: i64) {
+        self.retention = quota::next_retention_bound(events, hits, self.retention, now);
+        for stream in self.files.values_mut() {
+            stream.retain_since(self.retention);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use tempfile::tempdir;
+
+    const AT: &str = "2026-11-30T17:10:00.000Z";
+    const NOW: i64 = 1_795_450_800_000;
+
+    fn message(id: &str, timestamp: &str, tokens: u64) -> String {
+        serde_json::json!({"type":"assistant","timestamp":timestamp,
+            "message":{"id":id,"usage":{"input_tokens":tokens},"content":[{"text":"synthetic"}]}})
+        .to_string()
+    }
+
+    #[test]
+    fn usage_estimate_reads_closed_projects_and_incremental_complete_lines() {
+        let temp = tempdir().unwrap();
+        let a = temp.path().join("a");
+        let b = temp.path().join("b");
+        fs::create_dir(&a).unwrap();
+        fs::create_dir(&b).unwrap();
+        let one = a.join("one.jsonl");
+        let two = b.join("two.jsonl");
+        let sample = message("call-a", AT, 100);
+        fs::write(&one, format!("{sample}\n")).unwrap();
+        fs::write(&two, format!("{}\n", message("call-b", AT, 200))).unwrap();
+        let now = crate::line::parse_ts(AT) + 60_000;
+        assert!(now > NOW - quota::HISTORY_MS);
+        let mut scan = Scanner::new(temp.path().into());
+        assert_eq!(scan.initialize(now).usage.input, 300);
+        let mut append = fs::OpenOptions::new().append(true).open(&one).unwrap();
+        let more = message("call-c", AT, 25);
+        write!(append, "{}\n{}", message("call-a", AT, 110), &more[..24]).unwrap();
+        assert_eq!(scan.poll_paths(now, []).usage.input, 310);
+        writeln!(append, "{}", &more[24..]).unwrap();
+        assert_eq!(scan.poll_paths(now, []).usage.input, 335);
+        let nested = b.join("two/subagents");
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(
+            nested.join("agent-sub.jsonl"),
+            format!("{}\n", message("call-d", AT, 50)),
+        )
+        .unwrap();
+        assert_eq!(
+            scan.poll_paths(now, [nested.join("agent-sub.jsonl")])
+                .usage
+                .input,
+            385
+        );
+        fs::write(&two, "").unwrap();
+        assert_eq!(scan.poll(now).usage.input, 185);
+        fs::remove_file(&two).unwrap();
+        fs::write(&two, format!("{}\n", message("replacement", AT, 180))).unwrap();
+        assert_eq!(scan.poll(now).usage.input, 365);
+    }
+
+    #[test]
+    fn usage_estimate_five_hour_hit_beats_loading_and_other_errors() {
+        let temp = tempdir().unwrap();
+        let project = temp.path().join("a");
+        fs::create_dir(&project).unwrap();
+        let path = project.join("main.jsonl");
+        let now = crate::line::parse_ts(AT) + 30_000;
+        let reset = now + quota::WINDOW_MS / 2;
+        let limit = |kind: &str, at: i64| {
+            serde_json::json!({"type":"assistant","timestamp":AT,
+                "quotaLimits":{"rateLimitType":kind,"status":"rejected","resetsAt":at / 1000}})
+        };
+        fs::write(
+            &path,
+            format!(
+                "{}\n{}\n{}\n",
+                message("a", AT, 10),
+                limit("seven_day", reset),
+                limit("five_hour", now - 90_000)
+            ),
+        )
+        .unwrap();
+        let mut scan = Scanner::new(temp.path().into());
+        assert_eq!(scan.initialize(now).status, QuotaStatus::NoHits);
+        let mut append = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        writeln!(append, "{}", limit("five_hour", reset)).unwrap();
+        let view = scan.poll_paths(now, [path.clone()]);
+        assert_eq!(view.status, QuotaStatus::Reached);
+        assert_eq!(view.resets_at, Some(reset));
+        assert_eq!(view.usage.input, 10);
+        assert_eq!(view.calibration_samples, 1);
+        let next = "2026-11-30T20:30:00.000Z";
+        writeln!(append, "{}", message("next-window", next, 5)).unwrap();
+        let view = scan.poll(crate::line::parse_ts(next) + 1000);
+        assert_eq!(view.status, QuotaStatus::Estimated);
+        assert_eq!(view.estimated_percent, Some(50));
+    }
+
+    #[test]
+    fn usage_estimate_fixtures_match_the_literal_acceptance_cases() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let now = crate::line::parse_ts("2026-11-30T18:00:00.000Z");
+        let mut basic = Scanner::new(root.join("usage-basic/projects"));
+        let result = basic.initialize(now);
+        assert_eq!(result.counted_tenths, 6_000_000);
+        assert_eq!(result.calibration_samples, 3);
+        assert_eq!(result.estimated_percent, Some(50));
+        assert_eq!(
+            result.resets_at,
+            Some(crate::line::parse_ts("2026-11-30T22:00:00.000Z"))
+        );
+
+        let mut old_hit = Scanner::new(root.join("usage-old-hit/projects"));
+        let result = old_hit.initialize(now);
+        assert_eq!(result.counted_tenths, 4_000_000);
+        assert_eq!(
+            result.start,
+            Some(crate::line::parse_ts("2026-11-30T17:30:00.000Z"))
+        );
+        assert_eq!(
+            result.resets_at,
+            Some(crate::line::parse_ts("2026-11-30T22:30:00.000Z"))
+        );
+
+        let mut no_hits = Scanner::new(root.join("usage-no-hits/projects"));
+        let result = no_hits.initialize(now);
+        assert_eq!(result.counted_tenths, 6_000_000);
+        assert_eq!(result.status, QuotaStatus::NoHits);
+        assert!(result.estimated_percent.is_none());
+    }
+}

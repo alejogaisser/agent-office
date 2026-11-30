@@ -1,3 +1,6 @@
+// codex: consumption summary starts independently of the office snapshot.
+import { getQuota, onQuota } from "./ipc";
+import { usagePanel } from "./usage-panel";
 import "./styles.css";
 // graphics: local test clock
 import { getGraphicsTestHour } from "./ipc";
@@ -299,3 +302,13 @@ async function start(): Promise<void> {
 }
 
 void start();
+
+// codex: quota events can arrive before or after the initial query.
+async function syncQuota(): Promise<void> {
+  try {
+    await onQuota((update) => usagePanel.apply(update));
+  } finally {
+    usagePanel.apply(await getQuota());
+  }
+}
+void syncQuota().catch(() => {});

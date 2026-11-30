@@ -82,3 +82,68 @@ pub async fn get_timeline(
         .map_err(|e| e.to_string())?;
     rx.recv_timeout(Duration::from_secs(5)).map_err(|e| e.to_string())
 }
+
+// codex: the quota thread publishes only a changed summary and a revision.
+#[derive(Clone, Copy, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuotaUpdate {
+    pub revision: u64,
+    pub snapshot: office_core::quota::QuotaSnapshot,
+}
+
+#[derive(Default)]
+pub struct QuotaChanges {
+    pub paths: std::collections::BTreeSet<std::path::PathBuf>,
+    pub rescan: bool,
+}
+
+pub struct QuotaHost {
+    current: std::sync::Mutex<QuotaUpdate>,
+    changes: std::sync::Mutex<QuotaChanges>,
+}
+
+impl QuotaHost {
+    pub fn new() -> Self {
+        use office_core::quota::{QuotaSnapshot, QuotaStatus};
+        Self {
+            current: std::sync::Mutex::new(QuotaUpdate {
+                revision: 0,
+                snapshot: QuotaSnapshot::empty(QuotaStatus::Scanning),
+            }),
+            changes: std::sync::Mutex::new(QuotaChanges::default()),
+        }
+    }
+
+    // codex: coalesce path reports without blocking the office worker on disk.
+    pub fn changed(&self, paths: &[std::path::PathBuf]) {
+        if let Ok(mut changes) = self.changes.lock() {
+            for path in paths.iter().filter(|path| path.extension().is_some_and(|ext| ext == "jsonl")) {
+                if changes.paths.len() >= 1024 {
+                    changes.rescan = true;
+                    break;
+                }
+                changes.paths.insert(path.clone());
+            }
+        }
+    }
+
+    pub fn take_changes(&self) -> QuotaChanges {
+        self.changes.lock().map(|mut changes| std::mem::take(&mut *changes)).unwrap_or_default()
+    }
+
+
+    pub fn update(&self, snapshot: office_core::quota::QuotaSnapshot) -> Option<QuotaUpdate> {
+        let mut state = self.current.lock().ok()?;
+        if state.snapshot == snapshot {
+            return None;
+        }
+        state.revision += 1;
+        state.snapshot = snapshot;
+        Some(*state)
+    }
+}
+
+#[tauri::command]
+pub fn get_quota(state: State<'_, QuotaHost>) -> Result<QuotaUpdate, String> {
+    state.current.lock().map(|value| *value).map_err(|_| "quota unavailable".into())
+}

@@ -107,3 +107,10 @@ html, body { margin: 0; height: 100%; background: #1b1f27; color: #e6e9ef; font:
 .tlnew { padding: 0 8px; border: 1px solid #6fcf97; border-radius: 8px; color: #6fcf97; font-size: 11px; font-weight: 700; }
 .tlpartial { margin: 0 0 6px; padding: 6px 8px; border: 1px solid #4f7cac; border-radius: 6px; background: #1b1f27; color: #cfd6e2; font-size: 12px; }
 .tlref, .tlfoot { margin: 6px 0; color: #8d97a8; font-size: 12px; }
+
+/* codex: consumption summary in the Ahora panel. */
+.quota-panel { margin-top: 16px; border-top: 1px solid #353e4d; padding-top: 12px; }
+.quota-tokens, .quota-status, .quota-panel .phelp { margin: 6px 0; }
+.quota-tokens { font-variant-numeric: tabular-nums; }
+.quota-status { color: #edf3fe; overflow-wrap: anywhere; }
+.quota-panel summary { cursor: pointer; }

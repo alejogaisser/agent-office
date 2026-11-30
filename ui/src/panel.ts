@@ -1,3 +1,4 @@
+import { usagePanel } from "./usage-panel"; // codex: mount in Ahora.
 import type { Store } from "./store";
 import type { FocusResult } from "./ipc";
 import type { SessionView, WaitDetail } from "./types";
@@ -186,6 +187,7 @@ export class Panel {
     this.renderTabs(n);
     this.body.replaceChildren();
     this.tabs.find((t) => t.key === this.tab)?.render(this.body);
+    if (this.tab === "ahora") this.body.append(usagePanel.element); // codex: consumption section.
     if (focusId) this.body.querySelector<HTMLElement>(`[data-fid="${CSS.escape(focusId)}"]`)?.focus();
   }
 

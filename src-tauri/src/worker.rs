@@ -72,6 +72,8 @@ pub fn run(app: AppHandle, cfg: Config, rx: Receiver<WorkerMsg>, mut watcher: Op
         let timeout = Duration::from_millis((wake - now).clamp(1, IDLE_POLL_MS) as u64);
         match rx.recv_timeout(timeout) {
             Ok(WorkerMsg::Paths(p)) => {
+                // codex: forward transcript paths to the separate quota worker.
+                tauri::Manager::state::<crate::commands::QuotaHost>(&app).changed(&p);
                 // projects/ or sessions/ may have just been created: watch them and rescan.
                 if let Some(w) = watcher.as_mut().filter(|w| !w.complete()) {
                     if w.ensure() {
@@ -123,4 +125,36 @@ pub fn run(app: AppHandle, cfg: Config, rx: Receiver<WorkerMsg>, mut watcher: Op
             }
         }
     }
+}
+
+// codex: consumption has its own local worker so the scene and waits can load first.
+pub fn start_quota(app: AppHandle, projects: PathBuf) -> std::io::Result<()> {
+    use crate::commands::QuotaHost;
+    use tauri::Manager;
+
+    std::thread::Builder::new().name("office-quota".into()).spawn(move || {
+        use office_core::scan::Scanner;
+        let mut scanner = Scanner::new(projects);
+        let publish = |view| {
+            if let Some(update) = app.state::<QuotaHost>().update(view) {
+                let _ = app.emit("office://quota", update);
+            }
+        };
+        publish(scanner.provisional(now_ms()));
+        publish(scanner.initialize(now_ms()));
+        let mut last_discovery = std::time::Instant::now();
+        loop {
+            std::thread::sleep(Duration::from_millis(850));
+            let now = now_ms();
+            let updates = app.state::<QuotaHost>().take_changes();
+            let view = if updates.rescan || last_discovery.elapsed() >= Duration::from_secs(15) {
+                last_discovery = std::time::Instant::now();
+                scanner.poll(now)
+            } else {
+                scanner.poll_paths(now, updates.paths)
+            };
+            publish(view);
+        }
+    })?;
+    Ok(())
 }

@@ -1,3 +1,5 @@
+// codex: local consumption IPC type.
+import type { QuotaUpdate } from "./types";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { Catalog, Delta, Snapshot, TimelineView, UsageStatus } from "./types";
@@ -67,4 +69,13 @@ export function usageMark(what: UsageAction, sessionId?: string | null, tab?: st
 
 export function getUsageStatus(): Promise<UsageStatus> {
   return invoke<UsageStatus>("get_usage_status");
+}
+
+// codex: listen first, then ask for the current quota state.
+export function getQuota(): Promise<QuotaUpdate> {
+  return invoke<QuotaUpdate>("get_quota");
+}
+
+export function onQuota(cb: (update: QuotaUpdate) => void): Promise<UnlistenFn> {
+  return listen<QuotaUpdate>("office://quota", (event) => cb(event.payload));
 }

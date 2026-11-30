@@ -85,7 +85,9 @@ fn config_path() -> PathBuf {
 
 pub fn run() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![commands::get_snapshot, commands::set_visible, commands::get_ambient_fps, commands::get_catalog, commands::get_finished_max_minutes, commands::focus_claude, commands::sync_window_state, commands::get_graphics_test_hour, commands::get_timeline, usage::usage_mark, usage::get_usage_status])
+        .invoke_handler(tauri::generate_handler![commands::get_snapshot, commands::set_visible, commands::get_ambient_fps, commands::get_catalog, commands::get_finished_max_minutes, commands::focus_claude, commands::sync_window_state, commands::get_graphics_test_hour, commands::get_timeline, usage::usage_mark, usage::get_usage_status,
+            // codex: consumption summary for the initial view.
+            commands::get_quota])
         .on_window_event(|window, event| {
             usage::on_window_event(window, event);
             // WebView2 never reports minimize as page-hidden, so detect it here, tell the UI
@@ -116,6 +118,15 @@ pub fn run() {
                 logging::log(&format!("config: {w}"));
             }
             app.manage(usage::UsageHost::open(&cfg));
+            // codex: this state is independent of the office snapshot.
+            app.manage(commands::QuotaHost::new());
+            if worker::start_quota(app.handle().clone(), cfg.claude_dir.join("projects")).is_err() {
+                use office_core::quota::{QuotaSnapshot, QuotaStatus};
+                app.state::<commands::QuotaHost>()
+                    .update(QuotaSnapshot::empty(QuotaStatus::Unavailable));
+                logging::log("quota worker unavailable");
+            }
+
             let (tx, rx) = channel();
             let watcher = match watcher::OfficeWatcher::start(&cfg.claude_dir, tx.clone()) {
                 Ok(w) => Some(w),

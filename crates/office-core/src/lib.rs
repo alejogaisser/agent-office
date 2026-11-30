@@ -17,3 +17,7 @@ pub use config::Config;
 pub use model::*;
 pub use office::Office;
 pub use probe::{ProcessProbe, SystemProbe};
+
+// codex: local consumption estimate and historical scan.
+pub mod quota;
+pub mod scan;
