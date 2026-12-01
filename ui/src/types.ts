@@ -77,6 +77,8 @@ export type StaleReason = "quiet" | "noProcess";
 export interface SessionView {
   id: string;
   title: string;
+  /** Registry name, custom title or agent name; never the last prompt. Null: show the project. */
+  displayName?: string | null;
   project: string;
   cwd: string;
   gitBranch: string | null;
@@ -114,6 +116,16 @@ export interface Delta {
   agentsRemoved: [string, string][];
   spawned: Spawn[];
   handoffs: Handoff[];
+  /** Reports delivered live (no text); absent when empty. */
+  reports?: ReportEvent[];
+}
+
+export interface ReportEvent {
+  sessionId: string;
+  fromAgentId: string;
+  toAgentId: string;
+  seq: number;
+  atMs: number;
 }
 
 export interface Handoff {

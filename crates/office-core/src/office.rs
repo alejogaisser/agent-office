@@ -24,6 +24,7 @@ const BG_EPS_MS: i64 = 1_000;
 /// Tail read for stale sessions probed for a wait.
 const STALE_PROBE_BYTES: u64 = 1 << 20;
 const MAX_DETAILS: usize = 16;
+const MAX_PENDING_REPORTS: usize = 256;
 const MAX_REJECTED: usize = 1024;
 
 struct SpawnRec {
@@ -76,6 +77,10 @@ struct Session {
     /// What happened, newest last (bounded, in memory only).
     timeline: Timeline,
     tl_truncated: bool,
+    /// Reports seen since the last diff: (from agent, to agent, at_ms). In memory only.
+    pending_reports: Vec<(String, String, i64)>,
+    /// Last `ReportEvent.seq` handed out (starts at 1, never repeats).
+    report_seq: u64,
 }
 
 #[derive(Deserialize)]
@@ -230,6 +235,8 @@ impl Session {
                     (format!("spawn:{tool_use_id}"), role_for(ty, false).label)
                 });
                 self.timeline.push(clamp(*ts), TimelineKind::Report, &aid, &label, first_line, None);
+                let to = rec.owner.clone();
+                self.queue_report(aid, to, clamp(*ts));
             }
             LineEvent::Handback { first_line, ts } if agent != "main" => {
                 let Some(sub) = self.subs.get(agent) else { return };
@@ -246,7 +253,15 @@ impl Session {
                     return;
                 }
                 let label = sub.tracker.role.label.clone();
+                let to = sub
+                    .tool_use_id
+                    .as_deref()
+                    .and_then(|t| self.spawns.get(t))
+                    .map(|r| r.owner.clone())
+                    .or_else(|| sub.tracker.parent_id.clone())
+                    .unwrap_or_else(|| "main".to_string());
                 self.timeline.push(clamp(*ts), TimelineKind::Report, agent, &label, first_line, None);
+                self.queue_report(agent.to_string(), to, clamp(*ts));
             }
             LineEvent::ApiError { ts } => {
                 let (aid, label) = self.agent_label(agent);
@@ -262,6 +277,13 @@ impl Session {
                 self.timeline.push(clamp(*ts), TimelineKind::Compact, &aid, &label, "Compactó el contexto", None);
             }
             _ => {}
+        }
+    }
+
+    /// Remembers a delivered report until the next diff (the diff drops it for a first look).
+    fn queue_report(&mut self, from: String, to: String, at_ms: i64) {
+        if self.pending_reports.len() < MAX_PENDING_REPORTS {
+            self.pending_reports.push((from, to, at_ms));
         }
     }
 
@@ -429,6 +451,17 @@ impl Session {
         self.newest_mtime = newest;
     }
 
+    /// Name the user gave the session: never the last prompt. `None` when there is none.
+    fn display_name(&self) -> Option<String> {
+        if let Some(n) = self.reg.as_ref().and_then(|r| r.name.clone()) {
+            return Some(n);
+        }
+        if let Some(t) = self.custom_title.as_ref().filter(|t| !t.is_empty()) {
+            return Some(t.clone());
+        }
+        self.agent_name.as_ref().filter(|t| !t.is_empty()).cloned()
+    }
+
     fn title(&self) -> String {
         if let Some(n) = self.reg.as_ref().and_then(|r| r.name.clone()) {
             return n;
@@ -447,16 +480,7 @@ impl Session {
 
     /// Title safe to leave the window (notifications, logs): never the last prompt.
     fn notify_title(&self) -> String {
-        if let Some(n) = self.reg.as_ref().and_then(|r| r.name.clone()) {
-            return n;
-        }
-        if let Some(t) = self.custom_title.as_ref().filter(|t| !t.is_empty()) {
-            return t.clone();
-        }
-        if let Some(t) = self.agent_name.as_ref().filter(|t| !t.is_empty()) {
-            return t.clone();
-        }
-        self.project()
+        self.display_name().unwrap_or_else(|| self.project())
     }
 
     fn project(&self) -> String {
@@ -676,6 +700,7 @@ impl Session {
         let header = SessionView {
             id: self.id.clone(),
             title: self.title(),
+            display_name: self.display_name(),
             project: self.project(),
             cwd,
             git_branch: self.git_branch.clone(),
@@ -700,6 +725,8 @@ impl Session {
         let mut agents = HashMap::new();
         match prev {
             None => {
+                // first look at the session: old reports are history, not news
+                self.pending_reports.clear();
                 delta.sessions_upserted.push(header.clone());
                 for a in &visible {
                     delta.agents_upserted.push((self.id.clone(), a.clone()));
@@ -784,6 +811,16 @@ impl Session {
                     }
                 }
             }
+        }
+        for (from, to, at_ms) in std::mem::take(&mut self.pending_reports) {
+            self.report_seq += 1;
+            delta.reports.push(ReportEvent {
+                session_id: self.id.clone(),
+                from_agent_id: from,
+                to_agent_id: to,
+                seq: self.report_seq,
+                at_ms,
+            });
         }
         self.emitted = Some(Emitted { header, agents });
     }
@@ -1029,6 +1066,8 @@ impl Office {
             details: HashMap::new(),
             timeline: Timeline::new(),
             tl_truncated,
+            pending_reports: Vec::new(),
+            report_seq: 0,
         };
         s.load_title_json();
         s.read_agent("main", now);

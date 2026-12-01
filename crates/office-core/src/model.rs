@@ -130,6 +130,9 @@ pub enum WaitDetail {
 pub struct SessionView {
     pub id: String,
     pub title: String,
+    /// Name from the registry, custom title or agent name; never the last prompt.
+    #[serde(default)]
+    pub display_name: Option<String>,
     pub project: String,
     pub cwd: String,
     pub git_branch: Option<String>,
@@ -193,6 +196,9 @@ pub struct Delta {
     pub spawned: Vec<Spawn>,
     #[serde(default)]
     pub handoffs: Vec<Handoff>,
+    /// Reports delivered live to the agent that launched the reporter (no text).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reports: Vec<ReportEvent>,
 }
 
 impl Delta {
@@ -203,7 +209,21 @@ impl Delta {
             && self.agents_removed.is_empty()
             && self.spawned.is_empty()
             && self.handoffs.is_empty()
+            && self.reports.is_empty()
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReportEvent {
+    pub session_id: String,
+    /// The subagent that reports.
+    pub from_agent_id: String,
+    /// The agent that launched it (`main` or a subagent).
+    pub to_agent_id: String,
+    /// Per session, starts at 1, never repeats in a run.
+    pub seq: u64,
+    pub at_ms: i64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
