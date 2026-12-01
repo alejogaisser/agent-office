@@ -305,3 +305,10 @@ Ninguna.
 5. Buscá la sesión: `(Get-Content $env:TEMP\ao-137.json -Raw | ConvertFrom-Json).sessions | ? { $_.id -eq '<sessionId>' } | select title,status,stale,source`.
 6. Pass: `stale` es `noProcess`, o la sesión no aparece. Si `stale` es `null`, la señal «sin proceso» no cubre el archivo: anotalo en Revisions y en Memory, y la edad queda como única señal.
 7. Opcional: en la app, esa sesión debería quedar detrás de «Mostrar sesiones viejas» y, al tocarlo, mostrarse con «· vieja» y el motivo «Claude ya no la tiene abierta (cerrada o archivada)».
+
+### AC137: verificación con el usuario (2026-11-30)
+
+**Pass.** El usuario archivó la sesión «Carruseles ingeniería y robótica» (`8fb3f0b9-…a601b`) en la app de escritorio. Claude corrió `office-dump --once` en solo lectura sobre la carpeta real, sin `AGENT_OFFICE_CLAUDE_DIR`.
+- **La sesión archivada:** sale con `stale: noProcess`, `source: mtime` y `status: waiting`. Por la decisión del usuario, sigue en «Te esperan» y sale de la lista de edificios.
+- **Las demás:** otras dos sesiones cerradas también dan `noProcess`. Las de `source: registry` y la que está trabajando dan `null`.
+- **Conclusión:** la señal «sin proceso» cubre el archivado en la app de escritorio. No hace falta que la edad sea la única señal.
