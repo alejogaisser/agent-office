@@ -26,9 +26,9 @@ Run folder: `docs/product/agent-office-utilidad/`. Spec: `spec.md` (AC1–AC75).
 | S10 | Decoración de la oficina | US18, US19 | AC68, AC69, AC70, AC71 | S9 | done (Codex, merged dbd431d) |
 | S11 | Luz según la hora, sombras y legibilidad | US19, US1, US17, US18 | AC72, AC73, AC74, AC75 | S10 S2 | done (Codex, merged dbd431d) |
 | S12 | Mecanismo opt-in y % real | US8 | AC37, AC38, AC39, AC40, AC41 | S5 (Paso 0A antes; se saltea si falla) | skipped (Paso 0A falló el 2026-11-30, ver `paso-0a.md`; el mecanismo opt-in común pasa a S13) |
-| S13 | Responder preguntas desde la app | US13 | AC43, AC44, AC46, AC47, AC55 | S2 S12 (Paso 0B antes; partes que fallen → US15) | approved |
+| S13 | Responder preguntas desde la app | US13 | AC43, AC44, AC46, AC47, AC55 | S2 S12 (Paso 0B antes; partes que fallen → US15) | approved: plan aprobado el 2026-12-01 (S13-plan.md), absorbe el mecanismo opt-in de S12 y AC42, AC48, AC51 (control) y AC63; adelanta AC49, AC59 y AC60 |
 | S14 | Aprobar permisos y deshacer el control | US13, US15 | AC45, AC48, AC49, AC59, AC60 | S13 | approved |
-| S15 | Dos opciones juntas, desinstalar y bordes | US8, US13 | AC42, AC51, AC52, AC63 | S12 S14 | approved |
+| S15 | Dos opciones juntas, desinstalar y bordes | US8, US13 | AC42, AC51, AC52, AC63 | S12 S14 | skipped (con una sola opción solo quedaba AC52, que necesita las dos; ver S13-plan.md, Revisions) |
 | S16 | Transversales A: red, solo lectura, *.key | US1–US15 | AC26, AC27, AC28 | todas las anteriores | pass adelantado (Codex `077f055`, sobre S1–S11); repetir al final con S13–S15 y el aviso de AC7 en la misma traza |
 | S17 | Transversales B: recursos, regresión y README | US1–US15 | AC29, AC30, AC31 | todas las anteriores | pass adelantado (Codex `30e6afa`, sobre S1–S11); repetir AC29 con las opciones opt-in cuando existan S13–S15 |
 | S18 | Rediseño visual: vida, tipografía, futurismo y nombres de sesión | nuevo (pedido del usuario, 2026-12-01) | a definir por Codex (AC desde su serie) | S11 | approved (dirección visual y plan pasan por el usuario antes de construir) |
@@ -78,28 +78,28 @@ Run folder: `docs/product/agent-office-utilidad/`. Spec: `spec.md` (AC1–AC75).
 | AC39 | US8 | S12 | descubierto (Paso 0A falló) |
 | AC40 | US8 | S12 | descubierto (Paso 0A falló) |
 | AC41 | US8, borde | S12 | descubierto (Paso 0A falló) |
-| AC42 | US8, borde | S15 | pendiente |
+| AC42 | US8, borde| S13 | pendiente |
 | AC43 | US13 | S13 | pendiente |
 | AC44 | US13, responder | S13 | pendiente |
 | AC45 | US13, aprobar | S14 | pendiente |
 | AC46 | US13, borde | S13 | pendiente |
 | AC47 | US13, borde | S13 | pendiente |
-| AC48 | US13 | S14 | pendiente |
-| AC49 | US13 | S14 | pendiente |
+| AC48 | US13| S13 | pendiente |
+| AC49 | US13| S13 (adelantado) + S14 | pendiente |
 | AC50 | US15 | S2 | pass |
-| AC51 | US8, US13 | S15 | pendiente |
-| AC52 | US8, US13 | S15 | pendiente |
+| AC51 | US8, US13| S13 (parte del control; la del % real queda descubierta) | pendiente |
+| AC52 | US8, US13| S15 | descubierto (necesita las dos opciones; S15 skipped) |
 | AC53 | US3, US10 | S5 | pass (Codex) |
 | AC54 | US1 | S2 | pass |
 | AC55 | US13 | S13 | pendiente |
 | AC56 | US1 | S2 | pass |
 | AC57 | US1, US3 | S6 | pass (Codex) |
 | AC58 | US1, US15 | S2 (parcial: «Ir a Claude») + S4 (completo) | pass |
-| AC59 | US13, US15 | S14 | pendiente |
-| AC60 | US13 | S14 | pendiente |
+| AC59 | US13, US15| S13 (adelantado) + S14 | pendiente |
+| AC60 | US13| S13 (adelantado) + S14 | pendiente |
 | AC61 | US2, US7, US17 | S8 | pass |
 | AC62 | US1–US15 | S8 | pass |
-| AC63 | US8, US13 | S15 | pendiente |
+| AC63 | US8, US13| S13 | pendiente |
 | AC64 | US17 | S9 | pass (Codex) |
 | AC65 | US17 | S9 | pass (Codex) |
 | AC66 | US17, borde | S9 | pass (Codex) |
