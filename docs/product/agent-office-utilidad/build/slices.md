@@ -21,7 +21,7 @@ Run folder: `docs/product/agent-office-utilidad/`. Spec: `spec.md` (AC1–AC75).
 | S5 | Ventana de 5 h y escaneo histórico | US3, US10 | AC12, AC13, AC14, AC53 | S1 | done (Codex `775944e`) |
 | S6 | Alerta de umbral, quién consume y píldora | US4, US5, US1, US3 | AC15, AC16, AC17, AC18, AC57 | S5 | done (Codex `6ec1da9`; clic en el banner real de la alerta queda para prueba manual) |
 | S7 | Flujo entre agentes y dónde se van los tokens | US9, US10 | AC32, AC33, AC34, AC35, AC36 | S5 | approved |
-| S8 | Métricas, Opciones de solo lectura e idioma | US7, US2, US17, US1–US15 | AC23, AC25, AC61, AC62 | S4 S6 | building (bloque A hecho; bloque B espera a S6) |
+| S8 | Métricas, Opciones de solo lectura e idioma | US7, US2, US17, US1–US15 | AC23, AC25, AC61, AC62 | S4 S6 | done (bloques A y B; `notify-click` de AC23 queda para el clic manual de AC8) |
 | S9 | Fluidez y presupuestos | US17 | AC64, AC65, AC66, AC67 | - (puede ir en paralelo) | done (Codex, merged dbd431d) |
 | S10 | Decoración de la oficina | US18, US19 | AC68, AC69, AC70, AC71 | S9 | done (Codex, merged dbd431d) |
 | S11 | Luz según la hora, sombras y legibilidad | US19, US1, US17, US18 | AC72, AC73, AC74, AC75 | S10 S2 | done (Codex, merged dbd431d) |
@@ -58,9 +58,9 @@ Run folder: `docs/product/agent-office-utilidad/`. Spec: `spec.md` (AC1–AC75).
 | AC20 | US6 | S4 | pass |
 | AC21 | US6, borde | S4 | pass |
 | AC22 | US6, borde | S4 | pass |
-| AC23 | US7 | S8 | pendiente |
+| AC23 | US7 | S8 | pass |
 | AC24 | US7, borde | S4 | pass (tope de 2 MB, decisión del usuario) |
-| AC25 | US7 | S8 | pass (bloque A) |
+| AC25 | US7 | S8 | pass |
 | AC26 | US1–US7, US9, US10, US15 | S16 | pendiente |
 | AC27 | US1–US7, US9, US10, US15 | S16 | pendiente |
 | AC28 | US1–US15 | S16 | pendiente |
@@ -96,8 +96,8 @@ Run folder: `docs/product/agent-office-utilidad/`. Spec: `spec.md` (AC1–AC75).
 | AC58 | US1, US15 | S2 (parcial: «Ir a Claude») + S4 (completo) | pass |
 | AC59 | US13, US15 | S14 | pendiente |
 | AC60 | US13 | S14 | pendiente |
-| AC61 | US2, US7, US17 | S8 | pendiente |
-| AC62 | US1–US15 | S8 | pendiente |
+| AC61 | US2, US7, US17 | S8 | pass |
+| AC62 | US1–US15 | S8 | pass |
 | AC63 | US8, US13 | S15 | pendiente |
 | AC64 | US17 | S9 | pass (Codex) |
 | AC65 | US17 | S9 | pass (Codex) |

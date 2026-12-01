@@ -23,7 +23,7 @@ fn now_ms() -> i64 {
 pub struct OptionsState {
     notify: NotifyConfig,
     ambient_fps: u32,
-    /// `None` until S6 exposes the effective limit-alert threshold.
+    /// Effective limit-alert threshold (S6 `quotaAlertThreshold`, validated at load).
     alert_threshold_pct: Option<u8>,
     /// `(delivered, when)` of the last Windows notice.
     last: Mutex<Option<(bool, i64)>>,
@@ -34,7 +34,7 @@ impl OptionsState {
         OptionsState {
             notify: cfg.notify,
             ambient_fps: cfg.ambient_fps.min(MAX_AMBIENT_FPS),
-            alert_threshold_pct: None,
+            alert_threshold_pct: Some(cfg.quota_alert_threshold_pct()),
             last: Mutex::new(None),
         }
     }
@@ -126,14 +126,20 @@ mod tests {
     }
 
     #[test]
-    fn options_threshold_none_before_s6() {
+    fn options_threshold_from_config() {
         let st = OptionsState::new(&Config::default());
         let s = build(&st, &UsageHost::at(None, 0));
-        assert_eq!(s.alert_threshold_pct, None);
+        assert_eq!(s.alert_threshold_pct, Some(80));
+        let mut cfg = Config::default();
+        cfg.quota_alert_threshold = serde_json::json!(65);
+        assert_eq!(build(&OptionsState::new(&cfg), &UsageHost::at(None, 0)).alert_threshold_pct, Some(65));
+        cfg.quota_alert_threshold = serde_json::json!("x");
+        assert_eq!(build(&OptionsState::new(&cfg), &UsageHost::at(None, 0)).alert_threshold_pct, Some(80));
         assert_eq!(s.last_delivery, None);
         assert!(!s.usage.enabled && s.usage_first_at.is_none() && s.usage_recent.is_empty());
         let v = serde_json::to_value(&s).unwrap();
-        assert!(v["alertThresholdPct"].is_null() && v["lastDelivery"].is_null());
+        assert!(v["lastDelivery"].is_null());
+        assert_eq!(v["alertThresholdPct"], 80);
         assert_eq!(v["notify"]["permission"], true);
         assert_eq!(v["notify"]["question"], false);
     }
