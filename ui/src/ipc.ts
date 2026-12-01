@@ -98,3 +98,8 @@ export function getOptionsStatus(): Promise<OptionsStatus> {
 export function onOptionsChanged(cb: () => void): Promise<UnlistenFn> {
   return listen("office://options-changed", () => cb());
 }
+
+// codex: resolve flow for a selected session on the host.
+export function getSessionFlow(sessionId: string): Promise<import("./types").SessionFlow | null> {
+  return invoke("get_session_flow", { sessionId });
+}

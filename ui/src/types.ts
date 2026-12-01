@@ -232,6 +232,8 @@ export interface QuotaUpdate {
   snapshot: QuotaSnapshot;
   rankings: QuotaRankings;
   threshold: number;
+  // codex: window costs match the snapshot revision.
+  costs: FlowCosts | null;
 }
 
 // codex: bounded ranking of the current consumption window.
@@ -248,6 +250,40 @@ export interface QuotaRankings {
   agents: QuotaRankingRow[];
   moreSessions: number;
   moreAgents: number;
+}
+
+// codex: flow payload includes numeric sizes and role names.
+export interface FlowCosts {
+  launched: number;
+  startupTenths: number;
+  byModel: Record<string, number>;
+}
+
+export interface FlowCauses {
+  startupTenths: number;
+  rewriteTenths: number;
+  growthTenths: number;
+  cacheReadTenths: number;
+  outputTenths: number;
+  countedTenths: number;
+  byModel: Record<string, number>;
+  rewrites: { at: number; pauseMs: number; tokens: number }[];
+}
+
+export interface SessionFlow {
+  summary: FlowCosts;
+  countedTenths: number;
+  messageQuarters: number;
+  agents: { role: string; causes: FlowCauses | null }[];
+  edges: {
+    kind: "launch" | "message" | "report";
+    from: number;
+    to: number | null;
+    at: number;
+    tokenQuarters: number | null;
+    pending: boolean;
+  }[];
+  partial: boolean;
 }
 
 // S8: read-only «Opciones» (mirrors src-tauri/src/options.rs, serde camelCase).

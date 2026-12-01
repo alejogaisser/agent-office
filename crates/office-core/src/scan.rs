@@ -1,4 +1,5 @@
 //! The quota scan owns a separate set of cursors, independent of scene discovery.
+use crate::flow::{Call, CostSummary};
 use crate::line::{parse_quota_line, QuotaEvent};
 use crate::quota::{self, Activity, Calibration, QuotaSnapshot, QuotaStatus, RateHit};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -39,8 +40,10 @@ impl Stamp {
 struct Transcript {
     stamp: Option<Stamp>,
     cursor: u64,
-    by_id: HashMap<String, Activity>,
-    without_id: Vec<Activity>,
+    by_id: HashMap<String, Call>,
+    without_id: Vec<Call>,
+    launches: HashMap<String, i64>,
+    first_usage_at: Option<i64>,
     hits: Vec<RateHit>,
     skipped: bool,
     title: Option<String>,
@@ -49,32 +52,42 @@ struct Transcript {
 
 impl Transcript {
     fn records(&self) -> usize {
-        self.by_id.len() + self.without_id.len() + self.hits.len()
+        self.by_id.len() + self.without_id.len() + self.hits.len() + self.launches.len()
     }
 
     fn retain_since(&mut self, bound: i64) {
-        self.by_id.retain(|_, row| row.at >= bound);
-        self.without_id.retain(|row| row.at >= bound);
+        self.by_id.retain(|_, row| row.activity.at >= bound);
+        self.without_id.retain(|row| row.activity.at >= bound);
         self.hits.retain(|hit| hit.at >= bound);
+        self.launches.retain(|_, at| *at >= bound);
     }
 
     fn insert(&mut self, event: QuotaEvent) {
         match event {
             QuotaEvent::Activity {
-                id: Some(id),
+                id,
                 sample,
+                model,
+                launches,
             } => {
-                self.by_id
-                    .entry(id)
-                    .and_modify(|existing| {
-                        existing.at = existing.at.min(sample.at);
-                        if sample.usage.is_some() {
-                            existing.usage = sample.usage;
-                        }
-                    })
-                    .or_insert(sample);
+                for tool in launches {
+                    let at = self.launches.entry(tool).or_insert(sample.at);
+                    *at = (*at).min(sample.at);
+                }
+                let call = Call {
+                    activity: sample,
+                    model,
+                };
+                if let Some(id) = id {
+                    if let Some(existing) = self.by_id.get_mut(&id) {
+                        existing.merge(call);
+                    } else {
+                        self.by_id.insert(id, call);
+                    }
+                } else {
+                    self.without_id.push(call);
+                }
             }
-            QuotaEvent::Activity { id: None, sample } => self.without_id.push(sample),
             QuotaEvent::Hit(hit) => self.hits.push(hit),
             QuotaEvent::Title(title) => self.title = Some(title),
         }
@@ -126,7 +139,14 @@ impl Transcript {
                 self.skipped = true;
             } else if let Some(event) = parse_quota_line(&line) {
                 let at = match &event {
-                    QuotaEvent::Activity { sample, .. } => sample.at,
+                    QuotaEvent::Activity { sample, .. } => {
+                        if sample.usage.is_some() && sample.at <= now.saturating_add(CLOCK_SKEW_MS)
+                        {
+                            let first = self.first_usage_at.get_or_insert(sample.at);
+                            *first = (*first).min(sample.at);
+                        }
+                        sample.at
+                    }
                     QuotaEvent::Hit(hit) => hit.at,
                     QuotaEvent::Title(_) => now,
                 };
@@ -270,8 +290,12 @@ impl Scanner {
         let mut events = Vec::new();
         let mut hits = Vec::new();
         for file in self.files.values() {
-            events.extend(file.by_id.values().copied());
-            events.extend(file.without_id.iter().copied());
+            events.extend(
+                file.by_id
+                    .values()
+                    .chain(&file.without_id)
+                    .map(|call| call.activity),
+            );
             hits.extend(file.hits.iter().copied());
         }
         events.sort_unstable_by_key(|sample| sample.at);
@@ -315,6 +339,7 @@ impl Scanner {
         for stream in self.files.values_mut() {
             stream.by_id.shrink_to_fit();
             stream.without_id.shrink_to_fit();
+            stream.launches.shrink_to_fit();
             stream.hits.shrink_to_fit();
         }
         view
@@ -412,6 +437,7 @@ impl Scanner {
                 .by_id
                 .values()
                 .chain(&transcript.without_id)
+                .map(|call| call.activity)
                 .filter(|sample| sample.at >= start && sample.at <= now)
                 .filter_map(|sample| sample.usage)
                 .map(Usage::counted_tenths)
@@ -444,6 +470,52 @@ impl Scanner {
             .map(|(path, counted)| self.ranking_row(&path, None, counted, total))
             .collect();
         Rankings::take_top(sessions, agents)
+    }
+
+    /// Project the same deduplicated calls and live block used by the quota gauge.
+    pub fn costs(&self, view: QuotaSnapshot, now: i64) -> Option<CostSummary> {
+        let start = view.start.filter(|_| {
+            !matches!(
+                view.status,
+                QuotaStatus::Scanning | QuotaStatus::Unavailable
+            )
+        })?;
+        let mut summary = CostSummary::default();
+        for (path, transcript) in &self.files {
+            summary.launched += transcript
+                .launches
+                .values()
+                .filter(|&&at| at >= start && at <= now)
+                .count();
+            let is_subagent = path
+                .parent()
+                .and_then(Path::file_name)
+                .is_some_and(|name| name == "subagents");
+            let anonymous = transcript.without_id.iter().map(|call| ("", call));
+            let named = transcript
+                .by_id
+                .iter()
+                .map(|(id, call)| (id.as_str(), call));
+            let mut first = None;
+            for (id, call) in named.chain(anonymous) {
+                let at = call.activity.at;
+                let Some(usage) = call.activity.usage.filter(|_| at >= start && at <= now) else {
+                    continue;
+                };
+                summary.add_call(call.model.as_deref(), usage);
+                if is_subagent
+                    && transcript.first_usage_at.is_none_or(|time| at <= time)
+                    && first.is_none_or(|(previous, key, _)| (at, id) < (previous, key))
+                {
+                    first = Some((at, id, usage));
+                }
+            }
+            if let Some((_, _, usage)) = first {
+                summary.startup_tenths +=
+                    (u128::from(usage.input) + u128::from(usage.cache_write)) * 10;
+            }
+        }
+        Some(summary)
     }
 
     fn ranking_row(
