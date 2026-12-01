@@ -436,3 +436,20 @@ Decisiones de Claude (orquestador) sobre las fallas de diseño. Ninguna toca un 
 - **Paso 10, formato de los avisos:** gana la regex de AC145, así que la marca dice «aviso de Permiso» y no «aviso · Permiso» (desvío 1 del coder, aceptado).
 - **AC145, falla de implementación (para el coder):** la primera marca tiene que ser «pestaña Opciones». Hoy `fetchIfNeeded` (`ui/src/options.ts:158-176`) consulta durante `openTab`, y el `act tab` se escribe después (`ui/src/panel.ts:204-205`), así que el `pre` queda una marca atrasado. Arreglo dentro de `options.ts`, sin tocar `panel.ts`: volver a consultar cuando el `act tab` ya está escrito (por ejemplo, después de abrir la pestaña).
 - **Laguna anotada (sin cambio):** una espera de «Terminó» de más de 4 h que nunca recibió respuesta no cuenta ni en el P75 ni en `expired`. Se documenta en el README y queda como posible mejora.
+
+### AC146: línea base real (2026-11-30, con el OK del usuario: «Dale, arranquemos»)
+
+**Pass.** Lo corrió Claude sin `AGENT_OFFICE_CLAUDE_DIR` ni `--usage-dir`, con `office-dump --metrics --from 2026-11-16 --to 2026-11-29 --utc-offset -03:00`.
+- **Ejecución:** exit 0 en 27,7 s (el tope es 180 s).
+- **Solo lectura:** el hash de `~\.claude\settings.json` es el mismo antes y después, y el conteo de archivos de `~\.claude` también (4030 → 4030).
+- **Contenido:** el JSON solo tiene fechas, números y `null`. Está en `target/qa-s8a/ac146-baseline.json`.
+
+**Línea base de Success metrics (14 días previos):**
+| Métrica | Valor |
+|---|---|
+| Esperas por pregunta | 31 esperas, P75 8,3 min (500.224 ms), 32,3 % de más de 5 min, 0 abiertas |
+| Esperas por fin de turno | 170 esperas, P75 7,9 min (474.616 ms), 35,3 % de más de 5 min, 7 de más de 4 h contadas aparte |
+| Choques con el límite de 5 h | 8. Los 8 quedan `uncovered` porque todavía no había log de uso. `withoutAlert` = 0 |
+| Uso diario | 13 días activos. `daysWith3Actions` = 0 y `usageLogFrom` = `null`: esta corrida no tiene log de uso de la app nueva |
+
+Objetivos del spec contra esta base: P75 de preguntas un 50 % menor (unos 4,2 min) si «responder» pasa el Paso 0B, o un 25 % menor (unos 6,3 min) si no; P75 de fin de turno un 25 % menor (unos 5,9 min).
