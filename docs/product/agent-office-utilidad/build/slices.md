@@ -25,7 +25,7 @@ Run folder: `docs/product/agent-office-utilidad/`. Spec: `spec.md` (AC1–AC75).
 | S9 | Fluidez y presupuestos | US17 | AC64, AC65, AC66, AC67 | - (puede ir en paralelo) | done (Codex, merged dbd431d) |
 | S10 | Decoración de la oficina | US18, US19 | AC68, AC69, AC70, AC71 | S9 | done (Codex, merged dbd431d) |
 | S11 | Luz según la hora, sombras y legibilidad | US19, US1, US17, US18 | AC72, AC73, AC74, AC75 | S10 S2 | done (Codex, merged dbd431d) |
-| S12 | Mecanismo opt-in y % real | US8 | AC37, AC38, AC39, AC40, AC41 | S5 (Paso 0A antes; se saltea si falla) | approved |
+| S12 | Mecanismo opt-in y % real | US8 | AC37, AC38, AC39, AC40, AC41 | S5 (Paso 0A antes; se saltea si falla) | skipped (Paso 0A falló el 2026-11-30, ver `paso-0a.md`; el mecanismo opt-in común pasa a S13) |
 | S13 | Responder preguntas desde la app | US13 | AC43, AC44, AC46, AC47, AC55 | S2 S12 (Paso 0B antes; partes que fallen → US15) | approved |
 | S14 | Aprobar permisos y deshacer el control | US13, US15 | AC45, AC48, AC49, AC59, AC60 | S13 | approved |
 | S15 | Dos opciones juntas, desinstalar y bordes | US8, US13 | AC42, AC51, AC52, AC63 | S12 S14 | approved |
@@ -72,11 +72,11 @@ Run folder: `docs/product/agent-office-utilidad/`. Spec: `spec.md` (AC1–AC75).
 | AC34 | US10 | S7 | pendiente |
 | AC35 | US10 | S7 | pendiente |
 | AC36 | US10, borde | S7 | pendiente |
-| AC37 | US8 | S12 | pendiente |
-| AC38 | US8 | S12 | pendiente |
-| AC39 | US8 | S12 | pendiente |
-| AC40 | US8 | S12 | pendiente |
-| AC41 | US8, borde | S12 | pendiente |
+| AC37 | US8 | S12 | descubierto (Paso 0A falló) |
+| AC38 | US8 | S12 | descubierto (Paso 0A falló) |
+| AC39 | US8 | S12 | descubierto (Paso 0A falló) |
+| AC40 | US8 | S12 | descubierto (Paso 0A falló) |
+| AC41 | US8, borde | S12 | descubierto (Paso 0A falló) |
 | AC42 | US8, borde | S15 | pendiente |
 | AC43 | US13 | S13 | pendiente |
 | AC44 | US13, responder | S13 | pendiente |
