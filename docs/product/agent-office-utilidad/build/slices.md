@@ -30,7 +30,7 @@ Run folder: `docs/product/agent-office-utilidad/`. Spec: `spec.md` (AC1–AC75).
 | S14 | Aprobar permisos y deshacer el control | US13, US15 | AC45, AC48, AC49, AC59, AC60 | S13 | approved |
 | S15 | Dos opciones juntas, desinstalar y bordes | US8, US13 | AC42, AC51, AC52, AC63 | S12 S14 | approved |
 | S16 | Transversales A: red, solo lectura, *.key | US1–US15 | AC26, AC27, AC28 | todas las anteriores | pass adelantado (Codex `077f055`, sobre S1–S11); repetir al final con S13–S15 y el aviso de AC7 en la misma traza |
-| S17 | Transversales B: recursos, regresión y README | US1–US15 | AC29, AC30, AC31 | todas las anteriores | approved |
+| S17 | Transversales B: recursos, regresión y README | US1–US15 | AC29, AC30, AC31 | todas las anteriores | pass adelantado (Codex `30e6afa`, sobre S1–S11); repetir AC29 con las opciones opt-in cuando existan S13–S15 |
 
 ## Coverage table
 
@@ -64,9 +64,9 @@ Run folder: `docs/product/agent-office-utilidad/`. Spec: `spec.md` (AC1–AC75).
 | AC26 | US1–US7, US9, US10, US15 | S16 | pass adelantado (repetir con S13–S15) |
 | AC27 | US1–US7, US9, US10, US15 | S16 | pass adelantado (repetir con S13–S15) |
 | AC28 | US1–US15 | S16 | pass adelantado (repetir con S13–S15) |
-| AC29 | US1–US15 | S17 | pendiente |
-| AC30 | US1–US7 | S17 | pendiente |
-| AC31 | US1–US7 | S17 | pendiente |
+| AC29 | US1–US15 | S17 | pass adelantado (repetir con S13–S15) |
+| AC30 | US1–US7 | S17 | pass adelantado (repetir con S13–S15) |
+| AC31 | US1–US7 | S17 | pass adelantado (repetir con S13–S15) |
 | AC32 | US9 | S7 | pass (Codex) |
 | AC33 | US9, borde | S7 | pass (Codex) |
 | AC34 | US10 | S7 | pass (Codex) |
