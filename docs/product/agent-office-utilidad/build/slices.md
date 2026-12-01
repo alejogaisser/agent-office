@@ -78,28 +78,28 @@ Run folder: `docs/product/agent-office-utilidad/`. Spec: `spec.md` (AC1–AC75).
 | AC39 | US8 | S12 | descubierto (Paso 0A falló) |
 | AC40 | US8 | S12 | descubierto (Paso 0A falló) |
 | AC41 | US8, borde | S12 | descubierto (Paso 0A falló) |
-| AC42 | US8, borde| S13 | pendiente |
+| AC42 | US8, borde | S13 | pendiente |
 | AC43 | US13 | S13 | pendiente |
 | AC44 | US13, responder | S13 | pendiente |
 | AC45 | US13, aprobar | S14 | pendiente |
 | AC46 | US13, borde | S13 | pendiente |
 | AC47 | US13, borde | S13 | pendiente |
-| AC48 | US13| S13 | pendiente |
-| AC49 | US13| S13 (adelantado) + S14 | pendiente |
+| AC48 | US13 | S13 | pendiente |
+| AC49 | US13 | S13 (adelantado) + S14 | pendiente |
 | AC50 | US15 | S2 | pass |
-| AC51 | US8, US13| S13 (parte del control; la del % real queda descubierta) | pendiente |
-| AC52 | US8, US13| S15 | descubierto (necesita las dos opciones; S15 skipped) |
+| AC51 | US8, US13 | S13 (parte del control; la del % real queda descubierta) | pendiente |
+| AC52 | US8, US13 | S15 | descubierto (necesita las dos opciones; S15 skipped) |
 | AC53 | US3, US10 | S5 | pass (Codex) |
 | AC54 | US1 | S2 | pass |
 | AC55 | US13 | S13 | pendiente |
 | AC56 | US1 | S2 | pass |
 | AC57 | US1, US3 | S6 | pass (Codex) |
 | AC58 | US1, US15 | S2 (parcial: «Ir a Claude») + S4 (completo) | pass |
-| AC59 | US13, US15| S13 (adelantado) + S14 | pendiente |
-| AC60 | US13| S13 (adelantado) + S14 | pendiente |
+| AC59 | US13, US15 | S13 (adelantado) + S14 | pendiente |
+| AC60 | US13 | S13 (adelantado) + S14 | pendiente |
 | AC61 | US2, US7, US17 | S8 | pass |
 | AC62 | US1–US15 | S8 | pass |
-| AC63 | US8, US13| S13 | pendiente |
+| AC63 | US8, US13 | S13 | pendiente |
 | AC64 | US17 | S9 | pass (Codex) |
 | AC65 | US17 | S9 | pass (Codex) |
 | AC66 | US17, borde | S9 | pass (Codex) |
