@@ -1,4 +1,5 @@
 import type { QuotaRankingRow, QuotaRankings, QuotaSnapshot, QuotaStatus, QuotaUpdate } from "./types";
+import { renderCostSummary } from "./flow-panel";
 
 type SessionLookup = (id: string) => { title: string; closed: boolean } | undefined;
 
@@ -32,6 +33,7 @@ class UsagePanel {
   private readonly gauge = document.createElement("div");
   private readonly thresholdText = document.createElement("span");
   private readonly alert = document.createElement("p");
+  private readonly costs = document.createElement("div");
   private readonly rankElement = document.createElement("section");
   private rankings: QuotaRankings | null = null;
   private latestStatus: QuotaStatus = "scanning";
@@ -81,7 +83,9 @@ class UsagePanel {
     view.textContent = "Ver quién consume";
     view.addEventListener("click", () => this.openRankings?.());
 
-    this.element.append(heading, this.tokens, this.status, this.gauge, this.alert, this.caption, method, view);
+    this.costs.className = "flow-window-costs";
+    this.costs.hidden = true;
+    this.element.append(heading, this.tokens, this.status, this.gauge, this.alert, this.caption, this.costs, method, view);
   }
 
   setNavigation(open: () => void, lookup: SessionLookup): void {
@@ -168,12 +172,14 @@ class UsagePanel {
   }
 
 
-  apply({ revision, snapshot, rankings, threshold }: QuotaUpdate): void {
+  apply({ revision, snapshot, rankings, threshold, costs }: QuotaUpdate): void {
     if (revision <= this.revision) return;
     this.revision = revision;
     this.latestStatus = snapshot.status;
     this.latestPercent = snapshot.estimatedPercent;
     this.rankings = rankings;
+    this.costs.hidden = !costs;
+    if (costs) renderCostSummary(this.costs, costs);
 
     const percent = snapshot.estimatedPercent;
     const warned = percent !== null && percent >= threshold;

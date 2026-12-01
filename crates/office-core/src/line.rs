@@ -705,10 +705,68 @@ struct QuotaMessage<'a> {
     #[serde(borrow)]
     id: Option<std::borrow::Cow<'a, str>>,
     usage: Option<Lenient<UsageRaw>>,
+    // codex: only identifiers and kinds are read for window attribution.
+    model: Option<Value>,
+    #[serde(default, deserialize_with = "quota_launches")]
+    content: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct QuotaTool {
+    #[serde(rename = "type")]
+    kind: Option<Value>,
+    id: Option<Value>,
+    name: Option<Value>,
+}
+
+fn quota_launches<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
+    struct Launches;
+    impl<'de> Visitor<'de> for Launches {
+        type Value = Vec<String>;
+
+        fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+            f.write_str("tool content")
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            let mut launches = Vec::new();
+            while let Some(Lenient(block)) = seq.next_element::<Lenient<QuotaTool>>()? {
+                let Some(tool) = block else { continue };
+                if tool.kind.as_ref().and_then(Value::as_str) == Some("tool_use")
+                    && matches!(tool.name.as_ref().and_then(Value::as_str), Some("Agent" | "Task"))
+                {
+                    if let Some(Value::String(id)) = tool.id.filter(|id| {
+                        id.as_str().is_some_and(crate::usage::safe_id)
+                    }) {
+                        launches.push(id);
+                    }
+                }
+            }
+            Ok(launches)
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+            Ok(Vec::new())
+        }
+
+        fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> { Ok(Vec::new()) }
+        fn visit_unit<E>(self) -> Result<Self::Value, E> { Ok(Vec::new()) }
+        fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> { Ok(Vec::new()) }
+        fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> { Ok(Vec::new()) }
+        fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> { Ok(Vec::new()) }
+        fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> { Ok(Vec::new()) }
+    }
+    deserializer.deserialize_any(Launches)
 }
 
 pub(crate) enum QuotaEvent {
-    Activity { id: Option<String>, sample: crate::quota::Activity },
+    Activity {
+        id: Option<String>,
+        sample: crate::quota::Activity,
+        model: Option<String>,
+        launches: Vec<String>,
+    },
     Hit(crate::quota::RateHit),
     Title(String),
 }
@@ -751,5 +809,9 @@ pub(crate) fn parse_quota_line(bytes: &[u8]) -> Option<QuotaEvent> {
         }),
         _ => None,
     };
-    Some(QuotaEvent::Activity { id, sample: crate::quota::Activity { at, usage } })
+    // codex: count actual launches, including those whose transcript has not appeared.
+    let model = message.model.as_ref().and_then(Value::as_str)
+        .and_then(crate::flow::model_name).map(str::to_owned);
+    let launches = message.content;
+    Some(QuotaEvent::Activity { id, sample: crate::quota::Activity { at, usage }, model, launches })
 }

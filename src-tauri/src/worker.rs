@@ -163,7 +163,8 @@ pub fn start_quota(
             if let Some(notice) = alerts.observe(view, now) {
                 let _ = notify.send(WorkerMsg::QuotaAlert(notice));
             }
-            if let Some(update) = app.state::<QuotaHost>().update(view, scanner.rankings(view, now)) {
+            // codex: publish window costs with the same revision and timestamps as quota.
+            if let Some(update) = app.state::<QuotaHost>().update(view, scanner.rankings(view, now), scanner.costs(view, now)) {
                 let _ = app.emit("office://quota", update);
             }
         };

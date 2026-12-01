@@ -99,6 +99,8 @@ pub struct QuotaUpdate {
     // codex: rankings and threshold are delivered with the same revision.
     pub rankings: office_core::quota::Rankings,
     pub threshold: u32,
+    // codex: totals use the same block and revision as the gauge.
+    pub costs: Option<office_core::flow::CostSummary>,
 }
 
 #[derive(Default)]
@@ -110,10 +112,12 @@ pub struct QuotaChanges {
 pub struct QuotaHost {
     current: std::sync::Mutex<QuotaUpdate>,
     changes: std::sync::Mutex<QuotaChanges>,
+    // codex: the UI supplies a session ID only.
+    projects: std::path::PathBuf,
 }
 
 impl QuotaHost {
-    pub fn new(threshold: u32) -> Self {
+    pub fn new(threshold: u32, projects: std::path::PathBuf) -> Self {
         use office_core::quota::{QuotaSnapshot, QuotaStatus};
         Self {
             current: std::sync::Mutex::new(QuotaUpdate {
@@ -121,8 +125,10 @@ impl QuotaHost {
                 snapshot: QuotaSnapshot::empty(QuotaStatus::Scanning),
                 rankings: office_core::quota::Rankings::default(),
                 threshold,
+                costs: None,
             }),
             changes: std::sync::Mutex::new(QuotaChanges::default()),
+            projects,
         }
     }
 
@@ -148,14 +154,16 @@ impl QuotaHost {
         &self,
         snapshot: office_core::quota::QuotaSnapshot,
         rankings: office_core::quota::Rankings,
+        costs: Option<office_core::flow::CostSummary>,
     ) -> Option<QuotaUpdate> {
         let mut state = self.current.lock().ok()?;
-        if state.snapshot == snapshot && state.rankings == rankings {
+        if state.snapshot == snapshot && state.rankings == rankings && state.costs == costs {
             return None;
         }
         state.revision += 1;
         state.snapshot = snapshot;
         state.rankings = rankings;
+        state.costs = costs;
         Some(state.clone())
     }
 }
@@ -163,4 +171,17 @@ impl QuotaHost {
 #[tauri::command]
 pub fn get_quota(state: State<'_, QuotaHost>) -> Result<QuotaUpdate, String> {
     state.current.lock().map(|value| value.clone()).map_err(|_| "quota unavailable".into())
+}
+
+// codex: selected-session transcripts are read off the office and quota workers.
+#[tauri::command]
+pub async fn get_session_flow(
+    state: State<'_, QuotaHost>,
+    session_id: String,
+) -> Result<Option<office_core::flow::SessionFlow>, String> {
+    let projects = state.projects.clone();
+    tauri::async_runtime::spawn_blocking(move || office_core::flow::load(&projects, &session_id))
+        .await
+        .map_err(|_| "flow unavailable".to_string())?
+        .map_err(|_| "flow unavailable".to_string())
 }

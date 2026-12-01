@@ -89,7 +89,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![commands::get_snapshot, commands::set_visible, commands::get_ambient_fps, commands::get_catalog, commands::get_finished_max_minutes, commands::focus_claude, commands::sync_window_state, commands::get_graphics_test_hour, commands::get_timeline, usage::usage_mark, usage::get_usage_status,
             options::get_options_status,
             // codex: consumption summary for the initial view.
-            commands::get_quota, commands::get_stale_after_minutes])
+            commands::get_quota, commands::get_stale_after_minutes,
+            // codex: bounded detail for the selected session.
+            commands::get_session_flow])
         .on_window_event(|window, event| {
             usage::on_window_event(window, event);
             // WebView2 never reports minimize as page-hidden, so detect it here, tell the UI
@@ -126,12 +128,14 @@ pub fn run() {
             if cfg.quota_alert_threshold_invalid() {
                 logging::log("config: invalid quotaAlertThreshold; using 80");
             }
-            app.manage(commands::QuotaHost::new(threshold));
+            // codex: the quota worker and detail lookup share the configured transcript root.
+            let projects = cfg.claude_dir.join("projects");
+            app.manage(commands::QuotaHost::new(threshold, projects.clone()));
             let (tx, rx) = channel();
-            if worker::start_quota(app.handle().clone(), cfg.claude_dir.join("projects"), threshold, tx.clone()).is_err() {
+            if worker::start_quota(app.handle().clone(), projects, threshold, tx.clone()).is_err() {
                 use office_core::quota::{QuotaSnapshot, QuotaStatus};
                 app.state::<commands::QuotaHost>()
-                    .update(QuotaSnapshot::empty(QuotaStatus::Unavailable), Default::default());
+                    .update(QuotaSnapshot::empty(QuotaStatus::Unavailable), Default::default(), None);
                 logging::log("quota worker unavailable");
             }
 

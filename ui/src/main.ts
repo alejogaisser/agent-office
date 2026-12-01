@@ -2,6 +2,7 @@
 import { getQuota, onQuota, onQuotaClick } from "./ipc";
 import type { QuotaUpdate } from "./types";
 import { usagePanel } from "./usage-panel";
+import { FlowPanel } from "./flow-panel"; // codex: selected session detail.
 import "./styles.css";
 // graphics: local test clock
 import { getGraphicsTestHour } from "./ipc";
@@ -75,11 +76,17 @@ const panel = new Panel($("panel"), $<HTMLButtonElement>("panel-pill"), store, {
 });
 let usageOn = false;
 const timeline = new TimelineTab(store, () => panel.invalidate("sesion"), () => usageOn);
+// codex: mount flow under the existing session heading, above the timeline.
+const flowPanel = new FlowPanel(() => panel.invalidate("sesion"));
 panel.registerTab({
   key: "sesion",
   label: "Sesión",
-  render: (b) => timeline.render(b),
-  signature: () => timeline.signature(),
+  render: (body) => {
+    timeline.render(body);
+    const selected = store.selected();
+    if (selected) body.firstElementChild?.after(flowPanel.render(selected.id, selected.timelineRev ?? 0));
+  },
+  signature: () => timeline.signature() + "|" + flowPanel.signature(),
 });
 // S8: «Opciones», read-only.
 const options = new OptionsTab(() => panel.invalidate("opciones"));
