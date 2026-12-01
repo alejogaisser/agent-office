@@ -118,6 +118,11 @@ impl UsageHost {
         self.inner.lock().ok().and_then(|g| g.last)
     }
 
+    /// The log folder, only while the log is on (S8: the Options tab reads marks from here).
+    pub fn dir(&self) -> Option<&Path> {
+        self.dir.as_deref().filter(|_| self.enabled)
+    }
+
     pub fn status(&self) -> UsageStatus {
         UsageStatus {
             enabled: self.enabled,

@@ -1,5 +1,6 @@
 // codex: local consumption IPC type.
 import type { QuotaUpdate } from "./types";
+import type { OptionsStatus } from "./types"; // S8
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { Catalog, Delta, Snapshot, TimelineView, UsageStatus } from "./types";
@@ -82,4 +83,13 @@ export function getQuota(): Promise<QuotaUpdate> {
 
 export function onQuota(cb: (update: QuotaUpdate) => void): Promise<UnlistenFn> {
   return listen<QuotaUpdate>("office://quota", (event) => cb(event.payload));
+}
+
+// S8: read-only «Opciones»: one query and one event.
+export function getOptionsStatus(): Promise<OptionsStatus> {
+  return invoke<OptionsStatus>("get_options_status");
+}
+
+export function onOptionsChanged(cb: () => void): Promise<UnlistenFn> {
+  return listen("office://options-changed", () => cb());
 }

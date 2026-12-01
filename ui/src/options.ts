@@ -1,0 +1,301 @@
+import { getOptionsStatus, onOptionsChanged } from "./ipc";
+import type { OptionsStatus } from "./types";
+
+/** A fetch younger than this is reused when the tab is drawn again. */
+const FRESH_MS = 2000;
+const FOLLOW_UP_MS = 250;
+const DEFAULT_LOG_PATH = "%LOCALAPPDATA%\\agent-office\\usage.log";
+
+function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+const pad = (n: number): string => String(n).padStart(2, "0");
+
+/** Local HH:MM:SS, padded by hand so the shape never depends on the locale. */
+export function hhmmss(ms: number): string {
+  const d = new Date(ms);
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+/** Local DD/MM/AAAA HH:MM. */
+export function dayTime(ms: number): string {
+  const d = new Date(ms);
+  return `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+const TAB_LABEL: Record<string, string> = { ahora: "Ahora", consumo: "Consumo", sesion: "Sesión", opciones: "Opciones" };
+const REASON_WORD: Record<string, string> = { permission: "Permiso", question: "Pregunta", finished: "Terminó" };
+const ACT_LABEL: Record<string, string> = {
+  card: "tarjeta",
+  pill: "píldora",
+  marker: "marcador",
+  "goto-claude": "Ir a Claude",
+  answer: "respuesta",
+  approve: "aprobación",
+  reject: "rechazo",
+};
+
+/** Last 4 letters or digits of a session id: enough to tell sessions apart, no more. */
+function shortId(id: string | undefined): string | null {
+  if (!id || id === "-") return null;
+  const t = id.replace(/[^A-Za-z0-9]/g, "").slice(-4);
+  return t === "" ? null : `s-${t}`;
+}
+
+/**
+ * One mark of the usage log (`<ms> <kind> [key=value ...]`, already without content) as
+ * «HH:MM:SS · tipo · s-xxxx». A line that does not parse gives null.
+ */
+export function formatMark(line: string): string | null {
+  const parts = line.trim().split(" ");
+  const at = Number(parts[0]);
+  const kind = parts[1];
+  if (!Number.isFinite(at) || !kind) return null;
+  const rest = parts.slice(2);
+  const kv = (key: string): string | undefined => rest.find((p) => p.startsWith(`${key}=`))?.slice(key.length + 1);
+  let what: string;
+  let sid: string | null = shortId(kv("s"));
+  switch (kind) {
+    case "focus":
+      what = rest[0] === "start" ? "foco al abrir" : "foco";
+      break;
+    case "blur":
+      what = "perdió el foco";
+      break;
+    case "minimize":
+      what = "minimizada";
+      break;
+    case "close":
+      what = "cerrada";
+      break;
+    case "notify": {
+      const n = Number(kv("n") ?? "0");
+      const reason = kv("reason") ?? "";
+      what = reason === "mixed" ? `aviso de ${n} sesiones` : `aviso de ${REASON_WORD[reason] ?? "sesión"}`;
+      // one id only: with several there is no single session to name
+      if (n !== 1) sid = null;
+      break;
+    }
+    case "notify-click":
+      what = "clic en un aviso";
+      break;
+    case "act": {
+      const a = rest[0] ?? "";
+      if (a === "tab") {
+        what = `pestaña ${TAB_LABEL[kv("tab") ?? ""] ?? ""}`.trim();
+      } else if (ACT_LABEL[a]) {
+        what = ACT_LABEL[a];
+      } else {
+        return null;
+      }
+      break;
+    }
+    case "alert":
+      what = kv("via") === "panel" ? "alerta de límite (panel)" : "alerta de límite (aviso)";
+      break;
+    default:
+      return null;
+  }
+  return `${hhmmss(at)} · ${what}${sid ? ` · ${sid}` : ""}`;
+}
+
+type Life = "active" | "low" | "stopped";
+
+/** First Windows (the effects are off), then `ambientFps` 0, else active up to N fps. */
+export function lifeState(reduced: boolean, fps: number): { life: Life; text: string } {
+  if (reduced) return { life: "stopped", text: "detenida: Windows tiene apagados los efectos de animación" };
+  if (fps <= 0) return { life: "low", text: "en bajo consumo (ambientFps en 0)" };
+  return { life: "active", text: `activa, hasta ${fps} fps` };
+}
+
+/** Pestaña «Opciones»: three read-only cards. Nothing here changes a setting. */
+export class OptionsTab {
+  private status: OptionsStatus | null = null;
+  private stamp = 0;
+  private stale = true;
+  private inflight = false;
+  private failed = false;
+  private fetchedAt = 0;
+  private marksOpen = false;
+  private reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
+
+  constructor(private invalidate: () => void) {
+    this.reduced.addEventListener("change", () => this.markStale());
+    void onOptionsChanged(() => this.markStale()).catch(() => {});
+  }
+
+  /** The window came back, Windows changed or a notice was (not) delivered: ask again. */
+  markStale(): void {
+    this.stale = true;
+    this.invalidate();
+  }
+
+  signature(): string {
+    return [this.stamp, this.stale ? 1 : 0, this.reduced.matches ? 1 : 0].join("|");
+  }
+
+  render(body: HTMLElement): void {
+    this.fetchIfNeeded();
+    body.append(
+      el(
+        "p",
+        "ointro",
+        "Por defecto Agent Office no escribe nada en tu configuración de Claude. Estas tarjetas solo informan: los ajustes se cambian en config.json.",
+      ),
+    );
+    const s = this.status;
+    if (!s) {
+      body.append(el("p", "phelp", this.failed ? "No pude leer el estado ahora. Se reintenta apenas vuelvas a la ventana." : "Cargando…"));
+      return;
+    }
+    body.append(this.avisos(s), this.registro(s), this.graficos(s));
+  }
+
+  /** One request at a time; a fresh answer is reused, so drawing again never loops. */
+  private fetchIfNeeded(): void {
+    if (this.inflight) return;
+    if (!this.stale && Date.now() - this.fetchedAt < FRESH_MS) return;
+    this.load();
+    // The tab mark is written right after the tab opens, so this first answer can be one mark
+    // behind: ask once more shortly after. The follow-up never schedules another one.
+    window.setTimeout(() => this.followUp(), FOLLOW_UP_MS);
+  }
+
+  private followUp(): void {
+    if (this.inflight) {
+      window.setTimeout(() => this.followUp(), FOLLOW_UP_MS);
+      return;
+    }
+    this.load();
+  }
+
+  private load(): void {
+    this.inflight = true;
+    this.stale = false;
+    getOptionsStatus()
+      .then((s) => {
+        this.status = s;
+        this.failed = false;
+      })
+      .catch(() => {
+        this.failed = true;
+      })
+      .finally(() => {
+        this.fetchedAt = Date.now();
+        this.inflight = false;
+        this.stamp++;
+        this.invalidate();
+      });
+  }
+
+  private card(key: string, title: string): HTMLElement {
+    const c = el("section", "ocard");
+    c.dataset.card = key;
+    c.append(el("h3", "otitle", title));
+    return c;
+  }
+
+  private avisos(s: OptionsStatus): HTMLElement {
+    const c = this.card("avisos", "Avisos de Windows");
+    const on = (v: boolean): string => (v ? "prendido" : "apagado");
+    const rows: { key: string; label: string; state: string; note?: string }[] = [
+      { key: "permission", label: "Permiso", state: on(s.notify.permission) },
+      { key: "question", label: "Pregunta", state: on(s.notify.question), note: "Claude ya avisa" },
+      { key: "finished", label: "Terminó", state: on(s.notify.finished), note: "Claude ya avisa" },
+      {
+        key: "limit",
+        label: "Límite de 5 h",
+        state: s.alertThresholdPct === null ? "todavía no disponible en esta versión" : `prendido (umbral ${s.alertThresholdPct} %)`,
+      },
+    ];
+    const ul = el("ul", "olist");
+    for (const r of rows) {
+      const li = el("li");
+      li.dataset.motive = r.key;
+      li.append(`${r.label}: `, el("b", "ostate", r.state));
+      if (r.note) li.append(` (${r.note})`);
+      ul.append(li);
+    }
+    c.append(
+      ul,
+      el(
+        "p",
+        "ohelp",
+        "Los avisos solo muestran el título de la sesión y el motivo, nunca preguntas, rutas ni comandos. Windows puede guardarlos en su centro de notificaciones. Avisan siempre que la ventana no tenga el foco (minimizada, visible al costado o tapada); con el foco alcanza con el panel. Si la cerrás, Agent Office se cierra y no avisa. Se cambian en config.json. Esta tarjeta solo informa.",
+      ),
+    );
+    if (s.lastDelivery && !s.lastDelivery.ok) {
+      const note = el(
+        "p",
+        "onote",
+        "Windows no entregó el último aviso (revisá Configuración > Sistema > Notificaciones). Igual lo ves en «Te esperan».",
+      );
+      note.dataset.note = "undelivered";
+      note.setAttribute("role", "status");
+      c.append(note);
+    }
+    return c;
+  }
+
+  private registro(s: OptionsStatus): HTMLElement {
+    const c = this.card("registro", "Registro de uso (para medir si te sirve)");
+    const on = s.usage.enabled;
+    const head = el("p");
+    head.append(el("span", "otag", on ? "Prendido" : "Apagado"), " ");
+    head.append(
+      on
+        ? "Guarda solo hora, tipo y id de sesión: cuándo te avisó, cuándo tocaste un aviso, cuándo perdió o recuperó el foco la ventana y tus acciones (clics en tarjetas, píldoras o marcadores, cambio de pestaña, «Ir a Claude», respuestas). Nunca textos, rutas ni comandos. Pesa 2 MB como máximo."
+        : "No se anota nada. Las notificaciones salen igual. Como no sé cuándo miraste por última vez, «nuevo» marca todo lo que hay.",
+    );
+    c.append(head);
+    if (on) {
+      const ref = el(
+        "p",
+        "oref",
+        s.usage.newSince == null
+          ? "Todavía no sé cuándo miraste por última vez: «nuevo» marca todo lo que hay."
+          : `Referencia de «nuevo»: la última vez que miraste la app, a las ${hhmmss(s.usage.newSince)}. Se guarda en este registro y sobrevive al reinicio.`,
+      );
+      c.append(ref);
+      if (s.usageFirstAt != null) c.append(el("p", "ofrom", `Hay marcas desde el ${dayTime(s.usageFirstAt)}.`));
+    }
+    const where = el("p", "ohelp");
+    where.append("Archivo: ", el("code", "opath", s.usage.path ?? DEFAULT_LOG_PATH), ". Se apaga con ");
+    where.append(el("code", undefined, "usageLog: false"), " en ", el("code", undefined, "config.json"), ".");
+    c.append(where);
+    if (on) {
+      const d = el("details", "omarks");
+      d.open = this.marksOpen;
+      d.addEventListener("toggle", () => {
+        this.marksOpen = d.open;
+      });
+      const marks = s.usageRecent.map(formatMark).filter((m): m is string => m !== null);
+      d.append(el("summary", undefined, "Ver las últimas marcas"), el("pre", "mono", marks.join("\n") || "(todavía sin marcas)"));
+      c.append(d);
+    }
+    return c;
+  }
+
+  private graficos(s: OptionsStatus): HTMLElement {
+    const c = this.card("graficos", "Gráficos");
+    const { life, text } = lifeState(this.reduced.matches, s.ambientFps);
+    const ul = el("ul", "olist");
+    const li = el("li");
+    li.dataset.life = life;
+    li.append("Vida en reposo: ", el("b", "ostate", text));
+    ul.append(li);
+    c.append(
+      ul,
+      el(
+        "p",
+        "ohelp",
+        "La vida en reposo (personas tecleando, pantallas, plantas, luces) solo corre con la ventana visible; minimizada no dibuja nada. Las caminatas de traspaso y la cámara siguen a 60 fps. Con ambientFps: 0 la app vuelve al modo de bajo consumo. Esta tarjeta solo informa.",
+      ),
+    );
+    return c;
+  }
+}

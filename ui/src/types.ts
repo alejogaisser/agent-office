@@ -231,3 +231,19 @@ export interface QuotaUpdate {
   revision: number;
   snapshot: QuotaSnapshot;
 }
+
+// S8: read-only «Opciones» (mirrors src-tauri/src/options.rs, serde camelCase).
+export interface OptionsStatus {
+  notify: { permission: boolean; question: boolean; finished: boolean };
+  /** Effective limit-alert threshold; null until S6 exposes it. */
+  alertThresholdPct: number | null;
+  /** The last Windows notice (in memory only), or null if none went out yet. */
+  lastDelivery: { ok: boolean; at: number } | null;
+  usage: UsageStatus;
+  /** First moment the usage log has data (epoch ms). */
+  usageFirstAt: number | null;
+  /** Up to 10 log lines, newest first: `<epoch_ms> <kind> [key=value ...]`, no content. */
+  usageRecent: string[];
+  /** Clamped to 0..30, the same rule `setAmbient` applies. */
+  ambientFps: number;
+}

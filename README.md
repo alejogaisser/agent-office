@@ -21,9 +21,20 @@ The "Sesión" tab shows what happened in the selected session (launches, reports
 ### Usage log
 
 - The app writes a small usage log to `%LOCALAPPDATA%\agent-office\usage.log` (and `usage.1.log` once it rotates). It is on by default and is turned off with `"usageLog": false` in the config.
-- It stores only the time, the kind of event, session ids, the reason and the number of sessions: when the window gained or lost focus, was minimized or closed, when a notification was shown or clicked, and your intentional actions (opening a card, a pill or a marker, switching tab, "Ir a Claude"). It never stores titles, file paths, commands, prompts or any text, and it never leaves your machine.
+- It stores only the time, the kind of event, session ids, the reason and the number of sessions: when the window gained or lost focus, was minimized or closed, when a notification was shown or clicked, and your intentional actions (opening a card, a pill or a marker, switching tab, "Ir a Claude"), plus one `alert via=toast|panel` line when the limit alert fires (once per 5-hour block; no percentage and no text). It never stores titles, file paths, commands, prompts or any text, and it never leaves your machine.
 - It weighs 2 MB at most between the two files (two files of 1 MiB): when `usage.log` is full it becomes `usage.1.log` and the older one is deleted. That is 30 days of marks or more with normal use.
 - It lives in the app's own folder, never inside `~/.claude` or the configured `claudeDir`. The environment variable `AGENT_OFFICE_USAGE_DIR` moves it (meant for tests); a folder inside the Claude folder turns the log off.
+- Since when there is data: the "Opciones" tab says "Hay marcas desde el DD/MM/AAAA HH:MM" (the time of the oldest line still on disk), and `--metrics` prints it as `usageLogFrom`. Metrics that need the log are only as complete as that date.
+
+### Metrics
+
+`office-dump --metrics --from YYYY-MM-DD --to YYYY-MM-DD [--utc-offset -03:00] [--claude-dir <dir>] [--usage-dir <dir>]` computes the three success metrics offline and prints them as JSON. It reads the transcripts under `<claude dir>/projects` (only sessions whose main transcript changed after the start of the range) and the usage log, and writes nothing. No tokens, no network. The JSON only has dates, numbers and `null`: never titles, paths or texts.
+
+- `--from` and `--to` are local days, both included. `--utc-offset` (`+HH:MM` or `-HH:MM`, default `+00:00`, echoed in the JSON as `utcOffset`) defines the local day, because the core has no time zone: in Argentina use `-03:00`. `--usage-dir` defaults to `AGENT_OFFICE_USAGE_DIR` or `%LOCALAPPDATA%\agent-office`. A bad flag exits with code 2, one line on stderr and nothing on stdout.
+- `waits`: how long a session waited for you, from the main transcript only. `question` goes from the `AskUserQuestion` to its answer (or to your next real message); one never answered counts in `open`. `finished` goes from the first end of turn to your next real message; a `<task-notification>` cancels the wait (Main is still working) and `isMeta` or compact summaries are ignored. A `finished` wait longer than 4 hours (`finishedMaxMinutes`'s default; the command does not read `config.json`) is not in the P75 and counts in `expired`. A wait counts if it starts inside the range. Each kind gives `count`, `p75Ms` (nearest rank, `ceil(0.75 n)`) and `over5MinPct` (waits longer than 5 minutes, one decimal).
+- `hits`: limit rejections of the 5-hour block (`five_hour` only, repeated blocks counted once, main or subagent). `withoutAlert` are the ones with no `alert` line in the usage log between the start of that 5-hour block and 15 minutes before the rejection (an alert seen only in the panel counts). If the log starts after that block began, or there is no log, the hit counts in `uncovered`, not in `withoutAlert`.
+- `dailyUse`: of the local days with activity in any transcript (`activeDays`), how many had 3 or more intentional actions (`daysWith3Actions`, `pct`). Intentional actions are the `act *` and `notify-click` lines; focus, including `focus start`, never counts.
+- Edge: a "finished" wait still open when the transcript ends is not counted, and a reply sent while a background subagent is still working counts from the end of turn even though the live panel did not list it.
 
 ### Windows notifications
 
@@ -31,6 +42,8 @@ The "Sesión" tab shows what happened in the selected session (launches, reports
 - When: only while the Agent Office window does not have the focus (minimized, beside another window or covered by one). Waits that already exist when the app opens do not notify, and a wait notifies once while it lasts. A burst within a few seconds becomes a single notice ("N sesiones te esperan").
 - Windows keeps them in its notification center. They use the Windows notification API directly: no plugin and no network.
 - With the window closed there are no notices (the app does not run in the background). Do Not Disturb or Focus Assist can silence the banner (the notice still lands in the notification center). If Windows blocks the notices for the app, the app keeps working and leaves one warning line in the debug log.
+- The "Opciones" tab shows the state of each reason (Permiso, Pregunta, Terminó and the limit alert) in read-only cards. If Windows did not deliver the last notice, a neutral note says so ("Windows no entregó el último aviso") and it goes away after the next delivered one; the state is kept in memory only.
+- A "Terminó" wait of more than 4 h with no answer counts neither in the P75 nor in `expired`.
 - Clicking a banner brings the app to the front on the "Ahora" tab with that session selected. Clicking from the notification center after the banner expired, or with the app closed, does not reach the app.
 
 ## Floors and teams
@@ -103,6 +116,7 @@ Optional file `%APPDATA%\agent-office\config.json`. Missing or invalid files fal
 
 - `AGENT_OFFICE_CLAUDE_DIR`: overrides `claudeDir` (config and default).
 - `AGENT_OFFICE_USAGE_DIR`: folder of the usage log (default `%LOCALAPPDATA%\agent-office`). Meant for tests; it must not be inside the Claude folder.
+- `AGENT_OFFICE_TOAST_BLOCKED=1`: makes the app behave as if Windows blocked its notices (only for tests: nothing is shown and the "no entregado" note appears). It touches no Windows setting.
 - `AGENT_OFFICE_LOG=debug`: logs to stderr and `%LOCALAPPDATA%\agent-office\agent-office.log`.
 
 Press `F3` in the app for a debug overlay (frames rendered, last update, session and agent counts).

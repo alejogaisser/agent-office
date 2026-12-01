@@ -20,6 +20,8 @@
 //                            (F works, Q asks 2 h ago, T finished 25 min ago, V turns stale after --flip s, O finished 90 min ago, P busy and quiet
 //                            150 min, X finished 10 min ago without registry; prints READY stale, EXPECT listed/stale, CHECK flip and CHECK revive)
 //        timeline-big:       [--seconds 600]   (session Big: about 9 MiB transcript with backdated lines; prints EXPECT partial HH:MM and READY)
+//        metrics:            --usage-out <dir>   (S8, static, no registry, no hold: M1, M3 and M4 in one project, M2 and its subagent in another, plus
+//                            usage.1.log and usage.log in <dir>, all at fixed times at -03:00 on 2026-11-02..04; prints EXPECT metrics, EXPECT metrics-utc and COMMAND)
 //
 // Run the app with AGENT_OFFICE_CLAUDE_DIR=<dir>. Prints `WRITE <iso> <what>` per write.
 import fs from "node:fs";
@@ -723,7 +725,182 @@ async function staleScenario() {
   await Promise.all(jobs);
 }
 
+/**
+ * S8 metrics fixture: fixed transcripts and usage log with known results, written for
+ * `office-dump --metrics --from 2026-11-02 --to 2026-11-04 --utc-offset -03:00` (and the same with +00:00).
+ * Nothing runs afterwards: the files stay and the script exits.
+ */
+async function metricsScenario() {
+  const usageOut = args["usage-out"];
+  if (!usageOut || typeof usageOut !== "string") {
+    console.error("metrics needs --usage-out <dir>");
+    process.exit(2);
+  }
+  fs.mkdirSync(usageOut, { recursive: true });
+  const Z = (s) => Date.parse(s);
+  const sec = (n) => n * 1000;
+  const MIN = 60_000;
+  const HOUR = 60 * MIN;
+  const mkProject = (name, sid) => {
+    const cwd = `C:\\sim\\${name}`;
+    const dir = path.join(projectsDir, cwd.replace(/[^A-Za-z0-9]/g, "-"));
+    fs.mkdirSync(path.join(dir, sid, "subagents"), { recursive: true });
+    return { cwd, main: path.join(dir, `${sid}.jsonl`), subDir: path.join(dir, sid, "subagents") };
+  };
+  const ask = (id, at) =>
+    JSON.stringify({
+      type: "assistant",
+      timestamp: iso(at),
+      message: { id: uid("msg"), model: "sim-model", stop_reason: "tool_use", content: [{ type: "tool_use", id, name: "AskUserQuestion", input: { questions: [DEFAULT_QUESTION] } }] },
+    });
+  const meta = (cwd, at) =>
+    JSON.stringify({ type: "user", timestamp: iso(at), cwd, isMeta: true, message: { role: "user", content: "Caveat: simulated meta" } });
+  const notification = (cwd, at) => userPrompt(cwd, "<task-notification>simulated task finished</task-notification>", at);
+  const hit = (at, kind, resetsMs) =>
+    JSON.stringify({
+      type: "assistant",
+      timestamp: iso(at),
+      quotaLimits: { status: "rejected", rateLimitType: kind, resetsAt: Math.floor(resetsMs / 1000) },
+      message: { id: uid("msg"), model: "sim-model", stop_reason: "stop_sequence", content: [{ type: "text", text: "limit" }] },
+    });
+  const touch = (file) => {
+    const t = new Date(Z("2026-11-04T15:00:00Z"));
+    fs.utimesSync(file, t, t);
+  };
+
+  // M1: questions. Local day = UTC-3. Answered in 120, 600, 30 and 360 s; one open; one on 2026-11-01.
+  const m1 = mkProject("metrics-p1", "00000000-0000-4000-8000-000000002001");
+  const q = (id, askAt, answerAfter) => [ask(id, askAt), ...(answerAfter == null ? [] : [toolResult(id, "User has answered your questions: Option A", askAt + answerAfter)])];
+  fs.writeFileSync(
+    m1.main,
+    [
+      userPrompt(m1.cwd, "simulated prompt", Z("2026-11-01T14:50:00Z")),
+      ...q("toolu_q_old", Z("2026-11-01T15:00:00Z"), sec(100)),
+      userPrompt(m1.cwd, "simulated prompt", Z("2026-11-02T14:50:00Z")),
+      ...q("toolu_q_a", Z("2026-11-02T15:00:00Z"), sec(120)),
+      ...q("toolu_q_b", Z("2026-11-03T15:00:00Z"), sec(600)),
+      ...q("toolu_q_c", Z("2026-11-03T16:00:00Z"), sec(30)),
+      ...q("toolu_q_open", Z("2026-11-04T15:00:00Z"), null),
+      // 22:00 on 2026-11-04 at -03:00 is 01:00Z on the 5th: inside the range only with -03:00.
+      // A real prompt first closes the open question above, so the open one is the one of 15:00 only when nothing follows it:
+      // the late question comes from a second file below instead.
+    ].join("\n") + "\n",
+  );
+  touch(m1.main);
+  log("M1 questions written");
+
+  // M4: the late question (22:00 local on the 4th) in its own session, so it cannot close the open one of M1.
+  const m4 = mkProject("metrics-p1", "00000000-0000-4000-8000-000000002004");
+  fs.writeFileSync(
+    m4.main,
+    [userPrompt(m4.cwd, "simulated prompt", Z("2026-11-04T15:30:00Z")), ...q("toolu_q_late", Z("2026-11-05T01:00:00Z"), sec(360))].join("\n") + "\n",
+  );
+  touch(m4.main);
+  log("M4 late question written");
+
+  // M3: end of turn. Waits of 400, 600 (after a task notification), 240 and 480 s (after an isMeta), and one of 5 h.
+  const m3 = mkProject("metrics-p1", "00000000-0000-4000-8000-000000002003");
+  const t3 = Z("2026-11-03T12:00:00Z");
+  fs.writeFileSync(
+    m3.main,
+    [
+      userPrompt(m3.cwd, "simulated prompt", t3 - 10 * MIN),
+      endTurn(t3),
+      userPrompt(m3.cwd, "simulated prompt", t3 + sec(400)),
+      endTurn(t3 + 30 * MIN),
+      notification(m3.cwd, t3 + 30 * MIN + sec(100)),
+      endTurn(t3 + 30 * MIN + sec(200)),
+      userPrompt(m3.cwd, "simulated prompt", t3 + 30 * MIN + sec(800)),
+      endTurn(t3 + HOUR),
+      userPrompt(m3.cwd, "simulated prompt", t3 + HOUR + sec(240)),
+      endTurn(t3 + 90 * MIN),
+      meta(m3.cwd, t3 + 90 * MIN + sec(60)),
+      userPrompt(m3.cwd, "simulated prompt", t3 + 90 * MIN + sec(480)),
+      endTurn(t3 + 2 * HOUR),
+      userPrompt(m3.cwd, "simulated prompt", t3 + 7 * HOUR),
+    ].join("\n") + "\n",
+  );
+  touch(m3.main);
+  log("M3 end of turn written");
+
+  // M2 and its subagent: three five_hour hits (one repeated in the subagent), one seven_day, one before the range.
+  const m2 = mkProject("metrics-p2", "00000000-0000-4000-8000-000000002002");
+  const h1 = Z("2026-11-02T17:00:00Z");
+  const h2 = Z("2026-11-03T17:00:00Z");
+  const h3 = Z("2026-11-04T17:00:00Z");
+  fs.writeFileSync(
+    m2.main,
+    [
+      userPrompt(m2.cwd, "simulated prompt", Z("2026-10-31T14:00:00Z")),
+      hit(Z("2026-10-31T15:00:00Z"), "five_hour", Z("2026-10-31T17:00:00Z")),
+      userPrompt(m2.cwd, "simulated prompt", h1 - 10 * MIN),
+      hit(h1, "five_hour", h1 + 2 * HOUR),
+      userPrompt(m2.cwd, "simulated prompt", h2 - 10 * MIN),
+      hit(h2, "five_hour", h2 + 2 * HOUR),
+      hit(h2 + HOUR, "seven_day", h2 + 48 * HOUR),
+      userPrompt(m2.cwd, "simulated prompt", h3 - 10 * MIN),
+      hit(h3, "five_hour", h3 + 2 * HOUR),
+    ].join("\n") + "\n",
+  );
+  touch(m2.main);
+  const subFile = path.join(m2.subDir, "agent-a001metrics.jsonl");
+  fs.writeFileSync(subFile, [userPrompt(m2.cwd, "simulated sub prompt", h1 - 5 * MIN), hit(h1 + sec(1), "five_hour", h1 + 2 * HOUR)].join("\n") + "\n");
+  touch(subFile);
+  log("M2 hits written");
+
+  // Usage log. Alerts: H1 30 min before, H2 10 min before (too late), H3 before its 5-hour block started.
+  // Actions: 3 on 02/11, 3 on 03/11 (one at 23:30 local, 02:30Z on the 4th), 1 on 04/11, and a `focus start` each day.
+  const old = [
+    `${Z("2026-11-01T11:00:00Z")} focus start`,
+    `${Z("2026-11-02T12:59:00Z")} focus start`,
+    `${Z("2026-11-02T13:00:00Z")} act card s=b`,
+    `${Z("2026-11-02T13:01:00Z")} act pill s=c`,
+    `${Z("2026-11-02T13:02:00Z")} act tab tab=sesion`,
+  ];
+  const cur = [
+    `${h1 - 30 * MIN} alert via=toast`,
+    `${Z("2026-11-03T12:59:00Z")} focus start`,
+    `${Z("2026-11-03T15:00:00Z")} act card s=b`,
+    `${Z("2026-11-03T15:05:00Z")} notify-click s=b`,
+    `${h2 - 10 * MIN} alert via=panel`,
+    `${Z("2026-11-04T02:30:00Z")} act marker s=c`,
+    `${Z("2026-11-04T13:00:00Z")} alert via=toast`,
+    `${Z("2026-11-04T14:59:00Z")} focus start`,
+    `${Z("2026-11-04T15:10:00Z")} act goto-claude s=b`,
+  ];
+  fs.writeFileSync(path.join(usageOut, "usage.1.log"), old.join("\n") + "\n");
+  fs.writeFileSync(path.join(usageOut, "usage.log"), cur.join("\n") + "\n");
+  log("usage logs written");
+
+  // office-dump prints percentages with one decimal (50.0), so the expected JSON does too.
+  const f1 = (n) => `__F${n.toFixed(1)}__`;
+  const dump = (o) => JSON.stringify(o).replace(/"__F([0-9.]+)__"/g, "$1");
+  const expect = (utc) => ({
+    from: "2026-11-02",
+    to: "2026-11-04",
+    utcOffset: utc ? "+00:00" : "-03:00",
+    waits: {
+      question: utc
+        ? { count: 3, p75Ms: 600000, over5MinPct: f1(33.3), open: 1 }
+        : { count: 4, p75Ms: 360000, over5MinPct: f1(50), open: 1 },
+      finished: { count: 4, p75Ms: 480000, over5MinPct: f1(75), expired: 1 },
+    },
+    hits: { total: 3, withoutAlert: 2, uncovered: 0 },
+    dailyUse: utc ? { activeDays: 3, daysWith3Actions: 1, pct: f1(33.3) } : { activeDays: 3, daysWith3Actions: 2, pct: f1(66.7) },
+    usageLogFrom: Z("2026-11-01T11:00:00Z"),
+  });
+  console.log(`EXPECT metrics ${dump(expect(false))}`);
+  console.log(`EXPECT metrics-utc ${dump(expect(true))}`);
+  console.log(
+    `COMMAND cargo run -q -p office-core --bin office-dump -- --metrics --claude-dir ${root} --usage-dir ${usageOut} --from 2026-11-02 --to 2026-11-04 --utc-offset -03:00`,
+  );
+  console.log("READY metrics");
+}
+
 switch (scenario) {
+  case "metrics":
+    await metricsScenario();
+    break;
   case "timeline":
     await timelineScenario();
     break;

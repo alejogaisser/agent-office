@@ -37,6 +37,7 @@ import {
 import { OfficeScene } from "./scene/office";
 import { Panel } from "./panel";
 import { TimelineTab } from "./timeline";
+import { OptionsTab } from "./options";
 import { WaitPills } from "./pills";
 import { syncWaitClock } from "./waits";
 import type { Catalog, Delta, Handoff } from "./types";
@@ -78,6 +79,14 @@ panel.registerTab({
   label: "Sesión",
   render: (b) => timeline.render(b),
   signature: () => timeline.signature(),
+});
+// S8: «Opciones», read-only.
+const options = new OptionsTab(() => panel.invalidate("opciones"));
+panel.registerTab({
+  key: "opciones",
+  label: "Opciones",
+  render: (b) => options.render(b),
+  signature: () => options.signature(),
 });
 const pills = new WaitPills($("wait-pills"), (id) => {
   void usageMark("pill", id);
@@ -241,6 +250,7 @@ function wakeIfStuck(): void {
 }
 window.addEventListener("focus", wakeIfStuck, { capture: true, passive: true });
 window.addEventListener("focus", () => timeline.markStale(), { passive: true });
+window.addEventListener("focus", () => options.markStale(), { passive: true });
 document.addEventListener("pointerdown", wakeIfStuck, { capture: true, passive: true });
 document.addEventListener("keydown", wakeIfStuck, { capture: true, passive: true });
 

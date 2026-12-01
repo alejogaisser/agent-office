@@ -358,3 +358,81 @@ Preparación:
   - Sin objeción a los supuestos de la ventana de aviso (la misma ventana de 5 h y 15 min o más antes del choque; los choques previos al log se informan aparte) ni a `--utc-offset`.
   - AC146 (línea base con datos reales, en solo lectura) sigue necesitando el OK del usuario antes de correrlo.
 - 2026-11-30 · Codex confirmó en la nota: la clave de config es `quotaAlertThreshold`, con 80 por defecto, y expone `Config::quota_alert_threshold_pct()`. Deja un `TODO(S8)` donde va `UsageEvent::Alert`.
+
+## Verification (2026-11-30, bloque A)
+
+Tester: Claude. HEAD `9ca946b` con el bloque A sin commitear. Binario R: `$env:TEMP\ao-claude-target\release\agent-office.exe` (build 21:15). Evidencia y scripts de CDP en `target/qa-s8a/` (`harness/`). Todo con `AGENT_OFFICE_CLAUDE_DIR`, `AGENT_OFFICE_USAGE_DIR`, `APPDATA` y `LOCALAPPDATA` temporales; CDP en loopback; ventana manejada con `ShowWindow` sobre la clase «Tauri Window» y el PID propio. No se corrió AC146 (falta el OK del usuario). AC23, AC148 y el resto de AC61 y AC62 son del bloque B.
+
+| AC | Resultado | Evidencia |
+|---|---|---|
+| AC25 | pass | `simulate.mjs --scenario metrics` imprime `EXPECT metrics` y `EXPECT metrics-utc`. `office-dump --metrics … --utc-offset -03:00` da el mismo JSON que `EXPECT metrics` (`ConvertFrom-Json \| ConvertTo-Json -Depth 5 -Compress` igual) y con `+00:00` el mismo que `EXPECT metrics-utc` (question.count 3, dailyUse.pct 33.3). Los números del fixture se recalcularon a mano (preguntas 30/120/360/600 s, fines de turno 240/400/480/600 s, 3 choques con 2 sin aviso, 3 días con 2 de 3 acciones) y coinciden. `target/qa-s8a/ac25-sim.txt`. |
+| AC61 (1) | pass | R, `static --sessions 1 --subs 0 --idle`, pestaña Opciones: permission «prendido», question «apagado», finished «apagado»; limit «todavía no disponible en esta versión» (fila del límite, [S6]); `.otag` «Prendido», `code.opath` = `$usage\usage.log`, `details.omarks pre` con marcas; `data-life` `active` «activa, hasta 24 fps»; 0 controles. `ac61-1/dom.json`. |
+| AC61 (2) | pass | Config `{"usageLog":false,"notify":{"question":true},"ambientFps":0}`: Pregunta «prendido», `.otag` «Apagado», sin `details.omarks`, sin `usage.log`, `data-life` `low` «en bajo consumo (ambientFps en 0)», 0 controles. `ac61-2/dom.json`. |
+| AC61 (3) | pass | `AGENT_OFFICE_TOAST_BLOCKED=1`, minimizada, `waiting-permission`, restaurada: `p.onote[data-note=undelivered][role=status]` con el texto de flows E4 (más «Igual lo ves en «Te esperan».», como el microcopy de flows); `$dlog` con una sola línea `notify not delivered: disabled forced`; sin línea `notify` en el log de uso. `ac144-min/dlog.txt`. |
+| AC61 (4) | pass (con `--force-prefers-reduced-motion`) | Config por defecto y `--force-prefers-reduced-motion` en `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` (no se tocó `SPI_SETCLIENTAREAANIMATION`): `data-life` `stopped`, «detenida: Windows tiene apagados los efectos de animación». `ac61-4/dom.json`. |
+| AC61 (fila «Límite de 5 h») | bloque B, no aplica todavía | Hoy dice «todavía no disponible en esta versión», como pide el plan. |
+| AC61 (0 controles) | pass | En cada paso `#panel [data-card] :is(input,select,textarea,button)` = 0. La parte de «repetir AC11» y la del reinicio con config quedaron cubiertas por (2) y (3). |
+| AC62 (Claude) | pass | Revisión estática de `panel.ts`, `pills.ts`, `timeline.ts`, `options.ts`, `sidebar.ts`, `notify.rs` y `toast.rs`: Ahora, Sesión, Opciones, píldoras, «· vieja», «Te espera · Permiso» y «N sesiones te esperan» en castellano rioplatense con voseo (elegí, mirala, abrila, recorrelo, revisá); sin «tú» ni «usted». `git diff 052d55c -- ui/index.html` vacío; «Rotate left», «Fit to view», «Fit» y «No open Claude Code sessions found.» intactos. Codex (`usage-panel.ts`, alerta) y el resto de AC62: bloque B. |
+| AC138 | pass | `cargo test -p office-core`: exit 0; `tests/metrics.rs` 10 tests y `tests/usage_s8.rs` 8 tests ok, existentes sin modificar. `ac138b.txt`. |
+| AC139 | pass | `npm --prefix ui run build` exit 0 y `cargo build -p agent-office` exit 0. El diff de S8 (working tree contra `9ca946b`) sobre `Cargo.lock`, `package.json`, `Cargo.toml`, `tauri.conf.json`, `capabilities`, `scene`, `tooltip.ts`, `sidebar.ts`, `usage-panel.ts`, `line.rs` y `notify.rs` está vacío. (Contra `052d55c` aparecen `line.rs` y `usage-panel.ts`, pero vienen del merge de S5 `6d590b3`, no de S8.) |
+| AC140 | pass | `cargo test -p agent-office --lib`: 22 ok, 1 ignored; están `options_note_delivery_flips`, `options_status_ambient_clamped`, `options_threshold_none_before_s6` y `toast_forced_block`. `ac140.txt`. |
+| AC141 | pass | `usage_s8`: `usage_alert_roundtrip`, `usage_alert_rejects_bad_via` y `usage_s4_lines_unchanged` ok. |
+| AC142 | pass | (a) sin `--from`, (b) `--from` posterior a `--to`, (c) `--from 2026-13-01` (con y sin `--to`), (d) `--utc-offset 3`: exit 2, 1 línea en stderr, stdout vacío. También `2026-02-30`, `+25:00` y `-03:60`: exit 2. (e) `$tmp` vacío y `--usage-dir` inexistente: exit 0, count 0, `p75Ms` null, `over5MinPct` null, `hits.total` 0, `activeDays` 0, `pct` null, `usageLogFrom` null. Observación: un `--claude-dir` inexistente también da exit 0 con ceros (el plan no define ese caso). |
+| AC143 | pass | R con `static`, `config.json` `{}`: hashes de `$tmp` (50 archivos), de `config.json` y de `%APPDATA%\agent-office` iguales; sin archivos nuevos; `$ulog` ganó 7 líneas, todas `act tab tab=(opciones\|ahora)`; el `details` abierto se conservó; `localStorage.length` y `sessionStorage.length` 0; 0 controles. |
+| AC144 | **fail (diseño)** en (a); pass en (b) | (a) Con notepad propio con el foco y la app visible, `waiting-permission` con `AGENT_OFFICE_TOAST_BLOCKED=1`: la nota aparece a los 3,6 s del `WRITE … registry B waiting` (2 corridas: 3625 y 3644 ms), sin tocar la app. Es el lote de `BATCH_MS = 3500` de S3 (el AC7 de S3 pide «5 s o menos»): el aviso, y por lo tanto la nota, no existe antes. El «2 s o menos» del plan contradice el lote de S3. (b) Sin la variable y minimizada: `notify shown` en `$dlog` y la nota no está. «Se va sola» dentro del mismo proceso solo se probó con `options_note_delivery_flips` (la variable se lee una vez; no hay forma de desbloquear en vivo). |
+| AC145 | **fail (implementación)**, más dos puntos de diseño | Con `usage.1.log` prellenado `1793502000000 focus start`, `waiting`, píldora de C, tarjeta de B y Opciones: 5 líneas, todas con la forma del AC, de la más nueva a la más vieja; `p.ofrom` «Hay marcas desde el 01/11/2026 00:00» (hora local -03:00 de ese ms); `p.oref` con HH:MM:SS tras un minimizar y restaurar (21:25:28); `SECRET` y `C:\sim` en las tarjetas: 0. Fallas: (1) la primera línea no es siempre «pestaña Opciones» (ver Failures 1). (2) `innerText` de todo `#panel` contiene «Sim C te espera · Terminó» (tira de espera de S2, fuera de Opciones); en `#panel [data-card]` da 0. (3) con `$usage` vacío el `pre` no puede decir «(todavía sin marcas)» en la app real (el `focus start` y el `act tab` ya dejan marcas); con un `usage.log` ilegible sí lo dice y no hay `p.ofrom`. |
+| AC146 | no corrido | Necesita el OK del usuario. |
+| AC147 | pass | README: «Usage log» lista `alert via=toast\|panel` y «Since when there is data»; sección «Metrics» con `--metrics`, `--from`, `--to`, `--utc-offset`, `--usage-dir`, las 3 métricas, sus reglas y que el JSON solo lleva números; «Windows notifications» menciona la tarjeta de Opciones y la nota; Environment variables tiene `AGENT_OFFICE_TOAST_BLOCKED` (solo pruebas). Nota menor: la frase de `hits` no dice que una alerta dentro de la ventana cuenta como aviso aunque el log empiece después (desvío 8). |
+| AC149 | pass | `cargo test -p office-core --test usage --test timeline` (5 y 11 ok), `cargo test -p agent-office --lib usage` (5 ok). AC113 (R minimizada, `waiting-permission`): una línea `notify reason=permission n=1 s=…1001`, 3,6 s después del `WRITE`, sin «Sim B» ni `SECRET`. AC24 (b) (`usageLog:false`): `notify shown` en `$dlog` y la carpeta de uso sin archivos. Todas las líneas de todos los logs de la corrida cumplen `$re`. |
+| AC23, AC148, resto de AC61 y AC62 | bloque B, no aplica todavía | Dependen de S6. |
+
+### Desvíos declarados por el coder
+| # | Desvío | Veredicto |
+|---|---|---|
+| 1 | `formatMark` dice «aviso de Permiso» | Aceptado. El plan se contradice (paso 10 «aviso · Permiso» contra la regex de AC145 `[^·]+`); la regex manda. Conviene corregir el plan. |
+| 2 | `s-xxxx` = últimos 4 alfanuméricos | Aceptado (cumple `s-[A-Za-z0-9]{4}`). |
+| 3 | M4 aparte en `metrics` | Aceptado. Los resultados esperados son los del plan y se recalcularon a mano. |
+| 4 | Porcentajes como `50.0` | Aceptado; la comparación por `ConvertFrom-Json` es numérica. |
+| 5 | Texto exacto en `b.ostate` | Aceptado. |
+| 6 | Reconsulta a los 2 s | Aceptado, pero no alcanza para AC145 (ver Failures 1). |
+| 7 | `usageLogFrom` en epoch ms | Aceptado (el plan solo fija `null` y AC145 habla de ms). |
+| 8 | Alerta dentro de la ventana cuenta como aviso | Aceptado: es la evidencia más fuerte; el plan es ambiguo y conviene precisarlo. |
+| 9 | Espera de «Terminó» sin mensaje siguiente no se cuenta | Aceptado, con una laguna de diseño: una espera de más de 4 h sin respuesta ni siquiera cuenta en `expired`. |
+| 10 | `get_options_status` en línea propia | Aceptado. |
+
+### Failures
+1. **AC145 (implementación):** `ui/src/options.ts:158-176` (`fetchIfNeeded`) consulta durante `openTab`, y `ui/src/panel.ts:204-205` escribe la marca `act tab` después (`openTab` y luego `onTab`). El `pre` queda una marca atrasado (`target/qa-s8a/ac145-race`: cinco aperturas seguidas dan «pestaña Ahora» arriba, nunca «pestaña Opciones»). Arreglo posible dentro de `options.ts`: volver a consultar un momento después de abrir la pestaña.
+2. **AC144 (diseño):** «2 s o menos» es inalcanzable con el lote de 3,5 s de S3 (`toast.rs`). Medido: 3,6 s. Pedir «5 s o menos».
+3. **AC145 (diseño):** el `innerText` de todo `#panel` incluye la tira de espera de S2 («Sim C te espera · Terminó»), así que la búsqueda de `Sim ` no puede dar 0; acotarla a `#panel [data-card]`. Y el caso `$usage` vacío con «(todavía sin marcas)» no se alcanza con la app real.
+
+### No se pudo probar
+- AC146 (a la espera del OK del usuario).
+- «Se va sola» de la nota de AC144 dentro de un mismo proceso (solo por test unitario).
+- El camino real de Windows con las notificaciones apagadas y `SPI_SETCLIENTAREAANIMATION` (se usó el flag de WebView2, que el plan permite).
+- La alerta, el límite real y todo lo de S6 (bloque B).
+
+### Re-verificación ciclo 1
+
+Tester: Claude. Mismo working tree sin commitear con el cambio de `options.ts` (`FOLLOW_UP_MS`) y el README; R reconstruido (`ui` build y `tauri build --no-bundle` exit 0). Evidencia en `target/qa-s8a/` (`r1-*.txt`, `ac145-race2`, `ac61-*`, `ac143`, `ac144-*`, `ac145-*`).
+
+| AC | Resultado | Evidencia |
+|---|---|---|
+| AC145 (carrera) | pass | `ac145-race2`: 12 aperturas seguidas de Opciones (con Ahora entre medio y 3 s de espera). La primera marca del `pre` fue «pestaña Opciones» en las 12 (1,2 s después de abrir) y se mantuvo igual 3 s más tarde (12 de 12). `r1-race.txt`. Antes, 0 de 5. |
+| AC145 (completo) | pass | Con `usage.1.log` prellenado, `waiting`, píldora de C, tarjeta de B y Opciones: 5 líneas con la forma `^\d{2}:\d{2}:\d{2} · [^·]+( · s-[A-Za-z0-9]{4})?$`, la primera «pestaña Opciones», están «píldora · s-1002» y «tarjeta · s-1001»; `p.ofrom` «Hay marcas desde el 01/11/2026 00:00»; `p.oref` con HH:MM:SS (21:39:16) tras minimizar y restaurar; `Sim `, `SECRET` y `C:\sim` en `#panel [data-card]`: 0. Estado vacío con un `usage.log` ilegible: `pre` «(todavía sin marcas)» y sin `p.ofrom`. |
+| AC144 | pass | (a) notepad propio con el foco, app visible, `AGENT_OFFICE_TOAST_BLOCKED=1`, `waiting-permission`: la nota `[data-note=undelivered]` aparece a los 3583 ms del `WRITE … registry B waiting` (criterio nuevo: 5 s o menos), sin tocar la app; `$dlog` con una línea `notify not delivered: disabled forced`; 0 controles. (b) Sin la variable y minimizada: `notify shown` en `$dlog` (3588 ms) y la nota no está. «Se va sola» en el mismo proceso: solo `options_note_delivery_flips`, igual que antes. |
+| AC61 (1) a (4) | pass | (1) `active` «activa, hasta 24 fps», Permiso «prendido», Pregunta y Terminó «apagado», límite «todavía no disponible en esta versión», `.otag` «Prendido», `opath` = `$ulog`, `omarks` con marcas (la primera ahora es «pestaña Opciones»). (2) Pregunta «prendido», «Apagado», sin `omarks`, `low` «en bajo consumo (ambientFps en 0)». (4) `stopped` «detenida: Windows tiene apagados los efectos de animación» (con `--force-prefers-reduced-motion`). (3) ya cubierto por la nota de AC144 (a) en el mismo build. 0 controles en todos. |
+| AC143 | pass | Hashes de `$tmp` (50 archivos) y `config.json` iguales, sin archivos nuevos; `$ulog` +7 líneas, todas `act tab tab=(opciones\|ahora)`; `localStorage` y `sessionStorage` 0; 0 controles. La consulta diferida de 250 ms no escribe nada. |
+| AC149 | pass | `cargo test -p office-core --test usage --test timeline` (5 y 11 ok) y `cargo test -p agent-office --lib usage` (5 ok). |
+| Builds y tests | pass | `npm --prefix ui run build` 0; `cargo test -p office-core` 0; `cargo test -p agent-office --lib` 22 ok y 1 ignored; sin cambios en `Cargo.lock`, `package.json`, `Cargo.toml`, `tauri.conf.json`, `scene` ni `panel.ts`. |
+
+Veredicto del ciclo 1: **pass**. Las fallas 1 (implementación), 2 y 3 (diseño) quedan cerradas. Sin cambios en lo no probado: AC146 (falta el OK del usuario), el camino real de Windows y todo lo de S6 (bloque B).
+
+## Revisión tras la verificación del bloque A (2026-11-30, ciclo 1)
+
+Decisiones de Claude (orquestador) sobre las fallas de diseño. Ninguna toca un AC del spec.
+- **AC144 (a):** «2 s o menos» no se puede cumplir, porque los avisos salen en lotes de 3,5 s (`BATCH_MS` de S3) y la nota apareció a los 3,6 s. Pasa a **«5 s o menos» desde el `WRITE … registry B waiting`**, el mismo margen que AC7. Es un criterio propio del plan.
+- **AC145, alcance del chequeo de contenido:** la búsqueda de textos prohibidos se hace sobre el `innerText` de `#panel [data-card]` (las tarjetas de Opciones), no de todo `#panel`. La tira de espera de S2 («Sim C te espera · Terminó») está fuera de Opciones y es legítima.
+- **AC145, estado vacío:** «(todavía sin marcas)» se verifica con el log de uso **apagado o ilegible**, no con `$usage` vacío. Con el log prendido, la app siempre deja `focus start` y `act tab` antes de abrir Opciones.
+- **Paso 10, formato de los avisos:** gana la regex de AC145, así que la marca dice «aviso de Permiso» y no «aviso · Permiso» (desvío 1 del coder, aceptado).
+- **AC145, falla de implementación (para el coder):** la primera marca tiene que ser «pestaña Opciones». Hoy `fetchIfNeeded` (`ui/src/options.ts:158-176`) consulta durante `openTab`, y el `act tab` se escribe después (`ui/src/panel.ts:204-205`), así que el `pre` queda una marca atrasado. Arreglo dentro de `options.ts`, sin tocar `panel.ts`: volver a consultar cuando el `act tab` ya está escrito (por ejemplo, después de abrir la pestaña).
+- **Laguna anotada (sin cambio):** una espera de «Terminó» de más de 4 h que nunca recibió respuesta no cuenta ni en el P75 ni en `expired`. Se documenta en el README y queda como posible mejora.

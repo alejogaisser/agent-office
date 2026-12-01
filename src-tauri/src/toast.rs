@@ -51,6 +51,18 @@ pub(crate) fn deliver_with(api: &mut impl ToastApi, t: &ToastText) -> Delivery {
     }
 }
 
+/// Test hook (S8): `AGENT_OFFICE_TOAST_BLOCKED=1` makes `blocked()` answer «forced», so the
+/// «no entregado» path can be tried without touching the user's Windows settings.
+pub(crate) const ENV_TOAST_BLOCKED: &str = "AGENT_OFFICE_TOAST_BLOCKED";
+
+pub(crate) fn forced_block(v: Option<std::ffi::OsString>) -> bool {
+    v.as_deref() == Some(std::ffi::OsStr::new("1"))
+}
+
+pub(crate) fn forced_why(forced: bool) -> Option<String> {
+    forced.then(|| "forced".to_string())
+}
+
 fn reason_name(r: Option<WaitReason>) -> &'static str {
     match r {
         Some(WaitReason::Permission) => "permission",
@@ -170,6 +182,8 @@ mod imp {
         notifier: ToastNotifier,
         /// Keeps the last toasts alive so `Activated` still fires.
         kept: VecDeque<ToastNotification>,
+        /// `AGENT_OFFICE_TOAST_BLOCKED=1`, read once.
+        forced: bool,
     }
 
     fn setting_name(s: NotificationSetting) -> String {
@@ -184,6 +198,9 @@ mod imp {
 
     impl ToastApi for WinRtApi {
         fn blocked(&mut self) -> Option<String> {
+            if let Some(why) = forced_why(self.forced) {
+                return Some(why);
+            }
             match self.notifier.Setting() {
                 Ok(s) if s == NotificationSetting::Enabled => None,
                 Ok(s) => Some(setting_name(s)),
@@ -200,6 +217,7 @@ mod imp {
             let doc = build_doc(t, launch).map_err(|e| e.code().to_string())?;
             let toast = ToastNotification::CreateToastNotification(&doc).map_err(|e| e.code().to_string())?;
             let app = self.app.clone();
+            let app_failed = self.app.clone();
             toast
                 .Activated(&TypedEventHandler::new(move |_, args: windows::core::Ref<'_, windows::core::IInspectable>| {
                     let session = args
@@ -215,6 +233,7 @@ mod imp {
                 .Failed(&TypedEventHandler::new(move |_, args: windows::core::Ref<'_, ToastFailedEventArgs>| {
                     let hr = args.as_ref().and_then(|a| a.ErrorCode().ok()).map(|c| c.to_string());
                     log(&format!("notify not delivered: failed {}", hr.unwrap_or_default()));
+                    crate::options::note_delivery(&app_failed, false);
                     Ok(())
                 }))
                 .map_err(|e| e.code().to_string())?;
@@ -246,14 +265,17 @@ mod imp {
                     // Keep draining so every toast still leaves one line.
                     while let Ok(t) = rx.recv() {
                         log_delivery(&t, &Delivery::NotDelivered(format!("notifier error {}", e.code())));
+                        crate::options::note_delivery(&app, false);
                     }
                     return;
                 }
             };
-            let mut api = WinRtApi { app, notifier, kept: VecDeque::new() };
+            let forced = forced_block(std::env::var_os(ENV_TOAST_BLOCKED));
+            let mut api = WinRtApi { app, notifier, kept: VecDeque::new(), forced };
             while let Ok(t) = rx.recv() {
                 let d = deliver_with(&mut api, &t);
                 log_delivery(&t, &d);
+                crate::options::note_delivery(&api.app, matches!(d, Delivery::Shown));
                 if matches!(d, Delivery::Shown) {
                     crate::usage::mark(
                         &api.app,
@@ -333,6 +355,23 @@ mod tests {
     fn toast_ok_is_shown() {
         let mut api = FakeApi { blocked: None, fail: false, calls: vec![] };
         assert!(matches!(deliver_with(&mut api, &text()), Delivery::Shown));
+    }
+
+    #[test]
+    fn toast_forced_block() {
+        use std::ffi::OsString;
+        assert!(forced_block(Some(OsString::from("1"))));
+        for no in [None, Some(OsString::new()), Some(OsString::from("0")), Some(OsString::from("true"))] {
+            assert!(!forced_block(no));
+        }
+        assert_eq!(forced_why(false), None);
+        // a forced block never reaches `show`, and it leaves the same line as a real block
+        let mut api = FakeApi { blocked: forced_why(true), fail: false, calls: vec![] };
+        match deliver_with(&mut api, &text()) {
+            Delivery::NotDelivered(m) => assert_eq!(m, "disabled forced"),
+            Delivery::Shown => panic!("must not show"),
+        }
+        assert_eq!(api.calls, vec!["blocked"]);
     }
 
     #[test]

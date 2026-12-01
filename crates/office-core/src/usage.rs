@@ -58,6 +58,30 @@ impl Action {
     }
 }
 
+/// How the limit alert reached the user (S8): a Windows notification, or only the panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AlertVia {
+    Toast,
+    Panel,
+}
+
+impl AlertVia {
+    pub fn parse(s: &str) -> Option<AlertVia> {
+        match s {
+            "toast" => Some(AlertVia::Toast),
+            "panel" => Some(AlertVia::Panel),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AlertVia::Toast => "toast",
+            AlertVia::Panel => "panel",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UsageEvent {
     Focus { startup: bool },
@@ -67,6 +91,8 @@ pub enum UsageEvent {
     Notify { reason: Option<WaitReason>, sessions: Vec<String> },
     NotifyClick { session: Option<String> },
     Action { what: Action, session: Option<String>, tab: Option<String> },
+    /// The limit alert, once per 5-hour block (S8). No percentages and no texts.
+    Alert { via: AlertVia },
 }
 
 /// `[A-Za-z0-9_-]{1,128}`: the only ids that may be written.
@@ -130,6 +156,7 @@ pub fn encode(at_ms: i64, ev: &UsageEvent) -> String {
                 s.push_str(&format!(" tab={t}"));
             }
         }
+        UsageEvent::Alert { via } => s.push_str(&format!("alert via={}", via.as_str())),
     }
     s
 }
@@ -170,9 +197,16 @@ pub fn decode(line: &str) -> Option<(i64, UsageEvent)> {
                 tab: kv("tab").filter(|t| safe_tab(t)).map(str::to_string),
             }
         }
+        "alert" => UsageEvent::Alert { via: AlertVia::parse(kv("via")?)? },
         _ => return None,
     };
     Some((at, ev))
+}
+
+/// Intentional actions of the usage metric (S8): `act *` and `notify-click`.
+/// Focus, blur, minimize and `focus start` never count.
+pub fn is_intentional(ev: &UsageEvent) -> bool {
+    matches!(ev, UsageEvent::Action { .. } | UsageEvent::NotifyClick { .. })
 }
 
 /// Events that mean «the user stopped looking» (reference for «nuevo»).
@@ -284,5 +318,75 @@ pub fn dir_allowed(dir: &Path, claude_dir: &Path) -> bool {
     match home {
         Some(h) => !inside(&d, &norm_dir(&h.join(".claude"))),
         None => true,
+    }
+}
+
+/// Valid lines of one file, in file order, read up to `ROTATE_BYTES`. Broken lines are skipped.
+fn read_file_events(path: &Path) -> Vec<(i64, UsageEvent)> {
+    let Ok(f) = File::open(path) else { return Vec::new() };
+    let mut buf = Vec::new();
+    if f.take(ROTATE_BYTES).read_to_end(&mut buf).is_err() {
+        return Vec::new();
+    }
+    String::from_utf8_lossy(&buf).lines().filter_map(decode).collect()
+}
+
+/// Every valid line: `usage.1.log` first, then `usage.log`, each in file order.
+pub fn read_all(dir: &Path) -> Vec<(i64, UsageEvent)> {
+    let mut out = read_file_events(&dir.join(USAGE_ROTATED));
+    out.extend(read_file_events(&dir.join(USAGE_FILE)));
+    out
+}
+
+/// Valid lines of the last 64 KiB of a file, in file order.
+fn tail_events(path: &Path) -> Vec<(i64, UsageEvent)> {
+    let Ok(mut f) = File::open(path) else { return Vec::new() };
+    let Ok(len) = f.metadata().map(|m| m.len()) else { return Vec::new() };
+    let from = len.saturating_sub(TAIL_BYTES);
+    if f.seek(SeekFrom::Start(from)).is_err() {
+        return Vec::new();
+    }
+    let mut buf = Vec::new();
+    if f.take(TAIL_BYTES).read_to_end(&mut buf).is_err() {
+        return Vec::new();
+    }
+    let text = String::from_utf8_lossy(&buf);
+    let mut lines = text.lines();
+    if from > 0 {
+        lines.next(); // probably cut in the middle
+    }
+    lines.filter_map(decode).collect()
+}
+
+/// The newest `n` valid lines, newest first: from the last 64 KiB of `usage.log` and,
+/// if there are fewer than `n`, from `usage.1.log`.
+pub fn recent(dir: &Path, n: usize) -> Vec<(i64, UsageEvent)> {
+    let mut out: Vec<(i64, UsageEvent)> = tail_events(&dir.join(USAGE_FILE)).into_iter().rev().collect();
+    if out.len() < n {
+        out.extend(tail_events(&dir.join(USAGE_ROTATED)).into_iter().rev());
+    }
+    out.truncate(n);
+    out
+}
+
+fn first_in(path: &Path) -> Option<i64> {
+    let f = File::open(path).ok()?;
+    let mut buf = Vec::new();
+    f.take(4096).read_to_end(&mut buf).ok()?;
+    String::from_utf8_lossy(&buf).lines().find_map(decode).map(|(t, _)| t)
+}
+
+/// Time of the first valid line of the log: `usage.1.log` if it has one, else `usage.log`
+/// (only the first 4 KiB are read).
+pub fn first_at(dir: &Path) -> Option<i64> {
+    first_in(&dir.join(USAGE_ROTATED)).or_else(|| first_in(&dir.join(USAGE_FILE)))
+}
+
+/// Where the log lives: `AGENT_OFFICE_USAGE_DIR` if not empty, else
+/// `%LOCALAPPDATA%\agent-office`. The same rule as the host, without the Claude folder check.
+pub fn default_dir(env: Option<std::ffi::OsString>, local: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    match env.filter(|v| !v.is_empty()) {
+        Some(d) => Some(PathBuf::from(d)),
+        None => local.filter(|v| !v.is_empty()).map(|b| PathBuf::from(b).join("agent-office")),
     }
 }

@@ -18,6 +18,10 @@ fn main() {
     let mut usage_dir: Option<PathBuf> = None;
     let mut fixed_now: Option<i64> = None;
     let mut stale_minutes: Option<u32> = None;
+    let mut metrics = false;
+    let mut from: Option<String> = None;
+    let mut to: Option<String> = None;
+    let mut utc_offset: Option<String> = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -28,11 +32,17 @@ fn main() {
             "--timeline" => timeline = args.next(),
             "--usage-dir" => usage_dir = args.next().map(PathBuf::from),
             "--stale-minutes" => stale_minutes = args.next().and_then(|v| v.parse().ok()),
+            "--metrics" => metrics = true,
+            "--from" => from = args.next(),
+            "--to" => to = args.next(),
+            "--utc-offset" => utc_offset = args.next(),
             "--now-ms" => fixed_now = args.next().and_then(|v| v.parse().ok()),
             "-h" | "--help" => {
                 eprintln!(
                     "office-dump [--claude-dir DIR] [--once] [--follow] [--now-ms N] [--stale-minutes N] [--catalog]
-            [--timeline SESSION_ID [--usage-dir DIR]]"
+            [--timeline SESSION_ID [--usage-dir DIR]]
+office-dump --metrics --from YYYY-MM-DD --to YYYY-MM-DD [--utc-offset +HH:MM|-HH:MM] [--claude-dir DIR] [--usage-dir DIR]
+            prints the three success metrics as JSON (offline, read-only; --utc-offset defaults to +00:00)"
                 );
                 return;
             }
@@ -59,6 +69,34 @@ fn main() {
     if fixed_now.is_some() {
         // With a fixed clock, file mtimes are meaningless: disable the active window.
         cfg.active_window_minutes = 60 * 24 * 365 * 100;
+    }
+    if metrics {
+        let (Some(from), Some(to)) = (from.as_deref(), to.as_deref()) else {
+            eprintln!("--metrics needs --from YYYY-MM-DD and --to YYYY-MM-DD");
+            std::process::exit(2);
+        };
+        let range = match office_core::metrics::Range::new(from, to, utc_offset.as_deref().unwrap_or("+00:00")) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(2);
+            }
+        };
+        // Without --usage-dir: the same folder the app writes to (never inside the Claude folder).
+        let usage = usage_dir.or_else(|| {
+            office_core::usage::default_dir(
+                std::env::var_os(office_core::usage::ENV_USAGE_DIR),
+                std::env::var_os("LOCALAPPDATA"),
+            )
+        });
+        let report = office_core::metrics::compute(
+            &cfg.claude_dir,
+            usage.as_deref(),
+            &range,
+            Config::default().finished_max_ms(),
+        );
+        println!("{}", serde_json::to_string(&report).unwrap_or_default());
+        return;
     }
     let now = || fixed_now.unwrap_or_else(real_now);
     let mut office = Office::new(cfg, Box::new(SystemProbe));
