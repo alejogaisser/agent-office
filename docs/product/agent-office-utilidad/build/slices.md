@@ -19,7 +19,7 @@ Run folder: `docs/product/agent-office-utilidad/`. Spec: `spec.md` (AC1–AC75).
 | S4 | Línea de tiempo y log de uso | US6, US7 | AC19, AC20, AC21, AC22, AC24 | S1 | done |
 | S4b | Qué hace cada persona, filtrar sesiones viejas, pisos vacíos | nuevo (pedido del usuario) | visual (Codex): AC208–AC211; funcional (Claude): AC124–AC137 | S4 | done (visual: Codex `740a657`; funcional: AC124–AC137 pass) |
 | S5 | Ventana de 5 h y escaneo histórico | US3, US10 | AC12, AC13, AC14, AC53 | S1 | done (Codex `775944e`) |
-| S6 | Alerta de umbral, quién consume y píldora | US4, US5, US1, US3 | AC15, AC16, AC17, AC18, AC57 | S5 | approved |
+| S6 | Alerta de umbral, quién consume y píldora | US4, US5, US1, US3 | AC15, AC16, AC17, AC18, AC57 | S5 | done (Codex `6ec1da9`; clic en el banner real de la alerta queda para prueba manual) |
 | S7 | Flujo entre agentes y dónde se van los tokens | US9, US10 | AC32, AC33, AC34, AC35, AC36 | S5 | approved |
 | S8 | Métricas, Opciones de solo lectura e idioma | US7, US2, US17, US1–US15 | AC23, AC25, AC61, AC62 | S4 S6 | building (bloque A hecho; bloque B espera a S6) |
 | S9 | Fluidez y presupuestos | US17 | AC64, AC65, AC66, AC67 | - (puede ir en paralelo) | done (Codex, merged dbd431d) |
@@ -50,10 +50,10 @@ Run folder: `docs/product/agent-office-utilidad/`. Spec: `spec.md` (AC1–AC75).
 | AC12 | US3 | S5 | pass (Codex) |
 | AC13 | US3 | S5 | pass (Codex) |
 | AC14 | US3, borde | S5 | pass (Codex) |
-| AC15 | US4 | S6 | pendiente |
-| AC16 | US4, borde | S6 | pendiente |
-| AC17 | US5 | S6 | pendiente |
-| AC18 | US5, borde | S6 | pendiente |
+| AC15 | US4 | S6 | pass (Codex) |
+| AC16 | US4, borde | S6 | pass (Codex) |
+| AC17 | US5 | S6 | pass (Codex) |
+| AC18 | US5, borde | S6 | pass (Codex) |
 | AC19 | US6 | S4 | pass |
 | AC20 | US6 | S4 | pass |
 | AC21 | US6, borde | S4 | pass |
@@ -92,7 +92,7 @@ Run folder: `docs/product/agent-office-utilidad/`. Spec: `spec.md` (AC1–AC75).
 | AC54 | US1 | S2 | pass |
 | AC55 | US13 | S13 | pendiente |
 | AC56 | US1 | S2 | pass |
-| AC57 | US1, US3 | S6 | pendiente |
+| AC57 | US1, US3 | S6 | pass (Codex) |
 | AC58 | US1, US15 | S2 (parcial: «Ir a Claude») + S4 (completo) | pass |
 | AC59 | US13, US15 | S14 | pendiente |
 | AC60 | US13 | S14 | pendiente |
