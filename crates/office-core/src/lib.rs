@@ -3,6 +3,7 @@ pub mod config;
 pub mod discovery;
 pub mod layout;
 pub mod line;
+pub mod metrics;
 pub mod model;
 pub mod notify;
 pub mod office;

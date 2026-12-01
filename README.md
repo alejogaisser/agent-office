@@ -21,9 +21,20 @@ The "Sesión" tab shows what happened in the selected session (launches, reports
 ### Usage log
 
 - The app writes a small usage log to `%LOCALAPPDATA%\agent-office\usage.log` (and `usage.1.log` once it rotates). It is on by default and is turned off with `"usageLog": false` in the config.
-- It stores only the time, the kind of event, session ids, the reason and the number of sessions: when the window gained or lost focus, was minimized or closed, when a notification was shown or clicked, and your intentional actions (opening a card, a pill or a marker, switching tab, "Ir a Claude"). It never stores titles, file paths, commands, prompts or any text, and it never leaves your machine.
+- It stores only the time, the kind of event, session ids, the reason and the number of sessions: when the window gained or lost focus, was minimized or closed, when a notification was shown or clicked, and your intentional actions (opening a card, a pill or a marker, switching tab, "Ir a Claude"), plus one `alert via=toast|panel` line when the limit alert fires (once per 5-hour block; no percentage and no text). It never stores titles, file paths, commands, prompts or any text, and it never leaves your machine.
 - It weighs 2 MB at most between the two files (two files of 1 MiB): when `usage.log` is full it becomes `usage.1.log` and the older one is deleted. That is 30 days of marks or more with normal use.
 - It lives in the app's own folder, never inside `~/.claude` or the configured `claudeDir`. The environment variable `AGENT_OFFICE_USAGE_DIR` moves it (meant for tests); a folder inside the Claude folder turns the log off.
+- Since when there is data: the "Opciones" tab says "Hay marcas desde el DD/MM/AAAA HH:MM" (the time of the oldest line still on disk), and `--metrics` prints it as `usageLogFrom`. Metrics that need the log are only as complete as that date.
+
+### Metrics
+
+`office-dump --metrics --from YYYY-MM-DD --to YYYY-MM-DD [--utc-offset -03:00] [--claude-dir <dir>] [--usage-dir <dir>]` computes the three success metrics offline and prints them as JSON. It reads the transcripts under `<claude dir>/projects` (only sessions whose main transcript changed after the start of the range) and the usage log, and writes nothing. No tokens, no network. The JSON only has dates, numbers and `null`: never titles, paths or texts.
+
+- `--from` and `--to` are local days, both included. `--utc-offset` (`+HH:MM` or `-HH:MM`, default `+00:00`, echoed in the JSON as `utcOffset`) defines the local day, because the core has no time zone: in Argentina use `-03:00`. `--usage-dir` defaults to `AGENT_OFFICE_USAGE_DIR` or `%LOCALAPPDATA%\agent-office`. A bad flag exits with code 2, one line on stderr and nothing on stdout.
+- `waits`: how long a session waited for you, from the main transcript only. `question` goes from the `AskUserQuestion` to its answer (or to your next real message); one never answered counts in `open`. `finished` goes from the first end of turn to your next real message; a `<task-notification>` cancels the wait (Main is still working) and `isMeta` or compact summaries are ignored. A `finished` wait longer than 4 hours (`finishedMaxMinutes`'s default; the command does not read `config.json`) is not in the P75 and counts in `expired`. A wait counts if it starts inside the range. Each kind gives `count`, `p75Ms` (nearest rank, `ceil(0.75 n)`) and `over5MinPct` (waits longer than 5 minutes, one decimal).
+- `hits`: limit rejections of the 5-hour block (`five_hour` only, repeated blocks counted once, main or subagent). `withoutAlert` are the ones with no `alert` line in the usage log between the start of that 5-hour block and 15 minutes before the rejection (an alert seen only in the panel counts). If the log starts after that block began, or there is no log, the hit counts in `uncovered`, not in `withoutAlert`.
+- `dailyUse`: of the local days with activity in any transcript (`activeDays`), how many had 3 or more intentional actions (`daysWith3Actions`, `pct`). Intentional actions are the `act *` and `notify-click` lines; focus, including `focus start`, never counts.
+- Edge: a "finished" wait still open when the transcript ends is not counted, and a reply sent while a background subagent is still working counts from the end of turn even though the live panel did not list it.
 
 ### Windows notifications
 
@@ -31,11 +42,14 @@ The "Sesión" tab shows what happened in the selected session (launches, reports
 - When: only while the Agent Office window does not have the focus (minimized, beside another window or covered by one). Waits that already exist when the app opens do not notify, and a wait notifies once while it lasts. A burst within a few seconds becomes a single notice ("N sesiones te esperan").
 - Windows keeps them in its notification center. They use the Windows notification API directly: no plugin and no network.
 - With the window closed there are no notices (the app does not run in the background). Do Not Disturb or Focus Assist can silence the banner (the notice still lands in the notification center). If Windows blocks the notices for the app, the app keeps working and leaves one warning line in the debug log.
+- The "Opciones" tab shows the state of each reason (Permiso, Pregunta, Terminó and the limit alert) in read-only cards. If Windows did not deliver the last notice, a neutral note says so ("Windows no entregó el último aviso") and it goes away after the next delivered one; the state is kept in memory only.
+- A "Terminó" wait of more than 4 h with no answer counts neither in the P75 nor in `expired`.
 - Clicking a banner brings the app to the front on the "Ahora" tab with that session selected. Clicking from the notification center after the banner expired, or with the app closed, does not reach the app.
 
 ## Floors and teams
 
 - A session is a building. The sidebar lists the buildings; the selected one expands into five floor rows (top-down): 5 Game, 4 Content, 3 Product, 2 Software, 1 General. Floors with no agents are dimmed but can still be opened. Only the selected floor is drawn.
+- Old sessions («viejas») are hidden from the building list behind a button at the end, «Mostrar sesiones viejas (N)». A session is old when it had no activity for `staleAfterMinutes` (60 by default), or when Claude has no open process for it (a transcript without a live `~/.claude/sessions/<pid>.json` while the registry is in use: closed or archived). A session waiting on a «Pregunta» or a «Permiso» is never old, and the selected session is always shown. Old sessions stay in «Te esperan», in the pills and in the notifications. The button is not remembered: after a restart the list is hidden again. There is no «archived» signal in the data the app reads, so «no process» is the closest approximation.
 - Each floor is a cutaway with one room per known role (for example Software has Architect, Coder, Tester, Debugger, ...), an Other room, the boss office for Main, a lounge, and a stairwell. Explore, Plan, general-purpose, and unknown agent types live on the General floor.
 - A room is lit while an agent in it is working, dim while the agent waits, and dark when empty.
 - Handoffs are visible walks. When Main spawns a subagent it walks along the corridors to that room and the new person appears at a desk. When a subagent finishes it walks back to the boss office. When work moves between floors (for example product spec returns and Main then spawns a software architect within 10 minutes) a person carrying a box takes the stairs, and the floor rows show an up or down arrow for 3 seconds. The 10 minute relay window is the `relayWindowSeconds` config key (default 600) and is a heuristic.
@@ -73,8 +87,8 @@ Windows notifications need the app installed with the NSIS installer: the instal
 
 Other tools:
 
-- `cargo run -p office-core --bin office-dump -- --once` prints the current state as JSON. `--follow` streams each change as NDJSON, so another renderer could consume the same contract. `--timeline <sessionId>` prints the timeline of one session (`null` if unknown); add `--usage-dir <dir>` to mark what is new since the last blur, minimize or close in that folder's `usage.log`.
-- `node scripts/simulate.mjs --root <tmp> --scenario spawn|multi|static|basic|soak|multi-team|walk|relay|overflow|waiting|waiting-background|waiting-finished|waiting-readonly|waiting-permission|waiting-burst|timeline|timeline-new|timeline-big` writes fake sessions into a temp folder. Point the app at it with `AGENT_OFFICE_CLAUDE_DIR=<tmp>`. The timeline scenarios: `timeline` (the seven kinds of entry), `timeline-new` (events in phases driven by `--step-file <file>`, to check "nuevo") and `timeline-big` (a transcript larger than the initial read).
+- `cargo run -p office-core --bin office-dump -- --once` prints the current state as JSON. `--follow` streams each change as NDJSON, so another renderer could consume the same contract. `--timeline <sessionId>` prints the timeline of one session (`null` if unknown); add `--usage-dir <dir>` to mark what is new since the last blur, minimize or close in that folder's `usage.log`. `--stale-minutes N` overrides `staleAfterMinutes`.
+- `node scripts/simulate.mjs --root <tmp> --scenario spawn|multi|static|basic|soak|multi-team|walk|relay|overflow|waiting|waiting-background|waiting-finished|waiting-readonly|waiting-permission|waiting-burst|stale|timeline|timeline-new|timeline-big` writes fake sessions into a temp folder. Point the app at it with `AGENT_OFFICE_CLAUDE_DIR=<tmp>`. The timeline scenarios: `timeline` (the seven kinds of entry), `timeline-new` (events in phases driven by `--step-file <file>`, to check "nuevo") and `timeline-big` (a transcript larger than the initial read). The `stale` scenario writes seven sessions (working, question, recent finished, one that turns old after `--flip` seconds, old, quiet-busy and one without process); `--stale-minutes`, `--revive <s>` and `--only-stale` adjust it.
 - `pwsh scripts/measure-resources.ps1 -Name agent-office -Seconds 60` prints `{cpuPercent, privateMB, hostPrivateMB, processCount}` for the app and its WebView2 children.
 
 ## Config
@@ -94,6 +108,7 @@ Optional file `%APPDATA%\agent-office\config.json`. Missing or invalid files fal
 | `maxInitialReadBytes` | `8388608` | At most this many trailing bytes of a transcript are read at startup |
 | `useSessionRegistry` | `true` | Use `~/.claude/sessions/<pid>.json` to detect open and closed sessions |
 | `relayWindowSeconds` | `600` | A subagent spawned by Main within this window after a subagent of another team returned counts as a cross-floor relay |
+| `staleAfterMinutes` | `60` | A session with no activity for this long (1 to 10080 minutes) is «vieja» and hidden from the building list by default. Questions and permissions are never old |
 | `notify` | `{"permission": true, "question": false, "finished": false}` | Which waits raise a Windows notification while the window has no focus: `permission` (Permiso), `question` (Pregunta) and `finished` (Terminó). Every key is optional |
 | `usageLog` | `true` | Writes the usage log (times, kinds and session ids, no content; 2 MB at most). `false` turns it off: nothing is written and the timeline marks everything as "nuevo" |
 
@@ -101,6 +116,7 @@ Optional file `%APPDATA%\agent-office\config.json`. Missing or invalid files fal
 
 - `AGENT_OFFICE_CLAUDE_DIR`: overrides `claudeDir` (config and default).
 - `AGENT_OFFICE_USAGE_DIR`: folder of the usage log (default `%LOCALAPPDATA%\agent-office`). Meant for tests; it must not be inside the Claude folder.
+- `AGENT_OFFICE_TOAST_BLOCKED=1`: makes the app behave as if Windows blocked its notices (only for tests: nothing is shown and the "no entregado" note appears). It touches no Windows setting.
 - `AGENT_OFFICE_LOG=debug`: logs to stderr and `%LOCALAPPDATA%\agent-office\agent-office.log`.
 
 Press `F3` in the app for a debug overlay (frames rendered, last update, session and agent counts).

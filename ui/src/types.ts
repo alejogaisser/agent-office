@@ -72,6 +72,8 @@ export type WaitDetail =
   | { kind: "questions"; questions: QuestionView[] }
   | { kind: "tool"; tool: string; command: string | null; target: string | null; truncated: boolean };
 
+export type StaleReason = "quiet" | "noProcess";
+
 export interface SessionView {
   id: string;
   title: string;
@@ -89,6 +91,8 @@ export interface SessionView {
   activeTeams: string[];
   /** Bumps with every timeline entry; the Sesión tab asks again when it changes. */
   timelineRev?: number;
+  /** «Vieja» (S4b): hidden from the building list by default. */
+  stale?: StaleReason | null;
 }
 
 export interface Snapshot {
@@ -244,4 +248,20 @@ export interface QuotaRankings {
   agents: QuotaRankingRow[];
   moreSessions: number;
   moreAgents: number;
+}
+
+// S8: read-only «Opciones» (mirrors src-tauri/src/options.rs, serde camelCase).
+export interface OptionsStatus {
+  notify: { permission: boolean; question: boolean; finished: boolean };
+  /** Effective limit-alert threshold; null until S6 exposes it. */
+  alertThresholdPct: number | null;
+  /** The last Windows notice (in memory only), or null if none went out yet. */
+  lastDelivery: { ok: boolean; at: number } | null;
+  usage: UsageStatus;
+  /** First moment the usage log has data (epoch ms). */
+  usageFirstAt: number | null;
+  /** Up to 10 log lines, newest first: `<epoch_ms> <kind> [key=value ...]`, no content. */
+  usageRecent: string[];
+  /** Clamped to 0..30, the same rule `setAmbient` applies. */
+  ambientFps: number;
 }

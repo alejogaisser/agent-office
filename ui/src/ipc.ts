@@ -1,5 +1,6 @@
 // codex: local consumption IPC type.
 import type { QuotaUpdate } from "./types";
+import type { OptionsStatus } from "./types"; // S8
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { Catalog, Delta, Snapshot, TimelineView, UsageStatus } from "./types";
@@ -14,6 +15,10 @@ export function getCatalog(): Promise<Catalog> {
 
 export function getAmbientFps(): Promise<number> {
   return invoke<number>("get_ambient_fps");
+}
+
+export function getStaleAfterMinutes(): Promise<number> {
+  return invoke<number>("get_stale_after_minutes");
 }
 
 export function getFinishedMaxMinutes(): Promise<number> {
@@ -83,4 +88,13 @@ export function onQuota(cb: (update: QuotaUpdate) => void): Promise<UnlistenFn> 
 // codex: opening a native quota notification scrolls to the account limit.
 export function onQuotaClick(cb: () => void): Promise<UnlistenFn> {
   return listen("office://quota-click", cb);
+}
+
+// S8: read-only «Opciones»: one query and one event.
+export function getOptionsStatus(): Promise<OptionsStatus> {
+  return invoke<OptionsStatus>("get_options_status");
+}
+
+export function onOptionsChanged(cb: () => void): Promise<UnlistenFn> {
+  return listen("office://options-changed", () => cb());
 }
