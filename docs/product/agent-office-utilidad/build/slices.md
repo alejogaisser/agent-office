@@ -31,6 +31,7 @@ Run folder: `docs/product/agent-office-utilidad/`. Spec: `spec.md` (AC1–AC75).
 | S15 | Dos opciones juntas, desinstalar y bordes | US8, US13 | AC42, AC51, AC52, AC63 | S12 S14 | approved |
 | S16 | Transversales A: red, solo lectura, *.key | US1–US15 | AC26, AC27, AC28 | todas las anteriores | pass adelantado (Codex `077f055`, sobre S1–S11); repetir al final con S13–S15 y el aviso de AC7 en la misma traza |
 | S17 | Transversales B: recursos, regresión y README | US1–US15 | AC29, AC30, AC31 | todas las anteriores | pass adelantado (Codex `30e6afa`, sobre S1–S11); repetir AC29 con las opciones opt-in cuando existan S13–S15 |
+| S18 | Rediseño visual: vida, tipografía, futurismo y nombres de sesión | nuevo (pedido del usuario, 2026-12-01) | a definir por Codex (AC desde su serie) | S11 | approved (dirección visual y plan pasan por el usuario antes de construir) |
 
 ## Coverage table
 
@@ -615,3 +616,19 @@ Los demás slices, Later (US11, US12, US14, US16) y el Out of scope del spec.
 - 2026-11-28, Paso 0C: PASA (ver paso-0c.md). AC8 se exige en la rama con la sesión seleccionada. El clic desde el centro de notificaciones (banner vencido) y con la app cerrada no llega: queda fuera de alcance. La instalación temporal 0C se desinstaló y limpió por completo.
 - 2026-11-28, merge del carril gráfico (S9–S11, Codex) en functional: commit dbd431d. Respuesta del usuario: «Yes, merge». Conflictos aditivos en config.rs, commands.rs, lib.rs e ipc.ts, resueltos conservando los dos lados. Pasan todos los tests y los builds.
 - 2026-11-29, plan de S4: aprobado («Aprobar»). El tope del log de uso sube de 1 MB a 2 MB para garantizar 30 días (F21). Respuesta: «Subir a 2 MB». Esto cambia el límite de AC24 del spec, y queda anotado en el plan de S4.
+
+## S18: Rediseño visual (pedido del usuario, 2026-12-01)
+
+Respuesta textual del usuario: «Fijate que la oficina está medio aburrida. Hay poco movimiento de agentes, la tipografía y los recuadros son grotescos. Le falta un toque de futurismo y además, los nombres de las sesiones están feos. Fijate que Codex tenga eso en cuenta. Que use buen nivel de design.»
+
+### Goal
+1. **Más vida:** los agentes se mueven de forma creíble y ligada a eventos reales (lanzamientos, informes, herramientas), no solo con ✓.
+2. **Tipografía y recuadros con buen nivel de diseño:** un sistema de tokens (escala tipográfica, espaciado, radios, color y elevación) que se aplica al panel, la barra lateral, los rótulos, Opciones y las tarjetas.
+3. **Un toque de futurismo:** sobrio y legible, sin bajar la accesibilidad ni pasarse de los presupuestos.
+4. **Nombres de sesión prolijos:** sin prompts cortados ni rutas crudas, con jerarquía (nombre y proyecto).
+
+### Constraints
+Common constraints, más: low poly sin texturas ni modelos de terceros (AC71); presupuestos de AC67 (4 % visible) y de AC29; AC74 y AC75 (legibilidad); ningún estado transmitido solo con color; castellano con voseo; sin red. Si se suma una tipografía, va local y con licencia abierta registrada, y es decisión del usuario.
+
+### Proceso
+Primero la **dirección visual** (auditoría con capturas y 2 o 3 direcciones con mockups), que aprueba el usuario. Después el **plan** (S18-plan.md), que también aprueba. Recién entonces se construye.
