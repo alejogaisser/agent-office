@@ -10,7 +10,7 @@ Agent Office is a small Windows 11 desktop app that shows every open Claude Code
 - The app itself makes no network connections and sends none of your data anywhere, and it uses no LLM tokens. (The WebView2 runtime that hosts the page may still make its own background connections; see "Network lockdown".) There is no HTTP client in the app, the page has a strict content security policy, and no Tauri plugins are enabled.
 - It never opens `*.key` files (the secrets that sit next to the registry files).
 - "Ir a Claude" brings the already-open Claude desktop window to the front using Windows window APIs (it lists top-level windows and activates one). It launches nothing, reads and writes no files and uses no network. If the window cannot be found or Windows refuses, the app shows a notice instead.
-- The only files it writes are its own config in `%APPDATA%\agent-office\`, and in `%LOCALAPPDATA%\agent-office\` the usage log (`usage.log` and `usage.1.log`, see "Usage log") and the optional debug log. (The WebView2 runtime keeps its own browser cache under `%LOCALAPPDATA%\dev.agent-office.app\`; the app itself does not write there.)
+- The app reads its config from `%APPDATA%\agent-office\`. It writes the usage log (`usage.log` and `usage.1.log`, see "Usage log") and the optional debug log under `%LOCALAPPDATA%\agent-office\`. WebView2 keeps its browser cache under `%LOCALAPPDATA%\dev.agent-office.app\`.
 
 Prompts, file paths, and commands from your sessions are shown on screen only and never put in notifications; the app persists none of them.
 
@@ -36,14 +36,18 @@ The "Sesión" tab shows what happened in the selected session (launches, reports
 - `dailyUse`: of the local days with activity in any transcript (`activeDays`), how many had 3 or more intentional actions (`daysWith3Actions`, `pct`). Intentional actions are the `act *` and `notify-click` lines; focus, including `focus start`, never counts.
 - Edge: a "finished" wait still open when the transcript ends is not counted, and a reply sent while a background subagent is still working counts from the end of turn even though the live panel did not list it.
 
+### Five-hour limit and agent flow
+
+- The five-hour percentage is an estimate of local transcript usage. It counts input, cache writes, output and 10% of cache reads. Past five-hour rejections calibrate the estimate. When a current rejection includes a reset time, the panel shows that time. Without enough history, it shows that no percentage is available.
+- The quota alert uses that estimate and the configured threshold. Its Windows notice contains the threshold and estimated reset time. The session flow and consumption summaries are rebuilt in memory from the transcripts. Flow shows agent roles, relationships and message sizes, with no message bodies in its payload.
+
 ### Windows notifications
 
 - What they show: the session title and the reason (Permiso, Pregunta or Terminó), or the project folder name when the session has no title. Never questions, paths, commands or prompts.
 - When: only while the Agent Office window does not have the focus (minimized, beside another window or covered by one). Waits that already exist when the app opens do not notify, and a wait notifies once while it lasts. A burst within a few seconds becomes a single notice ("N sesiones te esperan").
-- Windows keeps them in its notification center. They use the Windows notification API directly: no plugin and no network.
+- Windows can keep them in its notification center. They use the Windows notification API directly: no plugin and no network.
 - With the window closed there are no notices (the app does not run in the background). Do Not Disturb or Focus Assist can silence the banner (the notice still lands in the notification center). If Windows blocks the notices for the app, the app keeps working and leaves one warning line in the debug log.
 - The "Opciones" tab shows the state of each reason (Permiso, Pregunta, Terminó and the limit alert) in read-only cards. If Windows did not deliver the last notice, a neutral note says so ("Windows no entregó el último aviso") and it goes away after the next delivered one; the state is kept in memory only.
-- A "Terminó" wait of more than 4 h with no answer counts neither in the P75 nor in `expired`.
 - Clicking a banner brings the app to the front on the "Ahora" tab with that session selected. Clicking from the notification center after the banner expired, or with the app closed, does not reach the app.
 
 ## Floors and teams
@@ -70,7 +74,7 @@ The WebView2 browser process gets extra command-line flags (`app.windows[0].addi
 
 The proxy points at a closed loopback port, so any HTTP(S) request that is not to localhost fails; Tauri's IPC and the dev server stay on the bypass list. These are best-effort, undocumented flags: Microsoft documents only some of them and warns that WebView2 flags may change between runtime versions. **Known limitation.** The app itself makes no network connections and sends none of your data. Even with these flags, WebView2's own browser processes (`msedgewebview2.exe`) were observed contacting Microsoft, Cloudflare, and public DNS endpoints (for example 52.97.x.x:443, 172.66.2.5:80, 8.8.8.8:443 and 8.8.4.4:443) for the runtime's internal checks. This was accepted. If you want zero outside connections, add a Windows Firewall rule that blocks outbound traffic for `msedgewebview2.exe` when launched by Agent Office; that is your option and the app does not change firewall settings.
 
-Check after every WebView2 update with `scripts/measure-resources.ps1 -Name agent-office -Seconds 120 -Network`, which lists any non-loopback TCP connection of the app and its WebView2 child processes (`remoteConnections` from the app process itself should be 0; WebView2 processes are expected to show some, see Known limitation).
+Check after every WebView2 update with `scripts/measure-resources.ps1 -Name agent-office -Seconds 120 -Network`, which samples non-loopback TCP connections of the app and its WebView2 child processes. Check `hostRemoteConnections` for the app process and `webviewRemoteConnections` for WebView2. `remoteConnections` counts samples with any remote connection in the full tree.
 
 ## Build and run
 
@@ -89,7 +93,7 @@ Other tools:
 
 - `cargo run -p office-core --bin office-dump -- --once` prints the current state as JSON. `--follow` streams each change as NDJSON, so another renderer could consume the same contract. `--timeline <sessionId>` prints the timeline of one session (`null` if unknown); add `--usage-dir <dir>` to mark what is new since the last blur, minimize or close in that folder's `usage.log`. `--stale-minutes N` overrides `staleAfterMinutes`.
 - `node scripts/simulate.mjs --root <tmp> --scenario spawn|multi|static|basic|soak|multi-team|walk|relay|overflow|waiting|waiting-background|waiting-finished|waiting-readonly|waiting-permission|waiting-burst|stale|timeline|timeline-new|timeline-big` writes fake sessions into a temp folder. Point the app at it with `AGENT_OFFICE_CLAUDE_DIR=<tmp>`. The timeline scenarios: `timeline` (the seven kinds of entry), `timeline-new` (events in phases driven by `--step-file <file>`, to check "nuevo") and `timeline-big` (a transcript larger than the initial read). The `stale` scenario writes seven sessions (working, question, recent finished, one that turns old after `--flip` seconds, old, quiet-busy and one without process); `--stale-minutes`, `--revive <s>` and `--only-stale` adjust it. The S6 and S7 scenarios `usage-climb` (`--threshold 80|60`, `--gap <s>` appends the two increases live), `usage-ranking`, `flow-basic`, `flow-nested`, `flow-main-only` and `tokens-causes` write fixed synthetic data relative to `--at <iso>` (default now), one scenario per `--root`; each prints `EXPECT` with the totals to compare and `READY`. Run `flow-basic`, `flow-nested`, `flow-main-only` and `tokens-causes` into the same root to get the combined 708012.9-token window.
-- `pwsh scripts/measure-resources.ps1 -Name agent-office -Seconds 60` prints `{cpuPercent, privateMB, hostPrivateMB, processCount}` for the app and its WebView2 children.
+- `pwsh scripts/measure-resources.ps1 -Name agent-office -Seconds 60` prints `{cpuPercent, privateMB, hostPrivateMB, processCount}` for the app and its WebView2 children. Use `-ProcessId <pid>` to select a specific instance, and `-SampleMemory` to include sampled memory peaks.
 
 ## Config
 
