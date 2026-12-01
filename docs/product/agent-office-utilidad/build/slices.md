@@ -20,7 +20,7 @@ Run folder: `docs/product/agent-office-utilidad/`. Spec: `spec.md` (AC1–AC75).
 | S4b | Qué hace cada persona, filtrar sesiones viejas, pisos vacíos | nuevo (pedido del usuario) | visual (Codex): AC208–AC211; funcional (Claude): AC124–AC137 | S4 | done (visual: Codex `740a657`; funcional: AC124–AC137 pass) |
 | S5 | Ventana de 5 h y escaneo histórico | US3, US10 | AC12, AC13, AC14, AC53 | S1 | done (Codex `775944e`) |
 | S6 | Alerta de umbral, quién consume y píldora | US4, US5, US1, US3 | AC15, AC16, AC17, AC18, AC57 | S5 | done (Codex `6ec1da9`; clic en el banner real de la alerta queda para prueba manual) |
-| S7 | Flujo entre agentes y dónde se van los tokens | US9, US10 | AC32, AC33, AC34, AC35, AC36 | S5 | approved |
+| S7 | Flujo entre agentes y dónde se van los tokens | US9, US10 | AC32, AC33, AC34, AC35, AC36 | S5 | done (Codex `9d36da8`) |
 | S8 | Métricas, Opciones de solo lectura e idioma | US7, US2, US17, US1–US15 | AC23, AC25, AC61, AC62 | S4 S6 | done (bloques A y B; `notify-click` de AC23 queda para el clic manual de AC8) |
 | S9 | Fluidez y presupuestos | US17 | AC64, AC65, AC66, AC67 | - (puede ir en paralelo) | done (Codex, merged dbd431d) |
 | S10 | Decoración de la oficina | US18, US19 | AC68, AC69, AC70, AC71 | S9 | done (Codex, merged dbd431d) |
@@ -67,11 +67,11 @@ Run folder: `docs/product/agent-office-utilidad/`. Spec: `spec.md` (AC1–AC75).
 | AC29 | US1–US15 | S17 | pendiente |
 | AC30 | US1–US7 | S17 | pendiente |
 | AC31 | US1–US7 | S17 | pendiente |
-| AC32 | US9 | S7 | pendiente |
-| AC33 | US9, borde | S7 | pendiente |
-| AC34 | US10 | S7 | pendiente |
-| AC35 | US10 | S7 | pendiente |
-| AC36 | US10, borde | S7 | pendiente |
+| AC32 | US9 | S7 | pass (Codex) |
+| AC33 | US9, borde | S7 | pass (Codex) |
+| AC34 | US10 | S7 | pass (Codex) |
+| AC35 | US10 | S7 | pass (Codex) |
+| AC36 | US10, borde | S7 | pass (Codex) |
 | AC37 | US8 | S12 | descubierto (Paso 0A falló) |
 | AC38 | US8 | S12 | descubierto (Paso 0A falló) |
 | AC39 | US8 | S12 | descubierto (Paso 0A falló) |
