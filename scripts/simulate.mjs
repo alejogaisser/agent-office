@@ -23,6 +23,9 @@
 //        metrics:            --usage-out <dir>   (S8, static, no registry, no hold: M1, M3 and M4 in one project, M2 and its subagent in another, plus
 //                            usage.1.log and usage.log in <dir>, all at fixed times at -03:00 on 2026-11-02..04; prints EXPECT metrics, EXPECT metrics-utc and COMMAND)
 //
+//        usage-climb:        [--threshold 80|60] [--gap <s>] [--at <iso>]   (S6 AC15: one session at threshold-10 %; --gap appends the two increases, +150000 and +50000, gap s apart)
+//        usage-ranking, flow-basic, flow-nested, flow-main-only, tokens-causes:   [--at <iso>]   (S6 AC17, S7 AC32 to AC34; static, one scenario per root, times relative to --at)
+//
 // Run the app with AGENT_OFFICE_CLAUDE_DIR=<dir>. Prints `WRITE <iso> <what>` per write.
 import fs from "node:fs";
 import path from "node:path";
@@ -40,7 +43,7 @@ const args = Object.fromEntries(
 const root = args.root;
 const scenario = args.scenario ?? "basic";
 if (!root || typeof root !== "string") {
-  console.error("usage: simulate.mjs --root <dir> --scenario static|basic|spawn|multi|soak|multi-team|walk|relay|overflow|waiting|waiting-background|waiting-finished|waiting-readonly|waiting-permission|waiting-burst|stale|timeline|timeline-new|timeline-big");
+  console.error("usage: simulate.mjs --root <dir> --scenario static|basic|spawn|multi|soak|multi-team|walk|relay|overflow|waiting|waiting-background|waiting-finished|waiting-readonly|waiting-permission|waiting-burst|stale|timeline|timeline-new|timeline-big|metrics|usage-climb|usage-ranking|flow-basic|flow-nested|flow-main-only|tokens-causes");
   process.exit(2);
 }
 const projectsDir = path.join(root, "projects");
@@ -897,7 +900,235 @@ async function metricsScenario() {
   console.log("READY metrics");
 }
 
+// ---- S6/S7 usage and flow scenarios -------------------------------------
+// Ported from the temporary QA generators. They write under <root>/projects, one scenario per root,
+// with timestamps relative to --at <iso> (default: now). Nothing runs afterwards except `usage-climb --gap`.
+const QA_REF = args.at ? Date.parse(String(args.at)) : Date.now();
+if (!Number.isFinite(QA_REF)) {
+  console.error("--at must be an ISO date");
+  process.exit(2);
+}
+const qaMinute = 60_000;
+const qaHour = 3_600_000;
+const qaAt = (offsetMin) => new Date(QA_REF + offsetMin * qaMinute).toISOString();
+const qaSession = (index) => `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`;
+const qaCwd = "C:\\sim\\shared";
+let qaNextId = 0;
+const qaUsage = (input = 0, write = 0, read = 0, output = 0) => ({
+  input_tokens: input,
+  cache_creation_input_tokens: write,
+  cache_read_input_tokens: read,
+  output_tokens: output,
+});
+function qaAssistant(offset, counts, content = [], model = "model-a") {
+  return {
+    type: "assistant",
+    timestamp: qaAt(offset),
+    message: {
+      id: `msg_qa_${++qaNextId}`,
+      model,
+      stop_reason: content.some((v) => v.type === "tool_use") ? "tool_use" : "end_turn",
+      usage: counts,
+      content,
+    },
+  };
+}
+const qaTool = (id, name, input) => ({ type: "tool_use", id, name, input });
+/** Writes a session transcript, or the transcript of subagent `agent` (with its meta file), and sets its mtime to the last row. */
+function qaStore(index, rows, agent, role) {
+  const project = path.join(projectsDir, "C--sim-shared");
+  const subdir = path.join(project, qaSession(index), "subagents");
+  const file = agent ? path.join(subdir, `agent-${agent}.jsonl`) : path.join(project, `${qaSession(index)}.jsonl`);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const start = {
+    type: "user",
+    cwd: qaCwd,
+    timestamp: new Date(Date.parse(rows[0].timestamp) - 1).toISOString(),
+    message: { role: "user", content: "Prueba" },
+  };
+  const title = { type: "custom-title", customTitle: `Sesión ${index}`, timestamp: start.timestamp };
+  const records = agent ? [start, ...rows] : [start, title, ...rows];
+  fs.writeFileSync(file, records.map((r) => JSON.stringify(r)).join("\n") + "\n");
+  if (agent) {
+    fs.writeFileSync(
+      path.join(subdir, `agent-${agent}.meta.json`),
+      JSON.stringify({ agentType: role ?? "coder", toolUseId: `toolu_spawn_${agent}`, description: `Agente ${agent}` }),
+    );
+  }
+  const mtime = new Date(rows.at(-1).timestamp);
+  fs.utimesSync(file, mtime, mtime);
+  log(`${agent ? `agent ${agent} of ` : ""}session ${index} written`);
+}
+const qaLaunch = (agent, size, role) =>
+  qaTool(`toolu_spawn_${agent}`, "Agent", { subagent_type: role, prompt: "P".repeat(size), description: agent });
+const qaResult = (agent, offset) => ({
+  type: "user",
+  timestamp: qaAt(offset),
+  message: { role: "user", content: [{ type: "tool_result", tool_use_id: `toolu_spawn_${agent}`, content: [{ type: "text", text: `agentId: ${agent}` }] }] },
+  toolUseResult: { agentId: agent },
+});
+const qaSend = (id, agent, size) => qaTool(id, "SendMessage", { recipient: agent, content: "M".repeat(size) });
+function qaAssertEqual(actual, expected, what) {
+  if (actual !== expected) throw new Error(`${what}: ${actual} != ${expected}`);
+}
+
+/** S6 AC15: one session, ceiling 1,000,000 from a five_hour rejection 48 h ago; starts at threshold-10 %. */
+async function usageClimbScenario() {
+  const threshold = Number(args.threshold ?? 80);
+  if (!Number.isInteger(threshold) || threshold < 11 || threshold > 95) {
+    console.error("--threshold must be an integer from 11 to 95 (room for two increases)");
+    process.exit(2);
+  }
+  const ceiling = 1_000_000;
+  const hit = QA_REF - 48 * qaHour;
+  const row = (id, at, input) => ({
+    type: "assistant",
+    timestamp: iso(at),
+    message: { id, model: "sim-model", stop_reason: "end_turn", usage: { input_tokens: input }, content: [] },
+  });
+  const dir = path.join(projectsDir, "C--sim-climb");
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, "00000000-0000-4000-8000-000000000081.jsonl");
+  const lines = [
+    { type: "custom-title", customTitle: "Prueba de umbral", timestamp: iso(hit - 3 * qaHour) },
+    row("msg_climb_ceiling", hit - 2 * qaHour, ceiling),
+    {
+      ...row("msg_climb_rejected", hit, 0),
+      error: "rate_limit",
+      isApiErrorMessage: true,
+      quotaLimits: { status: "rejected", rateLimitType: "five_hour", resetsAt: Math.floor((hit + qaHour) / 1000) },
+    },
+    row("msg_climb_initial", QA_REF - 60_000, (ceiling * (threshold - 10)) / 100),
+  ];
+  fs.writeFileSync(file, lines.map((r) => JSON.stringify(r)).join("\n") + "\n");
+  log("climb session written");
+  const additions = [150_000, 50_000];
+  console.log(
+    `EXPECT usage-climb ${JSON.stringify({ threshold, before: threshold - 10, after: threshold + 5, final: threshold + 10, ceiling, additions, windowReset: iso(QA_REF + 5 * qaHour - 60_000) })}`,
+  );
+  console.log(`CHECK AC15 one notification when the estimate crosses ${threshold} %; none while it stays above`);
+  console.log("READY usage-climb");
+  if (args.gap !== undefined) {
+    // --gap <s>: append the two increases (to threshold+5 %, then threshold+10 %) gap seconds apart.
+    const gap = Number(args.gap);
+    for (const [i, input] of additions.entries()) {
+      await sleep(gap * 1000);
+      append(file, [JSON.stringify(row(`msg_climb_add${i + 1}`, Date.now(), input))], `climb +${input}`);
+    }
+  }
+}
+
+/** S6 AC17: 7 sessions and 9 agents with known tokens. */
+function usageRankingScenario() {
+  const rank = [
+    { session: 1, counts: [70, 60] },
+    { session: 2, counts: [55, 50] },
+    { session: 3, counts: [42] },
+    { session: 4, counts: [32] },
+    { session: 5, counts: [24] },
+    { session: 6, counts: [16] },
+    { session: 7, counts: [8] },
+  ];
+  for (const { session: index, counts } of rank) {
+    qaStore(index, [...(index === 1 ? [qaAssistant(-360, qaUsage(200))] : []), qaAssistant(-30 + index, qaUsage(counts[0]))]);
+    if (counts[1]) qaStore(index, [qaAssistant(-20 + index, qaUsage(counts[1]))], "rank");
+  }
+  qaStore(3, [qaAssistant(-360, qaUsage(900))], "old-only");
+  const total = rank.flatMap((v) => v.counts).reduce((a, b) => a + b, 0);
+  qaAssertEqual(total, 357, "ranking total");
+  qaAssertEqual(rank.flatMap((v) => v.counts).length, 9, "ranking agents");
+  const expected = { total, sessions: [130, 105, 42, 32, 24], agents: [70, 60, 55, 50, 42], omittedSessions: 2, omittedAgents: 4 };
+  console.log(`EXPECT usage-ranking ${JSON.stringify(expected)}`);
+  console.log("CHECK AC17 top 5 sessions and top 5 agents in descending order, then +2 sessions and +4 agents");
+  console.log("READY usage-ranking");
+}
+
+/** S7 AC32 and AC33: Main launches a1..a3 and messages a2; a2 messages a3; each returns a report. */
+function flowBasicScenario() {
+  qaStore(11, [
+    qaAssistant(-30, qaUsage(30_000), [qaLaunch("a1", 4_000, "architect"), qaLaunch("a2", 8_000, "coder"), qaLaunch("a3", 2_000, "tester")]),
+    qaAssistant(-28, qaUsage(1000), [qaSend("toolu_main_a2_a", "a2", 800), qaSend("toolu_main_a2_b", "a2", 400)]),
+    qaResult("a1", -17),
+    qaResult("a2", -15),
+    qaResult("a3", -13),
+  ]);
+  qaStore(11, [qaAssistant(-29, qaUsage(1000)), qaAssistant(-18, qaUsage(0, 0, 0, 1500))], "a1", "architect");
+  qaStore(
+    11,
+    [qaAssistant(-29, qaUsage(2000)), qaAssistant(-27, qaUsage(500), [qaSend("toolu_a2_a3", "a3", 1000)]), qaAssistant(-16, qaUsage(0, 0, 0, 1500))],
+    "a2",
+    "coder",
+  );
+  qaStore(11, [qaAssistant(-29, qaUsage(1000)), qaAssistant(-14, qaUsage(0, 0, 0, 1500))], "a3", "tester");
+  const expected = { estimatedMessageTokens: 8550, countedSessionTokens: 40_000, percent: 21.375 };
+  qaAssertEqual(expected.estimatedMessageTokens, (4000 + 8000 + 2000 + 800 + 400 + 1000) / 4 + 3 * 1500, "flow message tokens");
+  qaAssertEqual(expected.countedSessionTokens, 30_000 + 1000 + 1000 + 2000 + 500 + 1000 + 3 * 1500, "flow session tokens");
+  console.log(`EXPECT flow-basic ${JSON.stringify(expected)}`);
+  console.log("CHECK AC32 Main launches a1, a2, a3; two Main to a2 messages; a2 to a3 message; three reports");
+  console.log("READY flow-basic");
+}
+
+/** S7: a launch made by a subagent (b1 launches b2). */
+function flowNestedScenario() {
+  qaStore(12, [qaAssistant(-30, qaUsage(100), [qaLaunch("b1", 400, "architect")]), qaResult("b1", -12)]);
+  qaStore(12, [qaAssistant(-20, qaUsage(100), [qaLaunch("b2", 800, "coder")])], "b1", "architect");
+  qaStore(12, [qaAssistant(-15, undefined, [qaTool("toolu_edit", "Edit", { file_path: "code.rs" })])], "b2");
+  console.log("EXPECT flow-nested main launches b1; b1 launches b2");
+  console.log("READY flow-nested");
+}
+
+/** S7: a session with no subagents. */
+function flowMainOnlyScenario() {
+  qaStore(14, [qaAssistant(-30, qaUsage(100))]);
+  console.log("EXPECT flow-main-only no launches and no messages");
+  console.log("READY flow-main-only");
+}
+
+/** S7 AC34: one session, four subagents; c1 has the call-by-call usage for the causes breakdown. */
+function tokensCausesScenario() {
+  qaStore(13, [
+    qaAssistant(-238, qaUsage(10, 0, 0, 1), [qaLaunch("c1", 400, "coder"), qaLaunch("c2", 400, "tester"), qaLaunch("c3", 400, "tester"), qaLaunch("c4", 400, "architect")]),
+    qaAssistant(-188, qaUsage(10, 0, 80, 1)),
+    qaResult("c1", -3),
+    qaResult("c2", -2.5),
+    qaResult("c3", -2),
+    qaResult("c4", -1.5),
+  ]);
+  qaStore(
+    13,
+    [qaAssistant(-235, qaUsage(0, 12_000)), qaAssistant(-231, qaUsage(302_000, 0, 12_000)), qaAssistant(-51, qaUsage(0, 313_639, 0)), qaAssistant(-47, qaUsage(0, 0, 313_639, 1480))],
+    "c1",
+  );
+  qaStore(13, [qaAssistant(-230, qaUsage(1000), [], "model-b")], "c2", "tester");
+  qaStore(13, [qaAssistant(-227, qaUsage(2000))], "c3", "tester");
+  qaStore(13, [qaAssistant(-224, qaUsage(3000), [], "model-b")], "c4", "architect");
+  const expected = {
+    startup: 12_000, rewrite: 313_639, growth: 302_000, weightedRead: 32_563.9, output: 1_480, returned: 1480, total: 661_682.9, startupFourSubagents: 18_000,
+  };
+  console.log(`EXPECT tokens-causes ${JSON.stringify(expected)}`);
+  console.log("CHECK AC34 c1 breakdown: startup, growth, rewrite after 3 h, weighted read, output");
+  console.log("READY tokens-causes");
+}
+
 switch (scenario) {
+  case "usage-climb":
+    await usageClimbScenario();
+    break;
+  case "usage-ranking":
+    usageRankingScenario();
+    break;
+  case "flow-basic":
+    flowBasicScenario();
+    break;
+  case "flow-nested":
+    flowNestedScenario();
+    break;
+  case "flow-main-only":
+    flowMainOnlyScenario();
+    break;
+  case "tokens-causes":
+    tokensCausesScenario();
+    break;
   case "metrics":
     await metricsScenario();
     break;
