@@ -115,17 +115,22 @@ struct NotifyClick {
     session_id: Option<String>,
 }
 
-/// A click on a toast: restore the window, then tell the UI which session to select.
-/// Runs on a Windows thread-pool thread.
-fn on_click(app: &AppHandle, session: Option<String>) {
-    log(&format!("notify click session={}", session.as_deref().unwrap_or("none")));
-    crate::usage::mark(app, UsageEvent::NotifyClick { session: session.clone() });
+// codex: both destinations restore the main window through the same path.
+fn restore_main_window(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.unminimize();
         let _ = w.show();
         let _ = w.set_focus();
         crate::apply_minimized(&w.as_ref().window(), false);
     }
+}
+
+/// A click on a toast: restore the window, then tell the UI which session to select.
+/// Runs on a Windows thread-pool thread.
+fn on_click(app: &AppHandle, session: Option<String>) {
+    log(&format!("notify click session={}", session.as_deref().unwrap_or("none")));
+    crate::usage::mark(app, UsageEvent::NotifyClick { session: session.clone() });
+    restore_main_window(app);
     let _ = app.emit("office://notify-click", NotifyClick { session_id: session });
 }
 
@@ -247,16 +252,18 @@ mod imp {
             let quota = launch == QUOTA_LAUNCH;
             toast
                 .Activated(&TypedEventHandler::new(move |_, args: windows::core::Ref<'_, windows::core::IInspectable>| {
+                    // codex: quota opens its section without dispatching a session notification.
+                    if quota {
+                        restore_main_window(&app);
+                        let _ = app.emit("office://quota-click", ());
+                        return Ok(());
+                    }
                     let session = args
                         .as_ref()
                         .and_then(|a| a.cast::<ToastActivatedEventArgs>().ok())
                         .and_then(|a| a.Arguments().ok())
                         .and_then(|h| parse_launch(&h.to_string()));
                     on_click(&app, session);
-                    // codex: restoration above is the same as for session notifications.
-                    if quota {
-                        let _ = app.emit("office://quota-click", ());
-                    }
                     Ok(())
                 }))
                 .map_err(|e| e.code().to_string())?;

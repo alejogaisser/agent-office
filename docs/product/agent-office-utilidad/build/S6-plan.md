@@ -67,12 +67,20 @@ Release de Windows sobre graphics, con perfiles y transcripts sintéticos. Evide
 | AC215 | PASS | El test de la política cubre primera lectura por encima, cruce válido, dos cruces en un bloque, el reset exacto corregido y el siguiente bloque. |
 | AC216 | PASS | Rust cubre escaneo y ausencia de choques. `office-s6-qa-focused-r1/alerts.json` registra una supresión con foco y cero entregas. La alerta se sigue mostrando en el panel. |
 
-La ruta nativa de cuota pasó la prueba del host con `ao-quota`; las rutas de sesión conservaron el identificador y el código de notificaciones. También pasaron las pruebas de uso del host, incluida la afiliación a la carpeta temporal y la opción de log apagado. La variante `UsageEvent::Alert` queda indicada con TODO(S8) en el punto del cruce para que S8 anote el motivo. La entrega se comprobó en Windows por el resultado de WinRT y los logs locales. La activación por clic de un banner real se cubrió solo en la lógica de destino, sin una interacción física con el banner.
+La ruta nativa de cuota pasó la prueba del host con `ao-quota`. La entrega se comprobó por el resultado de WinRT y los logs locales. La activación quedó verificada en la lógica del destino. Queda pendiente la prueba manual con un banner real.
 
 ### Regresión de S5 antes de integrar S8
 
 - `office-s5-qa-basic-resume-focus-2/` confirma mediante UI Automation el foco en «¿Cómo se calcula?» antes y después de actualizar la cuota. El rechazo en vivo llegó en 995 ms y el rechazo recibido minimizada se vio 262 ms después de restaurar. La corrida anterior leía el foco únicamente después de la actualización y devolvió un nombre vacío.
 - `office-s5-qa-history-s6/` registra 496.378.867 bytes, escena en 835 ms, estimación en 956 ms, CPU visible de 1,43 % y minimizada de 0,06 %, y pico privado del host de 7,74 MB durante el arranque.
+
+### Integración con S8 bloque A
+
+- Merge local `db7570f`. El cruce registra `UsageEvent::Alert` con el destino elegido según el foco. Al activar una alerta de cuota, el host restaura la ventana por la misma función que usan las notificaciones de sesión y emite el evento propio del límite.
+- `office-s6-qa-default-merged-s8/` registra una entrega y exactamente un `alert via=toast`. `office-s6-qa-focused-merged-s8/` registra una supresión por foco y exactamente un `alert via=panel`. En ambos casos hubo cero marcas de notificaciones de espera.
+- `merged-s8-exit-codes.json` registra once casos de release en verde. La píldora actualizó el conteo en 147 ms y mantuvo `fit ok`. En la regresión de S5, el rechazo en vivo llegó en 321 ms y sostuvo el foco, y el rechazo recibido minimizada se vio 160 ms después de restaurar.
+- `office-s5-qa-history-merged-s8/` obtuvo escena en 769 ms, estimación en 6.461 ms y pico privado del host de 8,70 MB. La CPU del árbol fue 1,49 % visible y 0,11 % minimizada, con 229,7 MB privados visibles.
+- Pasaron 189 pruebas activas de Rust con `cargo test --offline --workspace`, con dos casos ignorados. Pasaron el build de UI y el release local de Tauri.
 
 
 ## Memory

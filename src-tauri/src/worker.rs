@@ -91,7 +91,10 @@ pub fn run(app: AppHandle, cfg: Config, rx: Receiver<WorkerMsg>, mut watcher: Op
             // codex: only an observed threshold crossing can reach this branch.
             Ok(WorkerMsg::QuotaAlert(notice)) => {
                 let focused = toast::app_has_focus(&app);
-                // TODO(S8): mark UsageEvent::Alert exactly here, with via=panel if focused or via=toast otherwise.
+                // codex: log one alert for the crossing through the route selected by focus.
+                use office_core::usage::{AlertVia, UsageEvent};
+                let via = if focused { AlertVia::Panel } else { AlertVia::Toast };
+                crate::usage::mark(&app, UsageEvent::Alert { via });
                 if focused {
                     log("quota notify suppressed focused");
                 } else if let Some(reset) = quota_local_hour(notice.resets_at) {
