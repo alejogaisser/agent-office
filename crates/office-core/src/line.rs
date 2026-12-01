@@ -695,6 +695,9 @@ struct QuotaLine<'a> {
     message: Option<QuotaMessage<'a>>,
     #[serde(rename = "quotaLimits")]
     limits: Option<Lenient<QuotaRaw>>,
+    // codex: name for sessions whose live view has already been closed.
+    #[serde(rename = "customTitle", borrow)]
+    title: Option<std::borrow::Cow<'a, str>>,
 }
 
 #[derive(Deserialize)]
@@ -707,10 +710,15 @@ struct QuotaMessage<'a> {
 pub(crate) enum QuotaEvent {
     Activity { id: Option<String>, sample: crate::quota::Activity },
     Hit(crate::quota::RateHit),
+    Title(String),
 }
 
 pub(crate) fn parse_quota_line(bytes: &[u8]) -> Option<QuotaEvent> {
     let row: QuotaLine<'_> = serde_json::from_slice(bytes).ok()?;
+    if row.kind.as_deref() == Some("custom-title") {
+        return row.title.as_deref().filter(|title| !title.trim().is_empty())
+            .map(|title| QuotaEvent::Title(truncate(title, MAX_STR)));
+    }
     if row.kind.as_deref() != Some("assistant") {
         return None;
     }

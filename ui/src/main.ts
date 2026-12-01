@@ -1,5 +1,6 @@
 // codex: consumption summary starts independently of the office snapshot.
-import { getQuota, onQuota } from "./ipc";
+import { getQuota, onQuota, onQuotaClick } from "./ipc";
+import type { QuotaUpdate } from "./types";
 import { usagePanel } from "./usage-panel";
 import "./styles.css";
 // graphics: local test clock
@@ -303,12 +304,31 @@ async function start(): Promise<void> {
 
 void start();
 
-// codex: quota events can arrive before or after the initial query.
+// codex: reuse the existing panel tabs and keep the collapsed summary current.
+usagePanel.setNavigation(() => {
+  panel.openTab("consumo");
+  usagePanel.focusRankings();
+}, (id) => {
+  const session = store.sessions.get(id);
+  return session ? { title: session.title, closed: session.status === "closed" } : undefined;
+});
+panel.registerTab({ key: "consumo", label: "Consumo", render: (body) => usagePanel.mountRankings(body) });
+
+function acceptQuota(update: QuotaUpdate): void {
+  usagePanel.apply(update);
+  panel.render();
+}
+
 async function syncQuota(): Promise<void> {
   try {
-    await onQuota((update) => usagePanel.apply(update));
+    await onQuota(acceptQuota);
+    await onQuotaClick(() => {
+      if (panel.collapsed) panel.setCollapsed(false);
+      panel.openTab("ahora");
+      usagePanel.focus();
+    });
   } finally {
-    usagePanel.apply(await getQuota());
+    acceptQuota(await getQuota());
   }
 }
 void syncQuota().catch(() => {});

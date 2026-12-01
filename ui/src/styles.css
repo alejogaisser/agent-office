@@ -114,3 +114,18 @@ html, body { margin: 0; height: 100%; background: #1b1f27; color: #e6e9ef; font:
 .quota-tokens { font-variant-numeric: tabular-nums; }
 .quota-status { color: #edf3fe; overflow-wrap: anywhere; }
 .quota-panel summary { cursor: pointer; }
+
+/* codex: quota range, threshold warning and compact rankings. */
+.quota-gauge { position: relative; display: grid; gap: 3px; }
+.quota-gauge[hidden] { display: none; }
+.quota-gauge progress, .quota-ranks progress { width: 100%; accent-color: #91b8ef; }
+.quota-gauge::after { content: ""; position: absolute; left: var(--threshold, 80%); top: 1px; width: 2px; height: 12px; background: #eab46b; pointer-events: none; }
+.quota-threshold { font-size: .82em; color: #a5b3c7; }
+.quota-panel.quota-warning { border-top-color: #eab46b; }
+.quota-warning .quota-gauge { background: repeating-linear-gradient(135deg, #54391e 0 3px, transparent 3px 8px); }
+.quota-alert { color: #f6cb94; margin: 8px 0; }
+.quota-rank-link { margin-top: 8px; }
+.quota-ranks { display: grid; gap: 6px; padding-inline-start: 24px; }
+.quota-ranks li { padding-inline-start: 4px; }
+.quota-ranks strong, .quota-ranks span { display: block; overflow-wrap: anywhere; }
+.quota-ranks span { font-size: .9em; font-variant-numeric: tabular-nums; }

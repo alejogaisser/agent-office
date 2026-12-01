@@ -379,3 +379,41 @@ mod tests {
         assert_eq!(a.start, Some(25 * H));
     }
 }
+
+// Rankings use the same decimal token unit as the account window.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RankingRow {
+    pub session_id: String,
+    pub session_title: String,
+    pub role: Option<String>,
+    pub counted_tenths: u64,
+    pub percent_tenths: u16,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Rankings {
+    pub sessions: Vec<RankingRow>,
+    pub agents: Vec<RankingRow>,
+    pub more_sessions: usize,
+    pub more_agents: usize,
+}
+
+impl Rankings {
+    pub(crate) fn take_top(mut sessions: Vec<RankingRow>, mut agents: Vec<RankingRow>) -> Self {
+        let by_tokens = |row: &RankingRow| std::cmp::Reverse(row.counted_tenths);
+        sessions.sort_by_key(by_tokens);
+        agents.sort_by_key(by_tokens);
+        let more_sessions = sessions.len().saturating_sub(5);
+        let more_agents = agents.len().saturating_sub(5);
+        sessions.truncate(5);
+        agents.truncate(5);
+        Self {
+            sessions,
+            agents,
+            more_sessions,
+            more_agents,
+        }
+    }
+}

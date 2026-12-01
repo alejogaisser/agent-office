@@ -226,4 +226,22 @@ export interface QuotaSnapshot {
 export interface QuotaUpdate {
   revision: number;
   snapshot: QuotaSnapshot;
+  rankings: QuotaRankings;
+  threshold: number;
+}
+
+// codex: bounded ranking of the current consumption window.
+export interface QuotaRankingRow {
+  sessionId: string;
+  sessionTitle: string;
+  role: string | null;
+  countedTenths: number;
+  percentTenths: number;
+}
+
+export interface QuotaRankings {
+  sessions: QuotaRankingRow[];
+  agents: QuotaRankingRow[];
+  moreSessions: number;
+  moreAgents: number;
 }

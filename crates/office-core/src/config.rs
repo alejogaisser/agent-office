@@ -46,6 +46,11 @@ fn d_true() -> bool {
     true
 }
 
+// codex: represent an invalid quota threshold without resetting the rest of config.
+fn d_quota_alert_threshold() -> serde_json::Value {
+    serde_json::Value::from(crate::quota_alert::DEFAULT_THRESHOLD)
+}
+
 /// Which waits raise a Windows notification (A4: only «Permiso» is on by default).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -105,6 +110,9 @@ pub struct Config {
     /// Local usage log (no content). On by default; `usageLog: false` turns it off.
     #[serde(default = "d_true")]
     pub usage_log: bool,
+    // codex: validated at quota startup so malformed values leave other settings active.
+    #[serde(default = "d_quota_alert_threshold")]
+    pub quota_alert_threshold: serde_json::Value,
 }
 
 impl Default for Config {
@@ -124,11 +132,22 @@ impl Default for Config {
             notify: NotifyConfig::default(),
             test_hour: None,
             usage_log: true,
+            // codex: quota threshold default.
+            quota_alert_threshold: d_quota_alert_threshold(),
         }
     }
 }
 
 impl Config {
+    // codex: effective S6 threshold shared with S8 Options.
+    pub fn quota_alert_threshold_pct(&self) -> u8 {
+        crate::quota_alert::threshold(&self.quota_alert_threshold).0 as u8
+    }
+
+    pub fn quota_alert_threshold_invalid(&self) -> bool {
+        crate::quota_alert::threshold(&self.quota_alert_threshold).1
+    }
+
     /// «Finished» wait limit in ms, clamped to 1..=10080 minutes.
     pub fn finished_max_ms(&self) -> i64 {
         self.finished_max_minutes.clamp(1, 10_080) as i64 * 60_000

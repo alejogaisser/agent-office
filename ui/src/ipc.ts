@@ -79,3 +79,8 @@ export function getQuota(): Promise<QuotaUpdate> {
 export function onQuota(cb: (update: QuotaUpdate) => void): Promise<UnlistenFn> {
   return listen<QuotaUpdate>("office://quota", (event) => cb(event.payload));
 }
+
+// codex: opening a native quota notification scrolls to the account limit.
+export function onQuotaClick(cb: () => void): Promise<UnlistenFn> {
+  return listen("office://quota-click", cb);
+}

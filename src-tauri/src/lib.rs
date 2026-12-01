@@ -119,15 +119,19 @@ pub fn run() {
             }
             app.manage(usage::UsageHost::open(&cfg));
             // codex: this state is independent of the office snapshot.
-            app.manage(commands::QuotaHost::new());
-            if worker::start_quota(app.handle().clone(), cfg.claude_dir.join("projects")).is_err() {
+            let threshold = u32::from(cfg.quota_alert_threshold_pct());
+            if cfg.quota_alert_threshold_invalid() {
+                logging::log("config: invalid quotaAlertThreshold; using 80");
+            }
+            app.manage(commands::QuotaHost::new(threshold));
+            let (tx, rx) = channel();
+            if worker::start_quota(app.handle().clone(), cfg.claude_dir.join("projects"), threshold, tx.clone()).is_err() {
                 use office_core::quota::{QuotaSnapshot, QuotaStatus};
                 app.state::<commands::QuotaHost>()
-                    .update(QuotaSnapshot::empty(QuotaStatus::Unavailable));
+                    .update(QuotaSnapshot::empty(QuotaStatus::Unavailable), Default::default());
                 logging::log("quota worker unavailable");
             }
 
-            let (tx, rx) = channel();
             let watcher = match watcher::OfficeWatcher::start(&cfg.claude_dir, tx.clone()) {
                 Ok(w) => Some(w),
                 Err(e) => {

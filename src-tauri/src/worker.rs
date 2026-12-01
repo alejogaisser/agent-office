@@ -17,6 +17,8 @@ const IDLE_POLL_MS: i64 = 15_000;
 pub enum WorkerMsg {
     Paths(Vec<PathBuf>),
     Visible(bool),
+    // codex: the quota worker uses the existing native toast thread.
+    QuotaAlert(office_core::quota_alert::QuotaNotice),
     Snapshot(Sender<Snapshot>),
     Timeline { session_id: String, new_since: Option<i64>, reply: Sender<Option<TimelineView>> },
 }
@@ -86,6 +88,19 @@ pub fn run(app: AppHandle, cfg: Config, rx: Receiver<WorkerMsg>, mut watcher: Op
                 }
                 pending.extend(p);
             }
+            // codex: only an observed threshold crossing can reach this branch.
+            Ok(WorkerMsg::QuotaAlert(notice)) => {
+                let focused = toast::app_has_focus(&app);
+                // TODO(S8): mark UsageEvent::Alert exactly here, with via=panel if focused or via=toast otherwise.
+                if focused {
+                    log("quota notify suppressed focused");
+                } else if let Some(reset) = quota_local_hour(notice.resets_at) {
+                    toasts.show(toast::quota_toast(format!(
+                        "Llevás ~{} % del límite de 5 h (estimado) · se libera ~{}",
+                        notice.threshold, reset
+                    )));
+                }
+            }
             Ok(WorkerMsg::Visible(v)) => {
                 visible = v;
                 if v {
@@ -128,20 +143,31 @@ pub fn run(app: AppHandle, cfg: Config, rx: Receiver<WorkerMsg>, mut watcher: Op
 }
 
 // codex: consumption has its own local worker so the scene and waits can load first.
-pub fn start_quota(app: AppHandle, projects: PathBuf) -> std::io::Result<()> {
+pub fn start_quota(
+    app: AppHandle,
+    projects: PathBuf,
+    threshold: u32,
+    notify: Sender<WorkerMsg>,
+) -> std::io::Result<()> {
     use crate::commands::QuotaHost;
     use tauri::Manager;
 
     std::thread::Builder::new().name("office-quota".into()).spawn(move || {
         use office_core::scan::Scanner;
         let mut scanner = Scanner::new(projects);
-        let publish = |view| {
-            if let Some(update) = app.state::<QuotaHost>().update(view) {
+        let mut alerts = office_core::quota_alert::AlertTracker::new(threshold);
+        let mut publish = |view, scanner: &Scanner, now| {
+            if let Some(notice) = alerts.observe(view, now) {
+                let _ = notify.send(WorkerMsg::QuotaAlert(notice));
+            }
+            if let Some(update) = app.state::<QuotaHost>().update(view, scanner.rankings(view, now)) {
                 let _ = app.emit("office://quota", update);
             }
         };
-        publish(scanner.provisional(now_ms()));
-        publish(scanner.initialize(now_ms()));
+        let now = now_ms();
+        publish(scanner.provisional(now), &scanner, now);
+        let startup = now_ms();
+        publish(scanner.initialize(startup), &scanner, startup);
         let mut last_discovery = std::time::Instant::now();
         loop {
             std::thread::sleep(Duration::from_millis(850));
@@ -153,8 +179,43 @@ pub fn start_quota(app: AppHandle, projects: PathBuf) -> std::io::Result<()> {
             } else {
                 scanner.poll_paths(now, updates.paths)
             };
-            publish(view);
+            publish(view, &scanner, now);
         }
     })?;
     Ok(())
+}
+
+// codex: format the reset in the desktop's local timezone even while the page is minimized.
+#[cfg(windows)]
+fn quota_local_hour(ms: i64) -> Option<String> {
+    #[repr(C)]
+    struct CalendarTime {
+        second: i32,
+        minute: i32,
+        hour: i32,
+        day: i32,
+        month: i32,
+        year: i32,
+        weekday: i32,
+        year_day: i32,
+        dst: i32,
+    }
+    #[link(name = "ucrt")]
+    extern "C" {
+        fn _localtime64_s(result: *mut CalendarTime, time: *const i64) -> i32;
+    }
+    let seconds = ms.div_euclid(1000);
+    let mut time = std::mem::MaybeUninit::<CalendarTime>::uninit();
+    // The CRT accepts a pointer to an epoch second count and writes a C tm on success.
+    if unsafe { _localtime64_s(time.as_mut_ptr(), &seconds) } != 0 {
+        return None;
+    }
+    let time = unsafe { time.assume_init() };
+    Some(format!("{:02}:{:02}", time.hour, time.minute))
+}
+
+#[cfg(not(windows))]
+fn quota_local_hour(ms: i64) -> Option<String> {
+    let minutes = ms.div_euclid(60_000).rem_euclid(24 * 60);
+    Some(format!("{:02}:{:02}", minutes / 60, minutes % 60))
 }

@@ -43,6 +43,8 @@ struct Transcript {
     without_id: Vec<Activity>,
     hits: Vec<RateHit>,
     skipped: bool,
+    title: Option<String>,
+    role: Option<String>,
 }
 
 impl Transcript {
@@ -74,6 +76,7 @@ impl Transcript {
             }
             QuotaEvent::Activity { id: None, sample } => self.without_id.push(sample),
             QuotaEvent::Hit(hit) => self.hits.push(hit),
+            QuotaEvent::Title(title) => self.title = Some(title),
         }
     }
 
@@ -95,6 +98,9 @@ impl Transcript {
         }) {
             *records -= self.records();
             *self = Self::default();
+        }
+        if self.stamp.is_none() {
+            self.role = subagent_role(path);
         }
         let mut file = File::open(path)?;
         file.seek(SeekFrom::Start(self.cursor))?;
@@ -122,6 +128,7 @@ impl Transcript {
                 let at = match &event {
                     QuotaEvent::Activity { sample, .. } => sample.at,
                     QuotaEvent::Hit(hit) => hit.at,
+                    QuotaEvent::Title(_) => now,
                 };
                 if at >= bound && at <= now.saturating_add(CLOCK_SKEW_MS) {
                     let old_total = self.records();
@@ -138,6 +145,27 @@ impl Transcript {
         self.stamp = Some(stamp);
         Ok(())
     }
+}
+
+fn subagent_role(path: &Path) -> Option<String> {
+    if !path
+        .parent()?
+        .file_name()
+        .is_some_and(|name| name == "subagents")
+    {
+        return None;
+    }
+    let meta = path.with_extension("meta.json");
+    let mut bytes = Vec::new();
+    let agent_type = File::open(meta).ok().and_then(|file| {
+        file.take(8193).read_to_end(&mut bytes).ok()?;
+        serde_json::from_slice::<serde_json::Value>(&bytes).ok()
+    });
+    let kind = agent_type
+        .as_ref()
+        .and_then(|meta| meta.get("agentType"))
+        .and_then(|value| value.as_str());
+    Some(crate::roles::role_for(kind, false).label)
 }
 
 fn limit_error() -> io::Error {
@@ -362,6 +390,94 @@ impl Scanner {
         Ok(())
     }
 
+    pub fn rankings(&self, view: QuotaSnapshot, now: i64) -> crate::quota::Rankings {
+        use crate::quota::{Rankings, Usage};
+        let Some(start) = view.start else {
+            return Rankings::default();
+        };
+        let total = u128::from(view.counted_tenths);
+        if total == 0
+            || matches!(
+                view.status,
+                QuotaStatus::Scanning | QuotaStatus::Unavailable
+            )
+        {
+            return Rankings::default();
+        }
+
+        let mut by_session = BTreeMap::<PathBuf, u128>::new();
+        let mut agents = Vec::new();
+        for (path, transcript) in &self.files {
+            let counted: u128 = transcript
+                .by_id
+                .values()
+                .chain(&transcript.without_id)
+                .filter(|sample| sample.at >= start && sample.at <= now)
+                .filter_map(|sample| sample.usage)
+                .map(Usage::counted_tenths)
+                .sum();
+            if counted == 0 {
+                continue;
+            }
+            let is_sub = path
+                .parent()
+                .and_then(Path::file_name)
+                .is_some_and(|name| name == "subagents");
+            let main = if is_sub {
+                let Some(session_dir) = path.parent().and_then(Path::parent) else {
+                    continue;
+                };
+                session_dir.with_extension("jsonl")
+            } else {
+                path.clone()
+            };
+            *by_session.entry(main.clone()).or_default() += counted;
+            agents.push(self.ranking_row(
+                &main,
+                transcript.role.as_deref().or(Some("Main")),
+                counted,
+                total,
+            ));
+        }
+        let sessions = by_session
+            .into_iter()
+            .map(|(path, counted)| self.ranking_row(&path, None, counted, total))
+            .collect();
+        Rankings::take_top(sessions, agents)
+    }
+
+    fn ranking_row(
+        &self,
+        main: &Path,
+        role: Option<&str>,
+        counted: u128,
+        total: u128,
+    ) -> crate::quota::RankingRow {
+        let session_id = main
+            .file_stem()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default();
+        let title = self
+            .files
+            .get(main)
+            .and_then(|transcript| transcript.title.clone())
+            .unwrap_or_else(|| {
+                let project = main
+                    .parent()
+                    .and_then(Path::file_name)
+                    .and_then(|name| name.to_str())
+                    .unwrap_or_default();
+                crate::discovery::project_name("", project)
+            });
+        crate::quota::RankingRow {
+            session_id: session_id.to_string(),
+            session_title: title,
+            role: role.map(str::to_string),
+            counted_tenths: counted.min(u128::from(u64::MAX)) as u64,
+            percent_tenths: ((counted * 1000 + total / 2) / total).min(1000) as u16,
+        }
+    }
+
     fn update_calibration(&mut self, events: &[Activity], hits: &[RateHit], now: i64) {
         let oldest = now.saturating_sub(quota::HISTORY_MS);
         self.samples
@@ -523,5 +639,27 @@ mod tests {
         assert_eq!(result.counted_tenths, 6_000_000);
         assert_eq!(result.status, QuotaStatus::NoHits);
         assert!(result.estimated_percent.is_none());
+    }
+
+    #[test]
+    fn usage_ranking_takes_five_and_excludes_activity_from_the_previous_block() {
+        let root =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/usage-ranking/projects");
+        let now = crate::line::parse_ts("2026-11-30T18:00:00.000Z");
+        let mut scanner = Scanner::new(root);
+        let snapshot = scanner.initialize(now);
+        assert_eq!(snapshot.counted_tenths, 3570);
+        let ranking = scanner.rankings(snapshot, now);
+        let tokens = |rows: &[crate::quota::RankingRow]| {
+            rows.iter()
+                .map(|r| r.counted_tenths / 10)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(tokens(&ranking.sessions), [130, 105, 42, 32, 24]);
+        assert_eq!(tokens(&ranking.agents), [70, 60, 55, 50, 42]);
+        assert_eq!(ranking.sessions[0].session_title, "Sesión 1");
+        assert_eq!(ranking.sessions[0].percent_tenths, 364);
+        assert_eq!(ranking.agents[0].role.as_deref(), Some("Main"));
+        assert_eq!((ranking.more_sessions, ranking.more_agents), (2, 4));
     }
 }

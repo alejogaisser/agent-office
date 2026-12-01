@@ -16,6 +16,21 @@ use tauri::{AppHandle, Emitter, Manager};
 const LAUNCH_PREFIX: &str = "ao-session=";
 const LAUNCH_MAX: usize = 128;
 
+// codex: account-level toast with a distinct destination and no session.
+const QUOTA_LAUNCH: &str = "ao-quota";
+
+pub fn quota_toast(body: String) -> ToastText {
+    ToastText { title: "Agent Office".into(), body, launch_session: String::new(), sessions: Vec::new(), reason: None }
+}
+
+fn notification_launch(t: &ToastText) -> String {
+    if is_quota(t) { QUOTA_LAUNCH.into() } else { launch_arg(&t.launch_session) }
+}
+
+fn is_quota(t: &ToastText) -> bool {
+    t.launch_session.is_empty() && t.sessions.is_empty()
+}
+
 /// `ao-session=<id>` -> `<id>`, only for 1..=128 chars of `[A-Za-z0-9_-]`.
 pub(crate) fn parse_launch(args: &str) -> Option<String> {
     let id = args.strip_prefix(LAUNCH_PREFIX)?;
@@ -45,7 +60,9 @@ pub(crate) fn deliver_with(api: &mut impl ToastApi, t: &ToastText) -> Delivery {
     if let Some(why) = api.blocked() {
         return Delivery::NotDelivered(format!("disabled {why}"));
     }
-    match api.show(t, &launch_arg(&t.launch_session)) {
+    // codex: route account-level activation separately from session ids.
+    let launch = notification_launch(t);
+    match api.show(t, &launch) {
         Ok(()) => Delivery::Shown,
         Err(e) => Delivery::NotDelivered(format!("show error {e}")),
     }
@@ -61,6 +78,14 @@ fn reason_name(r: Option<WaitReason>) -> &'static str {
 }
 
 fn log_delivery(t: &ToastText, d: &Delivery) {
+    // codex: preserve the original log format for session notifications.
+    if is_quota(t) {
+        match d {
+            Delivery::Shown => log("quota notify shown"),
+            Delivery::NotDelivered(why) => log(&format!("quota notify not delivered: {why}")),
+        }
+        return;
+    }
     match d {
         Delivery::Shown => log(&format!(
             "notify shown n={} reason={} sessions={}",
@@ -200,6 +225,8 @@ mod imp {
             let doc = build_doc(t, launch).map_err(|e| e.code().to_string())?;
             let toast = ToastNotification::CreateToastNotification(&doc).map_err(|e| e.code().to_string())?;
             let app = self.app.clone();
+            // codex: this handler belongs to the account-level destination.
+            let quota = launch == QUOTA_LAUNCH;
             toast
                 .Activated(&TypedEventHandler::new(move |_, args: windows::core::Ref<'_, windows::core::IInspectable>| {
                     let session = args
@@ -208,6 +235,10 @@ mod imp {
                         .and_then(|a| a.Arguments().ok())
                         .and_then(|h| parse_launch(&h.to_string()));
                     on_click(&app, session);
+                    // codex: restoration above is the same as for session notifications.
+                    if quota {
+                        let _ = app.emit("office://quota-click", ());
+                    }
                     Ok(())
                 }))
                 .map_err(|e| e.code().to_string())?;
@@ -254,7 +285,8 @@ mod imp {
             while let Ok(t) = rx.recv() {
                 let d = deliver_with(&mut api, &t);
                 log_delivery(&t, &d);
-                if matches!(d, Delivery::Shown) {
+                // codex: account alerts have no session reason in the old usage log.
+                if matches!(d, Delivery::Shown) && !is_quota(&t) {
                     crate::usage::mark(
                         &api.app,
                         UsageEvent::Notify { reason: t.reason, sessions: t.sessions.clone() },
@@ -297,6 +329,17 @@ mod tests {
                 Ok(())
             }
         }
+    }
+
+    // codex: account toasts use the same sender with a distinct activation.
+    #[test]
+    fn quota_toast_routes_to_limit_without_a_session() {
+        let body = "Llevás ~80 % del límite de 5 h (estimado) · se libera ~16:00";
+        let t = quota_toast(body.into());
+        assert!(is_quota(&t));
+        assert_eq!(t.body, body);
+        assert_eq!(notification_launch(&t), "ao-quota");
+        assert_eq!(notification_launch(&text()), launch_arg(&text().launch_session));
     }
 
     fn text() -> ToastText {

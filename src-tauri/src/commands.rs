@@ -84,11 +84,14 @@ pub async fn get_timeline(
 }
 
 // codex: the quota thread publishes only a changed summary and a revision.
-#[derive(Clone, Copy, serde::Serialize)]
+#[derive(Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QuotaUpdate {
     pub revision: u64,
     pub snapshot: office_core::quota::QuotaSnapshot,
+    // codex: rankings and threshold are delivered with the same revision.
+    pub rankings: office_core::quota::Rankings,
+    pub threshold: u32,
 }
 
 #[derive(Default)]
@@ -103,12 +106,14 @@ pub struct QuotaHost {
 }
 
 impl QuotaHost {
-    pub fn new() -> Self {
+    pub fn new(threshold: u32) -> Self {
         use office_core::quota::{QuotaSnapshot, QuotaStatus};
         Self {
             current: std::sync::Mutex::new(QuotaUpdate {
                 revision: 0,
                 snapshot: QuotaSnapshot::empty(QuotaStatus::Scanning),
+                rankings: office_core::quota::Rankings::default(),
+                threshold,
             }),
             changes: std::sync::Mutex::new(QuotaChanges::default()),
         }
@@ -132,18 +137,23 @@ impl QuotaHost {
     }
 
 
-    pub fn update(&self, snapshot: office_core::quota::QuotaSnapshot) -> Option<QuotaUpdate> {
+    pub fn update(
+        &self,
+        snapshot: office_core::quota::QuotaSnapshot,
+        rankings: office_core::quota::Rankings,
+    ) -> Option<QuotaUpdate> {
         let mut state = self.current.lock().ok()?;
-        if state.snapshot == snapshot {
+        if state.snapshot == snapshot && state.rankings == rankings {
             return None;
         }
         state.revision += 1;
         state.snapshot = snapshot;
-        Some(*state)
+        state.rankings = rankings;
+        Some(state.clone())
     }
 }
 
 #[tauri::command]
 pub fn get_quota(state: State<'_, QuotaHost>) -> Result<QuotaUpdate, String> {
-    state.current.lock().map(|value| *value).map_err(|_| "quota unavailable".into())
+    state.current.lock().map(|value| value.clone()).map_err(|_| "quota unavailable".into())
 }

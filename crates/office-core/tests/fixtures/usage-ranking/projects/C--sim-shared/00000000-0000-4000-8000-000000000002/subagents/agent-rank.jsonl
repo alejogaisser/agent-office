@@ -1,0 +1,2 @@
+{"type":"user","cwd":"C:\\sim\\shared","timestamp":"2026-11-30T17:41:59.999Z","message":{"role":"user","content":"Prueba"}}
+{"type":"assistant","timestamp":"2026-11-30T17:42:00.000Z","message":{"id":"msg_qa_5","model":"model-a","stop_reason":"end_turn","usage":{"input_tokens":50,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":0},"content":[]}}

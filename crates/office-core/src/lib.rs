@@ -21,3 +21,6 @@ pub use probe::{ProcessProbe, SystemProbe};
 // codex: local consumption estimate and historical scan.
 pub mod quota;
 pub mod scan;
+
+// codex: threshold policy for the active quota block.
+pub mod quota_alert;

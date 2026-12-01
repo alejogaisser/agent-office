@@ -166,6 +166,10 @@ export class Panel {
     const waiting = this.store.waiting();
     const n = waiting.length;
     this.pill.textContent = n === 0 ? "Panel · nadie te espera" : n === 1 ? "Panel · 1 te espera" : `Panel · ${n} te esperan`;
+    // codex: include the quota in the existing visual and accessible summary.
+    const quotaSummary = usagePanel.pillSummary();
+    if (quotaSummary) this.pill.textContent += " · " + quotaSummary;
+    this.pill.setAttribute("aria-label", quotaSummary ? "Abrir el panel. " + this.pill.textContent : "Abrir el panel");
     this.pill.hidden = !this.collapsed;
     this.root.hidden = this.collapsed;
     this.announce(waiting);
