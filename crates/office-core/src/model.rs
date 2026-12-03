@@ -143,6 +143,9 @@ pub struct SessionView {
     /// Questions or command behind `wait` (core-extracted, ADR 0003).
     #[serde(default)]
     pub wait_detail: Option<WaitDetail>,
+    /// S13: `tool_use_id` of the oldest pending question (matches the hook's id).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_tool_use_id: Option<String>,
     pub source: SessionSource,
     pub started_at: i64,
     pub last_activity_at: i64,

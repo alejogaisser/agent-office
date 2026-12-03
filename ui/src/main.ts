@@ -40,6 +40,7 @@ import { OfficeScene } from "./scene/office";
 import { Panel } from "./panel";
 import { TimelineTab } from "./timeline";
 import { OptionsTab } from "./options";
+import { ControlUi } from "./control"; // S13
 import { WaitPills } from "./pills";
 import { syncWaitClock } from "./waits";
 import type { Catalog, Delta, Handoff } from "./types";
@@ -53,6 +54,11 @@ const canvas = $<HTMLCanvasElement>("scene");
 const overlay = $("overlay");
 const empty = $("empty");
 
+// S13: the control's state. It redraws the panel (footer, cards, Opciones) when it changes.
+const control = new ControlUi(() => {
+  panel.setOptIn(control.isOn());
+  panel.invalidate();
+});
 let ambientFps = 24; // graphics: fallback if the render setting is unavailable
 let catalog: Catalog | null = null;
 let catalogFailed = false;
@@ -73,7 +79,8 @@ const panel = new Panel($("panel"), $<HTMLButtonElement>("panel-pill"), store, {
     panel.openTab("sesion");
   },
   onTab: (key) => void usageMark("tab", null, key),
-});
+}, control);
+control.onNote = (text) => panel.note(text);
 let usageOn = false;
 const timeline = new TimelineTab(store, () => panel.invalidate("sesion"), () => usageOn);
 // codex: mount flow under the existing session heading, above the timeline.
@@ -89,7 +96,7 @@ panel.registerTab({
   signature: () => timeline.signature() + "|" + flowPanel.signature(),
 });
 // S8: «Opciones», read-only.
-const options = new OptionsTab(() => panel.invalidate("opciones"));
+const options = new OptionsTab(() => panel.invalidate("opciones"), control);
 panel.registerTab({
   key: "opciones",
   label: "Opciones",
@@ -152,6 +159,7 @@ function refreshWaits(): void {
   panel.render();
   pills.update(store.waiting(), store.selectedId);
   syncWaitClock(store.waiting().length > 0 && !isHidden());
+  control.scheduleCheck(store.waiting()); // S13
 }
 
 function buildScene(): void {
@@ -317,6 +325,7 @@ async function start(): Promise<void> {
     catalogFailed = true;
     updateEmpty();
   }
+  void control.start(); // S13: opt-in control status and its events
   await onDelta(onDeltaMsg);
   await onMinimized((m) => {
     minimized = m;

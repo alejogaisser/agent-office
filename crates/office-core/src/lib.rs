@@ -1,5 +1,6 @@
 //! Agent Office core: pure Rust, no GUI, no watcher. See docs/decisions/0003.
 pub mod config;
+pub mod control;
 pub mod discovery;
 pub mod layout;
 pub mod line;
@@ -7,6 +8,7 @@ pub mod metrics;
 pub mod model;
 pub mod notify;
 pub mod office;
+pub mod optin;
 pub mod probe;
 pub mod reducer;
 pub mod roles;

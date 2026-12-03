@@ -85,6 +85,8 @@ export interface SessionView {
   status: SessionStatus;
   wait: WaitInfo | null;
   waitDetail: WaitDetail | null;
+  /** S13: `tool_use_id` of the oldest pending question (the hook's id); absent otherwise. */
+  waitToolUseId?: string;
   source: "registry" | "mtime";
   startedAt: number;
   lastActivityAt: number;
@@ -312,4 +314,91 @@ export interface OptionsStatus {
   usageRecent: string[];
   /** Clamped to 0..30, the same rule `setAmbient` applies. */
   ambientFps: number;
+}
+
+// S13: opt-in control (mirrors src-tauri/src/control.rs and office_core::{control, optin}, serde camelCase).
+export interface AskOptionView {
+  label: string;
+  description?: string | null;
+}
+
+export interface AskQuestionView {
+  question: string;
+  header?: string | null;
+  multiSelect: boolean;
+  options: AskOptionView[];
+}
+
+export type ControlRunState = "off" | "active" | "down";
+
+/** A question the hook is holding right now. */
+export interface ControlHold {
+  sessionId: string;
+  toolUseId: string;
+  /** epoch ms when the hold expires and the hook is freed without deciding */
+  deadline: number;
+  questions: AskQuestionView[];
+  sending: boolean;
+}
+
+/** Why a card is read-only. The first four come from the host, the rest from `cardMode`. */
+export type RoReason =
+  | "off"
+  | "timeout"
+  | "released"
+  | "format"
+  | "gone"
+  | "down"
+  | "before"
+  | "closed"
+  | "pending"
+  | "nohook";
+
+export interface ControlReadOnly {
+  sessionId: string;
+  toolUseId: string;
+  reason: "timeout" | "released" | "format" | "gone";
+}
+
+export interface ControlStatus {
+  state: ControlRunState;
+  /** Effective timeout in seconds (clamped 15..600): the same value the hook is told. */
+  timeoutSec: number;
+  timeoutInvalid: boolean;
+  activatedAt: number;
+  appStartedAt: number;
+  settingsPath: string;
+  backupPath: string;
+  portFile: string;
+  hookExe: string | null;
+  hookExeMissing: boolean;
+  holds: ControlHold[];
+  readOnly: ControlReadOnly[];
+  /** `state-without-hooks` or `hooks-without-state`. */
+  note: string | null;
+  rev: number;
+}
+
+export interface OptinPreview {
+  settingsPath: string;
+  backupPath: string;
+  portFile: string;
+  /** The JSON that will be inserted, as text. */
+  snippet: string;
+  userHooks: { event: string; matcher: string | null }[];
+  timeoutS: number;
+  exists: boolean;
+}
+
+export type OptinError =
+  | { kind: "broken"; line: number; column: number }
+  | { kind: "locked" }
+  | { kind: "shape"; what: string }
+  | { kind: "io"; what: string };
+
+export type UndoVariant = "exact" | "edited" | "equivalent" | "missing";
+
+export interface UndoOutcome {
+  variant: UndoVariant;
+  wrote: boolean;
 }

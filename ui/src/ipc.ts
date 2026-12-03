@@ -103,3 +103,48 @@ export function onOptionsChanged(cb: () => void): Promise<UnlistenFn> {
 export function getSessionFlow(sessionId: string): Promise<import("./types").SessionFlow | null> {
   return invoke("get_session_flow", { sessionId });
 }
+
+// S13: opt-in control. Commands reject with an `OptinError` object when they cannot write.
+import type { ControlStatus, OptinPreview, UndoOutcome, UndoVariant } from "./types";
+
+export function getControlStatus(): Promise<ControlStatus> {
+  return invoke<ControlStatus>("get_control_status");
+}
+
+export function controlPreview(): Promise<OptinPreview> {
+  return invoke<OptinPreview>("control_preview");
+}
+
+export function controlEnable(): Promise<ControlStatus> {
+  return invoke<ControlStatus>("control_enable");
+}
+
+export function controlUndoPreview(): Promise<UndoVariant> {
+  return invoke<UndoVariant>("control_undo_preview");
+}
+
+export function controlUndo(): Promise<UndoOutcome> {
+  return invoke<UndoOutcome>("control_undo");
+}
+
+/** `picks[q]` are the chosen option indexes of question `q`. Rejects with a string. */
+export function controlAnswer(sessionId: string, toolUseId: string, picks: number[][]): Promise<void> {
+  return invoke<void>("control_answer", { sessionId, toolUseId, picks });
+}
+
+/** «Contestar en Claude»: frees the hook without deciding. */
+export function controlRelease(sessionId: string, toolUseId: string): Promise<void> {
+  return invoke<void>("control_release", { sessionId, toolUseId });
+}
+
+export function controlCheck(): Promise<ControlStatus> {
+  return invoke<ControlStatus>("control_check");
+}
+
+export function controlRetry(): Promise<ControlStatus> {
+  return invoke<ControlStatus>("control_retry");
+}
+
+export function onControl(cb: (s: ControlStatus) => void): Promise<UnlistenFn> {
+  return listen<ControlStatus>("office://control", (e) => cb(e.payload));
+}

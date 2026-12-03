@@ -142,6 +142,10 @@ pub fn run(app: AppHandle, cfg: Config, rx: Receiver<WorkerMsg>, mut watcher: Op
                 Flush::NotDue | Flush::Empty => {}
             }
         }
+        // S13: tell the control which questions the core shows as pending (frees stale holds).
+        if let Some(c) = tauri::Manager::try_state::<crate::control::ControlHost>(&app) {
+            c.reconcile(&office.pending_questions());
+        }
     }
 }
 

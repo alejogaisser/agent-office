@@ -1,4 +1,5 @@
 import { getOptionsStatus, onOptionsChanged } from "./ipc";
+import type { ControlUi } from "./control"; // S13
 import type { OptionsStatus } from "./types";
 
 /** A fetch younger than this is reused when the tab is drawn again. */
@@ -123,7 +124,10 @@ export class OptionsTab {
   private marksOpen = false;
   private reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
 
-  constructor(private invalidate: () => void) {
+  constructor(
+    private invalidate: () => void,
+    private control: ControlUi,
+  ) {
     this.reduced.addEventListener("change", () => this.markStale());
     void onOptionsChanged(() => this.markStale()).catch(() => {});
   }
@@ -135,7 +139,7 @@ export class OptionsTab {
   }
 
   signature(): string {
-    return [this.stamp, this.stale ? 1 : 0, this.reduced.matches ? 1 : 0].join("|");
+    return [this.stamp, this.stale ? 1 : 0, this.reduced.matches ? 1 : 0, this.control.signature()].join("|");
   }
 
   render(body: HTMLElement): void {
@@ -144,8 +148,10 @@ export class OptionsTab {
       el(
         "p",
         "ointro",
-        "Por defecto Agent Office no escribe nada en tu configuración de Claude. Estas tarjetas solo informan: los ajustes se cambian en config.json.",
+        "Por defecto Agent Office no escribe nada en tu configuración de Claude. Hay una opción, apagada por defecto, que te muestra qué hace antes de activarse. Las demás tarjetas solo informan: los ajustes se cambian en config.json.",
       ),
+      // S13: the one opt-in option; it does not depend on the S8 fetch.
+      this.controlCard(),
     );
     const s = this.status;
     if (!s) {
@@ -190,6 +196,73 @@ export class OptionsTab {
         this.stamp++;
         this.invalidate();
       });
+  }
+
+  /** S13: «Control desde Agent Office», with its state and the buttons to turn it on or off. */
+  private controlCard(): HTMLElement {
+    const st = this.control.status;
+    const c = el("section", "ocard card");
+    c.dataset.optin = "control";
+    c.append(el("h3", "otitle card__title", "Control desde Agent Office"));
+    const parts = el("ul", "olist");
+    parts.append(el("li", undefined, "Responder preguntas: disponible"), el("li", undefined, "Aprobar o rechazar permisos: llega en la próxima versión"));
+    c.append(parts);
+    const btn = (label: string, kind: "primary" | "danger" | "plain", fid: string, on: () => void): HTMLButtonElement => {
+      const b = el("button", `obtn btn${kind === "primary" ? " btn--primary primary" : kind === "danger" ? " btn--danger danger" : ""}`, label);
+      b.type = "button";
+      b.dataset.fid = fid;
+      b.addEventListener("click", on);
+      return b;
+    };
+    const row = el("div", "orow");
+    if (!st || st.state === "off") {
+      const p = el("p");
+      p.append(el("span", "otag chip", "Apagado"), " Contestás en Claude.");
+      c.append(p);
+      if (st?.note === "state-without-hooks") {
+        const n = el("p", "onote", "Los hooks de Agent Office ya no estaban en settings.json: el control quedó apagado.");
+        n.setAttribute("role", "status");
+        c.append(n);
+      }
+      row.append(btn("Activar control…", "primary", "optin:enable", () => void this.control.enableFlow()));
+    } else {
+      const down = st.state === "down";
+      const p = el("p");
+      p.append(el("span", "otag chip", down ? "Sin respuesta" : "Activo"), " Hooks en ", el("code", "opath", st.settingsPath), " y un canal local solo en esta PC (127.0.0.1).");
+      c.append(p);
+      if (down) {
+        const w = el("p", "onote", "El canal con Claude no responde. Las preguntas se ven en solo lectura: contestá en Claude. Tu sesión no queda trabada.");
+        w.setAttribute("role", "alert");
+        c.append(w);
+        row.append(btn("Reintentar canal", "plain", "optin:retry", () => void this.control.retry()));
+      } else {
+        c.append(
+          el(
+            "p",
+            "ohelp",
+            `Canal: funcionando. Si no contestás en ${st.timeoutSec} s, el hook se libera y Claude pregunta él (se cambia con controlTimeoutSeconds en config.json, entre 15 y 600 s). Con Agent Office cerrado, Claude pregunta como siempre.`,
+          ),
+        );
+      }
+      const info = el("p", "ohelp");
+      if (st.hookExe) info.append("Hook: ", el("code", "opath", st.hookExe), ". ");
+      info.append("Backup propio: ", el("code", "opath", st.backupPath), ".");
+      c.append(info);
+      if (st.hookExeMissing) {
+        const m = el("p", "onote", "El ejecutable del hook ya no existe en esa ruta: deshacé el control o volvé a instalar Agent Office.");
+        m.setAttribute("role", "alert");
+        c.append(m);
+      }
+      row.append(btn("Deshacer control…", "danger", "optin:undo", () => void this.control.undoFlow()));
+    }
+    if (this.control.opNote) {
+      const n = el("p", "onote", this.control.opNote);
+      n.dataset.note = "control";
+      n.setAttribute("role", "status");
+      c.append(n);
+    }
+    c.append(row);
+    return c;
   }
 
   private card(key: string, title: string): HTMLElement {

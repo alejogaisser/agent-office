@@ -1,4 +1,5 @@
 mod commands;
+mod control;
 mod focus;
 mod logging;
 mod options;
@@ -12,7 +13,7 @@ use office_core::Config;
 use std::path::PathBuf;
 use std::sync::mpsc::channel;
 use std::sync::atomic::{AtomicBool, Ordering};
-use tauri::{Emitter, Manager, WindowEvent};
+use tauri::{Emitter, Manager, RunEvent, WindowEvent};
 
 static MINIMIZED: AtomicBool = AtomicBool::new(false);
 static RECHECK_PENDING: AtomicBool = AtomicBool::new(false);
@@ -84,6 +85,21 @@ fn config_path() -> PathBuf {
     base.join("agent-office").join("config.json")
 }
 
+/// S13: the app as the hook of the control, or as its cleanup, without a window. `main` calls
+/// this before Tauri starts; `Some(code)` is the exit code. The hook always exits 0.
+pub fn cli_mode() -> Option<i32> {
+    use office_core::control::{CLEANUP_FLAG, HOOK_FLAG};
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == HOOK_FLAG) {
+        return Some(office_core::control::run_hook(&args, std::io::stdin(), &mut std::io::stdout()));
+    }
+    if args.iter().any(|a| a == CLEANUP_FLAG) {
+        let (cfg, _) = Config::load(&config_path());
+        return Some(control::cleanup_cli(&cfg.claude_dir));
+    }
+    None
+}
+
 pub fn run() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![commands::get_snapshot, commands::set_visible, commands::get_ambient_fps, commands::get_catalog, commands::get_finished_max_minutes, commands::focus_claude, commands::sync_window_state, commands::get_graphics_test_hour, commands::get_timeline, usage::usage_mark, usage::get_usage_status,
@@ -91,7 +107,11 @@ pub fn run() {
             // codex: consumption summary for the initial view.
             commands::get_quota, commands::get_stale_after_minutes,
             // codex: bounded detail for the selected session.
-            commands::get_session_flow])
+            commands::get_session_flow,
+            // S13: opt-in control (open channel, hold and answer questions).
+            control::get_control_status, control::control_preview, control::control_enable,
+            control::control_undo_preview, control::control_undo, control::control_answer,
+            control::control_release, control::control_check, control::control_retry])
         .on_window_event(|window, event| {
             usage::on_window_event(window, event);
             // WebView2 never reports minimize as page-hidden, so detect it here, tell the UI
@@ -123,6 +143,8 @@ pub fn run() {
             }
             app.manage(usage::UsageHost::open(&cfg));
             app.manage(options::OptionsState::new(&cfg));
+            // S13: off unless `settings.json` has the control's hooks; then it opens the channel.
+            app.manage(control::ControlHost::start(app.handle(), &cfg));
             // codex: this state is independent of the office snapshot.
             let threshold = u32::from(cfg.quota_alert_threshold_pct());
             if cfg.quota_alert_threshold_invalid() {
@@ -155,6 +177,12 @@ pub fn run() {
                 .spawn(move || worker::run(handle, cfg, rx, watcher))?;
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running Agent Office");
+        .build(tauri::generate_context!())
+        .expect("error while building Agent Office")
+        .run(|handle, event| {
+            // S13: free every held hook and delete the port file before leaving.
+            if let RunEvent::Exit = event {
+                control::shutdown_on_exit(handle);
+            }
+        });
 }

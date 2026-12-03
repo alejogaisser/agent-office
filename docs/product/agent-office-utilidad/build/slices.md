@@ -26,7 +26,7 @@ Run folder: `docs/product/agent-office-utilidad/`. Spec: `spec.md` (AC1–AC75).
 | S10 | Decoración de la oficina | US18, US19 | AC68, AC69, AC70, AC71 | S9 | done (Codex, merged dbd431d) |
 | S11 | Luz según la hora, sombras y legibilidad | US19, US1, US17, US18 | AC72, AC73, AC74, AC75 | S10 S2 | done (Codex, merged dbd431d) |
 | S12 | Mecanismo opt-in y % real | US8 | AC37, AC38, AC39, AC40, AC41 | S5 (Paso 0A antes; se saltea si falla) | skipped (Paso 0A falló el 2026-11-30, ver `paso-0a.md`; el mecanismo opt-in común pasa a S13) |
-| S13 | Responder preguntas desde la app | US13 | AC43, AC44, AC46, AC47, AC55 | S2 S12 (Paso 0B antes; partes que fallen → US15) | approved: plan aprobado el 2026-12-01 (S13-plan.md), absorbe el mecanismo opt-in de S12 y AC42, AC48, AC51 (control) y AC63; adelanta AC49, AC59 y AC60 |
+| S13 | Responder preguntas desde la app | US13 | AC43, AC44, AC46, AC47, AC55 | S2 S12 (Paso 0B antes; partes que fallen → US15) | implementado y verificado con simulación (2026-12-03, AC42–AC63 de S13 y AC150–AC164 pass); falta el E2E con Claude real y el usuario (AC165 primero) |
 | S14 | Aprobar permisos y deshacer el control | US13, US15 | AC45, AC48, AC49, AC59, AC60 | S13 | approved |
 | S15 | Dos opciones juntas, desinstalar y bordes | US8, US13 | AC42, AC51, AC52, AC63 | S12 S14 | skipped (con una sola opción solo quedaba AC52, que necesita las dos; ver S13-plan.md, Revisions) |
 | S16 | Transversales A: red, solo lectura, *.key | US1–US15 | AC26, AC27, AC28 | todas las anteriores | pass adelantado (Codex `077f055`, sobre S1–S11); repetir al final con S13–S15 y el aviso de AC7 en la misma traza |

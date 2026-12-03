@@ -26,6 +26,16 @@
 //        usage-climb:        [--threshold 80|60] [--gap <s>] [--at <iso>]   (S6 AC15: one session at threshold-10 %; --gap appends the two increases, +150000 and +50000, gap s apart)
 //        usage-ranking, flow-basic, flow-nested, flow-main-only, tokens-causes:   [--at <iso>]   (S6 AC17, S7 AC32 to AC34; static, one scenario per root, times relative to --at)
 //
+//        control:            --step a|b [--perm] [--then-answer <s>] [--kill-hook] [--kill-after 3] [--no-app] [--settings <file>] [--index 0] [--seconds 120]
+//                            (S13: reads the hook installed in <root>/settings.json (or --settings), writes the question (a: 3 options; b: 2 questions,
+//                            the second multiSelect) or, with --perm, a Bash permission to the transcript and runs the hook with the stdin Claude Code
+//                            would send. Prints WRITE ask|perm <x> <epoch-ms>, HOOK-END <x> exit=<n> ms=<dur> out=<json|"">, EXPECT answers-<x> <json>
+//                            and MATCH. When the hook answered, the tool_result follows; when it released, --then-answer <s> writes it after s seconds
+//                            (answered in Claude); --kill-hook kills the hook after --kill-after s and writes an interrupted tool_result.
+//                            --no-app only runs the hook (no transcript, no registry), to time it. Without a hook installed it prints NO-HOOK,
+//                            writes the question anyway and keeps the session alive.)
+//        settings-diff:      --orig <file> --new <file>   (S13: needs no --root; prints SETTINGS-DIFF added= userHooksIntact= outsideIdentical= types=)
+//
 // Run the app with AGENT_OFFICE_CLAUDE_DIR=<dir>. Prints `WRITE <iso> <what>` per write.
 import fs from "node:fs";
 import path from "node:path";
@@ -42,8 +52,48 @@ const args = Object.fromEntries(
 );
 const root = args.root;
 const scenario = args.scenario ?? "basic";
+
+// ---- S13: settings-diff (no --root, no session) ----------------------------------------
+function readJson(file) {
+  return JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
+}
+const canon = (v) => JSON.stringify(v, (_k, x) => (x && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) : x));
+const isOurGroup = (g) => Array.isArray(g?.hooks) && g.hooks.some((h) => h?.args?.[0] === "--ao-control-hook");
+function settingsDiff() {
+  if (typeof args.orig !== "string" || typeof args.new !== "string") {
+    console.error("usage: simulate.mjs --scenario settings-diff --orig <file> --new <file>");
+    process.exit(2);
+  }
+  const orig = readJson(args.orig);
+  const next = readJson(args.new);
+  const events = Object.entries(next.hooks ?? {}).filter(([, a]) => Array.isArray(a));
+  const ours = events.flatMap(([, a]) => a.filter(isOurGroup));
+  const types = [...new Set(ours.flatMap((g) => g.hooks.map((h) => h.type)))].sort().join(",");
+  let userHooksIntact = true;
+  for (const [ev, arr] of Object.entries(orig.hooks ?? {})) {
+    if (canon((next.hooks?.[ev] ?? []).filter((g) => !isOurGroup(g))) !== canon(arr)) userHooksIntact = false;
+  }
+  // the rest of the file, once our groups (and the events or `hooks` they created) are out
+  const rest = JSON.parse(JSON.stringify(next));
+  if (rest.hooks && typeof rest.hooks === "object") {
+    for (const [ev, arr] of Object.entries(rest.hooks)) {
+      if (!Array.isArray(arr)) continue;
+      const kept = arr.filter((g) => !isOurGroup(g));
+      if (kept.length === 0 && kept.length !== arr.length && !(ev in (orig.hooks ?? {}))) delete rest.hooks[ev];
+      else rest.hooks[ev] = kept;
+    }
+    if (Object.keys(rest.hooks).length === 0 && !("hooks" in orig)) delete rest.hooks;
+  }
+  const outsideIdentical = canon(rest) === canon(orig);
+  console.log(`SETTINGS-DIFF added=${ours.length} userHooksIntact=${userHooksIntact} outsideIdentical=${outsideIdentical} types=${types}`);
+}
+if (scenario === "settings-diff") {
+  settingsDiff();
+  process.exit(0);
+}
+
 if (!root || typeof root !== "string") {
-  console.error("usage: simulate.mjs --root <dir> --scenario static|basic|spawn|multi|soak|multi-team|walk|relay|overflow|waiting|waiting-background|waiting-finished|waiting-readonly|waiting-permission|waiting-burst|stale|timeline|timeline-new|timeline-big|metrics|usage-climb|usage-ranking|flow-basic|flow-nested|flow-main-only|tokens-causes");
+  console.error("usage: simulate.mjs --root <dir> --scenario static|basic|spawn|multi|soak|multi-team|walk|relay|overflow|waiting|waiting-background|waiting-finished|waiting-readonly|waiting-permission|waiting-burst|stale|timeline|timeline-new|timeline-big|metrics|usage-climb|usage-ranking|flow-basic|flow-nested|flow-main-only|tokens-causes|control|settings-diff");
   process.exit(2);
 }
 const projectsDir = path.join(root, "projects");
@@ -1110,7 +1160,103 @@ function tokensCausesScenario() {
   console.log("READY tokens-causes");
 }
 
+/** S13: a question (a, b) or a permission (--perm) with the control's hook run as Claude Code would. */
+async function controlScenario() {
+  const step = args.step === "b" ? "b" : "a";
+  const perm = args.perm === true;
+  const x = perm ? "perm" : step;
+  const settingsFile = typeof args.settings === "string" ? args.settings : path.join(root, "settings.json");
+  let hookGroup = null;
+  try {
+    const st = readJson(settingsFile);
+    const event = perm ? "PermissionRequest" : "PreToolUse";
+    hookGroup = (st.hooks?.[event] ?? []).find(isOurGroup)?.hooks?.find((h) => h?.args?.[0] === "--ao-control-hook") ?? null;
+  } catch {}
+  const questions =
+    step === "b"
+      ? [
+          { question: "¿Qué color preferís?", header: "Color", multiSelect: false, options: ["Rojo", "Verde", "Azul"].map((label) => ({ label, description: `Elegir ${label}` })) },
+          { question: "¿Qué frutas querés?", header: "Frutas", multiSelect: true, options: ["Manzana", "Pera", "Uva"].map((label) => ({ label, description: `Incluir ${label}` })) },
+        ]
+      : [DEFAULT_QUESTION];
+  const toolUseId = uid("toolu");
+  const command = "echo control-s13";
+  const index = Number(args.index ?? 0);
+  const s = args["no-app"] === true ? null : makeSession(index, `Ctl${index}`);
+  const sessionId = s ? s.sid : `00000000-0000-4000-8000-${String(1000 + index).padStart(12, "0")}`;
+  const cwd = s ? s.cwd : `C:\\sim\\Ctl${index}`;
+  const toolInput = perm ? { command, description: "control test" } : { questions };
+  const toolName = perm ? "Bash" : "AskUserQuestion";
+  // what the hook prints when the user picks the second option of a, or Verde and Pera+Uva in b
+  const answers = step === "b" ? { "¿Qué color preferís?": "Verde", "¿Qué frutas querés?": "Pera, Uva" } : { [DEFAULT_QUESTION.question]: DEFAULT_QUESTION.options[1].label };
+  const expect = { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow", updatedInput: { ...toolInput, answers } } };
+  if (!perm) console.log(`EXPECT answers-${x} ${canon(expect)}`);
+  console.log("READY control");
+  if (s) {
+    append(s.main, [perm ? toolUse(toolUseId, "Bash", toolInput) : askQuestions(toolUseId, questions)], `${perm ? "perm" : "ask"} ${x} ${Date.now()}`);
+    setRegistry(s, "waiting");
+  }
+  if (!hookGroup) {
+    console.log("NO-HOOK");
+    if (s && typeof args["then-answer"] === "string") {
+      await sleep(Number(args["then-answer"]) * 1000);
+      append(s.main, [perm ? toolResult(toolUseId) : answer(toolUseId)], `answered in Claude ${x}`);
+      setRegistry(s, "busy");
+    }
+    await hold(Number(args.seconds ?? 120));
+    return;
+  }
+  const stdin = JSON.stringify({
+    session_id: sessionId,
+    transcript_path: s ? s.main : "",
+    cwd,
+    permission_mode: "default",
+    hook_event_name: perm ? "PermissionRequest" : "PreToolUse",
+    tool_name: toolName,
+    tool_input: toolInput,
+    ...(perm ? {} : { tool_use_id: toolUseId }),
+  });
+  const t0 = Date.now();
+  const child = spawn(hookGroup.command, hookGroup.args ?? [], { stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
+  let out = "";
+  child.stdout.on("data", (d) => (out += d));
+  child.stdin.on("error", () => {});
+  child.stdin.end(stdin);
+  if (args["kill-hook"] === true) setTimeout(() => child.kill(), Number(args["kill-after"] ?? 3) * 1000);
+  const [code, signal] = await new Promise((resolve) => {
+    child.on("error", () => resolve([-1, null]));
+    child.on("close", (c, sg) => resolve([c, sg]));
+  });
+  const text = out.trim();
+  console.log(`HOOK-END ${x} exit=${code ?? (signal ? "killed" : "none")} ms=${Date.now() - t0} out=${text === "" ? '""' : text}`);
+  if (!perm) {
+    let match = false;
+    try {
+      match = text !== "" && canon(JSON.parse(text)) === canon(expect);
+    } catch {}
+    console.log(`MATCH answers-${x} ${text === "" ? "no-output" : match}`);
+  }
+  if (s) {
+    if (text !== "") {
+      await sleep(300);
+      append(s.main, [perm ? toolResult(toolUseId) : answer(toolUseId)], `result ${x} (answered through the hook)`);
+      setRegistry(s, "busy");
+    } else if (args["kill-hook"] === true) {
+      append(s.main, [toolResult(toolUseId, "[Request interrupted by user for tool use]")], `result ${x} (interrupted)`);
+      setRegistry(s, "busy");
+    } else if (typeof args["then-answer"] === "string") {
+      await sleep(Number(args["then-answer"]) * 1000);
+      append(s.main, [perm ? toolResult(toolUseId) : answer(toolUseId)], `answered in Claude ${x}`);
+      setRegistry(s, "busy");
+    }
+  }
+  await hold(Number(args.seconds ?? 120));
+}
+
 switch (scenario) {
+  case "control":
+    await controlScenario();
+    break;
   case "usage-climb":
     await usageClimbScenario();
     break;

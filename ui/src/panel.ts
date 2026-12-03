@@ -2,6 +2,7 @@ import { usagePanel } from "./usage-panel"; // codex: mount in Ahora.
 import type { Store } from "./store";
 import type { FocusResult } from "./ipc";
 import type { SessionView, WaitDetail } from "./types";
+import { ALERT_REASONS, RO_TEXT, type ControlUi } from "./control"; // S13
 import { REASON_ICON, REASON_LABEL, timeEl } from "./waits";
 
 export type TabKey = "ahora" | "consumo" | "sesion" | "opciones";
@@ -60,13 +61,20 @@ export class Panel {
   private firstRender = true;
   private finishedLimit = 240;
   private banner: Banner | null = null;
+  // S13: the footer, the confirmation note and whether an opt-in option is on.
+  private foot: HTMLElement;
+  private optIn = false;
+  private noteText: string | null = null;
+  private noteTimer: number | null = null;
 
   constructor(
     private root: HTMLElement,
     private pill: HTMLButtonElement,
     private store: Store,
     private h: PanelHandlers,
+    private control: ControlUi,
   ) {
+    control.goClaude = (id) => this.h.onGoClaude(id);
     // S4 to S8 register their tabs with registerTab.
     this.tabs = [{ key: "ahora", label: "Ahora", render: (b) => this.renderAhora(b) }];
     root.lang = "es-AR";
@@ -84,7 +92,9 @@ export class Panel {
     this.body.setAttribute("role", "tabpanel");
     this.live = el("div", "sr-only");
     this.live.setAttribute("aria-live", "polite");
-    const foot = el("footer", "pfoot", "Solo lectura. Sin red, sin tokens, sin escribir en ~/.claude.");
+    const foot = el("footer", "pfoot");
+    this.foot = foot;
+    this.drawFoot();
     root.replaceChildren(head, this.tablist, this.body, this.live, foot);
     pill.addEventListener("click", () => this.setCollapsed(false));
     this.render();
@@ -123,6 +133,41 @@ export class Panel {
 
   setFinishedLimit(min: number): void {
     this.finishedLimit = min;
+    this.signature = "";
+    this.render();
+  }
+
+  /** S13: the footer says which mode the app is in, with a link to Opciones when an option is on. */
+  setOptIn(on: boolean): void {
+    if (on === this.optIn) return;
+    this.optIn = on;
+    this.drawFoot();
+  }
+
+  private drawFoot(): void {
+    this.foot.classList.toggle("on", this.optIn);
+    if (!this.optIn) {
+      this.foot.replaceChildren("Solo lectura. Sin red, sin tokens, sin escribir en ~/.claude.");
+      return;
+    }
+    const link = el("button", "plink", "Opciones");
+    link.type = "button";
+    link.addEventListener("click", () => {
+      this.openTab("opciones");
+      this.h.onTab?.("opciones");
+    });
+    this.foot.replaceChildren("Opciones activas: control. Escribe en settings.json (con backup y deshacer).", link);
+  }
+
+  /** S13: a confirmation above «Te esperan» for 10 s (`role=status`). */
+  note(text: string): void {
+    this.noteText = text;
+    if (this.noteTimer !== null) clearTimeout(this.noteTimer);
+    this.noteTimer = window.setTimeout(() => {
+      this.noteTimer = null;
+      this.noteText = null;
+      this.invalidate("ahora");
+    }, 10_000);
     this.signature = "";
     this.render();
   }
@@ -180,6 +225,8 @@ export class Panel {
       this.tab,
       this.store.selectedId ?? "",
       `${expanded}|${detail}|${this.banner ? this.banner.id + this.banner.result : ""}|${this.finishedLimit}`,
+      // S13: the control's state and the confirmation note
+      `${this.control.signature()}|${this.noteText ?? ""}`,
       ...waiting.map((s) => `${s.id}|${s.wait!.reason}|${s.wait!.since}|${s.title}|${s.project}`),
       this.tabs.find((t) => t.key === this.tab)?.signature?.() ?? "",
     ].join("\n");
@@ -214,6 +261,11 @@ export class Panel {
 
   private renderAhora(body: HTMLElement): void {
     const waiting = this.store.waiting();
+    if (this.noteText) {
+      const note = el("div", "wnote", this.noteText);
+      note.setAttribute("role", "status");
+      body.append(note);
+    }
     const head = el("h2", "psec", "Te esperan");
     head.append(el("span", "pcount", String(waiting.length)));
     body.append(head);
@@ -280,19 +332,55 @@ export class Panel {
       body.append(row);
       return body;
     }
-    if (w.reason === "question") this.questionBody(body, s.waitDetail);
-    else this.permissionBody(body, s);
-    const row = el("div", "wrow");
-    row.append(el("span", "wtag", "Solo lectura"), goClaude);
+    if (w.reason === "question") {
+      // S13: with the control on and the question held, the card is the interactive one
+      if (this.control.questionBody(body, s)) return body;
+      this.questionBody(body, s.waitDetail);
+      const reason = this.control.reasonFor(s);
+      if (reason === "pending") {
+        body.append(this.reasonEl(reason, RO_TEXT[reason]));
+        return body;
+      }
+      body.append(this.roRow(s, goClaude, reason), this.reasonEl(reason, RO_TEXT[reason]));
+      return body;
+    }
+    this.permissionBody(body, s);
+    // S14 will decide permissions here; until then the hook lets them through (AC162).
+    const reason = this.control.isOn() ? "noperm" : "off";
     body.append(
-      row,
-      el(
-        "p",
-        "wreason",
-        `Solo lectura: Agent Office no está habilitado para ${w.reason === "permission" ? "decidir" : "contestar"}.`,
+      this.roRow(s, goClaude, reason),
+      this.reasonEl(
+        reason,
+        reason === "off"
+          ? "Solo lectura: Agent Office no está habilitado para decidir."
+          : "Solo lectura: aprobar o rechazar desde acá llega en la próxima versión. Decidí en Claude.",
       ),
     );
     return body;
+  }
+
+  /** S13: «Solo lectura», «Ir a Claude» and, by reason, «Ir a Opciones» or «Reintentar canal». */
+  private roRow(s: SessionView, goClaude: HTMLButtonElement, reason: string): HTMLElement {
+    const row = el("div", "wrow");
+    row.append(el("span", "wtag chip", "Solo lectura"), goClaude);
+    if (reason === "off") {
+      row.append(
+        this.button("Ir a Opciones", `opts:${s.id}`, () => {
+          this.openTab("opciones");
+          this.h.onTab?.("opciones");
+        }),
+      );
+    }
+    if (reason === "down") row.append(this.button("Reintentar canal", `retry:${s.id}`, () => void this.control.retry()));
+    return row;
+  }
+
+  /** The single sentence of the read-only reason, `role=alert` when it needs attention. */
+  private reasonEl(reason: string, text: string): HTMLElement {
+    const p = el("p", "wreason", text);
+    p.dataset.reason = reason;
+    if (ALERT_REASONS.has(reason as never)) p.setAttribute("role", "alert");
+    return p;
   }
 
   private questionBody(body: HTMLElement, d: WaitDetail | null): void {

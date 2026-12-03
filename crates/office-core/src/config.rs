@@ -54,6 +54,15 @@ fn d_quota_alert_threshold() -> serde_json::Value {
     serde_json::Value::from(crate::quota_alert::DEFAULT_THRESHOLD)
 }
 
+// S13: tolerant value so an invalid `controlTimeoutSeconds` does not reset the config.
+fn d_control_timeout() -> serde_json::Value {
+    serde_json::Value::from(CONTROL_TIMEOUT_DEFAULT_S)
+}
+
+pub const CONTROL_TIMEOUT_DEFAULT_S: u32 = 120;
+pub const CONTROL_TIMEOUT_MIN_S: u32 = 15;
+pub const CONTROL_TIMEOUT_MAX_S: u32 = 600;
+
 /// Which waits raise a Windows notification (A4: only «Permiso» is on by default).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -120,6 +129,9 @@ pub struct Config {
     /// from the building list by default (S4b).
     #[serde(default = "d_stale")]
     pub stale_after_minutes: u32,
+    /// S13: how long the control holds a question before releasing it (15..=600 s).
+    #[serde(default = "d_control_timeout")]
+    pub control_timeout_seconds: serde_json::Value,
 }
 
 impl Default for Config {
@@ -142,6 +154,7 @@ impl Default for Config {
             // codex: quota threshold default.
             quota_alert_threshold: d_quota_alert_threshold(),
             stale_after_minutes: d_stale(),
+            control_timeout_seconds: d_control_timeout(),
         }
     }
 }
@@ -154,6 +167,18 @@ impl Config {
 
     pub fn quota_alert_threshold_invalid(&self) -> bool {
         crate::quota_alert::threshold(&self.quota_alert_threshold).1
+    }
+
+    /// S13: effective control timeout in seconds and whether the configured value was invalid.
+    /// One function for the host, the hook answer and the UI.
+    pub fn control_timeout_s(&self) -> (u32, bool) {
+        match self.control_timeout_seconds.as_f64() {
+            Some(n) if n.is_finite() => {
+                let v = n.round().clamp(CONTROL_TIMEOUT_MIN_S as f64, CONTROL_TIMEOUT_MAX_S as f64) as u32;
+                (v, n < CONTROL_TIMEOUT_MIN_S as f64 || n > CONTROL_TIMEOUT_MAX_S as f64)
+            }
+            _ => (CONTROL_TIMEOUT_DEFAULT_S, true),
+        }
     }
 
     /// «Finished» wait limit in ms, clamped to 1..=10080 minutes.

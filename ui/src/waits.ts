@@ -31,11 +31,16 @@ export function timeEl(since: number): HTMLTimeElement {
   return el;
 }
 
-/** Rewrites the text of every `[data-wait-since]` under `root`. Touches only the DOM. */
+/** Rewrites the text of every `[data-wait-since]` (and S13's `[data-count-until]`) under `root`. Touches only the DOM. */
 export function tickWaitClock(root: ParentNode = document): void {
   const now = Date.now();
   root.querySelectorAll<HTMLElement>("[data-wait-since]").forEach((el) => {
     const text = formatElapsed(now - Number(el.dataset.waitSince));
+    if (el.textContent !== text) el.textContent = text;
+  });
+  // S13: the control's countdown goes down to 0:00 and never below.
+  root.querySelectorAll<HTMLElement>("[data-count-until]").forEach((el) => {
+    const text = formatElapsed(Number(el.dataset.countUntil) - now);
     if (el.textContent !== text) el.textContent = text;
   });
 }

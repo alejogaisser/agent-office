@@ -593,6 +593,20 @@ impl Session {
         }
     }
 
+    /// S13: id of the oldest pending question while the wait is a question.
+    fn wait_tool_use_id(&self, wait: &Option<WaitInfo>) -> Option<String> {
+        match wait {
+            Some(WaitInfo { reason: WaitReason::Question, .. }) => self
+                .main
+                .pending
+                .iter()
+                .filter(|p| p.name == ASK_TOOL)
+                .min_by_key(|p| p.ts)
+                .map(|p| p.id.clone()),
+            _ => None,
+        }
+    }
+
     /// When a pending background-settle turns into «Finished» (None when not applicable).
     fn settle_deadline(&self) -> Option<i64> {
         if self.closed_at.is_some() || self.main.turn_ended_at.is_none() || self.subs_blocking() {
@@ -695,6 +709,7 @@ impl Session {
         }
         let wait = self.wait(now, cfg.finished_max_ms());
         let wait_detail = self.wait_detail(&wait);
+        let wait_tool_use_id = self.wait_tool_use_id(&wait);
         let status = self.status(&wait);
         let stale = self.stale(now, &wait, status, cfg.stale_after_ms(), registry_ok);
         let header = SessionView {
@@ -707,6 +722,7 @@ impl Session {
             status,
             wait,
             wait_detail,
+            wait_tool_use_id,
             source: self.source,
             started_at: started,
             last_activity_at: last,
@@ -1457,6 +1473,21 @@ impl Office {
                 })
             })
             .collect()
+    }
+
+    /// S13: (session id, tool_use_id) of every pending question of the sessions not closed.
+    pub fn pending_questions(&self) -> Vec<(String, String)> {
+        let mut v = Vec::new();
+        for s in self.sessions.values() {
+            if s.closed_at.is_some() {
+                continue;
+            }
+            for p in s.main.pending.iter().filter(|p| p.name == ASK_TOOL) {
+                v.push((s.id.clone(), p.id.clone()));
+            }
+        }
+        v.sort();
+        v
     }
 
     /// «Qué pasó» of one session, built from memory. `new_since` marks newer entries.

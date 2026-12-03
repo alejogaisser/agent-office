@@ -1,0 +1,433 @@
+// S13: the opt-in control on the UI side: its state, the reason a card is read-only and the
+// interactive question card. All the decisions (what is held, the timeout, the answer
+// validation) are the host's; this file only draws them and sends the user's choice.
+import {
+  controlAnswer,
+  controlCheck,
+  controlEnable,
+  controlPreview,
+  controlRelease,
+  controlRetry,
+  controlUndo,
+  controlUndoPreview,
+  getControlStatus,
+  onControl,
+} from "./ipc";
+import { confirmEnable, confirmUndo, showWriteError } from "./optin-dialog";
+import type {
+  ControlHold,
+  ControlStatus,
+  OptinError,
+  OptinPreview,
+  RoReason,
+  SessionView,
+  UndoOutcome,
+  UndoVariant,
+} from "./types";
+import { formatElapsed } from "./waits";
+
+function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+/** A question seen for less than this long has no hold yet: «Conectando con Claude…». */
+export const PENDING_MS = 1000;
+/** `control_check` runs at most this often. */
+const CHECK_EVERY_MS = 2000;
+/** An answer already sent keeps showing «Enviando…» for this long while the transcript catches up. */
+const SENT_KEEP_MS = 10_000;
+
+/** The one sentence a read-only card shows. The first four of the second block come from the host. */
+export const RO_TEXT: Record<RoReason, string> = {
+  off: "Solo lectura: Agent Office no está habilitado para contestar. Podés activar el control en Opciones.",
+  before: "Solo lectura: llegó antes de activar el control. Contestala en Claude; las próximas las contestás acá.",
+  closed: "Solo lectura: llegó con Agent Office cerrado y Claude la preguntó solo. Contestala en Claude.",
+  timeout:
+    "Se venció el tiempo: contestá en Claude. El hook se liberó y Claude te muestra su propio diálogo (se cambia en config.json, entre 15 y 600 s).",
+  released: "Solo lectura: la mandaste a Claude sin decidir. Contestala allá.",
+  format: "Esta pregunta tiene un formato que no puedo contestar desde acá: contestala en Claude.",
+  down: "El canal con Claude no responde. Contestá en Claude: tu sesión no queda trabada.",
+  nohook:
+    "Solo lectura: esta pregunta no pasó por Agent Office (la sesión puede haber arrancado antes de activar el control). Contestala en Claude.",
+  gone: "Solo lectura: Claude ya no espera la respuesta acá. Contestala en Claude.",
+  pending: "Conectando con Claude…",
+};
+
+/** Reasons that need attention, so the text carries `role="alert"`. */
+export const ALERT_REASONS: ReadonlySet<RoReason> = new Set<RoReason>(["down", "timeout", "format"]);
+
+export type CardMode = { kind: "interactive"; hold: ControlHold } | { kind: "ro"; reason: RoReason };
+
+const ro = (reason: RoReason): CardMode => ({ kind: "ro", reason });
+
+/**
+ * Why a question card is interactive or read-only, in this order: control off; the reason the
+ * host stored for that `toolUseId`; a live hold; it arrived before the control was activated;
+ * before the app started; just seen (no hold yet); the channel is down; else the hook never
+ * came. Pure: no DOM, no clock.
+ */
+export function cardMode(s: SessionView, st: ControlStatus | null, firstSeen: number | undefined, now: number): CardMode {
+  if (!st || st.state === "off") return ro("off");
+  const tu = s.waitToolUseId;
+  if (tu) {
+    const stored = st.readOnly.find((r) => r.toolUseId === tu);
+    if (stored) return ro(stored.reason);
+    const hold = st.holds.find((h) => h.toolUseId === tu && h.sessionId === s.id);
+    if (hold) return { kind: "interactive", hold };
+  }
+  const since = s.wait?.since ?? 0;
+  if (since < st.activatedAt) return ro("before");
+  if (since < st.appStartedAt) return ro("closed");
+  if (firstSeen !== undefined && now - firstSeen < PENDING_MS) return ro("pending");
+  if (st.state === "down") return ro("down");
+  return ro("nohook");
+}
+
+/** What the user answered, as «A» y «B, C» (labels only). */
+export function answeredText(h: ControlHold, picks: number[][]): string {
+  const parts = h.questions.map((q, i) => `«${(picks[i] ?? []).slice().sort((a, b) => a - b).map((o) => q.options[o]?.label ?? "").join(", ")}»`);
+  return parts.length === 1 ? parts[0] : parts.slice(0, -1).join(", ") + " y " + parts[parts.length - 1];
+}
+
+function asError(e: unknown): OptinError {
+  if (e && typeof e === "object" && "kind" in e) return e as OptinError;
+  return { kind: "io", what: "error inesperado" };
+}
+
+/* TODO(S18): Codex absorbs these minimal rules into styles.css (tokens, spacing, states).
+   They only make the new markup usable until then; every state keeps its text visible. */
+const STYLE_ID = "control-style";
+const STYLE = `
+form.wform { margin: 6px 0 0; }
+form.wform fieldset.wqset { margin: 6px 0; padding: 6px 8px; border: 1px solid #333b4a; border-radius: 6px; }
+form.wform legend { padding: 0 4px; font-weight: 600; }
+label.wopt { display: flex; align-items: flex-start; gap: 6px; min-height: 28px; padding: 3px 0; cursor: pointer; }
+label.wopt input { margin-top: 3px; }
+.wbtn:disabled, .obtn:disabled { opacity: 0.6; cursor: default; }
+div.wnote { margin: 0 0 8px; padding: 6px 8px; border: 1px solid #4f7cac; border-radius: 6px; background: #11141a; color: #cfd6e2; font-size: 12px; }
+footer.pfoot.on { background: #3a2f12; color: #f0d79a; border-top-color: #8a6d1f; }
+button.plink { padding: 0; margin-left: 4px; background: none; border: 0; color: #9cc4ff; font: inherit; text-decoration: underline; cursor: pointer; }
+.orow { display: flex; flex-wrap: wrap; gap: 8px; margin: 6px 0 0; }
+.obtn { min-height: 32px; padding: 4px 12px; background: transparent; color: #e6e9ef; border: 1px solid #4a5568; border-radius: 6px; font: inherit; cursor: pointer; }
+.obtn:hover { background: #2c3340; }
+.obtn.primary { border-color: #4f7cac; background: #333c4d; font-weight: 600; }
+.obtn.danger { border-color: #c0504d; }
+`;
+
+function ensureStyle(): void {
+  if (document.getElementById(STYLE_ID)) return;
+  const st = document.createElement("style");
+  st.id = STYLE_ID;
+  st.textContent = STYLE;
+  document.head.append(st);
+}
+
+/** State of the control, the interactive card and the enable/undo flows. */
+export class ControlUi {
+  status: ControlStatus | null = null;
+  /** What the last enable or undo did, shown inside the options card until the next one. */
+  opNote: string | null = null;
+  /** The panel's note («Contestaste…»): set by main once the panel exists. */
+  onNote: (text: string) => void = () => {};
+  private firstSeen = new Map<string, number>();
+  private picks = new Map<string, number[][]>();
+  /** `toolUseId` -> when the answer went out, with the hold as it was. */
+  private sent = new Map<string, { at: number; hold: ControlHold }>();
+  private timer: number | null = null;
+  private lastCheck = 0;
+
+  /** `onChange` redraws what depends on the control (the panel and the options card). */
+  constructor(private onChange: () => void) {
+    ensureStyle();
+  }
+
+  /** Subscribes first, then reads, so no change is lost between the two. */
+  async start(): Promise<void> {
+    await onControl((s) => this.apply(s)).catch(() => {});
+    try {
+      this.apply(await getControlStatus());
+    } catch {
+      // stays «apagado»: every card is read-only with its usual reason
+    }
+  }
+
+  isOn(): boolean {
+    return this.status !== null && this.status.state !== "off";
+  }
+
+  /** Changes when something the cards depend on changes (not on every click of a radio). */
+  signature(): string {
+    const s = this.status;
+    return s ? `${s.rev}|${s.state}|${this.opNote ?? ""}` : "none";
+  }
+
+  private apply(s: ControlStatus): void {
+    if (this.status && s.rev < this.status.rev) return;
+    this.status = s;
+    this.onChange();
+  }
+
+  /** The mode of a question card now. The first look at a question starts its «pending» second. */
+  modeFor(s: SessionView): CardMode {
+    const key = s.waitToolUseId ?? s.id;
+    const now = Date.now();
+    if (!this.firstSeen.has(key)) this.firstSeen.set(key, now);
+    const m = cardMode(s, this.status, this.firstSeen.get(key), now);
+    const tu = s.waitToolUseId;
+    const sent = tu ? this.sent.get(tu) : undefined;
+    if (sent && now - sent.at < SENT_KEEP_MS) {
+      if (m.kind === "interactive") return { kind: "interactive", hold: { ...m.hold, sending: true } };
+      if (m.reason === "nohook" || m.reason === "down" || m.reason === "pending") {
+        // the hold ended because the answer went out: keep «Enviando…» until the transcript shows it
+        return { kind: "interactive", hold: { ...sent.hold, sending: true } };
+      }
+    }
+    return m;
+  }
+
+  reasonFor(s: SessionView): RoReason {
+    const m = this.modeFor(s);
+    return m.kind === "ro" ? m.reason : "off";
+  }
+
+  /** Draws the interactive card into `body`. False when the card is read-only. */
+  questionBody(body: HTMLElement, s: SessionView): boolean {
+    const m = this.modeFor(s);
+    if (m.kind !== "interactive") return false;
+    body.append(this.form(s, m.hold));
+    return true;
+  }
+
+  private form(s: SessionView, h: ControlHold): HTMLFormElement {
+    const tu = h.toolUseId;
+    const sending = h.sending;
+    let picks = this.picks.get(tu);
+    if (!picks || picks.length !== h.questions.length) {
+      picks = h.questions.map(() => []);
+      this.picks.set(tu, picks);
+    }
+    const form = el("form", "wform card");
+    form.dataset.control = "ask";
+    form.dataset.toolUseId = tu;
+    form.noValidate = true;
+    h.questions.forEach((q, qi) => {
+      const fs = el("fieldset", "wqset");
+      fs.disabled = sending;
+      const lg = el("legend");
+      if (q.header) lg.append(el("span", "whdr", `${q.header} · `));
+      lg.append(document.createTextNode(q.question));
+      if (q.multiSelect) lg.append(" ", el("span", "wmulti", "(elegí una o más)"));
+      fs.append(lg);
+      q.options.forEach((o, oi) => {
+        const label = el("label", "wopt");
+        const input = el("input");
+        input.type = q.multiSelect ? "checkbox" : "radio";
+        input.name = `q-${tu}-${qi}`;
+        input.value = String(oi);
+        input.checked = (picks![qi] ?? []).includes(oi);
+        input.dataset.fid = `pick:${tu}:${qi}:${oi}`;
+        input.dataset.q = String(qi);
+        label.append(input, el("span", undefined, o.description ? `${o.label} — ${o.description}` : o.label));
+        fs.append(label);
+      });
+      form.append(fs);
+    });
+
+    const send = el("button", "wbtn btn btn--primary primary", sending ? "Enviando…" : "Enviar respuesta");
+    send.type = "submit";
+    send.dataset.fid = `send:${s.id}`;
+    const release = el("button", "wbtn btn", "Contestar en Claude");
+    release.type = "button";
+    release.dataset.fid = `release:${s.id}`;
+    release.disabled = sending;
+    release.addEventListener("click", () => void this.release(s));
+    const row = el("div", "wrow");
+    row.append(send, release);
+
+    const help = el("p", "whint wcountdown");
+    const need = el("span", "wneed");
+    const time = document.createElement("time");
+    time.dataset.countUntil = String(h.deadline);
+    time.textContent = formatElapsed(h.deadline - Date.now());
+    help.append(
+      need,
+      "Si ninguna sirve, «Otra» se contesta en Claude. Mientras no contestes, el diálogo de Claude queda trabado: tenés ",
+      time,
+      " para contestar acá y después pasa a Claude. «Contestar en Claude» la libera ya.",
+    );
+    const refresh = (): void => {
+      const done = picks!.every((p) => p.length > 0);
+      send.disabled = !done || sending;
+      need.textContent = done
+        ? ""
+        : h.questions.length > 1
+          ? "Elegí al menos una opción en cada pregunta para poder enviar. "
+          : "Elegí una opción para poder enviar. ";
+    };
+    refresh();
+    form.addEventListener("change", (ev) => {
+      const input = ev.target as HTMLInputElement;
+      const qi = Number(input.dataset.q);
+      if (!Number.isInteger(qi) || !picks![qi]) return;
+      const oi = Number(input.value);
+      if (input.type === "radio") picks![qi] = [oi];
+      else picks![qi] = input.checked ? [...picks![qi].filter((x) => x !== oi), oi].sort((a, b) => a - b) : picks![qi].filter((x) => x !== oi);
+      refresh();
+    });
+    form.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      if (!send.disabled) void this.send(s, h, picks!);
+    });
+    form.append(row, help);
+    return form;
+  }
+
+  private async send(s: SessionView, h: ControlHold, picks: number[][]): Promise<void> {
+    const tu = h.toolUseId;
+    this.sent.set(tu, { at: Date.now(), hold: h });
+    this.onChange();
+    try {
+      await controlAnswer(s.id, tu, picks);
+      this.picks.delete(tu);
+      const many = h.questions.length > 1;
+      this.onNote(`Contestaste ${answeredText(h, picks)} en ${s.title}. Main sigue con ${many ? "esas respuestas" : "esa respuesta"}.`);
+    } catch {
+      this.sent.delete(tu);
+      this.onNote("No pude mandar la respuesta: la pregunta ya no está retenida. Mirala en Claude.");
+      this.onChange();
+    }
+  }
+
+  /** «Contestar en Claude»: frees the hook without deciding, then brings Claude forward. */
+  private async release(s: SessionView): Promise<void> {
+    const tu = s.waitToolUseId;
+    if (tu) await controlRelease(s.id, tu).catch(() => {});
+    this.onNote("Liberé la sesión sin decidir: Claude te muestra su propio diálogo.");
+    this.goClaude(s.id);
+  }
+
+  /** Set by the panel: what «Ir a Claude» does for a session. */
+  goClaude: (id: string) => void = () => {};
+
+  /** «Reintentar canal». */
+  async retry(): Promise<void> {
+    try {
+      this.apply(await controlRetry());
+    } catch {
+      // the next status event tells
+    }
+  }
+
+  /**
+   * Called on every refresh of the waits: arms the one timer that ends the «pending» second
+   * and asks the host whether the channel is alive when a question has no hold after it.
+   */
+  scheduleCheck(waiting: SessionView[]): void {
+    const live = new Set<string>();
+    let nextAt: number | null = null;
+    let needCheck = false;
+    for (const s of waiting) {
+      if (s.wait?.reason !== "question") continue;
+      const key = s.waitToolUseId ?? s.id;
+      live.add(key);
+      const m = this.modeFor(s);
+      if (m.kind !== "ro") continue;
+      if (m.reason === "pending") {
+        const at = (this.firstSeen.get(key) ?? Date.now()) + PENDING_MS;
+        nextAt = nextAt === null ? at : Math.min(nextAt, at);
+      } else if (m.reason === "nohook") {
+        needCheck = true;
+      }
+    }
+    for (const k of [...this.firstSeen.keys()]) if (!live.has(k)) this.firstSeen.delete(k);
+    for (const k of [...this.sent.keys()]) if (!live.has(k)) this.sent.delete(k);
+    for (const k of [...this.picks.keys()]) if (!live.has(k)) this.picks.delete(k);
+    if (nextAt !== null && this.timer === null) {
+      this.timer = window.setTimeout(
+        () => {
+          this.timer = null;
+          this.onChange();
+          this.check();
+        },
+        Math.max(0, nextAt - Date.now()) + 20,
+      );
+    } else if (needCheck) {
+      this.check();
+    }
+  }
+
+  private check(): void {
+    const now = Date.now();
+    if (!this.isOn() || now - this.lastCheck < CHECK_EVERY_MS) return;
+    this.lastCheck = now;
+    controlCheck()
+      .then((s) => this.apply(s))
+      .catch(() => {});
+  }
+
+  // ---- Opciones: enable and undo (F11, F14) ------------------------------------------
+
+  /** The notice, then the write. Any error shows «No escribí nada»; «Reintentar» starts again. */
+  async enableFlow(): Promise<void> {
+    for (;;) {
+      let preview: OptinPreview;
+      try {
+        preview = await controlPreview();
+      } catch (e) {
+        if ((await showWriteError(asError(e), "enable")) === "retry") continue;
+        return;
+      }
+      if (!(await confirmEnable(preview))) return;
+      try {
+        const st = await controlEnable();
+        this.opNote = `Listo: control activado. Backup propio en ${st.backupPath}. Desde la próxima pregunta o permiso podés contestar acá.`;
+        this.apply(st);
+        return;
+      } catch (e) {
+        if ((await showWriteError(asError(e), "enable")) === "retry") continue;
+        return;
+      }
+    }
+  }
+
+  async undoFlow(): Promise<void> {
+    for (;;) {
+      let variant: UndoVariant;
+      try {
+        variant = await controlUndoPreview();
+      } catch (e) {
+        if ((await showWriteError(asError(e), "undo")) === "retry") continue;
+        return;
+      }
+      if (!(await confirmUndo(variant))) return;
+      try {
+        const out = await controlUndo();
+        this.opNote = undoNote(out);
+        this.onChange();
+        // the host sends the new status too; read it in case that event was missed
+        this.apply(await getControlStatus());
+        return;
+      } catch (e) {
+        if ((await showWriteError(asError(e), "undo")) === "retry") continue;
+        return;
+      }
+    }
+  }
+}
+
+/** What undo did, in one sentence (F10, F14). */
+export function undoNote(o: UndoOutcome): string {
+  switch (o.variant) {
+    case "exact":
+      return "Restauré settings.json exacto desde el backup de esta opción. El backup queda donde está.";
+    case "equivalent":
+      return "Restauré settings.json con los bytes del backup: sacando los hooks de Agent Office quedaba igual. El backup queda donde está.";
+    case "edited":
+      return "Quité solo lo que había agregado Agent Office y conservé tus cambios. No restauré el archivo entero.";
+    default:
+      return "Ya no estaban los hooks de Agent Office en settings.json: no escribí nada y dejé el control apagado.";
+  }
+}
