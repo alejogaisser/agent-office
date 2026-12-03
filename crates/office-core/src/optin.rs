@@ -112,6 +112,22 @@ impl OptinPaths {
         }
     }
 
+    /// The paths undo works on: when the state file exists and names a `settingsPath`, the
+    /// `settings` and `backup` of the state (where the control was really written); otherwise
+    /// these same paths. `state`, `port_file` and `exe` do not change.
+    pub fn effective(&self) -> OptinPaths {
+        let mut p = self.clone();
+        if let Some(st) = ControlState::read(&self.state) {
+            if !st.settings_path.is_empty() {
+                p.settings = PathBuf::from(&st.settings_path);
+                if !st.backup_path.is_empty() {
+                    p.backup = PathBuf::from(&st.backup_path);
+                }
+            }
+        }
+        p
+    }
+
     /// Reads `AGENT_OFFICE_SETTINGS_PATH` and `LOCALAPPDATA` from the environment.
     pub fn from_env(claude_dir: &Path, exe: &Path) -> OptinPaths {
         let ov = std::env::var_os(ENV_SETTINGS_PATH).map(PathBuf::from);
@@ -895,6 +911,7 @@ enum Action {
 }
 
 fn plan_undo(paths: &OptinPaths) -> Result<(UndoVariant, Action), OptinError> {
+    let paths = &paths.effective();
     let state = ControlState::read(&paths.state);
     let Some(bytes) = read_settings(&paths.settings)? else {
         return Ok((UndoVariant::Missing, Action::Nothing));
@@ -938,6 +955,7 @@ pub fn undo_preview(paths: &OptinPaths) -> Result<UndoVariant, OptinError> {
 /// to remove).
 pub fn undo(paths: &OptinPaths) -> Result<UndoOutcome, OptinError> {
     let (variant, action) = plan_undo(paths)?;
+    let paths = &paths.effective();
     let wrote = match action {
         Action::Nothing => false,
         Action::Delete => {

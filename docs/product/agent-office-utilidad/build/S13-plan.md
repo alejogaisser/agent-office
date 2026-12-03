@@ -335,3 +335,61 @@ Pantalla: una línea fechada en «## Pantalla» (21:12). El único efecto en pan
 - **ADR 0015 y 0016 escritos**; 0002 queda marcada como enmendada por 0016.
 - Re-corridos: `cargo test -p office-core` y `cargo test -p agent-office --lib` (37 ok, 1 ignored) en 0, `npm --prefix ui run build` y `cargo build -p agent-office` en 0, y el diff sobre los archivos prohibidos de AC152 vacío.
 - Queda el E2E con el usuario (sección «E2E con Claude real»), que empieza por AC165.
+
+## Revisión tras el E2E con Claude real (2026-12-03, orquestador; aprobada por el usuario: «Sí, arrancá»)
+
+El E2E pasó AC165, AC43, AC153, AC44 (a, b), AC46 (pregunta), AC47 (a1, a2, b), AC55 (a, b, c), AC162 y AC48 (a, b). Quedan dos arreglos. Es el ciclo 1 de 2.
+
+### R1. Deshacer usa las rutas guardadas en el estado (AC63 falló)
+- **Falla:** con el control activado con `AGENT_OFFICE_SETTINGS_PATH=C:\dev\ao-s13\.claude\settings.json`, el desinstalador corrió `--ao-control-cleanup` sin esa variable. `cleanup_cli` resolvió `~/.claude/settings.json` con `OptinPaths::from_env`, no encontró grupos propios (`Missing`), no escribió y **borró `control-state.json`**. Los hooks quedaron en `ao-s13` apuntando a un exe borrado. Lo mismo pasaría si la carpeta de Claude que ve la app difiere de la que ve el desinstalador.
+- **Arreglo (en `crates/office-core/src/optin.rs`):** `plan_undo` (y por lo tanto `undo_preview` y `undo`) trabaja sobre las **rutas efectivas**: si `control-state.json` existe y su `settingsPath` no está vacío, `settings` y `backup` salen del estado (`settingsPath`, `backupPath`); si no, de `paths` como hoy. `undo` escribe y borra sobre esas mismas rutas. Agregar `pub fn effective(&self) -> OptinPaths` (o equivalente) en `OptinPaths` y usarlo en `plan_undo` y `undo`. `state`, `port_file` y `exe` no cambian. `cleanup_cli` y los comandos `control_undo_preview`/`control_undo` del host quedan como están (ya llaman a `undo`/`undo_preview`).
+- **Nunca borrar el estado por mirar otro archivo:** con el arreglo, el estado solo se borra después de deshacer sobre su propio `settingsPath`. Si ese archivo no existe o no tiene grupos propios, la variante es `Missing` (como hoy) y el estado se borra (el control ya no está en ningún lado).
+- **AC166 (nuevo):** test en un archivo nuevo `crates/office-core/tests/optin_state_paths.rs`: activar con `resolve(dir_a, Some(settings_b), la, exe)`; deshacer con `resolve(dir_a, None, la, exe)` (sin override) da `Exact` sobre `settings_b`, deja `settings_b` con los bytes originales, no crea ni toca `dir_a/settings.json` y borra el estado. Lo mismo con `"x":1` agregado a `settings_b` da `Edited` sobre `settings_b`. Sin estado y sin override, el comportamiento no cambia (sobre `dir_a/settings.json`).
+
+### R2. Texto de la pregunta que ya quedó en Claude después de «Reintentar canal»
+- **Falla de UX:** con el canal caído, el hook suelta la pregunta y la tarjeta muestra `down`. Si el usuario toca «Reintentar canal» antes de contestar en Claude, el canal vuelve y la misma tarjeta cae a `nohook` («…la sesión puede haber arrancado antes de activar el control»), que es falso. Que esa pregunta no vuelva a ser interactiva es correcto (el hook ya salió); solo cambia el texto.
+- **Arreglo (en `ui/src/types.ts` y `ui/src/control.ts`):** nuevo `RoReason` `"retried"` con el texto «El canal volvió. Esta pregunta ya quedó en Claude: contestala ahí. La próxima se contesta acá.» (sin `role=alert`). `ControlUi` recuerda en un `Set` los `toolUseId` cuyo `cardMode` dio `down`. `cardMode` recibe ese conjunto como parámetro opcional (sigue siendo pura) y, justo antes de devolver `down`/`nohook`, si el `toolUseId` está en el conjunto y el estado no es `down`, devuelve `retried`. El botón es solo «Ir a Claude» (como `nohook`). El conjunto se limpia de los `toolUseId` que ya no esperan.
+- **AC167 (nuevo):** con el simulador (`--scenario control`, R): borrar `$port`, `--step a` (sale sin decidir), la tarjeta pasa a `p.wreason[data-reason=down]`; tocar «Reintentar canal» con la tarjeta todavía abierta: en 2 s o menos pasa a `p.wreason[data-reason=retried]` con el texto de arriba y solo «Ir a Claude»; `--step b` después sale interactiva. AC50 y AC164 siguen pasando.
+
+### Archivos a tocar
+- `crates/office-core/src/optin.rs` (modify), `crates/office-core/tests/optin_state_paths.rs` (create), `ui/src/types.ts` (modify, solo el agregado de `"retried"`), `ui/src/control.ts` (modify). Nada más. Las constraints de S13 siguen (sin crates ni paquetes, carril de Codex intacto, tests existentes sin modificar).
+
+### Verificación de la revisión (2026-12-03)
+
+Tester: Claude (QA S13, ciclo 1 de 2). R = `release` nuevo de `$TEMP\ao-claude-target` (`tauri build --no-bundle`, exit 0). Evidencia en `target/qa-s13/rev1/`, arneses nuevos `harness/t167.mjs` y `harness/t_r1.mjs`. Todo con `AGENT_OFFICE_CLAUDE_DIR`, `APPDATA` y `LOCALAPPDATA` sintéticos; hash de `~\.claude\settings.json` real antes y después: `7412AD10…1C862` (igual). Sin `*.key`. Sin procesos míos vivos.
+
+| AC | Resultado | Evidencia |
+|---|---|---|
+| AC166 | pass | `cargo test -p office-core --test optin_state_paths`: 3 ok (`ac166.txt`). Los tests hacen lo que dice el plan: activar con override en `settings_b`, deshacer sin override da `Exact`, bytes originales en `settings_b`, `dir_a/settings.json` no existe, estado borrado; con `"x":1` da `Edited`; sin estado ni override, `effective()` es igual a las rutas y todo sigue sobre `dir_a/settings.json`. |
+| R1 (CLI real) | pass | `t_r1.mjs`, `r1-cli.txt`. Activado por la app con `AGENT_OFFICE_SETTINGS_PATH` a un archivo descartable (el estado guarda su `settingsPath`); `--ao-control-cleanup` sin la variable: exit 0 en 77 ms, «cleanup Exact», hash del descartable = original, la carpeta de Claude sintética queda vacía (sin `settings.json`), estado borrado. Con `"x":1`: exit 0, «cleanup Edited», solo se quitan los grupos propios, `x` y el hook propio quedan. |
+| AC167 | pass | `t167.mjs`, `ac167.txt`. Sin `$port`, `--step a`: `HOOK-END` 49 ms, tarjeta `down` (`alert`). «Reintentar canal» de la tarjeta: `p.wreason[data-reason=retried]` a 37 ms, sin `role`, texto exacto «El canal volvió. Esta pregunta ya quedó en Claude: contestala ahí. La próxima se contesta acá.», botones de la tarjeta: solo «Ir a Claude» (el de Reintentar desaparece); sigue `retried` 1,5 s después; `--step b`: formulario interactivo a 181 ms. |
+| AC155 | pass | `t43.txt`: (a) Exact, (b) Edited, (c) Edited, (d) Missing sin escribir, (e) Equivalent con bytes del backup, (e2) Exact, (f) Exact con backup de 0 bytes, (g) bloqueado sin escribir. |
+| AC163 | pass | `t163.txt`: V1 a V7 como antes (exit 0/1 según el caso, hash sin cambios en bloqueado y roto), 44 a 199 ms. |
+| AC164 | pass | `cargo test -p office-core` completo: 28 binarios ok (incluye `waiting_s2` y `qa_s2`); AC50 con control apagado (`t50.txt`): una `.wreason` por tarjeta, 0 controles, `CMD_LEN` 320. |
+| AC48 | pass | `t43.txt`: (a) hash = original, (b) `x` conservado, solo se quitan los grupos propios. |
+| Build y lib | pass | `npm --prefix ui run build` ok; `cargo test -p agent-office --lib`: 37 ok, 1 ignored en 3 de 4 corridas. En una corrida (justo después de `cargo test -p office-core`) falló `control_hook_death_frees_the_hold` (flaky bajo carga, `src-tauri/src/control.rs:1036`, archivo no tocado); 3 re-corridas siguientes ok (`lib.txt`, `lib-rerun.txt`). |
+| Alcance del diff | pass | `git status`: solo `optin.rs`, `ui/src/types.ts`, `ui/src/control.ts`, el test nuevo y este plan. |
+
+## E2E con Claude real (2026-12-03, orquestador con el usuario)
+
+Proyecto descartable `C:\dev\ao-s13` (H_orig `C1BB220A…`), R de release con `AGENT_OFFICE_SETTINGS_PATH` al proyecto, transcripts reales en solo lectura, `APPDATA`/`LOCALAPPDATA` temporales y CDP en loopback. Los clics de activar, contestar, soltar, reintentar y deshacer los hizo el usuario; en las instalaciones de prueba de AC63 la activación fue por CDP. Hash de `~\.claude\settings.json` real: `7412AD10…` al empezar y al terminar. No se abrió ningún `*.key`.
+
+| AC | Resultado | Evidencia |
+|---|---|---|
+| AC165 | pass | Transcript más reciente: Claude Code 2.1.334. |
+| AC153 | pass | Apagado: sin puerto, estado, sockets ni procesos del hook; `ao-s13` sin cambios. |
+| AC43 | pass | Aviso con los 2 grupos, rutas, canal, 120 s, «trabado» y «No gasta tokens.», foco en Cancelar; cancelar no escribe. Con el clic del usuario: hash del `.bak` = H_orig, `settings-diff` `added=2 userHooksIntact=true outsideIdentical=true types=command`, escucha solo en 127.0.0.1. |
+| AC44 (a) | pass | «Verde»: `answers` en el transcript, `act answer`, hook terminado 115 ms después del clic, tarjeta afuera en 0,46 s, 0 procesos. (La aparición no se midió: la ventana estaba minimizada y el monitor se trababa.) |
+| AC44 (b) | pass | `{"¿Qué color?":"Rojo","¿Qué frutas?":"Pera, Uva"}` en una sola respuesta. La tarjeta apareció 0,29 s después de la tool_use (0,45 s en otra corrida). Hook 33 ms después del clic. (Una primera corrida mandó una sola fruta porque el usuario marcó una.) |
+| AC47 (a1, b) | pass | «Contestar en Claude»: `released`, `focus_claude Focused`, `act goto-claude`; el diálogo de Claude se destrabó y se contestó ahí; la tarjeta salió 0,24 s después del resultado; 0 procesos. El banner de S2 no hizo falta (había ventana). |
+| AC47 (a2) | pass | Interrumpir en Claude: `hold ended by the hook`, tarjeta `gone` y afuera en 0,2 s, 0 procesos. |
+| AC55 (a) | pass | Con 120 s: el hook se soltó a los 120,007 s (`Timeout`) y la tarjeta pasó a `timeout`; el usuario contestó en Claude. La cuenta regresiva no se registró en esta corrida (la verificó el tester con 15 s). |
+| AC55 (b) | pass | Puerto borrado: Claude preguntó al instante; la tarjeta pasó a `down` 1,7 s después de la tool_use. |
+| AC55 (c) | pass | «Reintentar canal»: `channel restarted`; la pregunta siguiente se contestó desde la app. La pregunta abierta caía a `nohook`, con un texto falso: arreglado en la revisión R2 (AC167). |
+| AC162 | pass | Permiso con el control activo: tarjeta en 0,25 s con «…llega en la próxima versión. Decidí en Claude.», sin líneas `control:`. |
+| AC46 | pass (pregunta); permiso no confirmado | Con la app cerrada (puerto borrado al salir), la pregunta salió al instante en Claude y hubo 0 procesos. El permiso se resolvió en 0,15 s, así que probablemente ya estaba aprobado para la sesión y no mostró diálogo. El caso con simulador lo cubre AC156. |
+| AC48 (a) | pass | `undone Exact`: hash = H_orig, el backup queda, sin estado ni puerto, la pregunta siguiente sin hook (0 procesos). |
+| AC48 (b) | pass | `"x": 1` agregado: `undone Edited`, bytes = original + `"x": 1`, sin `--ao-control-hook`. |
+| AC63 | fail → pass | Primera corrida (desinstalador sin `AGENT_OFFICE_SETTINGS_PATH`): los hooks quedaron y se borró el estado. Esto llevó a la revisión R1. Con R1, instalador «Agent Office S13» recompilado, activado y desinstalado con `/S` sin la variable: hash = H_orig, sin `--ao-control-hook`, sin estado, sin exe ni clave de desinstalación; la instalación real queda igual. Después, la pregunta en `ao-s13` salió normal y hubo 0 procesos del hook. |
+
+Observación sin arreglar: en una corrida con el canal caído apareció durante 0,4 s una tarjeta de «Permiso» (`noperm`) antes de la de «Pregunta» para la misma `AskUserQuestion`. Revisar en el core la derivación de la espera cuando no hay retención.

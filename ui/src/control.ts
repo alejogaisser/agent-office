@@ -52,6 +52,7 @@ export const RO_TEXT: Record<RoReason, string> = {
   down: "El canal con Claude no responde. Contestá en Claude: tu sesión no queda trabada.",
   nohook:
     "Solo lectura: esta pregunta no pasó por Agent Office (la sesión puede haber arrancado antes de activar el control). Contestala en Claude.",
+  retried: "El canal volvió. Esta pregunta ya quedó en Claude: contestala ahí. La próxima se contesta acá.",
   gone: "Solo lectura: Claude ya no espera la respuesta acá. Contestala en Claude.",
   pending: "Conectando con Claude…",
 };
@@ -67,9 +68,16 @@ const ro = (reason: RoReason): CardMode => ({ kind: "ro", reason });
  * Why a question card is interactive or read-only, in this order: control off; the reason the
  * host stored for that `toolUseId`; a live hold; it arrived before the control was activated;
  * before the app started; just seen (no hold yet); the channel is down; else the hook never
- * came. Pure: no DOM, no clock.
+ * came. A question that already showed «down» and now finds the channel back is «retried»
+ * (the hook left; the question is in Claude). Pure: no DOM, no clock.
  */
-export function cardMode(s: SessionView, st: ControlStatus | null, firstSeen: number | undefined, now: number): CardMode {
+export function cardMode(
+  s: SessionView,
+  st: ControlStatus | null,
+  firstSeen: number | undefined,
+  now: number,
+  wasDown?: ReadonlySet<string>,
+): CardMode {
   if (!st || st.state === "off") return ro("off");
   const tu = s.waitToolUseId;
   if (tu) {
@@ -82,6 +90,7 @@ export function cardMode(s: SessionView, st: ControlStatus | null, firstSeen: nu
   if (since < st.activatedAt) return ro("before");
   if (since < st.appStartedAt) return ro("closed");
   if (firstSeen !== undefined && now - firstSeen < PENDING_MS) return ro("pending");
+  if (tu && st.state !== "down" && wasDown?.has(tu)) return ro("retried");
   if (st.state === "down") return ro("down");
   return ro("nohook");
 }
@@ -136,6 +145,8 @@ export class ControlUi {
   private picks = new Map<string, number[][]>();
   /** `toolUseId` -> when the answer went out, with the hold as it was. */
   private sent = new Map<string, { at: number; hold: ControlHold }>();
+  /** `toolUseId`s whose card showed «down»: if the channel comes back they read «retried». */
+  private wasDown = new Set<string>();
   private timer: number | null = null;
   private lastCheck = 0;
 
@@ -175,8 +186,9 @@ export class ControlUi {
     const key = s.waitToolUseId ?? s.id;
     const now = Date.now();
     if (!this.firstSeen.has(key)) this.firstSeen.set(key, now);
-    const m = cardMode(s, this.status, this.firstSeen.get(key), now);
+    const m = cardMode(s, this.status, this.firstSeen.get(key), now, this.wasDown);
     const tu = s.waitToolUseId;
+    if (tu && m.kind === "ro" && m.reason === "down") this.wasDown.add(tu);
     const sent = tu ? this.sent.get(tu) : undefined;
     if (sent && now - sent.at < SENT_KEEP_MS) {
       if (m.kind === "interactive") return { kind: "interactive", hold: { ...m.hold, sending: true } };
@@ -345,6 +357,7 @@ export class ControlUi {
     for (const k of [...this.firstSeen.keys()]) if (!live.has(k)) this.firstSeen.delete(k);
     for (const k of [...this.sent.keys()]) if (!live.has(k)) this.sent.delete(k);
     for (const k of [...this.picks.keys()]) if (!live.has(k)) this.picks.delete(k);
+    for (const k of [...this.wasDown]) if (!live.has(k)) this.wasDown.delete(k);
     if (nextAt !== null && this.timer === null) {
       this.timer = window.setTimeout(
         () => {

@@ -352,7 +352,8 @@ export type RoReason =
   | "before"
   | "closed"
   | "pending"
-  | "nohook";
+  | "nohook"
+  | "retried";
 
 export interface ControlReadOnly {
   sessionId: string;
