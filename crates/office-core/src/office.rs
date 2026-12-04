@@ -25,6 +25,8 @@ const BG_EPS_MS: i64 = 1_000;
 const STALE_PROBE_BYTES: u64 = 1 << 20;
 const MAX_DETAILS: usize = 16;
 const MAX_PENDING_REPORTS: usize = 256;
+/// S14: a registry «waiting» with no pending call is not a wait until this long after `updatedAt`.
+const PERM_GRACE_MS: i64 = 1_500;
 const MAX_REJECTED: usize = 1024;
 
 struct SpawnRec {
@@ -540,6 +542,13 @@ impl Session {
         }
         let reg_waiting = self.reg.as_ref().and_then(|r| r.status.as_deref()) == Some("waiting");
         if reg_waiting {
+            // S14: the registry can say «waiting» a moment before the `AskUserQuestion` line is
+            // read. Without a pending call, give the transcript a short grace (no flash of «Permiso»).
+            if let Some(end) = self.perm_grace_end() {
+                if now < end && now >= end - PERM_GRACE_MS {
+                    return None;
+                }
+            }
             let since = self
                 .main
                 .pending
@@ -551,6 +560,24 @@ impl Session {
             return Some(WaitInfo { reason: WaitReason::Permission, since });
         }
         None
+    }
+
+    /// S14: when the grace of a registry «waiting» without a pending call ends
+    /// (`updatedAt + PERM_GRACE_MS`). None with a pending call or without a usable `updatedAt`.
+    fn perm_grace_end(&self) -> Option<i64> {
+        let reg = self.reg.as_ref()?;
+        if reg.status.as_deref() != Some("waiting") || !self.main.pending.is_empty() || reg.updated_at <= 0 {
+            return None;
+        }
+        Some(reg.updated_at + PERM_GRACE_MS)
+    }
+
+    /// S14: the instant the grace ends while it is still running (for `next_deadline_ms`).
+    fn perm_grace_deadline(&self, now: i64) -> Option<i64> {
+        if self.closed_at.is_some() || self.main.turn_ended_at.is_some() {
+            return None;
+        }
+        self.perm_grace_end().filter(|end| now < *end && now >= *end - PERM_GRACE_MS)
     }
 
     /// When a finished wait expires (None when not applicable).
@@ -1422,6 +1449,7 @@ impl Office {
             }
             upd(s.settle_deadline().filter(|d| *d > self.last_now));
             upd(s.finished_deadline(self.last_now, fm).filter(|d| *d > self.last_now));
+            upd(s.perm_grace_deadline(self.last_now).filter(|d| *d > self.last_now));
             if s.closed_at.is_none() {
                 let wait = s.wait(self.last_now, fm);
                 let status = s.status(&wait);
@@ -1486,6 +1514,20 @@ impl Office {
                 v.push((s.id.clone(), p.id.clone()));
             }
         }
+        v.sort();
+        v
+    }
+
+    /// S14: ids of the sessions not closed that wait on the user with a question or a permission,
+    /// sorted. The control host uses it to know which held permissions Claude still waits on.
+    pub fn waiting_for_user(&self) -> Vec<String> {
+        let fm = self.cfg.finished_max_ms();
+        let mut v: Vec<String> = self
+            .sessions
+            .values()
+            .filter(|s| matches!(s.wait(self.last_now, fm), Some(w) if w.reason != WaitReason::Finished))
+            .map(|s| s.id.clone())
+            .collect();
         v.sort();
         v
     }

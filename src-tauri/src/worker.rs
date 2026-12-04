@@ -145,6 +145,8 @@ pub fn run(app: AppHandle, cfg: Config, rx: Receiver<WorkerMsg>, mut watcher: Op
         // S13: tell the control which questions the core shows as pending (frees stale holds).
         if let Some(c) = tauri::Manager::try_state::<crate::control::ControlHost>(&app) {
             c.reconcile(&office.pending_questions());
+            // S14: and which sessions still wait on the user (frees stale permission holds).
+            c.reconcile_perms(&office.waiting_for_user());
         }
     }
 }

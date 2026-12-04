@@ -111,6 +111,8 @@ pub fn run() {
             // S13: opt-in control (open channel, hold and answer questions).
             control::get_control_status, control::control_preview, control::control_enable,
             control::control_undo_preview, control::control_undo, control::control_answer,
+            // S14: decide permissions from the app.
+            control::control_decide, control::control_release_perm,
             control::control_release, control::control_check, control::control_retry])
         .on_window_event(|window, event| {
             usage::on_window_event(window, event);

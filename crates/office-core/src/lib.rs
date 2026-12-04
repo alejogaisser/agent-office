@@ -9,6 +9,7 @@ pub mod model;
 pub mod notify;
 pub mod office;
 pub mod optin;
+pub mod peer;
 pub mod probe;
 pub mod reducer;
 pub mod roles;

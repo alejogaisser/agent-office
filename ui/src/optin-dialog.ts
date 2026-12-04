@@ -103,7 +103,7 @@ function dt(dl: HTMLElement, term: string, ...desc: (string | Node)[]): void {
 /** F11: the notice before writing. Resolves true only on «Escribir en settings.json y activar». */
 export async function confirmEnable(p: OptinPreview): Promise<boolean> {
   const { dialog, actions } = build("Activar el control desde Agent Office");
-  dialog.append(el("p", undefined, "Con esto contestás las preguntas de Main desde Agent Office, sin cambiar de ventana."));
+  dialog.append(el("p", undefined, "Con esto contestás las preguntas y decidís los permisos de Main y de los subagentes desde Agent Office, sin cambiar de ventana."));
   const dl = el("dl", "odl");
   const what = el("pre");
   what.textContent = p.snippet;
@@ -123,7 +123,7 @@ export async function confirmEnable(p: OptinPreview): Promise<boolean> {
     code("PermissionRequest"),
     " con matcher ",
     code("*"),
-    " (en esta versión solo deja pasar el permiso: aprobar o rechazar desde acá llega en la próxima versión). Nunca son ",
+    " (aprobar o rechazar permisos: el hook retiene el permiso hasta que decidís en Agent Office, y el diálogo de Claude sigue usable: gana lo primero. Las preguntas y los planes no pasan por ahí). Nunca son ",
     code("prompt"),
     " ni ",
     code("agent"),
@@ -145,7 +145,7 @@ export async function confirmEnable(p: OptinPreview): Promise<boolean> {
   dt(
     dl,
     "Cómo funciona",
-    `Cuando Claude hace una pregunta, el hook espera tu respuesta en Agent Office hasta ${p.timeoutS} s (se cambia con controlTimeoutSeconds en config.json, entre 15 y 600 s). Mientras la retiene, el diálogo de Claude queda trabado: contestás desde acá o con «Contestar en Claude», que lo libera antes. Pasado el tiempo se libera y Claude pregunta él. Si Agent Office está cerrado o el canal se cae, el hook se libera enseguida (2 s o menos) y Claude pregunta como siempre. Cada pregunta o permiso lanza un proceso corto de Windows. La opción «Otra» se contesta en Claude. En sesiones ya abiertas puede hacer falta abrir una nueva.`,
+    `Cuando Claude hace una pregunta, el hook espera tu respuesta en Agent Office hasta ${p.timeoutS} s (se cambia con controlTimeoutSeconds en config.json, entre 15 y 600 s). Mientras la retiene, el diálogo de Claude queda trabado: contestás desde acá o con «Contestar en Claude», que lo libera antes. Pasado el tiempo se libera y Claude pregunta él. Si Agent Office está cerrado o el canal se cae, el hook se libera enseguida (2 s o menos) y Claude pregunta como siempre. Un permiso se retiene igual y con el mismo tiempo, pero el diálogo de Claude no queda trabado: si lo decidís allá, gana lo primero y el hook termina. «Decidir en Claude» lo libera ya. Cada pregunta o permiso lanza un proceso corto de Windows. La opción «Otra» se contesta en Claude. En sesiones ya abiertas puede hacer falta abrir una nueva.`,
   );
   dt(
     dl,
@@ -157,7 +157,7 @@ export async function confirmEnable(p: OptinPreview): Promise<boolean> {
   for (const t of [
     "No gasta tokens.",
     "Solo agrega los hooks de arriba; tus hooks y las demás claves quedan intactos.",
-    "Decidís vos cada pregunta, de a una.",
+    "Decidís vos cada pregunta y cada permiso, de a uno.",
     "Con el control apagado, Agent Office es de solo lectura: no escribe nada en ~/.claude, no abre ningún canal y no lanza hooks.",
   ]) {
     checks.append(el("li", undefined, t));

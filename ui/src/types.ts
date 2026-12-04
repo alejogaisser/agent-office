@@ -361,6 +361,43 @@ export interface ControlReadOnly {
   reason: "timeout" | "released" | "format" | "gone";
 }
 
+/** S14: a permission the hook is holding right now (what the hook sent: the detail that is decided). */
+export interface ControlPermHold {
+  sessionId: string;
+  /** `perm-<n>`: the buttons carry it and a decision only acts on that hold */
+  holdId: string;
+  agentId: string | null;
+  agentType: string | null;
+  toolName: string;
+  toolInput: unknown;
+  createdAt: number;
+  /** epoch ms when the hold expires and the hook is freed without deciding */
+  deadline: number;
+  sending: boolean;
+}
+
+/** S14: why the card of a permission is read-only. */
+export type PermRoReason =
+  | "off"
+  | "before"
+  | "closed"
+  | "timeout"
+  | "released"
+  | "down"
+  | "retried"
+  | "gone"
+  | "nohook"
+  | "toolong"
+  | "plan"
+  | "pending";
+
+export interface ControlPermReadOnly {
+  sessionId: string;
+  holdId: string;
+  reason: "timeout" | "released" | "gone" | "toolong";
+  at: number;
+}
+
 export interface ControlStatus {
   state: ControlRunState;
   /** Effective timeout in seconds (clamped 15..600): the same value the hook is told. */
@@ -375,6 +412,9 @@ export interface ControlStatus {
   hookExeMissing: boolean;
   holds: ControlHold[];
   readOnly: ControlReadOnly[];
+  /** S14 */
+  permHolds: ControlPermHold[];
+  permReadOnly: ControlPermReadOnly[];
   /** `state-without-hooks` or `hooks-without-state`. */
   note: string | null;
   rev: number;

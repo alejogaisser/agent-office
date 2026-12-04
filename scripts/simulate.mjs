@@ -34,6 +34,14 @@
 //                            (answered in Claude); --kill-hook kills the hook after --kill-after s and writes an interrupted tool_result.
 //                            --no-app only runs the hook (no transcript, no registry), to time it. Without a hook installed it prints NO-HOOK,
 //                            writes the question anyway and keeps the session alive.)
+//        perm:               --tool bash|bash300|write|edit|multiedit|webfetch|mcp|inject|huge|ask|plan [--sub] [--count 2] [--registry-first]
+//                            [--decide-in-claude <s>] [--then-answer <s>] [--kill-hook] [--kill-after 3] [--no-app] [--settings <file>] [--index 0] [--seconds 120]
+//                            (S14: writes a permission to the transcript (with --sub: the Agent call in Main and the tool in the subagent's transcript) and
+//                            the registry as `waiting`, and runs the installed PermissionRequest hook with the stdin of the docs (no tool_use_id; with --sub,
+//                            agent_id and agent_type). --registry-first writes the registry 400 ms before the line. Prints WRITE perm <x> <epoch-ms>,
+//                            CMD <x> <len>, EXPECT allow-<x> <json>, EXPECT deny-<x> <json>, HOOK-END <x> exit=<n> ms=<dur> out=<json|"">, MATCH <x> allow|deny|none.
+//                            Then it writes what Claude would do: the result, the rejection or, with --decide-in-claude <s>, kills the hook after s seconds
+//                            and writes the decision. --no-app only runs the hook, to time it.)
 //        settings-diff:      --orig <file> --new <file>   (S13: needs no --root; prints SETTINGS-DIFF added= userHooksIntact= outsideIdentical= types=)
 //
 // Run the app with AGENT_OFFICE_CLAUDE_DIR=<dir>. Prints `WRITE <iso> <what>` per write.
@@ -1253,7 +1261,175 @@ async function controlScenario() {
   await hold(Number(args.seconds ?? 120));
 }
 
+/** S14: a command of exactly 300 characters whose end differs from its start. */
+function bash300(n) {
+  const head = "echo INICIO-AO-S14; echo ";
+  const tail = `; echo FINAL-DISTINTO-${n}`;
+  const cmd = head + "r".repeat(300 - head.length - tail.length) + tail;
+  if (cmd.length !== 300) throw new Error(`bash300 has ${cmd.length} characters`);
+  return cmd;
+}
+
+/** S14: the tool and input of a permission scenario. */
+function permCall(tool, n) {
+  const dir = "C:\\sim\\proyecto";
+  switch (tool) {
+    case "bash":
+      return { name: "Bash", input: { command: `echo control-s14-${n}`, description: "Dice hola desde S14" } };
+    case "bash300":
+      return { name: "Bash", input: { command: bash300(n), description: "Comando largo de S14" } };
+    case "write":
+      return { name: "Write", input: { file_path: `${dir}\\nota.txt`, content: Array.from({ length: 2000 }, (_, i) => `linea ${i + 1}`).join("\n") } };
+    case "edit":
+      return { name: "Edit", input: { file_path: `${dir}\\nota.txt`, old_string: "dos", new_string: "DOS", replace_all: true } };
+    case "multiedit":
+      return {
+        name: "MultiEdit",
+        input: { file_path: `${dir}\\nota.txt`, edits: [{ old_string: "uno", new_string: "UNO" }, { old_string: "tres", new_string: "TRES" }] },
+      };
+    case "webfetch":
+      return { name: "WebFetch", input: { url: "https://example.com", prompt: "Resumí la página" } };
+    case "mcp":
+      return { name: "mcp__demo__lookup", input: { query: "agent office", limit: 3, filters: { kind: ["a", "b"] } }, mcp_server: "demo" };
+    case "inject":
+      return { name: "Bash", input: { command: "<img src=x onerror=alert(1)></pre><script>alert(2)</script> echo \u202Eevil", description: "<b>no es html</b>" } };
+    case "huge":
+      return { name: "Write", input: { file_path: `${dir}\\grande.txt`, content: "x".repeat(300 * 1024) } };
+    case "ask":
+      return { name: "AskUserQuestion", input: { questions: [DEFAULT_QUESTION] } };
+    case "plan":
+      return { name: "ExitPlanMode", input: { plan: "1. Hacer algo\n2. Hacer otra cosa" } };
+    default:
+      console.error(`unknown --tool: ${tool}`);
+      process.exit(2);
+  }
+}
+
+const PERM_REJECTED =
+  "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed.";
+
+/** S14: one or more permissions with the control's PermissionRequest hook run as Claude Code would. */
+async function permScenario() {
+  const tool = typeof args.tool === "string" ? args.tool : "bash";
+  const count = Math.max(1, Number(args.count ?? 1));
+  const sub = args.sub === true;
+  const noApp = args["no-app"] === true;
+  const settingsFile = typeof args.settings === "string" ? args.settings : path.join(root, "settings.json");
+  let hookGroup = null;
+  try {
+    const st = readJson(settingsFile);
+    hookGroup = (st.hooks?.PermissionRequest ?? []).find(isOurGroup)?.hooks?.find((h) => h?.args?.[0] === "--ao-control-hook") ?? null;
+  } catch {}
+  const index = Number(args.index ?? 0);
+  const s = noApp ? null : makeSession(index, `Perm${index}`);
+  const sessionId = s ? s.sid : `00000000-0000-4000-8000-${String(1000 + index).padStart(12, "0")}`;
+  const cwd = s ? s.cwd : `C:\\sim\\Perm${index}`;
+  const subInfo = s && sub ? spawnSub(s, 1, { role: ROLES[1] }) : null;
+  const target = subInfo ? subInfo.file : s?.main;
+  const decision = (behavior) =>
+    behavior === "allow"
+      ? { hookSpecificOutput: { hookEventName: "PermissionRequest", decision: { behavior: "allow" } } }
+      : { hookSpecificOutput: { hookEventName: "PermissionRequest", decision: { behavior: "deny", message: "El usuario lo rechazó desde Agent Office." } } };
+  const calls = Array.from({ length: count }, (_, i) => {
+    const x = count > 1 ? `${tool}-${i + 1}` : tool;
+    return { x, toolUseId: uid("toolu"), ...permCall(tool, i + 1) };
+  });
+  for (const c of calls) {
+    const cmd = typeof c.input.command === "string" ? c.input.command : null;
+    if (cmd !== null) console.log(`CMD ${c.x} ${cmd.length}`);
+    console.log(`EXPECT allow-${c.x} ${canon(decision("allow"))}`);
+    console.log(`EXPECT deny-${c.x} ${canon(decision("deny"))}`);
+  }
+  console.log("READY perm");
+  if (s) {
+    if (args["registry-first"] === true) {
+      setRegistry(s, "waiting");
+      await sleep(400);
+    }
+    for (const c of calls) {
+      const line = c.name === "AskUserQuestion" ? askQuestions(c.toolUseId, c.input.questions) : toolUse(c.toolUseId, c.name, c.input);
+      append(target, [line], `perm ${c.x} ${Date.now()}`);
+    }
+    if (args["registry-first"] !== true) setRegistry(s, "waiting");
+  }
+  const claudeResult = (c, text) => append(target, [toolResult(c.toolUseId, text)], `result ${c.x}`);
+  if (!hookGroup) {
+    console.log("NO-HOOK");
+    if (s && typeof args["then-answer"] === "string") {
+      await sleep(Number(args["then-answer"]) * 1000);
+      for (const c of calls) claudeResult(c, "ok");
+      setRegistry(s, "busy");
+    }
+    await hold(Number(args.seconds ?? 120));
+    return;
+  }
+  const run = (c) =>
+    new Promise((resolve) => {
+      const stdin = JSON.stringify({
+        session_id: sessionId,
+        transcript_path: target ?? "",
+        cwd,
+        permission_mode: "default",
+        hook_event_name: "PermissionRequest",
+        tool_name: c.name,
+        tool_input: c.input,
+        permission_suggestions: [],
+        ...(c.mcp_server ? { mcp_server: c.mcp_server } : {}),
+        ...(subInfo ? { agent_id: subInfo.agentId, agent_type: ROLES[1][0] } : {}),
+      });
+      const t0 = Date.now();
+      const child = spawn(hookGroup.command, hookGroup.args ?? [], { stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
+      let out = "";
+      child.stdout.on("data", (d) => (out += d));
+      child.stdin.on("error", () => {});
+      child.stdin.end(stdin);
+      if (args["kill-hook"] === true) setTimeout(() => child.kill(), Number(args["kill-after"] ?? 3) * 1000);
+      else if (typeof args["decide-in-claude"] === "string") {
+        setTimeout(() => {
+          child.kill();
+          claudeResult(c, "ok");
+        }, Number(args["decide-in-claude"]) * 1000);
+      }
+      child.on("error", () => resolve({ c, code: -1, signal: null, out: "", ms: Date.now() - t0 }));
+      child.on("close", (code, signal) => resolve({ c, code, signal, out: out.trim(), ms: Date.now() - t0 }));
+    });
+  const ends = await Promise.all(
+    calls.map(async (c) => {
+      const r = await run(c);
+      console.log(`HOOK-END ${c.x} exit=${r.code ?? (r.signal ? "killed" : "none")} ms=${r.ms} out=${r.out === "" ? '""' : r.out}`);
+      let match = "none";
+      try {
+        if (r.out !== "") {
+          const got = canon(JSON.parse(r.out));
+          match = got === canon(decision("allow")) ? "allow" : got === canon(decision("deny")) ? "deny" : "none";
+        }
+      } catch {}
+      console.log(`MATCH ${c.x} ${match}`);
+      if (s) {
+        if (match === "allow") {
+          await sleep(300);
+          claudeResult(c, "ok");
+        } else if (match === "deny") {
+          await sleep(300);
+          claudeResult(c, PERM_REJECTED);
+        } else if (args["kill-hook"] === true) {
+          claudeResult(c, "[Request interrupted by user for tool use]");
+        } else if (typeof args["then-answer"] === "string") {
+          await sleep(Number(args["then-answer"]) * 1000);
+          claudeResult(c, "ok");
+        }
+      }
+      return r;
+    }),
+  );
+  if (s && ends.length > 0) setRegistry(s, "busy");
+  await hold(Number(args.seconds ?? 120));
+}
+
 switch (scenario) {
+  case "perm":
+    await permScenario();
+    break;
   case "control":
     await controlScenario();
     break;

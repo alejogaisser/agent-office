@@ -36,6 +36,13 @@ const MAX_STDIN: u64 = 1024 * 1024;
 /// A hold the core does not show as a pending question after this long is released.
 pub const HOLD_UNSEEN_MS: u64 = 5000;
 pub const ASK_TOOL: &str = "AskUserQuestion";
+/// S14: tools whose `PermissionRequest` the hook lets pass (they are not permissions to decide:
+/// the question goes through the S13 hook and a plan is approved in Claude).
+pub const PERM_SKIP: [&str; 2] = ["AskUserQuestion", "ExitPlanMode"];
+/// S14: a `tool_input` whose JSON is longer than this is not shown in full, so it is not decided here.
+pub const MAX_PERM_INPUT: usize = 192 * 1024;
+/// S14: what the model reads when the user rejects from Agent Office.
+pub const DENY_MESSAGE: &str = "El usuario lo rechazó desde Agent Office.";
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -62,6 +69,26 @@ pub struct PortFile {
     pub nonce: String,
 }
 
+/// S14: the port file the host writes. `PortFile` (S13) keeps reading it: it ignores `snonce`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PortFileExt {
+    pub v: u32,
+    pub port: u16,
+    pub pid: u32,
+    pub nonce: String,
+    /// A second random value that only lives in the port file; the host returns it as the
+    /// `proof` of `held`, which an impostor listening on the port cannot know.
+    pub snonce: String,
+}
+
+/// The decision of the user for a permission.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Behavior {
+    Allow,
+    Deny,
+}
+
 /// Hook -> app, one JSON line.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
@@ -69,6 +96,22 @@ pub enum Request {
     #[serde(rename_all = "camelCase")]
     Ask { v: u32, nonce: String, session_id: String, tool_use_id: String, questions: Vec<AskQuestion> },
     Ping { v: u32, nonce: String },
+    /// S14: a permission to hold. `tool_input` is `null` when `too_long`.
+    #[serde(rename_all = "camelCase")]
+    Perm {
+        v: u32,
+        nonce: String,
+        session_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent_type: Option<String>,
+        tool_name: String,
+        #[serde(default)]
+        tool_input: Value,
+        #[serde(default)]
+        too_long: bool,
+    },
 }
 
 /// App -> hook, one JSON line.
@@ -79,6 +122,10 @@ pub enum Reply {
     Answer { answers: BTreeMap<String, String> },
     Release,
     Pong,
+    /// S14: the permission is held; `proof` is the `snonce` of the port file.
+    Held { ms: u64, proof: String },
+    /// S14: the user decided.
+    Decide { behavior: Behavior },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -235,6 +282,23 @@ pub fn write_line<W: Write, T: Serialize>(w: &mut W, v: &T) -> std::io::Result<(
     w.flush()
 }
 
+/// S14: the port file with the `snonce` (16 hex digits). None when it is missing or has none.
+pub fn read_port_file_ext(path: &Path) -> Option<PortFileExt> {
+    let p: PortFileExt = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    let ok = p.v == PROTOCOL_V && p.port != 0 && p.snonce.len() == 16 && p.snonce.bytes().all(|b| b.is_ascii_hexdigit());
+    ok.then_some(p)
+}
+
+/// What the permission hook prints: one `PermissionRequest` decision. `allow` goes without
+/// `updatedInput`: Claude runs its own input, which is the one the panel showed.
+pub fn perm_output(b: Behavior) -> Value {
+    let decision = match b {
+        Behavior::Allow => json!({ "behavior": "allow" }),
+        Behavior::Deny => json!({ "behavior": "deny", "message": DENY_MESSAGE }),
+    };
+    json!({ "hookSpecificOutput": { "hookEventName": "PermissionRequest", "decision": decision } })
+}
+
 pub fn read_port_file(path: &Path) -> Option<PortFile> {
     let p: PortFile = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
     (p.v == PROTOCOL_V && p.port != 0).then_some(p)
@@ -258,10 +322,14 @@ pub fn run_hook(args: &[String], stdin: impl Read + Send + 'static, out: &mut im
 }
 
 fn hook(args: &[String], stdin: impl Read + Send + 'static, out: &mut impl Write) -> Option<()> {
-    // `perm` only lets the permission pass (S14 will decide here).
-    if arg_after(args, HOOK_FLAG)? != "ask" {
-        return None;
+    match arg_after(args, HOOK_FLAG)? {
+        "ask" => ask_hook(args, stdin, out),
+        "perm" => perm_hook(args, stdin, out),
+        _ => None,
     }
+}
+
+fn ask_hook(args: &[String], stdin: impl Read + Send + 'static, out: &mut impl Write) -> Option<()> {
     let port_file = arg_after(args, PORT_FILE_FLAG)?;
     let raw = read_stdin(stdin)?;
     let input: Value = serde_json::from_slice(&raw).ok()?;
@@ -291,6 +359,71 @@ fn hook(args: &[String], stdin: impl Read + Send + 'static, out: &mut impl Write
     match serde_json::from_str::<Reply>(&read_line_bounded(&mut reader, MAX_LINE).ok()??).ok()? {
         Reply::Answer { answers } if answers_valid(&questions, &answers) => {
             write_line(out, &hook_output(tool_input, &answers)).ok()?;
+            Some(())
+        }
+        _ => None,
+    }
+}
+
+/// S14: the permission hook. Order: stdin, the cheap exits (not a `PermissionRequest`, a tool
+/// that passes, no session), the port file, who listens (live Agent Office exe, then the owner of
+/// the connection), `perm`, `held` with the proof, `decide`. Anything else: no decision.
+fn perm_hook(args: &[String], stdin: impl Read + Send + 'static, out: &mut impl Write) -> Option<()> {
+    let port_file = arg_after(args, PORT_FILE_FLAG)?;
+    let raw = read_stdin(stdin)?;
+    let input: Value = serde_json::from_slice(&raw).ok()?;
+    if input.get("hook_event_name").and_then(Value::as_str) != Some("PermissionRequest") {
+        return None;
+    }
+    let tool_name = input.get("tool_name")?.as_str()?.to_string();
+    if tool_name.is_empty() || PERM_SKIP.contains(&tool_name.as_str()) {
+        return None;
+    }
+    let session_id = input.get("session_id")?.as_str()?.to_string();
+    let text = |k: &str| input.get(k).and_then(Value::as_str).map(str::to_string);
+    let (agent_id, agent_type) = (text("agent_id"), text("agent_type"));
+    let tool_input = input.get("tool_input").cloned().unwrap_or(Value::Null);
+    let pf = read_port_file_ext(Path::new(port_file))?;
+    if !crate::peer::same_exe_alive(pf.pid) {
+        return None;
+    }
+    let stream = connect(pf.port).ok()?;
+    let (SocketAddr::V4(app_end), SocketAddr::V4(own_end)) = (stream.peer_addr().ok()?, stream.local_addr().ok()?) else {
+        return None;
+    };
+    if crate::peer::tcp_owner_pid(app_end, own_end) != Some(pf.pid) {
+        return None;
+    }
+    let mut req = Request::Perm {
+        v: PROTOCOL_V,
+        nonce: pf.nonce.clone(),
+        session_id,
+        agent_id,
+        agent_type,
+        tool_name,
+        tool_input: tool_input.clone(),
+        too_long: false,
+    };
+    let too_long = serde_json::to_string(&tool_input).ok()?.len() > MAX_PERM_INPUT
+        || serde_json::to_string(&req).ok()?.len() + 1 > MAX_LINE;
+    if too_long {
+        if let Request::Perm { tool_input, too_long, .. } = &mut req {
+            *tool_input = Value::Null;
+            *too_long = true;
+        }
+    }
+    let mut writer = stream.try_clone().ok()?;
+    let mut reader = BufReader::new(stream);
+    write_line(&mut writer, &req).ok()?;
+    reader.get_ref().set_read_timeout(Some(Duration::from_millis(HOLD_ACK_MS))).ok()?;
+    let ms = match serde_json::from_str::<Reply>(&read_line_bounded(&mut reader, MAX_LINE).ok()??).ok()? {
+        Reply::Held { ms, proof } if proof == pf.snonce => ms,
+        _ => return None,
+    };
+    reader.get_ref().set_read_timeout(Some(Duration::from_millis(ms.saturating_add(HOLD_SLACK_MS)))).ok()?;
+    match serde_json::from_str::<Reply>(&read_line_bounded(&mut reader, MAX_LINE).ok()??).ok()? {
+        Reply::Decide { behavior } => {
+            write_line(out, &perm_output(behavior)).ok()?;
             Some(())
         }
         _ => None,

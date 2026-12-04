@@ -205,7 +205,7 @@ export class OptionsTab {
     c.dataset.optin = "control";
     c.append(el("h3", "otitle card__title", "Control desde Agent Office"));
     const parts = el("ul", "olist");
-    parts.append(el("li", undefined, "Responder preguntas: disponible"), el("li", undefined, "Aprobar o rechazar permisos: llega en la próxima versión"));
+    parts.append(el("li", undefined, "Responder preguntas: disponible"), el("li", undefined, "Aprobar o rechazar permisos: disponible"));
     c.append(parts);
     const btn = (label: string, kind: "primary" | "danger" | "plain", fid: string, on: () => void): HTMLButtonElement => {
       const b = el("button", `obtn btn${kind === "primary" ? " btn--primary primary" : kind === "danger" ? " btn--danger danger" : ""}`, label);

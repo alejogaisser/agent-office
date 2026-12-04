@@ -4,9 +4,11 @@
 import {
   controlAnswer,
   controlCheck,
+  controlDecide,
   controlEnable,
   controlPreview,
   controlRelease,
+  controlReleasePerm,
   controlRetry,
   controlUndo,
   controlUndoPreview,
@@ -14,11 +16,14 @@ import {
   onControl,
 } from "./ipc";
 import { confirmEnable, confirmUndo, showWriteError } from "./optin-dialog";
+import { isCommandTool, permDetail } from "./perm-card"; // S14
 import type {
   ControlHold,
+  ControlPermHold,
   ControlStatus,
   OptinError,
   OptinPreview,
+  PermRoReason,
   RoReason,
   SessionView,
   UndoOutcome,
@@ -57,8 +62,34 @@ export const RO_TEXT: Record<RoReason, string> = {
   pending: "Conectando con Claude…",
 };
 
+/**
+ * S14: the one sentence a read-only card of a permission shows (the reasons the control gives
+ * to a question, said for deciding).
+ */
+export const RO_PERM_TEXT: Record<PermRoReason, string> = {
+  off: "Solo lectura: Agent Office no está habilitado para decidir. Podés activar el control en Opciones.",
+  before: "Solo lectura: llegó antes de activar el control. Decidí en Claude; los próximos los decidís acá.",
+  closed: "Solo lectura: llegó con Agent Office cerrado y Claude lo pidió solo. Decidí en Claude.",
+  timeout:
+    "Se venció el tiempo: decidí en Claude. El hook se liberó y Claude te muestra su propio diálogo (se cambia en config.json, entre 15 y 600 s).",
+  released: "Solo lectura: lo mandaste a Claude sin decidir. Decidí allá.",
+  down: "El canal con Claude no responde. Decidí en Claude: tu sesión no queda trabada.",
+  retried: "El canal volvió. Este permiso ya quedó en Claude: decidí ahí. El próximo se decide acá.",
+  gone: "Solo lectura: Claude ya no espera la decisión acá. Decidí en Claude.",
+  nohook:
+    "Solo lectura: este pedido no pasó por Agent Office (la sesión puede haber arrancado antes de activar el control). Decidí en Claude.",
+  toolong: "Es demasiado largo para mostrártelo entero acá: decidí en Claude.",
+  plan: "Aprobar un plan se hace en Claude: tiene más opciones que aprobar o rechazar.",
+  pending: "Conectando con Claude…",
+};
+
 /** Reasons that need attention, so the text carries `role="alert"`. */
-export const ALERT_REASONS: ReadonlySet<RoReason> = new Set<RoReason>(["down", "timeout", "format"]);
+export const ALERT_REASONS: ReadonlySet<RoReason | PermRoReason> = new Set<RoReason | PermRoReason>([
+  "down",
+  "timeout",
+  "format",
+  "toolong",
+]);
 
 export type CardMode = { kind: "interactive"; hold: ControlHold } | { kind: "ro"; reason: RoReason };
 
@@ -95,6 +126,39 @@ export function cardMode(
   return ro("nohook");
 }
 
+export type PermCardMode = { kind: "interactive"; hold: ControlPermHold } | { kind: "ro"; reason: PermRoReason };
+
+const permRo = (reason: PermRoReason): PermCardMode => ({ kind: "ro", reason });
+
+/**
+ * S14: why a permission card is interactive or read-only, in this order: control off; a live
+ * hold of the session (the oldest); the reason the host stored for the session; a plan (decided
+ * in Claude); it arrived before the control was activated; before the app started; just seen;
+ * the channel came back after showing «down»; the channel is down; else the hook never came.
+ * Pure: no DOM, no clock.
+ */
+export function permMode(
+  s: SessionView,
+  st: ControlStatus | null,
+  firstSeen: number | undefined,
+  now: number,
+  wasDown?: boolean,
+): PermCardMode {
+  if (!st || st.state === "off") return permRo("off");
+  const hold = st.permHolds.filter((h) => h.sessionId === s.id).sort((a, b) => a.createdAt - b.createdAt)[0];
+  if (hold) return { kind: "interactive", hold };
+  const stored = st.permReadOnly.filter((r) => r.sessionId === s.id).sort((a, b) => b.at - a.at)[0];
+  if (stored) return permRo(stored.reason);
+  if (s.waitDetail?.kind === "tool" && s.waitDetail.tool === "ExitPlanMode") return permRo("plan");
+  const since = s.wait?.since ?? 0;
+  if (since < st.activatedAt) return permRo("before");
+  if (since < st.appStartedAt) return permRo("closed");
+  if (firstSeen !== undefined && now - firstSeen < PENDING_MS) return permRo("pending");
+  if (st.state !== "down" && wasDown) return permRo("retried");
+  if (st.state === "down") return permRo("down");
+  return permRo("nohook");
+}
+
 /** What the user answered, as «A» y «B, C» (labels only). */
 export function answeredText(h: ControlHold, picks: number[][]): string {
   const parts = h.questions.map((q, i) => `«${(picks[i] ?? []).slice().sort((a, b) => a - b).map((o) => q.options[o]?.label ?? "").join(", ")}»`);
@@ -124,6 +188,10 @@ button.plink { padding: 0; margin-left: 4px; background: none; border: 0; color:
 .obtn:hover { background: #2c3340; }
 .obtn.primary { border-color: #4f7cac; background: #333c4d; font-weight: 600; }
 .obtn.danger { border-color: #c0504d; }
+div.wperm pre { max-height: 16em; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+div.wperm p.wlabel { margin: 6px 0 2px; font-weight: 600; font-size: 12px; }
+div.wperm code.wpath { display: block; margin: 4px 0; overflow-wrap: anywhere; }
+.wbtn.danger { border-color: #c0504d; }
 `;
 
 function ensureStyle(): void {
@@ -147,6 +215,12 @@ export class ControlUi {
   private sent = new Map<string, { at: number; hold: ControlHold }>();
   /** `toolUseId`s whose card showed «down»: if the channel comes back they read «retried». */
   private wasDown = new Set<string>();
+  /** S14: session -> when the decision went out, with the hold as it was. */
+  private sentPerm = new Map<string, { at: number; hold: ControlPermHold }>();
+  /** S14: the scroll of each block of a permission (by `data-fid`), kept across redraws. */
+  private scrollPos = new Map<string, number>();
+  /** S14: set by the panel: the label of a subagent of a session, if the store knows it. */
+  agentLabel: (sessionId: string, agentId: string) => string | null = () => null;
   private timer: number | null = null;
   private lastCheck = 0;
 
@@ -203,6 +277,145 @@ export class ControlUi {
   reasonFor(s: SessionView): RoReason {
     const m = this.modeFor(s);
     return m.kind === "ro" ? m.reason : "off";
+  }
+
+  /** S14: the mode of a permission card now. The first look starts its «pending» second. */
+  permModeFor(s: SessionView): PermCardMode {
+    const key = `perm:${s.id}`;
+    const now = Date.now();
+    if (!this.firstSeen.has(key)) this.firstSeen.set(key, now);
+    const m = permMode(s, this.status, this.firstSeen.get(key), now, this.wasDown.has(key));
+    if (m.kind === "ro" && m.reason === "down") this.wasDown.add(key);
+    const sent = this.sentPerm.get(s.id);
+    if (sent && now - sent.at < SENT_KEEP_MS) {
+      if (m.kind === "interactive") {
+        // another hold of the session shows as it is; the decided one keeps «Enviando…»
+        return m.hold.holdId === sent.hold.holdId ? { kind: "interactive", hold: { ...m.hold, sending: true } } : m;
+      }
+      if (m.reason === "nohook" || m.reason === "down" || m.reason === "pending") {
+        return { kind: "interactive", hold: { ...sent.hold, sending: true } };
+      }
+    }
+    return m;
+  }
+
+  permReasonFor(s: SessionView): PermRoReason {
+    const m = this.permModeFor(s);
+    return m.kind === "ro" ? m.reason : "off";
+  }
+
+  /** S14: draws the interactive permission card into `body`. False when the card is read-only. */
+  permissionBody(body: HTMLElement, s: SessionView): boolean {
+    const m = this.permModeFor(s);
+    if (m.kind !== "interactive") return false;
+    body.append(this.permCard(s, m.hold));
+    return true;
+  }
+
+  /** S14: puts every block of a permission back where the user had scrolled it. */
+  restoreScroll(root: ParentNode): void {
+    root.querySelectorAll<HTMLElement>("div.wperm pre[data-fid]").forEach((pre) => {
+      const at = this.scrollPos.get(pre.dataset.fid ?? "");
+      if (at !== undefined && pre.scrollTop !== at) pre.scrollTop = at;
+    });
+  }
+
+  private permCard(s: SessionView, h: ControlPermHold): HTMLElement {
+    const sending = h.sending;
+    const box = el("div", "wperm");
+    box.dataset.control = "perm";
+    box.dataset.holdId = h.holdId;
+    const intro = el("p", "whint", "Pide permiso para usar ");
+    intro.append(el("strong", undefined, h.toolName), ":");
+    box.append(intro);
+    if (h.agentId || h.agentType) box.append(el("p", "wagent", `Lo pide ${this.who(s, h)} (subagente).`));
+    for (const e of permDetail(h, s.id)) {
+      box.append(e);
+      if (e instanceof HTMLPreElement) {
+        const fid = e.dataset.fid ?? "";
+        e.addEventListener("scroll", () => this.scrollPos.set(fid, e.scrollTop));
+      }
+    }
+    const more = (this.status?.permHolds ?? []).filter((x) => x.sessionId === s.id).length - 1;
+    if (more > 0) {
+      box.append(
+        el(
+          "p",
+          "whint wmore",
+          more === 1
+            ? "Hay 1 permiso más esperando en esta sesión: aparece cuando decidas este."
+            : `Hay ${more} permisos más esperando en esta sesión: aparecen cuando decidas este.`,
+        ),
+      );
+    }
+    const approve = el("button", "wbtn btn btn--primary primary", sending ? "Enviando…" : "Aprobar");
+    approve.type = "button";
+    approve.dataset.fid = `perm-approve:${s.id}`;
+    approve.dataset.holdId = h.holdId;
+    approve.disabled = sending;
+    approve.addEventListener("click", () => void this.decide(s, h, true));
+    const reject = el("button", "wbtn btn btn--danger danger", "Rechazar");
+    reject.type = "button";
+    reject.dataset.fid = `perm-reject:${s.id}`;
+    reject.dataset.holdId = h.holdId;
+    reject.disabled = sending;
+    reject.addEventListener("click", () => void this.decide(s, h, false));
+    const release = el("button", "wbtn btn", "Decidir en Claude");
+    release.type = "button";
+    release.dataset.fid = `perm-release:${s.id}`;
+    release.dataset.holdId = h.holdId;
+    release.disabled = sending;
+    release.addEventListener("click", () => void this.releasePerm(s, h));
+    const row = el("div", "wrow");
+    row.append(approve, reject, release);
+    const help = el("p", "whint wcountdown");
+    const time = document.createElement("time");
+    time.dataset.countUntil = String(h.deadline);
+    time.textContent = formatElapsed(h.deadline - Date.now());
+    help.append(
+      "Tenés ",
+      time,
+      " para decidir acá y después pasa a Claude. Mientras tanto también podés decidir en Claude: gana lo primero.",
+    );
+    box.append(row, help);
+    return box;
+  }
+
+  /** «Main» or the label of the subagent that asks. */
+  private who(s: SessionView, h: ControlPermHold): string {
+    if (h.agentId) {
+      const label = this.agentLabel(s.id, h.agentId);
+      if (label) return label;
+    }
+    return h.agentType ?? "un subagente";
+  }
+
+  /** One tap on «Aprobar» or «Rechazar»: no confirmation (A14). A second tap does nothing. */
+  private async decide(s: SessionView, h: ControlPermHold, allow: boolean): Promise<void> {
+    const prev = this.sentPerm.get(s.id);
+    if (prev && prev.hold.holdId === h.holdId && Date.now() - prev.at < SENT_KEEP_MS) return;
+    this.sentPerm.set(s.id, { at: Date.now(), hold: h });
+    this.onChange();
+    try {
+      await controlDecide(s.id, h.holdId, allow);
+      const what = isCommandTool(h) ? "el comando" : h.toolName;
+      this.onNote(
+        allow
+          ? `Aprobaste ${what} en ${s.title}.${isCommandTool(h) ? " Se ejecuta ahora." : ""}`
+          : `Rechazaste ${what} en ${s.title}. ${h.agentId || h.agentType ? this.who(s, h) : "Main"} lo ve como rechazado.`,
+      );
+    } catch {
+      this.sentPerm.delete(s.id);
+      this.onNote("No pude mandar la decisión: el permiso ya no está retenido. Mirá Claude.");
+      this.onChange();
+    }
+  }
+
+  /** S14: «Decidir en Claude»: frees the hook without deciding, then brings Claude forward. */
+  private async releasePerm(s: SessionView, h: ControlPermHold): Promise<void> {
+    await controlReleasePerm(s.id, h.holdId).catch(() => {});
+    this.onNote("Liberé la sesión sin decidir: Claude te muestra su propio diálogo.");
+    this.goClaude(s.id);
   }
 
   /** Draws the interactive card into `body`. False when the card is read-only. */
@@ -342,10 +555,12 @@ export class ControlUi {
     let nextAt: number | null = null;
     let needCheck = false;
     for (const s of waiting) {
-      if (s.wait?.reason !== "question") continue;
-      const key = s.waitToolUseId ?? s.id;
+      // S14: a permission wait is counted too (key `perm:<sid>`)
+      if (s.wait?.reason !== "question" && s.wait?.reason !== "permission") continue;
+      const isPerm = s.wait.reason === "permission";
+      const key = isPerm ? `perm:${s.id}` : (s.waitToolUseId ?? s.id);
       live.add(key);
-      const m = this.modeFor(s);
+      const m = isPerm ? this.permModeFor(s) : this.modeFor(s);
       if (m.kind !== "ro") continue;
       if (m.reason === "pending") {
         const at = (this.firstSeen.get(key) ?? Date.now()) + PENDING_MS;
@@ -358,6 +573,10 @@ export class ControlUi {
     for (const k of [...this.sent.keys()]) if (!live.has(k)) this.sent.delete(k);
     for (const k of [...this.picks.keys()]) if (!live.has(k)) this.picks.delete(k);
     for (const k of [...this.wasDown]) if (!live.has(k)) this.wasDown.delete(k);
+    for (const k of [...this.sentPerm.keys()]) if (!live.has(`perm:${k}`)) this.sentPerm.delete(k);
+    for (const k of [...this.scrollPos.keys()]) {
+      if (![...live].some((l) => l.startsWith("perm:") && k.includes(`:${l.slice(5)}`))) this.scrollPos.delete(k);
+    }
     if (nextAt !== null && this.timer === null) {
       this.timer = window.setTimeout(
         () => {

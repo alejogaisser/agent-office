@@ -137,6 +137,15 @@ export function controlRelease(sessionId: string, toolUseId: string): Promise<vo
   return invoke<void>("control_release", { sessionId, toolUseId });
 }
 
+// S14: approve or reject a held permission, or send it to Claude without deciding.
+export function controlDecide(sessionId: string, holdId: string, allow: boolean): Promise<void> {
+  return invoke<void>("control_decide", { sessionId, holdId, allow });
+}
+
+export function controlReleasePerm(sessionId: string, holdId: string): Promise<void> {
+  return invoke<void>("control_release_perm", { sessionId, holdId });
+}
+
 export function controlCheck(): Promise<ControlStatus> {
   return invoke<ControlStatus>("control_check");
 }

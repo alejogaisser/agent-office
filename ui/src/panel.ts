@@ -2,7 +2,7 @@ import { usagePanel } from "./usage-panel"; // codex: mount in Ahora.
 import type { Store } from "./store";
 import type { FocusResult } from "./ipc";
 import type { SessionView, WaitDetail } from "./types";
-import { ALERT_REASONS, RO_TEXT, type ControlUi } from "./control"; // S13
+import { ALERT_REASONS, RO_PERM_TEXT, RO_TEXT, type ControlUi } from "./control"; // S13, S14
 import { REASON_ICON, REASON_LABEL, timeEl } from "./waits";
 
 export type TabKey = "ahora" | "consumo" | "sesion" | "opciones";
@@ -75,6 +75,8 @@ export class Panel {
     private control: ControlUi,
   ) {
     control.goClaude = (id) => this.h.onGoClaude(id);
+    // S14: the label of the subagent that asks for a permission
+    control.agentLabel = (sid, aid) => this.store.agent(sid, aid)?.role.label ?? null;
     // S4 to S8 register their tabs with registerTab.
     this.tabs = [{ key: "ahora", label: "Ahora", render: (b) => this.renderAhora(b) }];
     root.lang = "es-AR";
@@ -238,6 +240,7 @@ export class Panel {
     this.renderTabs(n);
     this.body.replaceChildren();
     this.tabs.find((t) => t.key === this.tab)?.render(this.body);
+    this.control.restoreScroll(this.body); // S14: keep the scroll of a permission's blocks
     if (this.tab === "ahora") this.body.append(usagePanel.element); // codex: consumption section.
     if (focusId) this.body.querySelector<HTMLElement>(`[data-fid="${CSS.escape(focusId)}"]`)?.focus();
   }
@@ -344,18 +347,15 @@ export class Panel {
       body.append(this.roRow(s, goClaude, reason), this.reasonEl(reason, RO_TEXT[reason]));
       return body;
     }
+    // S14: with the control on and the permission held, the card is the interactive one
+    if (this.control.permissionBody(body, s)) return body;
     this.permissionBody(body, s);
-    // S14 will decide permissions here; until then the hook lets them through (AC162).
-    const reason = this.control.isOn() ? "noperm" : "off";
-    body.append(
-      this.roRow(s, goClaude, reason),
-      this.reasonEl(
-        reason,
-        reason === "off"
-          ? "Solo lectura: Agent Office no está habilitado para decidir."
-          : "Solo lectura: aprobar o rechazar desde acá llega en la próxima versión. Decidí en Claude.",
-      ),
-    );
+    const reason = this.control.permReasonFor(s);
+    if (reason === "pending") {
+      body.append(this.reasonEl(reason, RO_PERM_TEXT[reason]));
+      return body;
+    }
+    body.append(this.roRow(s, goClaude, reason), this.reasonEl(reason, RO_PERM_TEXT[reason]));
     return body;
   }
 
