@@ -14,10 +14,6 @@ export class Labels {
     for (const c of cells) {
       const el = document.createElement("div");
       el.className = "cell-label cell-" + c.kind;
-      el.style.fontSize = "12px";
-      el.style.background = "#171b24";
-      el.style.padding = "0 2px";
-      el.style.borderRadius = "2px";
       const label = c.kind === "stairs" ? c.label + " · " + team : c.label;
       el.textContent = label;
       this.parent.appendChild(el);

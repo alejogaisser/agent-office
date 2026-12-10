@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="es-AR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; base-uri 'none'">
+  <title>Agent Office — Direcciones S18</title>
+  <link rel="stylesheet" href="preview.css">
+  <script src="preview.js" defer></script>
+</head>
+<body data-direction="mission">
+  <header class="review">
+    <div class="review-heading"><strong>Agent Office</strong><span>Exploración S18</span></div>
+    <nav class="directions" aria-label="Dirección visual">
+      <button data-direction="mission" aria-pressed="true">Control de misión</button>
+      <button data-direction="workshop" aria-pressed="false">Taller orbital</button>
+      <button data-direction="archive" aria-pressed="false">Archivo nocturno</button>
+    </nav>
+    <a href="auditoria.html">Ver estado actual</a>
+  </header>
+  <main>
+    <div class="workspace">
+      <aside class="sidebar" aria-label="Sesiones">
+        <div class="sidebar-heading">
+          <div class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+          <div><h1>Oficina</h1><p>Sesiones de Claude</p></div>
+        </div>
+        <div class="session-list">
+          <h2>En curso <span>02</span></h2>
+          <button class="session" data-session="office" aria-pressed="true" title="Revisión del selector de sesiones, la navegación y sus estados">
+            <strong>Revisión del selector de sesiones, la navegación y sus estados</strong>
+            <small>Agent Office</small><span class="session-state" data-tone="waiting">Pregunta pendiente</span>
+          </button>
+          <div class="floors" aria-label="Pisos de Revisión del selector">
+            <button data-floor="Software" aria-pressed="true"><span>02</span> Software <b>4</b></button>
+            <button data-floor="General" aria-pressed="false"><span>01</span> General <b>2</b></button>
+          </div>
+          <button class="session" data-session="control" aria-pressed="false" title="Reglas de publicación">
+            <strong>Reglas de publicación</strong><small>QueVenta</small><span class="session-state" data-tone="working">En actividad</span>
+          </button>
+        </div>
+        <div class="connection"><span class="status-dot"></span> Lectura local</div>
+      </aside>
+      <section class="stage" aria-labelledby="floor-title">
+        <canvas id="office" aria-label="Maqueta isométrica de la oficina. Los estados también están disponibles en el panel." role="img"></canvas>
+        <header class="stage-heading">
+          <div><p id="project-label">Agent Office · Piso 02</p><h2 id="floor-title">Software</h2></div>
+          <button class="btn" id="lighting" type="button" aria-pressed="false">Ver noche</button>
+        </header>
+        <div id="room-labels" aria-hidden="true"></div>
+        <div class="stage-bottom">
+          <div id="scene-event" role="status">Arquitecta · Espera respuesta</div>
+          <div class="camera" aria-label="Cámara">
+            <button class="btn" data-camera="-1" aria-label="Girar a la izquierda">↶</button>
+            <button class="btn" data-camera="0">Ajustar</button>
+            <button class="btn" data-camera="1" aria-label="Girar a la derecha">↷</button>
+          </div>
+        </div>
+      </section>
+      <aside class="panel" aria-label="Actividad de la sesión">
+        <div class="panel-heading"><h2>Actividad</h2><span>En vivo</span></div>
+        <div class="tabs" role="tablist" aria-label="Actividad">
+          <button id="tab-now" role="tab" aria-controls="panel-now" aria-selected="true">Ahora</button>
+          <button id="tab-usage" role="tab" aria-controls="panel-usage" aria-selected="false" tabindex="-1">Consumo</button>
+          <button id="tab-session" role="tab" aria-controls="panel-session" aria-selected="false" tabindex="-1">Sesión</button>
+          <button id="tab-options" role="tab" aria-controls="panel-options" aria-selected="false" tabindex="-1">Opciones</button>
+        </div>
+        <div class="tab-content" id="panel-now" role="tabpanel" aria-labelledby="tab-now" tabindex="0">
+          <h3 id="attention-title">Requiere atención <span>1</span></h3>
+          <article class="card attention">
+            <div class="card-row"><span class="chip" data-tone="waiting">Pregunta</span><time>01:24</time></div>
+            <h4 class="card__title">¿Qué alcance debería validar?</h4>
+            <p class="card__meta">Arquitecta · Revisión del selector</p>
+            <div class="card-action"><button class="btn btn--primary" id="open-question" aria-expanded="false" aria-controls="question-preview">Ver pregunta</button></div>
+            <div class="question-preview" id="question-preview" hidden><p>1. Solo el selector</p><p>2. Selector y navegación</p><small>Vista previa de solo lectura.</small></div>
+          </article>
+          <h3>En el piso</h3>
+          <ul class="activity-list">
+            <li><span class="role-icon">D</span><div><strong>Desarrollador</strong><small>Edit · sidebar.ts</small></div><span class="chip" data-tone="working">Editando</span></li>
+            <li><span class="role-icon">T</span><div><strong>Tester</strong><small>Bash · pruebas de UI</small></div><span class="chip" data-tone="working">Probando</span></li>
+            <li><span class="role-icon">R</span><div><strong>Revisor</strong><small>Informe entregado</small></div><span class="chip" data-tone="done">Listo</span></li>
+          </ul>
+          <div class="quick-usage"><span>Ventana de 5 h</span><strong>38,4 k <small>tokens</small></strong></div>
+        </div>
+        <div class="tab-content" id="panel-usage" role="tabpanel" aria-labelledby="tab-usage" tabindex="0" hidden>
+          <h3>Ventana de 5 h</h3>
+          <article class="card usage"><div class="metric">38,4 k <small>tokens</small></div><p>00:46 para el próximo reinicio estimado</p><p>Sin choques registrados para estimar el porcentaje.</p></article>
+          <h3>Por origen</h3>
+          <ul class="detail-list"><li><span>Sesión principal</span><strong>29,2 k</strong></li><li><span>Subagentes</span><strong>9,2 k</strong></li></ul>
+        </div>
+        <div class="tab-content" id="panel-session" role="tabpanel" aria-labelledby="tab-session" tabindex="0" hidden>
+          <h3>Sesión seleccionada</h3>
+          <article class="card"><h4 class="card__title" id="session-title">Revisión del selector de sesiones, la navegación y sus estados</h4><p class="card__meta" id="session-project">Agent Office</p></article>
+          <h3>Actividad reciente</h3>
+          <ul class="detail-list"><li><span>Desarrollador · Edit</span><time>17:52</time></li><li><span>Revisor · Informe entregado</span><time>17:50</time></li></ul>
+        </div>
+        <div class="tab-content" id="panel-options" role="tabpanel" aria-labelledby="tab-options" tabindex="0" hidden>
+          <h3>Configuración local</h3>
+          <article class="card"><h4 class="card__title">Avisos de Windows</h4><p class="card__meta">Se aplican cuando la oficina queda sin foco.</p><ul class="detail-list"><li><span>Preguntas</span><span class="chip" data-tone="quiet">Apagado</span></li><li><span>Límite de 5 h</span><span class="chip" data-tone="working">Prendido · 80 %</span></li></ul></article>
+          <article class="card"><h4 class="card__title">Registro de uso</h4><p class="card__meta">Hora, tipo e identificador de sesión.</p><span class="chip" data-tone="working">Prendido</span></article>
+        </div>
+      </aside>
+    </div>
+    <section class="review-notes" aria-label="Controles de la maqueta y fichas de diseño">
+      <div class="event-controls"><strong>Probar un evento</strong><button data-event="launch">Lanzamiento</button><button data-event="report">Informe</button><button data-event="edit">Edit / Bash</button><button data-event="wait">Espera</button><label><input type="checkbox" id="reduced"> Menos movimiento</label></div>
+      <p id="direction-summary"></p>
+      <p id="token-summary"></p>
+      <a href="lectura.md">Comparación, nombres y costo estimado</a>
+    </section>
+  </main>
+</body>
+</html>

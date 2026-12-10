@@ -3,9 +3,9 @@ import type { Activity } from "../types";
 /** Monitor screen color per activity. */
 export const MONITOR_COLOR: Record<Activity, number> = {
   thinking: 0x7fb3d5,
-  writing: 0x6fcf97,
+  writing: 0x7de9fb,
   reading: 0x56ccf2,
-  running: 0xf2c94c,
+  running: 0x83caff,
   browsing: 0xbb86fc,
   delegating: 0xf2994a,
   planning: 0x9ad0c2,
@@ -26,7 +26,7 @@ export const BUBBLE: Record<Activity, string> = {
   delegating: "",
   planning: "",
   tool: "",
-  waiting: "?",
+  waiting: "En espera",
   sleeping: "zZ",
   done: "✓",
   error: "!",

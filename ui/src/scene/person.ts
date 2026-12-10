@@ -34,7 +34,7 @@ function material(color: number): THREE.MeshLambertMaterial {
   return m;
 }
 
-export type Pose = "sit" | "stand" | "walk" | "sleep" | "done";
+export type Pose = "sit" | "stand" | "walk" | "sleep" | "done" | "hold";
 
 export interface Person {
   id: string;
@@ -143,7 +143,7 @@ export function setPose(p: Person, pose: Pose): void {
   p.legL.rotation.set(0, 0, 0);
   p.legR.rotation.set(0, 0, 0);
   p.rig.position.y = 0;
-  if (pose === "sit" || pose === "sleep") {
+  if (pose === "sit" || pose === "sleep" || pose === "hold") {
     p.legL.rotation.x = -Math.PI / 2;
     p.legR.rotation.x = -Math.PI / 2;
     p.armL.rotation.x = -1.0;
@@ -155,6 +155,11 @@ export function setPose(p: Person, pose: Pose): void {
     p.head.position.set(0, 1.12, 0.1);
     p.armL.rotation.x = -0.2;
     p.armR.rotation.x = -0.2;
+  }
+  if (pose === "hold") {
+    p.head.rotation.x = -0.15;
+    p.armL.rotation.x = -0.25;
+    p.armR.rotation.x = -0.4;
   }
 }
 
@@ -173,13 +178,15 @@ export function setActivity(p: Person, a: AgentView, atDesk: boolean): void {
   p.working = WORKING.has(a.activity);
   if (!p.busy) {
     p.seated = atDesk;
-    setPose(p, !atDesk ? "stand" : a.activity === "sleeping" ? "sleep" : "sit");
+    const seatPose = a.activity === "sleeping" ? "sleep" : a.activity === "waiting" ? "hold" : "sit";
+    setPose(p, !atDesk ? "stand" : seatPose);
     if (atDesk && a.activity === "delegating") p.armR.rotation.x = -2.6;
   }
   if (p.bubble) {
     const text = BUBBLE[a.activity];
+    p.bubble.dataset.activity = a.activity;
     p.bubble.textContent = text;
-    p.bubble.style.display = text ? "block" : "none";
+    p.bubble.style.display = text && !p.busy ? "block" : "none";
   }
 }
 
@@ -189,6 +196,15 @@ export function animateTyping(p: Person, now: number): void {
   const s = Math.sin(now * Math.PI / 250) * 0.12;
   p.armL.rotation.x = -1.0 + s;
   p.armR.rotation.x = -1.0 - s;
+}
+
+/** Short tool feedback that settles at the resting keyboard pose. */
+export function toolGesture(p: Person, progress: number): void {
+  if (p.busy || p.pose !== "sit" || !p.working) return;
+  const amplitude = Math.sin(progress * Math.PI) * 0.19;
+  const step = Math.sin(progress * Math.PI * 10) * amplitude;
+  p.armL.rotation.x = -1 + step;
+  p.armR.rotation.x = -1 - step;
 }
 
 export function disposePerson(p: Person): void {

@@ -3,6 +3,7 @@ import type { Store } from "./store";
 import type { FocusResult } from "./ipc";
 import type { SessionView, WaitDetail } from "./types";
 import { REASON_ICON, REASON_LABEL, timeEl } from "./waits";
+import { bindFullSessionName, sessionName, sessionNames, type SessionName } from "./session-name"; // codex: shared presentation.
 
 export type TabKey = "ahora" | "consumo" | "sesion" | "opciones";
 
@@ -71,8 +72,8 @@ export class Panel {
     this.tabs = [{ key: "ahora", label: "Ahora", render: (b) => this.renderAhora(b) }];
     root.lang = "es-AR";
     const head = el("header", "phead");
-    head.append(el("h1", undefined, "Panel"));
-    this.hideBtn = el("button", "phide", "Ocultar ›");
+    head.append(el("h1", undefined, "Actividad")); // codex: Control de misión heading.
+    this.hideBtn = el("button", "phide btn", "Ocultar ›"); // codex: unified controls.
     this.hideBtn.type = "button";
     this.hideBtn.title = "Ocultar el panel y devolverle espacio al 3D";
     this.hideBtn.addEventListener("click", () => this.setCollapsed(true));
@@ -180,7 +181,7 @@ export class Panel {
       this.tab,
       this.store.selectedId ?? "",
       `${expanded}|${detail}|${this.banner ? this.banner.id + this.banner.result : ""}|${this.finishedLimit}`,
-      ...waiting.map((s) => `${s.id}|${s.wait!.reason}|${s.wait!.since}|${s.title}|${s.project}`),
+      ...waiting.map((s) => `${s.id}|${s.wait!.reason}|${s.wait!.since}|${s.displayName}|${s.project}|${s.startedAt}`), // codex: presentation changes invalidate the panel.
       this.tabs.find((t) => t.key === this.tab)?.signature?.() ?? "",
     ].join("\n");
     if (sig === this.signature) return;
@@ -227,25 +228,30 @@ export class Panel {
     }
     const ul = el("ul", "wlist");
     const expanded = this.expandedId(waiting);
-    for (const s of waiting) ul.append(this.card(s, s.id === expanded));
+    const names = sessionNames(waiting); // codex: disambiguate the project fallback.
+    for (const s of waiting) ul.append(this.card(s, s.id === expanded, names.get(s.id)!));
     body.append(ul);
   }
 
-  private card(s: SessionView, expanded: boolean): HTMLElement {
+  private card(s: SessionView, expanded: boolean, name: SessionName): HTMLElement {
     const w = s.wait!;
-    const li = el("li", "wcard" + (s.id === this.store.selectedId ? " sel" : ""));
+    const li = el("li", "wcard card" + (s.id === this.store.selectedId ? " sel" : "")); // codex: shared card surface.
     const b = el("button", "whead");
     b.type = "button";
     b.dataset.id = s.id;
     b.dataset.fid = `head:${s.id}`;
     b.setAttribute("aria-expanded", String(expanded));
-    const badge = el("span", `wbadge ${w.reason}`);
+    const badge = el("span", `wbadge chip ${w.reason}`); // codex: chip retains the textual reason.
+    badge.dataset.tone = w.reason === "finished" ? "done" : "waiting";
     const icon = el("span", "wicon", REASON_ICON[w.reason]);
     icon.setAttribute("aria-hidden", "true");
     badge.append(icon, document.createTextNode(REASON_LABEL[w.reason]));
     const text = el("span", "wtext");
-    text.append(el("span", "wtitle", s.title), el("span", "wproj", s.project));
+    const title = el("span", "wtitle", name.title); // codex: full name remains keyboard-accessible.
+    text.append(title);
+    if (name.detail) text.append(el("span", "wproj card__meta", name.detail));
     b.append(badge, text, timeEl(w.since));
+    bindFullSessionName(b, title, name);
     b.addEventListener("click", () => this.h.onSelect(s.id));
     li.append(b);
     if (expanded) li.append(this.cardBody(s));
@@ -253,7 +259,7 @@ export class Panel {
   }
 
   private button(label: string, fid: string, onClick: () => void, primary = false): HTMLButtonElement {
-    const b = el("button", "wbtn" + (primary ? " primary" : ""), label);
+    const b = el("button", "wbtn btn" + (primary ? " primary btn--primary" : ""), label); // codex: unified controls.
     b.type = "button";
     b.dataset.fid = fid;
     b.addEventListener("click", onClick);
@@ -341,7 +347,8 @@ export class Panel {
   }
 
   private bannerEl(b: Banner): HTMLElement {
-    const title = this.store.sessions.get(b.id)?.title ?? "la sesión";
+    const session = this.store.sessions.get(b.id); // codex: distinguish session labels from prompts.
+    const title = session ? sessionName(session).title : "la sesión";
     const box = el("div", "pbanner");
     box.setAttribute("role", "status");
     const note =
@@ -361,7 +368,7 @@ export class Panel {
 
   /** Screen-reader messages for additions and removals only, never for the running clock. */
   private announce(waiting: SessionView[]): void {
-    const now = new Map(waiting.map((s) => [s.id, `${s.title}|${REASON_LABEL[s.wait!.reason]}`]));
+    const now = new Map(waiting.map((s) => [s.id, sessionName(s).title])); // codex: announce the same name as the card.
     if (this.firstRender) {
       this.firstRender = false;
       this.announced = now;
@@ -369,10 +376,10 @@ export class Panel {
     }
     const msgs: string[] = [];
     for (const s of waiting) {
-      if (!this.announced.has(s.id)) msgs.push(`${s.title} te espera · ${REASON_LABEL[s.wait!.reason]}`);
+      if (!this.announced.has(s.id)) msgs.push(`${now.get(s.id)} te espera · ${REASON_LABEL[s.wait!.reason]}`);
     }
     for (const [id, v] of this.announced) {
-      if (!now.has(id)) msgs.push(`${v.split("|")[0]} ya no te espera`);
+      if (!now.has(id)) msgs.push(`${v} ya no te espera`);
     }
     this.announced = now;
     if (msgs.length) this.live.textContent = msgs.join(". ");
