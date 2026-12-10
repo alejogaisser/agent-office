@@ -5,6 +5,7 @@ import type { Catalog } from "./types";
 import { WORKING } from "./types";
 import { REASON_LABEL, timeEl } from "./waits";
 import { appendStaleToggle, STALE_TOGGLE_ID, staleRowTitle } from "./stale";
+import { bindFullSessionName, sessionNames } from "./session-name";
 
 export interface SidebarHandlers {
   onBuilding: (id: string) => void;
@@ -37,24 +38,32 @@ export function renderSidebar(el: HTMLElement, store: Store, catalog: Catalog | 
   el.replaceChildren();
   const head = document.createElement("div");
   head.className = "elev-head";
-  head.textContent = "Buildings";
+  const titleText = document.createElement("strong");
+  titleText.textContent = "Oficina";
+  const titleHint = document.createElement("span");
+  titleHint.textContent = "Sesiones de Claude";
+  head.append(titleText, titleHint);
   el.appendChild(head);
-  for (const s of store.listed()) {
+  const listed = store.listed();
+  const names = sessionNames(listed);
+  for (const s of listed) {
+    const name = names.get(s.id)!;
     const selected = s.id === store.selectedId;
     const row = document.createElement("button");
     row.type = "button";
     row.className = "building" + (selected ? " selected" : "");
     row.dataset.id = s.id;
+    row.setAttribute("aria-pressed", String(selected));
     const dot = document.createElement("span");
     dot.className = "dot " + s.status;
     const text = document.createElement("span");
     text.className = "floor-text";
     const title = document.createElement("span");
     title.className = "floor-title";
-    title.textContent = s.title;
+    title.textContent = name.title;
     const proj = document.createElement("span");
     proj.className = "floor-project";
-    proj.textContent = s.project;
+    proj.textContent = name.detail;
     const status = document.createElement("span");
     status.className = "floor-status";
     if (s.wait && s.status !== "closed") {
@@ -67,8 +76,11 @@ export function renderSidebar(el: HTMLElement, store: Store, catalog: Catalog | 
       row.classList.add("stale");
       row.title = staleRowTitle(s, store.staleAfterMinutes);
     }
-    text.append(title, proj, status);
+    text.append(title);
+    if (name.detail) text.append(proj);
+    text.append(status);
     row.append(dot, text);
+    bindFullSessionName(row, title, name);
     row.addEventListener("click", () => h.onBuilding(s.id));
     el.appendChild(row);
     if (!selected || !catalog) continue;

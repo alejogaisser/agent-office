@@ -43,6 +43,7 @@ import { OptionsTab } from "./options";
 import { ControlUi } from "./control"; // S13
 import { WaitPills } from "./pills";
 import { syncWaitClock } from "./waits";
+import { sessionNames } from "./session-name"; // codex: use display names in the session rankings.
 import type { Catalog, Delta, Handoff } from "./types";
 
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
@@ -214,6 +215,7 @@ function onDeltaMsg(d: Delta): void {
     return;
   }
   noteDelta(d.agentsUpserted.length + d.sessionsUpserted.length + d.spawned.length);
+  office.discardReports(d.sessionsRemoved); // codex: bound live report deduplication to existing sessions.
   const ch = store.apply(d);
   const handoffs = store.pendingHandoffs;
   store.pendingHandoffs = [];
@@ -230,8 +232,8 @@ function onDeltaMsg(d: Delta): void {
   if (catalogFailed) return;
   if (office.sessionId !== sel.id || office.floorKey !== store.selectedFloor) {
     buildScene();
-  } else if (ch.sessions.has(sel.id)) {
-    office.applyDelta(sel, handoffs);
+  } else if (ch.sessions.has(sel.id) || d.reports?.some((report) => report.sessionId === sel.id)) {
+    office.applyDelta(sel, handoffs, d.spawned, d.reports); // codex: tick only live events for the visible selection.
   }
   updateAmbient();
 }
@@ -275,6 +277,7 @@ document.addEventListener("visibilitychange", () => {
   void setVisible(!document.hidden);
   if (document.hidden) {
     store.pendingHandoffs = [];
+    office.cancelLiveMotion(); // codex: settle destination and gestures on hide.
     syncWaitClock(false);
     updateAmbient();
   } else {
@@ -333,6 +336,7 @@ async function start(): Promise<void> {
     setMinimized(m);
     if (m) {
       store.pendingHandoffs = [];
+      office.cancelLiveMotion(); // codex: do not catch up on restore.
       syncWaitClock(false);
     }
     updateAmbient();
@@ -350,7 +354,9 @@ usagePanel.setNavigation(() => {
   usagePanel.focusRankings();
 }, (id) => {
   const session = store.sessions.get(id);
-  return session ? { title: session.title, closed: session.status === "closed" } : undefined;
+  if (!session) return undefined;
+  const name = sessionNames(store.sessions.values()).get(id)!; // codex: project or disambiguating start time.
+  return { title: name.detail ? `${name.title} · ${name.detail}` : name.title, closed: session.status === "closed" };
 });
 panel.registerTab({ key: "consumo", label: "Consumo", render: (body) => usagePanel.mountRankings(body) });
 

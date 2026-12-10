@@ -78,7 +78,7 @@ class UsagePanel {
 
     const view = document.createElement("button");
     view.type = "button";
-    view.className = "wbtn quota-rank-link";
+    view.className = "btn wbtn quota-rank-link";
     view.dataset.fid = "quota-rank-link";
     view.textContent = "Ver quién consume";
     view.addEventListener("click", () => this.openRankings?.());

@@ -2,6 +2,7 @@ import * as THREE from "three";
 import { camera } from "./renderer";
 import type { Cell, SessionView } from "../types";
 import { REASON_ICON, REASON_LABEL, timeEl } from "../waits";
+import { sessionName } from "../session-name";
 
 /** Same world point as the boss cell label (see labels.ts); the marker floats above it. */
 const ANCHOR_Y = 1.0;
@@ -26,15 +27,19 @@ export class WaitMarker {
       return;
     }
     this.world.set(boss.rect.x + boss.rect.w / 2, ANCHOR_Y, boss.rect.z + 0.6);
+    const accessibleLabel = `${REASON_LABEL[s.wait.reason]}: ${sessionName(s).title} te espera`;
     const key = `${s.id}|${s.wait.reason}|${s.wait.since}`;
-    if (this.el && key === this.key) return;
+    if (this.el && key === this.key) {
+      if (this.el.getAttribute("aria-label") !== accessibleLabel) this.el.setAttribute("aria-label", accessibleLabel);
+      return;
+    }
     this.clear();
     this.key = key;
     const label = REASON_LABEL[s.wait.reason];
     const b = document.createElement("button");
     b.type = "button";
     b.className = `wait-marker ${s.wait.reason}`;
-    b.setAttribute("aria-label", `${label}: ${s.title} te espera`);
+    b.setAttribute("aria-label", accessibleLabel);
     b.append(document.createTextNode(`${REASON_ICON[s.wait.reason]} ${label} · `), timeEl(s.wait.since));
     const sid = s.id;
     b.addEventListener("click", () => this.onClick(sid));

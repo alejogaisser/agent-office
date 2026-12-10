@@ -197,10 +197,20 @@ export function buildFloorScene(team: TeamSpec): FloorScene {
   const cm = new Mesher();
   cm.setOrigin(0, 0, 0);
   cm.push(0, 0);
-  cm.box(plan.width / 2, -0.6, plan.depth / 2, plan.width + 0.4, 0.5, plan.depth + 0.4, 0x2a2f3a);
+  cm.box(plan.width / 2, -0.6, plan.depth / 2, plan.width + 0.4, 0.5, plan.depth + 0.4, 0x20394b);
   for (const r of plan.corridors) {
-    cm.box(r.x + r.w / 2, -0.1, r.z + r.d / 2, r.w, 0.1, r.d, 0xbac1cd);
-
+    cm.box(r.x + r.w / 2, -0.1, r.z + r.d / 2, r.w, 0.1, r.d, 0x7998b0);
+    const horizontal = r.w >= r.d;
+    const length = horizontal ? r.w : r.d;
+    const width = horizontal ? r.d : r.w;
+    if (length < 3 || width < 0.8) continue;
+    // Route marks share the corridor mesh, including its existing draw call.
+    for (let along = 1.12; along < length - 0.85; along += 2.6) {
+      const inset = Math.min(width * 0.14, 0.32);
+      const x = r.x + (horizontal ? along : inset);
+      const z = r.z + (horizontal ? inset : along);
+      cm.box(x, 0.007, z, horizontal ? 0.48 : 0.06, 0.012, horizontal ? 0.06 : 0.48, 0x9ce0ee);
+    }
   }
   const corridors = new THREE.Mesh(cm.build(), litMat);
   group.add(corridors);

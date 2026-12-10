@@ -23,6 +23,8 @@ export interface WalkOpts {
   endAction?: "sink" | "rise" | "vanish" | "sit";
   /** Yaw to take when sitting down. */
   finalYaw?: number;
+  smooth?: boolean;
+  deliver?: boolean;
 }
 
 /** Shortest node path between two graph nodes (BFS over the plan's edges). */
@@ -142,6 +144,23 @@ export function cancelAll(): void {
   for (const w of [...active]) w.finish();
 }
 
+/** Settle a single actor without interrupting existing handoffs. */
+export function cancelWalk(person: Person): void {
+  for (const walk of active) {
+    if (walk.person !== person) continue;
+    walk.finish();
+    break;
+  }
+}
+
+function easeWalk(t: number): number {
+  const ramp = 0.10;
+  const norm = 1 - ramp;
+  if (t < ramp) return t * t / (2 * ramp * norm);
+  if (t > 1 - ramp) return 1 - (1 - t) ** 2 / (2 * ramp * norm);
+  return (t - ramp / 2) / norm;
+}
+
 function endState(p: Person, action: WalkOpts["endAction"], yaw: number | undefined): void {
   p.parcel.visible = false;
   p.busy = false;
@@ -205,7 +224,8 @@ export function walk(p: Person, route: THREE.Vector3[], opts: WalkOpts = {}): Pr
       w.tween = runTween(
         ms,
         (t) => {
-          let d = t * total;
+          const distance = (opts.smooth ? easeWalk(t) : t) * total;
+          let d = distance;
           let i = 0;
           while (i < lens.length - 1 && d > lens[i]) {
             d -= lens[i];
@@ -216,11 +236,16 @@ export function walk(p: Person, route: THREE.Vector3[], opts: WalkOpts = {}): Pr
           const dx = route[i + 1].x - route[i].x;
           const dz = route[i + 1].z - route[i].z;
           if (dx || dz) p.root.rotation.y = Math.atan2(dx, dz);
-          swing(p, t * total * 4.5);
+          swing(p, distance * 4.5);
         },
         () => {
           if (finished) return;
-          if (opts.endAction === "sink" || opts.endAction === "vanish") {
+          if (opts.deliver) {
+            setPose(p, "stand");
+            w.tween = runTween(190, (t) => {
+              p.armR.rotation.x = -0.5 - Math.sin(t * Math.PI) * 0.7;
+            }, finish);
+          } else if (opts.endAction === "sink" || opts.endAction === "vanish") {
             const sink = opts.endAction === "sink";
             const y0 = p.root.position.y;
             setPose(p, "stand");

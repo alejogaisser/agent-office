@@ -266,9 +266,9 @@ export class OptionsTab {
   }
 
   private card(key: string, title: string): HTMLElement {
-    const c = el("section", "ocard");
+    const c = el("section", "ocard card"); // codex: use the shared surface and heading.
     c.dataset.card = key;
-    c.append(el("h3", "otitle", title));
+    c.append(el("h3", "otitle card__title", title));
     return c;
   }
 
@@ -318,7 +318,9 @@ export class OptionsTab {
     const c = this.card("registro", "Registro de uso (para medir si te sirve)");
     const on = s.usage.enabled;
     const head = el("p");
-    head.append(el("span", "otag", on ? "Prendido" : "Apagado"), " ");
+    const state = el("span", "otag chip", on ? "Prendido" : "Apagado"); // codex: state keeps its text label.
+    state.dataset.tone = on ? "working" : "quiet";
+    head.append(state, " ");
     head.append(
       on
         ? "Guarda solo hora, tipo y id de sesión: cuándo te avisó, cuándo tocaste un aviso, cuándo perdió o recuperó el foco la ventana y tus acciones (clics en tarjetas, píldoras o marcadores, cambio de pestaña, «Ir a Claude», respuestas). Nunca textos, rutas ni comandos. Pesa 2 MB como máximo."

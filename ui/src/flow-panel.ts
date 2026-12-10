@@ -190,8 +190,10 @@ export class FlowPanel {
     const reports = new Map(view.edges.filter(({ kind }) => kind === "report").map((edge) => [edge.from, edge]));
     for (const [index, { causes }] of view.agents.slice(0, 128).entries()) {
       const card = el("section");
-      card.className = "flow-agent";
-      card.append(el("h5", names[index]));
+      card.className = "flow-agent card";
+      const title = el("h5", names[index]);
+      title.className = "card__title";
+      card.append(title);
       if (!causes) {
         card.append(el("p", "Sin datos de tokens"));
       } else {

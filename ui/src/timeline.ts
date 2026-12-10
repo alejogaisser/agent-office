@@ -1,6 +1,7 @@
 import { getTimeline } from "./ipc";
 import type { Store } from "./store";
 import type { TimelineEntry, TimelineKind, TimelineView } from "./types";
+import { sessionNames } from "./session-name"; // codex: presentation name and secondary project.
 
 const MIN_GAP_MS = 500;
 
@@ -53,7 +54,12 @@ export class TimelineTab {
 
   signature(): string {
     const s = this.store.selected();
-    return [s?.id ?? "", s?.timelineRev ?? 0, this.stamp, this.stale ? 1 : 0, this.usageOn() ? 1 : 0, s?.title ?? ""].join("|");
+    const name = s ? this.name(s.id) : undefined; // codex: react to rename and project disambiguation.
+    return [s?.id ?? "", s?.timelineRev ?? 0, this.stamp, this.stale ? 1 : 0, this.usageOn() ? 1 : 0, name?.title, name?.detail].join("|");
+  }
+
+  private name(id: string) {
+    return sessionNames(this.store.sessions.values()).get(id)!;
   }
 
   render(body: HTMLElement): void {
@@ -63,8 +69,11 @@ export class TimelineTab {
       return;
     }
     this.fetchIfNeeded(s.id, s.timelineRev ?? 0);
-    const title = el("h2", "tlhead", s.title);
-    body.append(title, el("h3", "psec", "Qué pasó"));
+    const name = this.name(s.id); // codex: wrap the heading so flow still mounts after it.
+    const header = el("header", "session-heading");
+    header.append(el("h2", "tlhead", name.title));
+    if (name.detail) header.append(el("p", "card__meta", name.detail));
+    body.append(header, el("h3", "psec", "Qué pasó"));
     const ready = this.loaded?.sid === s.id;
     if (!ready) {
       body.append(el("p", "phelp", "Cargando…"));
