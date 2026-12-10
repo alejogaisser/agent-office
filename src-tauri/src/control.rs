@@ -166,6 +166,9 @@ struct Inner {
     /// What `hold` tells the hook, in ms (`timeout_s * 1000`; shorter only in tests).
     hold_ms: u64,
     unseen_ms: u64,
+    /// S14 (revision): the same rule for permission holds. `None` in production: a permission
+    /// hold is not released for not being seen (its dialog in Claude is not stuck).
+    perm_unseen_ms: Option<u64>,
     started_at: i64,
     nonce: String,
     /// S14: second random value, only in the port file; the proof the host gives in `held`.
@@ -509,16 +512,17 @@ struct Watch {
 }
 
 /// The wait of a hold: until something tells it what to do, the timeout, the question or
-/// session not being seen in the core (`unseen_ms`), or the session not waiting any more.
-fn wait_for_end(inner: &Inner, rx: &Receiver<Ctl>, started: Instant, probe: &dyn Fn(&St) -> Watch) -> Ctl {
+/// session not being seen in the core (`unseen_ms`, `None` = no such limit), or the session
+/// not waiting any more.
+fn wait_for_end(inner: &Inner, rx: &Receiver<Ctl>, started: Instant, unseen_ms: Option<u64>, probe: &dyn Fn(&St) -> Watch) -> Ctl {
     let hold_end = started + Duration::from_millis(inner.hold_ms);
-    let unseen_end = started + Duration::from_millis(inner.unseen_ms);
+    let unseen_end = unseen_ms.map(|ms| started + Duration::from_millis(ms));
     let gone_after = Duration::from_millis(PERM_GONE_MS);
     loop {
         let w = probe(&inner.lock());
         let mut next = hold_end;
-        if !w.seen {
-            next = next.min(unseen_end);
+        if let (false, Some(u)) = (w.seen, unseen_end) {
+            next = next.min(u);
         }
         if let Some(g) = w.gone_since {
             next = next.min(g + gone_after);
@@ -534,7 +538,7 @@ fn wait_for_end(inner: &Inner, rx: &Receiver<Ctl>, started: Instant, probe: &dyn
                     break Ctl::Release(Why::Timeout);
                 }
                 let w = probe(&inner.lock());
-                if !w.seen && now >= unseen_end {
+                if !w.seen && unseen_end.map_or(false, |u| now >= u) {
                     log("control: hold without wait");
                     break Ctl::Release(Why::Gone);
                 }
@@ -620,7 +624,7 @@ fn hold_perm(inner: &Arc<Inner>, reader: BufReader<TcpStream>, mut writer: TcpSt
         return;
     }
 
-    let outcome = wait_for_end(inner, &rx, started, &|g: &St| {
+    let outcome = wait_for_end(inner, &rx, started, inner.perm_unseen_ms, &|g: &St| {
         g.perm_holds
             .iter()
             .find(|h| h.hold_id == hold_id)
@@ -719,7 +723,7 @@ fn hold(
         return;
     }
 
-    let outcome = wait_for_end(inner, &rx, started, &|g: &St| Watch {
+    let outcome = wait_for_end(inner, &rx, started, Some(inner.unseen_ms), &|g: &St| Watch {
         seen: g.holds.iter().find(|h| h.tool_use_id == tool_use_id).map_or(true, |h| h.seen),
         gone_since: None,
     });
@@ -764,15 +768,28 @@ impl ControlHost {
         let notify: Box<dyn Fn(&ControlStatus) + Send + Sync> = Box::new(move |s| {
             let _ = handle.emit("office://control", s);
         });
-        ControlHost::with(paths, timeout_s, invalid, timeout_s as u64 * 1000, HOLD_UNSEEN_MS, notify)
+        ControlHost::with_perm(paths, timeout_s, invalid, timeout_s as u64 * 1000, HOLD_UNSEEN_MS, None, notify)
     }
 
+    #[cfg(test)]
     fn with(
         paths: OptinPaths,
         timeout_s: u32,
         invalid: bool,
         hold_ms: u64,
         unseen_ms: u64,
+        notify: Box<dyn Fn(&ControlStatus) + Send + Sync>,
+    ) -> ControlHost {
+        ControlHost::with_perm(paths, timeout_s, invalid, hold_ms, unseen_ms, Some(unseen_ms), notify)
+    }
+
+    fn with_perm(
+        paths: OptinPaths,
+        timeout_s: u32,
+        invalid: bool,
+        hold_ms: u64,
+        unseen_ms: u64,
+        perm_unseen_ms: Option<u64>,
         notify: Box<dyn Fn(&ControlStatus) + Send + Sync>,
     ) -> ControlHost {
         let started_at = now_ms();
@@ -801,6 +818,7 @@ impl ControlHost {
             timeout_invalid: invalid,
             hold_ms,
             unseen_ms,
+            perm_unseen_ms,
             started_at,
             nonce: control::new_nonce(),
             snonce: control::new_nonce(),
@@ -1930,5 +1948,167 @@ mod perm_tests {
         }
         t.host.reconcile_perms(&[]);
         assert!(t.host.status().perm_read_only.is_empty());
+    }
+}
+
+/// S14 (revision, AC183): permission holds of sessions the core never shows waiting (a
+/// background subagent) are not released for being unseen.
+#[cfg(test)]
+mod perm_bg_tests {
+    use super::*;
+    use office_core::control::{read_line_bounded, write_line};
+    use serde_json::json;
+
+    static SEQ: AtomicUsize = AtomicUsize::new(0);
+
+    struct Tmp(std::path::PathBuf);
+
+    impl Tmp {
+        fn new() -> Tmp {
+            let p = std::env::temp_dir().join(format!("ao-permbg-test-{}-{}", std::process::id(), SEQ.fetch_add(1, Ordering::SeqCst)));
+            std::fs::create_dir_all(&p).unwrap();
+            Tmp(p)
+        }
+    }
+
+    impl Drop for Tmp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    struct T {
+        host: ControlHost,
+        _dir: Tmp,
+    }
+
+    /// `unseen_ms` is 200 for the questions side; permissions get `None`, as in production.
+    fn host(hold_ms: u64) -> T {
+        let dir = Tmp::new();
+        let claude = dir.0.join("claude");
+        std::fs::create_dir_all(&claude).unwrap();
+        let paths = OptinPaths::resolve(&claude, None, Some(&dir.0.join("local")), Path::new("C:\\fake\\agent-office.exe"));
+        std::fs::write(&paths.settings, b"{}\n").unwrap();
+        optin::enable(&paths, 1).unwrap();
+        let host = ControlHost::with_perm(paths, 120, false, hold_ms, 200, None, Box::new(|_| {}));
+        T { host, _dir: dir }
+    }
+
+    fn port(t: &T) -> PortFileExt {
+        control::read_port_file_ext(&t.host.inner.paths.port_file).expect("port file with snonce")
+    }
+
+    fn perm(pf: &PortFileExt, session: &str) -> (TcpStream, BufReader<TcpStream>) {
+        let req = Request::Perm {
+            v: 1,
+            nonce: pf.nonce.clone(),
+            session_id: session.into(),
+            agent_id: Some("agent-1".into()),
+            agent_type: Some("general-purpose".into()),
+            tool_name: "Bash".into(),
+            tool_input: json!({ "command": "echo bg" }),
+            too_long: false,
+        };
+        let s = control::connect(pf.port).unwrap();
+        let mut w = s.try_clone().unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        write_line(&mut w, &req).unwrap();
+        (w, BufReader::new(s))
+    }
+
+    fn next(r: &mut BufReader<TcpStream>) -> Option<Reply> {
+        read_line_bounded(r, MAX_LINE).ok().flatten().and_then(|l| serde_json::from_str(&l).ok())
+    }
+
+    fn held(r: &mut BufReader<TcpStream>) {
+        assert!(matches!(next(r), Some(Reply::Held { .. })));
+    }
+
+    fn wait_for(mut f: impl FnMut() -> bool) -> bool {
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_secs(10) {
+            if f() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        false
+    }
+
+    #[test]
+    fn perm_bg_unseen_stays_held() {
+        let t = host(30_000);
+        let pf = port(&t);
+        let (_w, mut r) = perm(&pf, "s-bg");
+        held(&mut r);
+        assert!(wait_for(|| t.host.status().perm_holds.len() == 1));
+        // more than 7 times `unseen_ms`, and the core never showed the session waiting
+        std::thread::sleep(Duration::from_millis(1500));
+        let st = t.host.status();
+        assert_eq!(st.perm_holds.len(), 1, "an unseen permission hold is not released");
+        assert!(st.perm_read_only.is_empty(), "and no reason is kept");
+        let id = st.perm_holds[0].hold_id.clone();
+        t.host.decide("s-bg", &id, Behavior::Allow).unwrap();
+        assert_eq!(next(&mut r), Some(Reply::Decide { behavior: Behavior::Allow }));
+        assert!(wait_for(|| t.host.status().perm_holds.is_empty()));
+    }
+
+    #[test]
+    fn perm_bg_ends_by_eof_timeout_release_and_shutdown() {
+        // the hook dies
+        let t = host(30_000);
+        let pf = port(&t);
+        let (w, mut r) = perm(&pf, "s-eof");
+        held(&mut r);
+        assert!(wait_for(|| t.host.status().perm_holds.len() == 1));
+        drop(r);
+        let _ = w.shutdown(std::net::Shutdown::Both);
+        drop(w);
+        assert!(wait_for(|| t.host.status().perm_holds.is_empty()));
+        // «Decidir en Claude»
+        let (_w, mut r) = perm(&pf, "s-rel");
+        held(&mut r);
+        assert!(wait_for(|| t.host.status().perm_holds.len() == 1));
+        let id = t.host.status().perm_holds[0].hold_id.clone();
+        t.host.release_perm("s-rel", &id);
+        assert_eq!(next(&mut r), Some(Reply::Release));
+        assert!(wait_for(|| t.host.status().perm_holds.is_empty()));
+        assert!(t.host.status().perm_read_only.iter().any(|r| r.session_id == "s-rel" && r.reason == "released"));
+        // shutdown with a hold open
+        let (_w, mut r) = perm(&pf, "s-down");
+        held(&mut r);
+        assert!(wait_for(|| t.host.status().perm_holds.len() == 1));
+        t.host.shutdown();
+        assert_eq!(next(&mut r), Some(Reply::Release));
+        assert!(t.host.status().perm_holds.is_empty());
+        assert!(!t.host.inner.paths.port_file.exists(), "the port file goes away");
+        // the timeout
+        let t = host(300);
+        let pf = port(&t);
+        let started = Instant::now();
+        let (_w, mut r) = perm(&pf, "s-to");
+        assert!(matches!(next(&mut r), Some(Reply::Held { ms: 300, .. })));
+        assert_eq!(next(&mut r), Some(Reply::Release));
+        let ms = started.elapsed().as_millis();
+        assert!((250..=1500).contains(&ms), "{ms}");
+        assert!(wait_for(|| t.host.status().perm_holds.is_empty()));
+        assert_eq!(t.host.status().perm_read_only[0].reason, "timeout");
+    }
+
+    #[test]
+    fn perm_bg_seen_main_still_goes_gone() {
+        let t = host(30_000);
+        let pf = port(&t);
+        let (_w, mut r) = perm(&pf, "s-main");
+        held(&mut r);
+        assert!(wait_for(|| t.host.status().perm_holds.len() == 1));
+        t.host.reconcile_perms(&["s-main".to_string()]);
+        let t0 = Instant::now();
+        t.host.reconcile_perms(&[]);
+        assert_eq!(next(&mut r), Some(Reply::Release));
+        let ms = t0.elapsed().as_millis();
+        assert!((1400..=3000).contains(&ms), "{ms}");
+        assert!(wait_for(|| t.host.status().perm_holds.is_empty()));
+        assert_eq!(t.host.status().perm_read_only[0].reason, "gone");
     }
 }

@@ -159,6 +159,36 @@ export function permMode(
   return permRo("nohook");
 }
 
+/**
+ * S14 (revision): the cards of «Te esperan» plus one per session that has a permission hold but
+ * no wait of its own in the core (or only «Terminó»): a background subagent asking while Main's
+ * turn is closed. The card is built from the oldest hold of the session. Sessions whose core
+ * wait is a question or a permission are left as they are. Pure: no DOM, no clock.
+ */
+export function withHeldPerms(
+  waiting: SessionView[],
+  all: Iterable<SessionView>,
+  st: ControlStatus | null,
+): SessionView[] {
+  if (!st || st.state === "off" || st.permHolds.length === 0) return waiting;
+  const built = new Map<string, SessionView>();
+  for (const s of all) {
+    if (s.status === "closed") continue;
+    if (s.wait && s.wait.reason !== "finished") continue;
+    const oldest = st.permHolds.filter((h) => h.sessionId === s.id).sort((a, b) => a.createdAt - b.createdAt)[0];
+    if (!oldest) continue;
+    built.set(s.id, {
+      ...s,
+      wait: { reason: "permission", since: oldest.createdAt },
+      waitDetail: { kind: "tool", tool: oldest.toolName, command: null, target: null, truncated: false },
+    });
+  }
+  if (built.size === 0) return waiting;
+  return [...waiting.filter((s) => !built.has(s.id)), ...built.values()].sort(
+    (a, b) => a.wait!.since - b.wait!.since || a.id.localeCompare(b.id),
+  );
+}
+
 /** What the user answered, as «A» y «B, C» (labels only). */
 export function answeredText(h: ControlHold, picks: number[][]): string {
   const parts = h.questions.map((q, i) => `«${(picks[i] ?? []).slice().sort((a, b) => a - b).map((o) => q.options[o]?.label ?? "").join(", ")}»`);
@@ -302,6 +332,13 @@ export class ControlUi {
   permReasonFor(s: SessionView): PermRoReason {
     const m = this.permModeFor(s);
     return m.kind === "ro" ? m.reason : "off";
+  }
+
+  /** S14 (revision): true when the card of `s` is the interactive one (its question or permission is held). */
+  isInteractive(s: SessionView): boolean {
+    if (s.wait?.reason === "question") return this.modeFor(s).kind === "interactive";
+    if (s.wait?.reason === "permission") return this.permModeFor(s).kind === "interactive";
+    return false;
   }
 
   /** S14: draws the interactive permission card into `body`. False when the card is read-only. */

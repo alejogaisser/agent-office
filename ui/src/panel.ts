@@ -2,7 +2,7 @@ import { usagePanel } from "./usage-panel"; // codex: mount in Ahora.
 import type { Store } from "./store";
 import type { FocusResult } from "./ipc";
 import type { SessionView, WaitDetail } from "./types";
-import { ALERT_REASONS, RO_PERM_TEXT, RO_TEXT, type ControlUi } from "./control"; // S13, S14
+import { ALERT_REASONS, RO_PERM_TEXT, RO_TEXT, withHeldPerms, type ControlUi } from "./control"; // S13, S14
 import { REASON_ICON, REASON_LABEL, timeEl } from "./waits";
 
 export type TabKey = "ahora" | "consumo" | "sesion" | "opciones";
@@ -61,6 +61,8 @@ export class Panel {
   private firstRender = true;
   private finishedLimit = 240;
   private banner: Banner | null = null;
+  /** S14 (revision): sessions whose card was interactive; their card stays open next to the others. */
+  private pinned = new Set<string>();
   // S13: the footer, the confirmation note and whether an opt-in option is on.
   private foot: HTMLElement;
   private optIn = false;
@@ -190,6 +192,20 @@ export class Panel {
     return waiting.find((s) => s.wait!.reason !== "finished")?.id ?? null;
   }
 
+  /** S14 (revision): «Te esperan» plus the permission holds the core does not see as a wait. */
+  cards(): SessionView[] {
+    return withHeldPerms(this.store.waiting(), this.store.sessions.values(), this.control.status);
+  }
+
+  /** The base card plus every card that was interactive: an interactive card never closes another. */
+  private expandedIds(cards: SessionView[]): Set<string> {
+    const ids = new Set<string>();
+    const base = this.expandedId(cards);
+    if (base) ids.add(base);
+    for (const s of cards) if (this.pinned.has(s.id)) ids.add(s.id);
+    return ids;
+  }
+
   setCollapsed(c: boolean): void {
     this.collapsed = c;
     this.root.hidden = c;
@@ -210,7 +226,7 @@ export class Panel {
   }
 
   render(): void {
-    const waiting = this.store.waiting();
+    const waiting = this.cards();
     const n = waiting.length;
     this.pill.textContent = n === 0 ? "Panel · nadie te espera" : n === 1 ? "Panel · 1 te espera" : `Panel · ${n} te esperan`;
     // codex: include the quota in the existing visual and accessible summary.
@@ -221,12 +237,19 @@ export class Panel {
     this.root.hidden = this.collapsed;
     this.announce(waiting);
     if (this.banner && !waiting.some((s) => s.id === this.banner!.id)) this.banner = null;
-    const expanded = this.expandedId(waiting);
-    const detail = JSON.stringify(waiting.find((s) => s.id === expanded)?.waitDetail ?? null);
+    for (const s of waiting) {
+      if ((s.wait!.reason === "question" || s.wait!.reason === "permission") && this.control.isInteractive(s)) {
+        this.pinned.add(s.id);
+      }
+    }
+    for (const id of [...this.pinned]) if (!waiting.some((s) => s.id === id)) this.pinned.delete(id);
+    const expanded = this.expandedIds(waiting);
+    const open = waiting.filter((s) => expanded.has(s.id));
+    const detail = JSON.stringify(open.map((s) => s.waitDetail ?? null));
     const sig = [
       this.tab,
       this.store.selectedId ?? "",
-      `${expanded}|${detail}|${this.banner ? this.banner.id + this.banner.result : ""}|${this.finishedLimit}`,
+      `${open.map((s) => s.id).join(",")}|${detail}|${this.banner ? this.banner.id + this.banner.result : ""}|${this.finishedLimit}`,
       // S13: the control's state and the confirmation note
       `${this.control.signature()}|${this.noteText ?? ""}`,
       ...waiting.map((s) => `${s.id}|${s.wait!.reason}|${s.wait!.since}|${s.title}|${s.project}`),
@@ -263,7 +286,7 @@ export class Panel {
   }
 
   private renderAhora(body: HTMLElement): void {
-    const waiting = this.store.waiting();
+    const waiting = this.cards();
     if (this.noteText) {
       const note = el("div", "wnote", this.noteText);
       note.setAttribute("role", "status");
@@ -281,8 +304,8 @@ export class Panel {
       return;
     }
     const ul = el("ul", "wlist");
-    const expanded = this.expandedId(waiting);
-    for (const s of waiting) ul.append(this.card(s, s.id === expanded));
+    const expanded = this.expandedIds(waiting);
+    for (const s of waiting) ul.append(this.card(s, expanded.has(s.id)));
     body.append(ul);
   }
 

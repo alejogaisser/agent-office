@@ -58,6 +58,7 @@ const empty = $("empty");
 const control = new ControlUi(() => {
   panel.setOptIn(control.isOn());
   panel.invalidate();
+  syncWaitClock(panel.cards().length > 0 && !isHidden()); // S14: a hold arrives without a core delta
 });
 let ambientFps = 24; // graphics: fallback if the render setting is unavailable
 let catalog: Catalog | null = null;
@@ -158,8 +159,8 @@ function drawSidebar(): void {
 function refreshWaits(): void {
   panel.render();
   pills.update(store.waiting(), store.selectedId);
-  syncWaitClock(store.waiting().length > 0 && !isHidden());
-  control.scheduleCheck(store.waiting()); // S13
+  syncWaitClock(panel.cards().length > 0 && !isHidden());
+  control.scheduleCheck(panel.cards()); // S13
 }
 
 function buildScene(): void {
