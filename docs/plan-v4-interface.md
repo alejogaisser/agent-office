@@ -180,5 +180,26 @@ Setup **R**: `node scripts/simulate.mjs --root $tmp --scenario <x> [--hold]`, th
 - Lessons noticed: (1) Before designing UI around a transcript signal, grep real transcripts for it, and grep for every tool name, not only the documented ones. The task tools appear 0 times in 61 sessions because Claude Code turns them off by default on newer models, while the desktop app's own `update_plan` appears in 33. (2) Counts shown in two places need one shared function, or they drift (sign 4/4 vs sidebar 3/3).
 - Decision records to add with 0019: the user's icon rule (licensed sets only; Pinterest declined) belongs in 0020.
 
+## Verification
+**S20 joint run, `functional` @ `d3e18df` (2026-12-12, Claude's tester; evidence in `target/qa-s20/joint/`).** Pass: AC1–AC9, AC12–AC15, AC32–AC34, and the programmatic part of AC10. Pending: the manual part of AC10 and the manual rows of AC11 (taskbar, Win+D, Alt+Tab, toast), which wait for the user.
+
+**AC11: restore investigation.** Baseline = Codex's runs on the instrumentation-only build (`dfe7b27`, `C:\dev\agent-office-graphics\target\qa-s20\restore-before-*`). After = the fixed build on `d3e18df`.
+
+| Method | Baseline samples | Baseline max / median | Baseline via | After samples | After max / median | After via |
+|---|---|---|---|---|---|---|
+| `ShowWindow(9)` programmatic | 20 (2 runs) | 10 / 8 ms and 8 / 6 ms | event 20 | 20 (2 runs) | 7 / 5 ms | event 20 |
+| `ShowWindow(4)` programmatic | 20 (2 runs) | 9 / 8 ms and 8 / 6 ms | event 20 | 20 (2 runs) | 7 / 5.5 ms | event 20 |
+| Taskbar (5) | pendiente (usuario) | | | pendiente (usuario) | | |
+| Win+D then taskbar (5) | pendiente (usuario) | | | pendiente (usuario) | | |
+| Alt+Tab (5) | pendiente (usuario) | | | pendiente (usuario) | | |
+| Toast click (3) | pendiente (usuario) | | | pendiente (usuario) | | |
+
+Notes: one run by Codex on its worktree after the fix had one `via=watch` in show9 (11 ms), not seen again in 40 trials. In the baseline, F3 could not be read, so frame growth was not measured there.
+
+**Are real restores affected?** With programmatic `ShowWindow` the delay does not reproduce: the `minimized false` line always arrived in ≤11 ms, before and after the fix. Whether real restores (taskbar, Win+D, Alt+Tab, toast) are affected is still open until the user's manual test.
+
+**AC15 budgets (release build, `measure-resources.ps1 -ProcessId -Seconds 60 -SampleMemory`):** static, default ambient: 0.06 % CPU; multi-team with `ambientFps:0`: 0.06 %; static `--idle` with `ambientFps:0`: 0.04 %; minimized (AC12): 0.06 %. Private memory was about 166–169 MB and host memory about 5 MB in every case. Debug build on `overflow`: 98 draw calls, floor build 57.6 ms. The default-ambient figure may be a lower bound, because occlusion was not checked.
+
 ## Revisions
+- 2026-12-12 (S20 joint verification). Added `## Verification` with the joint results and the AC11 table. Step 11 was Codex's; Claude wrote it because Codex ran out of quota.
 - 2026-12-12 (user decisions). Added the Spanish summary and `## Approval` at the top (Phase 1 is not approved yet). Step source order now desktop `update_plan` → `TodoWrite`/Task tools → subagents; `TaskSource` gained `plan` and `subagents`; Phase 1 steps 1, 2, 3, 4, 5, 6, 10 and 12 changed to match; Open question 1 resolved. Edited in place: AC2 (≥35 tests), AC5 (`--kind none`), AC14 (plan and subagent kinds in the leak check), AC20 (step wording and «Etapas (subagentes)»), AC31 (README describes the source order). Added AC32 (desktop step list), AC33 (source order), AC34 (subagent fallback); they belong to Phase 1 despite following AC31. Icon rule clarified (licensed sets only). Why: the user asked to see the desktop step list and, failing that, subagents as stages; tool shapes were verified against a real transcript (read-only).
