@@ -2,6 +2,7 @@
 // tabindex and automatic activation), the control chip, the bell and the gear. It redraws only when
 // the view, a count or the control state changes (there is no clock timer here).
 import type { ControlRunState } from "./types";
+import { icon } from "./icons";
 import { el } from "./ui-kit";
 
 export type ViewKey = "control" | "sesiones" | "agentes" | "trazabilidad" | "consumo" | "opciones";
@@ -55,7 +56,8 @@ export class TopNav {
     const active = document.activeElement as HTMLElement | null;
     const focusId = active && this.root.contains(active) ? (active.closest("[data-fid]")?.getAttribute("data-fid") ?? null) : null;
 
-    const brand = el("span", "nav__brand", "Agent Office");
+    const brand = el("span", "nav__brand");
+    brand.append(icon("logo"), el("span", undefined, "Agent Office"));
     const tabs = el("div", "nav__tabs");
     tabs.setAttribute("role", "tablist");
     tabs.setAttribute("aria-label", "Secciones");
@@ -88,8 +90,7 @@ export class TopNav {
     bell.dataset.fid = "nav:bell";
     // «1 te espera» for one; the card reads «N te esperan» otherwise
     bell.setAttribute("aria-label", st.waiting === 0 ? "Nadie te espera" : st.waiting === 1 ? "1 te espera" : `${st.waiting} te esperan`);
-    bell.append(el("span", "nav__bell-icon", "\u{1F514}"));
-    bell.firstElementChild?.setAttribute("aria-hidden", "true");
+    bell.append(icon("bell"));
     if (st.waiting > 0) {
       const dot = el("span", "nav__dot");
       dot.setAttribute("aria-hidden", "true");
@@ -101,8 +102,7 @@ export class TopNav {
     gear.dataset.fid = "nav:gear";
     gear.setAttribute("aria-label", "Opciones");
     gear.setAttribute("aria-pressed", String(st.view === "opciones"));
-    gear.append(el("span", "nav__gear-icon", "⚙"));
-    gear.firstElementChild?.setAttribute("aria-hidden", "true");
+    gear.append(icon("settings"));
     gear.addEventListener("click", () => this.h.onView("opciones"));
     end.append(bell, gear);
 

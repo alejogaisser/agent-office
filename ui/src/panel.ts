@@ -5,7 +5,7 @@ import { ALERT_REASONS, RO_PERM_TEXT, RO_TEXT, withHeldPerms, type ControlUi } f
 import { permSummary } from "./perm-card"; // S21: a one-line command shows the compact card
 import { REASON_ICON, REASON_LABEL, timeEl } from "./waits";
 import { bindFullSessionName, sessionName, sessionNames, type SessionName } from "./session-name"; // codex: shared presentation.
-import { el } from "./ui-kit"; // v3: the shared DOM helper.
+import { card, el } from "./ui-kit"; // v3: the shared DOM helper; S21: the shared card shell.
 
 export interface PanelHandlers {
   onSelect: (id: string) => void;
@@ -174,8 +174,9 @@ export class Panel {
     const active = document.activeElement as HTMLElement | null;
     const focusId =
       active && this.body.contains(active) ? (active.closest("[data-fid]")?.getAttribute("data-fid") ?? null) : null;
-    this.body.replaceChildren();
+    const scrollTop = this.body.scrollTop;
     this.renderCards(waiting, listed);
+    this.body.scrollTop = scrollTop;
     this.control.restoreScroll(this.body); // S14: keep the scroll of a permission's blocks
     if (focusId) this.body.querySelector<HTMLElement>(`[data-fid="${CSS.escape(focusId)}"]`)?.focus();
   }
@@ -187,7 +188,6 @@ export class Panel {
   }
 
   private renderCards(waiting: SessionView[], hidden: number): void {
-    const head = el("div", "dec__head");
     const count = el("span", "dec__count");
     const badge = el("span", "badge", String(waiting.length));
     count.append(badge);
@@ -195,8 +195,10 @@ export class Panel {
       count.append(" ", el("span", "note", `· ${hidden} en viejas`));
       count.title = `${hidden} son de sesiones viejas ocultas`;
     }
-    head.append(el("h2", "card__title", "Decisiones pendientes"), count);
-    this.body.append(head);
+    // The shared card shell (title, gavel icon, badge as meta); the live region stays outside the body.
+    this.body = card(this.root, { title: "Decisiones pendientes", icon: "gavel", meta: count });
+    this.body.classList.add("dec");
+    this.root.append(this.live);
     if (this.noteText) {
       const note = el("div", "wnote", this.noteText);
       note.setAttribute("role", "status");

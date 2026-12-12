@@ -121,7 +121,7 @@ export class TimelineTab {
   render(body: HTMLElement): void {
     const s = this.store.selected();
     if (!s) {
-      body.append(el("p", "pempty", "Elegí una sesión en la barra lateral."));
+      body.append(el("p", "pempty", "Elegí una sesión en la vista Sesiones."));
       return;
     }
     this.fetchIfNeeded(s.id, s.timelineRev ?? 0);
