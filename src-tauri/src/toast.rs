@@ -121,7 +121,7 @@ fn restore_main_window(app: &AppHandle) {
         let _ = w.unminimize();
         let _ = w.show();
         let _ = w.set_focus();
-        crate::apply_minimized(&w.as_ref().window(), false);
+        crate::apply_minimized(&w.as_ref().window(), false, crate::Via::Toast);
     }
 }
 

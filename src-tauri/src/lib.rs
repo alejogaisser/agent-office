@@ -19,6 +19,26 @@ static MINIMIZED: AtomicBool = AtomicBool::new(false);
 static RECHECK_PENDING: AtomicBool = AtomicBool::new(false);
 static WATCH_RUNNING: AtomicBool = AtomicBool::new(false);
 
+pub(crate) enum Via {
+    Event,
+    Recheck,
+    Watch,
+    Sync,
+    Toast,
+}
+
+impl Via {
+    fn as_str(&self) -> &'static str {
+        match self {
+            Self::Event => "event",
+            Self::Recheck => "recheck",
+            Self::Watch => "watch",
+            Self::Sync => "sync",
+            Self::Toast => "toast",
+        }
+    }
+}
+
 /// Real minimized state, read without the main thread. None when the window is gone.
 fn real_minimized(window: &tauri::Window) -> Option<bool> {
     #[cfg(windows)]
@@ -49,7 +69,7 @@ fn start_restore_watch(window: &tauri::Window) {
             match real_minimized(&w) {
                 None => break,
                 Some(false) => {
-                    apply_minimized(&w, false);
+                    apply_minimized(&w, false, Via::Watch);
                     break;
                 }
                 Some(true) => {}
@@ -64,9 +84,9 @@ fn start_restore_watch(window: &tauri::Window) {
 }
 
 /// Single path for minimize/restore: on a change, tells the UI and the worker.
-pub(crate) fn apply_minimized(window: &tauri::Window, min: bool) {
+pub(crate) fn apply_minimized(window: &tauri::Window, min: bool, via: Via) {
     if MINIMIZED.swap(min, Ordering::SeqCst) != min {
-        logging::log(&format!("minimized {min}"));
+        logging::log(&format!("minimized {min} via={}", via.as_str()));
         let _ = window.emit("office://minimized", min);
         if let Some(state) = window.try_state::<AppState>() {
             let _ = state.tx.send(worker::WorkerMsg::Visible(!min));
@@ -127,13 +147,13 @@ pub fn run() {
                 _ => None,
             };
             if let Some(min) = min {
-                apply_minimized(window, min);
+                apply_minimized(window, min, Via::Event);
                 if !RECHECK_PENDING.swap(true, Ordering::SeqCst) {
                     let w = window.clone();
                     std::thread::spawn(move || {
                         std::thread::sleep(std::time::Duration::from_millis(150));
                         RECHECK_PENDING.store(false, Ordering::SeqCst);
-                        apply_minimized(&w, w.is_minimized().unwrap_or(false));
+                        apply_minimized(&w, w.is_minimized().unwrap_or(false), Via::Recheck);
                     });
                 }
             }
