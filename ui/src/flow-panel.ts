@@ -1,5 +1,7 @@
 import { getSessionFlow } from "./ipc";
 import type { FlowCosts, SessionFlow } from "./types";
+import { flowGraph } from "./flow-graph";
+import { miniBar, mod, type Mod } from "./ui-kit"; // v3: modules and mini bars.
 
 const tokens = new Intl.NumberFormat("es-AR", { maximumFractionDigits: 2 });
 const time = new Intl.DateTimeFormat("es-AR", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
@@ -51,12 +53,11 @@ export class FlowPanel {
   private view: SessionFlow | null = null;
   private failed = false;
   private stamp = 0;
-  private section = el("section");
+  private section = el("div");
   private rendered = "";
 
   constructor(private readonly invalidate: () => void) {
     this.section.className = "flow-panel";
-    this.section.setAttribute("aria-labelledby", "flow-heading");
   }
 
   signature(): number {
@@ -71,20 +72,18 @@ export class FlowPanel {
     if (key === this.rendered) return this.section;
     this.rendered = key;
 
-    const heading = el("h3", "Flujo");
-    heading.id = "flow-heading";
-    heading.className = "psec";
-    this.section.replaceChildren(heading);
+    const flow = mod("Flujo", { id: "flow-heading", level: 3 });
+    this.section.replaceChildren(flow.root);
     if (this.loaded?.id !== id) {
       const loading = el("p", "Cargando el flujo…");
       loading.setAttribute("role", "status");
-      this.section.append(loading);
+      flow.body.append(loading);
     } else if (this.failed || !this.view) {
       const empty = el("p", this.failed ? "No se pudo leer el flujo de la sesión." : "Todavía no hay un transcript para esta sesión.");
       empty.setAttribute("role", "status");
-      this.section.append(empty);
+      flow.body.append(empty);
     } else {
-      this.renderFlow(this.view);
+      this.renderFlow(this.view, flow);
     }
     return this.section;
   }
@@ -118,13 +117,14 @@ export class FlowPanel {
     this.stamp++;
   }
 
-  private renderFlow(view: SessionFlow): void {
-    if (view.partial) this.section.append(el("p", "Flujo parcial. La sesión supera el límite de lectura."));
+  private renderFlow(view: SessionFlow, flow: Mod): void {
+    const body = flow.body;
+    if (view.partial) body.append(el("p", "Flujo parcial. La sesión supera el límite de lectura."));
     const messageTokens = view.messageQuarters / 4;
     const percent = view.countedTenths > 0
       ? ", " + tokens.format(messageTokens * 1000 / view.countedTenths) + " % de los tokens de la sesión"
       : "";
-    this.section.append(el("p", "Mensajes entre agentes: ~" + tokens.format(messageTokens) + " tokens" + percent));
+    body.append(el("p", "Mensajes entre agentes: ~" + tokens.format(messageTokens) + " tokens" + percent));
     const roleCounts = new Map<string, number>();
     const names = view.agents.map(({ role }) => {
       const count = (roleCounts.get(role) ?? 0) + 1;
@@ -133,12 +133,14 @@ export class FlowPanel {
     });
     const visibleEdges = view.edges.slice(0, MAX_DRAWN_EDGES);
     if (visibleEdges.length < view.edges.length) {
-      this.section.append(el("p", "Se muestran " + visibleEdges.length + " de " + view.edges.length + " eventos."));
+      body.append(el("p", "Se muestran " + visibleEdges.length + " de " + view.edges.length + " eventos."));
     }
     const launches = visibleEdges.filter(({ kind }) => kind === "launch");
     if (view.summary.launched === 0) {
-      this.section.append(el("p", "Main no lanzó subagentes"));
+      body.append(el("p", "Main no lanzó subagentes"));
     } else {
+      const graph = flowGraph(view, names);
+      if (graph) body.append(graph);
       const seen = new Set<number>();
       const tree = el("ul");
       tree.className = "flow-tree";
@@ -164,7 +166,7 @@ export class FlowPanel {
       for (const { from } of launches) {
         if (!seen.has(from)) tree.append(branch(from, names[from]));
       }
-      this.section.append(tree);
+      body.append(tree);
     }
 
     const events = el("ul");
@@ -180,25 +182,38 @@ export class FlowPanel {
       if (peer) item.className = "flow-peer";
       events.append(item);
     }
-    if (events.children.length) this.section.append(events);
+    if (events.children.length) body.append(events);
 
-    this.section.append(el("h4", "Consumo de la sesión"));
+    const consumo = mod("Consumo de la sesión", { level: 3 });
     const summary = el("div");
     renderCostSummary(summary, view.summary);
-    this.section.append(summary);
-    this.section.append(el("h4", "Causas por agente"));
+    consumo.body.append(summary);
+    this.section.append(consumo.root);
+    const causesMod = mod("Causas por agente", { level: 3, meta: String(Math.min(view.agents.length, 128)) });
+    this.section.append(causesMod.root);
     const reports = new Map(view.edges.filter(({ kind }) => kind === "report").map((edge) => [edge.from, edge]));
     for (const [index, { causes }] of view.agents.slice(0, 128).entries()) {
       const card = el("section");
-      card.className = "flow-agent card";
+      card.className = "flow-agent";
       const title = el("h5", names[index]);
-      title.className = "card__title";
+      title.className = "flow-agent__title";
       card.append(title);
       if (!causes) {
         card.append(el("p", "Sin datos de tokens"));
       } else {
         card.append(el("p", "Total · " + labelTenths(causes.countedTenths)), modelRows(causes.byModel));
         const list = el("dl");
+        // v3: each cause carries a mini bar of its share of the agent's total.
+        const row = (name: string, text: string, tenths: number | null): void => {
+          list.append(el("dt", name));
+          const bar = el("dd");
+          bar.className = "flow-bar";
+          if (tenths !== null && causes.countedTenths > 0) {
+            const share = tenths / causes.countedTenths;
+            bar.append(miniBar(share, `${name}: ${tokens.format(share * 100)} % del total del agente`));
+          }
+          list.append(bar, el("dd", text));
+        };
         for (const [name, value] of [
           ["Arranque", causes.startupTenths],
           ["Reescritura de caché tras pausa", causes.rewriteTenths],
@@ -206,28 +221,27 @@ export class FlowPanel {
           ["Caché leída ponderada", causes.cacheReadTenths],
           ["Salida", causes.outputTenths],
         ] as const) {
-          list.append(el("dt", name), el("dd", labelTenths(value)));
+          row(name, labelTenths(value), value);
         }
         for (const rewrite of causes.rewrites.slice(0, 10)) {
           const minutes = Math.round(rewrite.pauseMs / 60_000);
           const duration = minutes >= 60 ? Math.floor(minutes / 60) + " h " + (minutes % 60) + " min" : minutes + " min";
-          list.append(el("dt", "Reescritura a las " + time.format(rewrite.at) + " · pausa de " + duration),
-            el("dd", labelTenths(rewrite.tokens * 10)));
+          row("Reescritura a las " + time.format(rewrite.at) + " · pausa de " + duration,
+            labelTenths(rewrite.tokens * 10), rewrite.tokens * 10);
         }
         if (causes.rewrites.length > 10) {
-          list.append(el("dt", "Reescrituras adicionales"), el("dd", String(causes.rewrites.length - 10)));
+          row("Reescrituras adicionales", String(causes.rewrites.length - 10), null);
         }
         const report = reports.get(index);
         if (report?.tokenQuarters != null) {
-          list.append(el("dt", "Informe devuelto, incluido en la salida"),
-            el("dd", labelTenths(report.tokenQuarters / 4 * 10)));
+          row("Informe devuelto, incluido en la salida", labelTenths(report.tokenQuarters / 4 * 10), null);
         }
         card.append(list);
       }
-      this.section.append(card);
+      causesMod.body.append(card);
     }
     if (view.agents.length > 128) {
-      this.section.append(el("p", "Se muestran 128 de " + view.agents.length + " agentes."));
+      causesMod.body.append(el("p", "Se muestran 128 de " + view.agents.length + " agentes."));
     }
   }
 }

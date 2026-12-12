@@ -444,3 +444,41 @@ El E2E con Claude real pasó: el riesgo 1 (el registro marca `waiting` mientras 
 
 ### Aprobación de la revisión (2026-12-03)
 Respuesta textual del usuario: «Sí, aprobada». Incluye la excepción a «solo agregados» en `ui/src/main.ts` (reemplazar `store.waiting()` por `panel.cards()` en `refreshWaits` y en el callback de `ControlUi`), que se avisa a Codex en la nota de coordinación.
+
+## Verification of the revision (2026-12-12)
+
+Tester: release build, directorios sintéticos (`AGENT_OFFICE_CLAUDE_DIR`, `APPDATA` y `LOCALAPPDATA` temporales) y CDP en loopback, en la rama `v3-redesign` (con el restyle v3 de ADR 0018 encima de S14).
+
+| AC | Resultado | Evidencia |
+|---|---|---|
+| AC183 | sin resultado propio | Sus tests `perm_bg_*` están en la suite `cargo test -p agent-office --lib`, que pasó entera en AC187 (51 ok, 0 fallos, 1 ignored). |
+| AC184 | pass | La tarjeta de la retención de un subagente en segundo plano aparece a los 74 ms con «Lo pide Coder (subagente).». Sigue interactiva a los 12 s, sin `control: hold without wait` en `$dlog`. «Aprobar» da `allow` en 10 ms y «Rechazar» da `deny`. |
+| AC185 | pass | (a) Hook matado: la tarjeta sale en 43 ms. (b) «Decidir en Claude»: 8 ms. (c) Timeout de 15 s: 15.054 ms. (d) Deshacer: 14 ms; cerrar la ventana: 460 ms. (e) Sesión desconocida: sin tarjeta. (f) El permiso de Main no cambia, lo que cubre la regresión de AC45, AC176, AC177 y AC179 (e). La mitad de (f) sobre preguntas (se sueltan a los 5 s) no figura en el informe. |
+| AC186 | pass | La tarjeta del permiso nuevo queda expandida 210 ms después de aparecer, y la de «Terminó» sigue expandida y con el foco. Con dos preguntas, las dos quedan expandidas y la opción marcada se conserva. Al vencer el timeout, la tarjeta sigue abierta con el motivo. Con el control apagado hay un solo cuerpo abierto. |
+| AC187 | pass, con una cláusula reemplazada | `cargo test -p office-core`: todo ok. `cargo test -p agent-office --lib`: 51 ok, 0 fallos, 1 ignored. `tsc`, `vite build` y `cargo build`: ok. Los archivos propios de S14 no cambian respecto de `6ab5`. La cláusula «sin diff en los archivos de UI» queda reemplazada por el rediseño v3 (ADR 0018). El restyle v3 deja la tarjeta de permiso legible y con sus tres botones funcionando. |
+
+No se re-corrieron uno por uno en esta pasada: AC44, AC47, AC55, AC59, AC60, AC167 y AC179. Pasaron en la verificación del 2026-12-03 y en el primer E2E.
+
+## E2E con Claude real, revisión (2026-12-12)
+
+**Preparación:**
+- Claude Code 2.1.319, sesión de la app de escritorio en `C:\dev\ao-s13`, modo de permisos `default`.
+- R release con `AGENT_OFFICE_SETTINGS_PATH=C:\dev\ao-s13\.claude\settings.json` y `APPDATA`/`LOCALAPPDATA` temporales.
+
+**Decisión del usuario:** el E2E se corrió desde una sesión de Claude Code de escritorio y no desde la terminal. El CLI de la terminal no tenía sesión iniciada y estaba en modo `auto`, que nunca lanza `PermissionRequest`.
+
+**Resultados:**
+- **Paso 3 (permiso de Main, `echo hola-s14 > hola.txt`): pass.** Retención a las 04:05:02. Siguió interactiva y se aprobó desde la app a las 04:05:25 (23 s, sin `hold without wait`). Hubo `act approve` y se creó `hola.txt`.
+- **F1 (subagente `general-purpose` en segundo plano, con el turno de Main terminado): pass.** Retención a las 04:05:58. Se aprobó desde la app a las 04:06:18 (20 s, no se soltó a los 5 s). Hubo `act approve` y se creó `bg.txt`.
+- **Hash de `~\.claude\settings.json` real:** `423BBC3B…A896` al empezar y al terminar (igual).
+
+**No se corrió o no se midió en este E2E:**
+- F2 con Claude real (dos sesiones reales). Lo cubre AC186 con el simulador.
+- La repetición de F1 decidiendo en Claude, y el tiempo del hook y la cuenta de procesos a los 5 s de F1.
+- La revalidación de AC45, AC59 y AC179 del punto 3 del E2E de la revisión.
+- La lista completa de 14 pasos. La cubrió el E2E del 2026-12-03.
+
+**Memoria aplicada:**
+- ADR 0017 (`docs/decisions/0017-perm-decisions-from-the-app.md`), con la enmienda de esta revisión incluida.
+- Status de ADR 0015 actualizado.
+- Tres lecciones en `docs/lessons-learned.md`.

@@ -1,5 +1,6 @@
 import type { QuotaRankingRow, QuotaRankings, QuotaSnapshot, QuotaStatus, QuotaUpdate } from "./types";
 import { renderCostSummary } from "./flow-panel";
+import { bigNum, el, miniBar, mod, segBar, type Mod } from "./ui-kit"; // v3: modules, hero numerals and bars.
 
 type SessionLookup = (id: string) => { title: string; closed: boolean } | undefined;
 
@@ -24,17 +25,28 @@ function statusText(snapshot: QuotaSnapshot): string {
   }
 }
 
+/** Module meta: when the window frees up (estimated while the % is an estimate). */
+function metaText(snapshot: QuotaSnapshot): string {
+  if (snapshot.resetsAt === null) return "";
+  const reset = clock.format(new Date(snapshot.resetsAt));
+  if (snapshot.status === "estimated") return `se libera ~${reset}`;
+  if (snapshot.status === "reached") return `se libera ${reset}`;
+  return "";
+}
+
+const CELLS = 20; // v3: the 5-hour meter has 20 cells of 5 % each.
+
 class UsagePanel {
-  readonly element = document.createElement("section");
-  private readonly tokens = document.createElement("p");
-  private readonly status = document.createElement("p");
-  private readonly caption = document.createElement("p");
-  private readonly meter = document.createElement("progress");
-  private readonly gauge = document.createElement("div");
-  private readonly thresholdText = document.createElement("span");
-  private readonly alert = document.createElement("p");
-  private readonly costs = document.createElement("div");
-  private readonly rankElement = document.createElement("section");
+  readonly element: HTMLElement;
+  private readonly module: Mod;
+  private readonly hero = el("div", "quota-hero");
+  private tokensText = "";
+  private readonly status = el("p", "quota-status");
+  private readonly caption = el("p", "phelp");
+  private readonly gauge = el("div", "quota-gauge");
+  private readonly alert = el("p", "quota-alert");
+  private readonly costs = el("div", "flow-window-costs");
+  private readonly rankElement = el("div", "quota-ranks-wrap");
   private rankings: QuotaRankings | null = null;
   private latestStatus: QuotaStatus = "scanning";
   private latestPercent: number | null = null;
@@ -43,49 +55,35 @@ class UsagePanel {
   private revision = -1;
 
   constructor() {
-    this.element.className = "quota-panel";
-    this.element.setAttribute("aria-labelledby", "quota-heading");
-    const heading = document.createElement("h2");
-    heading.className = "psec";
-    heading.id = "quota-heading";
-    heading.textContent = "Límite de 5 h";
+    // The module structure is built once: this element is persistent and only its parts change.
+    this.module = mod("Límite de 5 h", { id: "quota-heading" });
+    this.element = this.module.root;
+    this.element.classList.add("quota-panel");
 
-    this.tokens.className = "quota-tokens";
     this.status.className = "quota-status";
     this.status.setAttribute("role", "status");
     this.status.textContent = "Calculando el % (leyendo el historial)…";
-    this.caption.className = "phelp";
     this.caption.textContent = "«Te esperan» y la escena funcionan mientras se calcula.";
 
     const method = document.createElement("details");
     const summary = document.createElement("summary");
     summary.dataset.fid = "quota-method";
     summary.textContent = "¿Cómo se calcula?";
-    const description = document.createElement("p");
-    description.className = "phelp";
+    const description = el("p", "phelp");
     description.textContent = "El techo es la mediana del consumo previo al rechazo en cada ventana registrada. Se cuenta la entrada, la caché escrita, la salida y el 10 % de la caché leída. El uso de claude.ai u otros dispositivos queda fuera de la estimación.";
     method.append(summary, description);
 
     this.element.tabIndex = -1;
-    this.gauge.className = "quota-gauge";
-    this.meter.max = 100;
-    this.meter.setAttribute("aria-label", "Porcentaje estimado del límite de 5 h");
-    this.thresholdText.className = "quota-threshold";
-    this.gauge.append(this.meter, this.thresholdText);
     this.gauge.hidden = true;
-    this.alert.className = "quota-alert";
     this.alert.hidden = true;
 
-    const view = document.createElement("button");
+    const view = el("button", "btn wbtn quota-rank-link", "Ver quién consume");
     view.type = "button";
-    view.className = "btn wbtn quota-rank-link";
     view.dataset.fid = "quota-rank-link";
-    view.textContent = "Ver quién consume";
     view.addEventListener("click", () => this.openRankings?.());
 
-    this.costs.className = "flow-window-costs";
     this.costs.hidden = true;
-    this.element.append(heading, this.tokens, this.status, this.gauge, this.alert, this.caption, this.costs, method, view);
+    this.module.body.append(this.hero, this.status, this.gauge, this.alert, this.caption, this.costs, method, view);
   }
 
   setNavigation(open: () => void, lookup: SessionLookup): void {
@@ -117,60 +115,46 @@ class UsagePanel {
   }
 
   private renderRankings(): void {
-    const heading = document.createElement("h2");
-    heading.className = "psec";
-    heading.id = "quota-rank-heading";
-    heading.textContent = "Quién consume en esta ventana";
-    const total = document.createElement("p");
-    total.textContent = this.tokens.textContent;
     const ranks = this.rankings;
-    this.rankElement.replaceChildren(heading, total);
+    const m = mod("Quién consume en esta ventana", { id: "quota-rank-heading", meta: this.tokensText ? shortTokens(this.countedTokens) + " tokens" : "" });
+    const total = el("p", "quota-total", this.tokensText);
+    m.body.append(total);
+    this.rankElement.replaceChildren(m.root);
     if (!ranks || ranks.sessions.length === 0) {
-      const empty = document.createElement("p");
-      empty.className = "phelp";
-      empty.textContent = "Todavía no hay consumo para mostrar en esta ventana.";
-      this.rankElement.append(empty);
+      m.body.append(el("p", "phelp", "Todavía no hay consumo para mostrar en esta ventana."));
       return;
     }
-    this.rankElement.append(
+    m.body.append(
       this.rankingList("Sesiones", ranks.sessions, ranks.moreSessions, "sesiones"),
       this.rankingList("Agentes", ranks.agents, ranks.moreAgents, "agentes"),
     );
   }
 
   private rankingList(label: string, rows: QuotaRankingRow[], more: number, unit: string): HTMLElement {
-    const section = document.createElement("section");
-    const heading = document.createElement("h3");
-    heading.textContent = label;
-    const list = document.createElement("ol");
-    list.className = "quota-ranks";
-    for (const row of rows) {
+    const section = el("section", "quota-rank-group");
+    section.append(el("h3", "quota-rank-title", label));
+    const list = el("ol", "quota-ranks");
+    rows.forEach((row, index) => {
       const known = this.sessionInfo(row.sessionId);
       const title = known?.title || row.sessionTitle;
       const name = (row.role === null ? title : `${row.role} · ${title}`)
         + (known && !known.closed ? "" : " (cerrada)");
-      const item = document.createElement("li");
-      const givenName = document.createElement("strong");
-      givenName.textContent = name;
-      const counts = document.createElement("span");
-      counts.textContent = `${digits.format(row.countedTenths / 10)} tokens · ${digits.format(row.percentTenths / 10)} %`;
-      const bar = document.createElement("progress");
-      bar.max = 1000;
-      bar.value = row.percentTenths;
-      bar.setAttribute("aria-label", `Proporción del consumo de ${name}`);
-      item.append(givenName, counts, bar);
+      const item = el("li", "rank");
+      const rank = el("span", "rank__n", String(index + 1).padStart(2, "0"));
+      rank.setAttribute("aria-hidden", "true");
+      const givenName = el("strong", "rank__name", name);
+      givenName.title = name;
+      const counts = el("span", "rank__v", `${digits.format(row.countedTenths / 10)} tokens · ${digits.format(row.percentTenths / 10)} %`);
+      const bar = miniBar(row.percentTenths / 1000, `Proporción del consumo de ${name}: ${digits.format(row.percentTenths / 10)} %`);
+      item.append(rank, givenName, bar, counts);
       list.append(item);
-    }
-    section.append(heading, list);
-    if (more > 0) {
-      const remainder = document.createElement("p");
-      remainder.className = "phelp";
-      remainder.textContent = `+${more} ${unit}`;
-      section.append(remainder);
-    }
+    });
+    section.append(list);
+    if (more > 0) section.append(el("p", "phelp", `+${more} ${unit}`));
     return section;
   }
 
+  private countedTokens = 0;
 
   apply({ revision, snapshot, rankings, threshold, costs }: QuotaUpdate): void {
     if (revision <= this.revision) return;
@@ -184,15 +168,33 @@ class UsagePanel {
     const percent = snapshot.estimatedPercent;
     const warned = percent !== null && percent >= threshold;
     this.gauge.hidden = percent === null;
-    this.meter.value = percent === null ? 0 : Math.min(percent, 100);
-    this.gauge.style.setProperty("--threshold", `${threshold}%`);
-    this.thresholdText.textContent = `Umbral ${threshold} %`;
+    if (percent === null) {
+      this.gauge.replaceChildren();
+    } else {
+      const shown = Math.min(percent, 100);
+      this.gauge.replaceChildren(
+        segBar({
+          cells: CELLS,
+          filled: shown / (100 / CELLS),
+          marker: Math.round(threshold / (100 / CELLS)),
+          tone: warned ? "accent" : "neutral",
+          meter: { now: shown, max: 100, text: `~${percent} % (estimado)` },
+          label: "Porcentaje estimado del límite de 5 h",
+        }),
+        el("span", "quota-threshold", `Umbral ${threshold} %`),
+      );
+    }
     this.element.classList.toggle("quota-warning", warned);
     this.alert.hidden = !warned;
     this.alert.textContent = warned ? `Alerta: pasaste el ${threshold} %. Pausá, compactá o cerrá sesiones antes de chocar.` : "";
 
     const { input, cacheWrite, cacheRead, output } = snapshot.usage;
-    this.tokens.textContent = shortTokens(snapshot.countedTenths / 10) + " tokens en esta ventana";
+    this.countedTokens = snapshot.countedTenths / 10;
+    this.tokensText = shortTokens(this.countedTokens) + " tokens en esta ventana";
+    // Hero numerals: the window's tokens and the estimated percentage.
+    this.hero.replaceChildren(bigNum(shortTokens(this.countedTokens), "tokens en esta ventana", warned ? "accent" : "neutral"));
+    if (percent !== null) this.hero.append(bigNum(`~${percent} %`, "estimado", warned ? "accent" : "neutral"));
+    this.module.meta.textContent = metaText(snapshot);
     this.caption.textContent = snapshot.status === "scanning"
       ? "«Te esperan» y la escena funcionan mientras se calcula."
       : `Entrada ${digits.format(input)} · caché escrita ${digits.format(cacheWrite)} · caché leída ${digits.format(cacheRead)} · salida ${digits.format(output)}`;

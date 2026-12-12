@@ -2,6 +2,7 @@ import { getTimeline } from "./ipc";
 import type { Store } from "./store";
 import type { TimelineEntry, TimelineKind, TimelineView } from "./types";
 import { sessionNames } from "./session-name"; // codex: presentation name and secondary project.
+import { el, mod } from "./ui-kit"; // v3: run-log module.
 
 const MIN_GAP_MS = 500;
 
@@ -14,13 +15,6 @@ const KIND_LABEL: Record<TimelineKind, string> = {
   limit: "Límite",
   compact: "Compactó",
 };
-
-function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] {
-  const e = document.createElement(tag);
-  if (cls) e.className = cls;
-  if (text !== undefined) e.textContent = text;
-  return e;
-}
 
 /** Local HH:MM, padded by hand so the shape never depends on the locale. */
 export function hhmm(ms: number): string {
@@ -73,19 +67,21 @@ export class TimelineTab {
     const header = el("header", "session-heading");
     header.append(el("h2", "tlhead", name.title));
     if (name.detail) header.append(el("p", "card__meta", name.detail));
-    body.append(header, el("h3", "psec", "Qué pasó"));
+    const log = mod("Qué pasó", { level: 3 });
+    body.append(header, log.root);
+    const out = log.body;
     const ready = this.loaded?.sid === s.id;
     if (!ready) {
-      body.append(el("p", "phelp", "Cargando…"));
+      out.append(el("p", "phelp", "Cargando…"));
       return;
     }
     if (this.failed) {
-      body.append(el("p", "phelp", "No pude armar la línea de tiempo ahora. Se reintenta apenas haya novedades."));
+      out.append(el("p", "phelp", "No pude armar la línea de tiempo ahora. Se reintenta apenas haya novedades."));
       return;
     }
     const v = this.view?.sessionId === s.id ? this.view : null;
     if (v?.partialSince != null) {
-      body.append(
+      out.append(
         el(
           "p",
           "tlpartial",
@@ -94,17 +90,19 @@ export class TimelineTab {
       );
     }
     if (!v || v.entries.length === 0) {
-      body.append(
+      log.meta.textContent = "0 eventos";
+      out.append(
         el("p", "pempty", "Todavía no pasó nada en esta sesión"),
         el("p", "phelp", "Los eventos aparecen apenas Claude haga algo."),
       );
       return;
     }
-    body.append(el("p", "tlref", this.refText(v)));
+    log.meta.textContent = `${v.entries.length} ${v.entries.length === 1 ? "evento" : "eventos"}`;
+    out.append(el("p", "tlref", this.refText(v)));
     const ol = el("ol", "tl");
     ol.setAttribute("aria-label", "Línea de tiempo, de lo más nuevo a lo más viejo");
     for (const e of v.entries) ol.append(this.item(e));
-    body.append(ol, el("p", "tlfoot", "Se arma en vivo desde los transcripts. Nada de esto se guarda en disco."));
+    out.append(ol, el("p", "tlfoot", "Se arma en vivo desde los transcripts. Nada de esto se guarda en disco."));
   }
 
   private refText(v: TimelineView): string {
@@ -126,7 +124,7 @@ export class TimelineTab {
     if (e.kind === "limit" && e.resetsAt != null) {
       summary += ` · ${e.resetsAt > Date.now() ? "se libera" : "se liberaba"} ${hhmm(e.resetsAt)}`;
     }
-    li.append(t, el("span", "tlagent", e.agent), el("span", "tlkind", KIND_LABEL[e.kind]), el("span", "tlsum", summary));
+    li.append(t, el("span", "tlkind", KIND_LABEL[e.kind]), el("span", "tlagent", e.agent), el("span", "tlsum", summary));
     if (e.isNew) li.append(el("span", "tlnew", "nuevo"));
     return li;
   }

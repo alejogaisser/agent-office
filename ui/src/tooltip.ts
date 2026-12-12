@@ -74,7 +74,6 @@ export function initTooltip(d: Deps): void {
   d.el.replaceChildren(title, duration, tokens);
   d.el.setAttribute("role", "tooltip");
   Object.assign(d.el.style, {
-    backgroundColor: "#11141a",
     boxSizing: "border-box",
     whiteSpace: "normal",
     overflowWrap: "anywhere",

@@ -2,15 +2,15 @@ import * as THREE from "three";
 import { buildFloorScene, type FloorScene, type Light } from "./floorplan";
 import { Labels } from "./labels";
 import { lighting } from "./lighting";
+import { Fibers, fiberLinks } from "./fibers";
 import { floorHasAgents, mainOccupiesFloor } from "./floor-occupancy";
-import { PeopleShadows } from "./shadows";
 import { WaitMarker } from "./marker";
 import { animateTyping, buildPerson, disposePerson, setActivity, toolGesture, type Person } from "./person";
 import { ambientEnabled, camera, fitToBox, isHidden, requestRender, runTween, scene, setFloorDimmed } from "./renderer";
 import { hasTweens, killTween, type Tween } from "./tweens";
 import { cancelAll, cancelWalk, canWalk, routeFor, seatOf, walk, walkers, type Spot } from "./walk";
 import { sessionName } from "../session-name";
-import type { Activity, AgentView, Catalog, Cell, Handoff, ReportEvent, RoleInfo, SessionView, Spawn, TeamSpec } from "../types";
+import type { Activity, AgentView, Catalog, Cell, Handoff, ReportEvent, SessionView, Spawn, TeamSpec } from "../types";
 import { WORKING } from "../types";
 
 interface Entry {
@@ -99,7 +99,9 @@ export class OfficeScene {
   private people = new Map<string, Entry>();
   private slots = new Map<string, number>();
   private couriers = new Set<Person>();
-  private peopleShadows = new PeopleShadows();
+  private fibers: Fibers | null = null;
+  /** Cumulative bursts of this scene (survives floor rebuilds); F3 `bursts`. */
+  private burstTotal = 0;
   private lightRevision = -1;
   private pending = new Set<string>();
   private liveWalks = new Set<Person>();
@@ -142,7 +144,6 @@ export class OfficeScene {
   }
 
   private clear(): void {
-    this.peopleShadows.dispose();
     this.lightRevision = -1;
     this.gen++;
     this.cancelLiveMotion();
@@ -156,6 +157,8 @@ export class OfficeScene {
     this.activityNote.hidden = true;
     this.labels.clear();
     this.marker.clear();
+    this.fibers?.dispose();
+    this.fibers = null;
     this.fs?.dispose();
     this.fs = null;
   }
@@ -170,6 +173,7 @@ export class OfficeScene {
       toolGesture(person, 1);
     }
     this.toolTweens.clear();
+    this.fibers?.settle(); // v3: bursts end and the particles rest where they are drawn statically
   }
 
   discardReports(sessionsRemoved: string[]): void {
@@ -181,7 +185,9 @@ export class OfficeScene {
   }
 
   private noteActivity(text: string): number {
-    this.activityNote.textContent = text;
+    const now = new Date();
+    const stamp = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+    this.activityNote.textContent = `${stamp} · ${text}`; // v3: timestamped note
     this.activityNote.hidden = false;
     return ++this.activityNoteId;
   }
@@ -206,6 +212,8 @@ export class OfficeScene {
     }
     this.fs = buildFloorScene(this.team);
     scene.add(this.fs.group);
+    const fs = this.fs;
+    this.fibers = new Fibers(fs.group, (key) => fs.cellCenter(key));
     this.labels.build(this.team.plan.cells, this.team.label);
     fitToBox(this.fs.box, changingFloor);
     this.sync(s);
@@ -219,10 +227,13 @@ export class OfficeScene {
     if (!this.team || !this.fs) return;
     const jobs: (() => Promise<void>)[] = [];
     const coordinated = new Set<string>();
+    const returned = new Set<string>(); // returns that already burst: their report must not burst again
     const newSpawns = spawns.filter((spawn) => spawn.sessionId === s.id
       && !this.people.has(spawn.agentId) && !this.pending.has(spawn.agentId));
     for (const h of handoffs) {
       if (h.sessionId !== s.id) continue;
+      this.burstFor(h, s);
+      if (h.kind === "return") returned.add(`${h.fromAgentId}>${h.toAgentId}`);
       if (h.kind === "spawn") coordinated.add(h.toAgentId);
       const report = h.kind === "return" ? reports.find((candidate) => candidate.sessionId === h.sessionId
         && candidate.fromAgentId === h.fromAgentId && candidate.toAgentId === h.toAgentId) : undefined;
@@ -235,9 +246,65 @@ export class OfficeScene {
       if (!coordinated.has(spawn.agentId)) void this.enter(spawn.agentId, "stairs");
     }
     for (const report of reports) {
-      if (report.sessionId === s.id) this.acceptReport(report);
+      if (report.sessionId === s.id) this.acceptReport(report, returned.has(`${report.fromAgentId}>${report.toAgentId}`));
     }
     requestRender();
+  }
+
+  // ---- fibers ---------------------------------------------------------------
+
+  private stairsKey(): string | null {
+    return this.team?.plan.cells.find((c) => c.kind === "stairs")?.key ?? null;
+  }
+
+  /** Room of an agent on this floor: Main sits in the boss room, the others where their role belongs. */
+  private roomKeyOf(agentId: string): string | null {
+    if (agentId === "main") {
+      return this.session && this.team && mainOccupiesFloor(this.session, this.team.key) ? this.bossCell().key : null;
+    }
+    const person = this.people.get(agentId);
+    if (person) return person.room;
+    const agent = this.session?.agents.find((a) => a.id === agentId);
+    if (!agent || agent.role.team !== this.team?.key) return null;
+    return this.roomCell(agent.role.room)?.key ?? null;
+  }
+
+  private burst(from: string, to: string): void {
+    if (this.fibers?.burst(from, to)) this.burstTotal++;
+  }
+
+  /** Bursts for the handoffs of a delta. Also used after a rebuild, when the delta did not go through `applyDelta`. */
+  burstHandoffs(s: SessionView, handoffs: Handoff[]): void {
+    for (const h of handoffs) if (h.sessionId === s.id) this.burstFor(h, s);
+  }
+
+  /** A burst of particles along the fiber for a handoff: spawn goes down to the new room, return comes back up. */
+  private burstFor(h: Handoff, s: SessionView): void {
+    const team = this.team;
+    if (!team || !this.fibers) return;
+    const stairs = this.stairsKey();
+    if (h.kind === "spawn") {
+      const relay = h.relayFromAgentId ? s.agents.find((a) => a.id === h.relayFromAgentId) : undefined;
+      const parent = s.agents.find((a) => a.id === h.fromAgentId);
+      const origin = relay?.role.team === team.key ? this.roomKeyOf(relay.id)
+        : relay ? stairs
+        : parent && parent.id !== "main" && parent.role.team === team.key ? this.roomKeyOf(parent.id)
+        : this.roomKeyOf("main") ?? stairs;
+      if (h.toTeam !== team.key) {
+        // the work leaves this floor: from the sender's room to the stairs
+        if (relay?.role.team === team.key && origin && stairs) this.burst(origin, stairs);
+        return;
+      }
+      const agent = s.agents.find((a) => a.id === h.toAgentId);
+      const target = agent ? this.roomCell(agent.role.room)?.key : null;
+      if (origin && target) this.burst(origin, target);
+      return;
+    }
+    if (h.fromTeam !== team.key) return;
+    const from = this.roomKeyOf(h.fromAgentId);
+    const leaves = h.toTeam !== null && h.toTeam !== team.key;
+    const to = leaves ? stairs : this.roomKeyOf(h.toAgentId) ?? this.roomKeyOf("main") ?? stairs;
+    if (from && to) this.burst(from, to);
   }
 
   // ---- state sync ---------------------------------------------------------
@@ -301,7 +368,7 @@ export class OfficeScene {
       const slot = this.slots.get(id) ?? 0;
       let e = this.people.get(id);
       if (!e) {
-        const person = buildPerson(agent.role, id, this.overlay);
+        const person = buildPerson(id, this.overlay);
         scene.add(person.root);
         e = { person, room: cell.key, slot, toolKey: "" };
         this.people.set(id, e);
@@ -347,8 +414,16 @@ export class OfficeScene {
         else if (list.length > 0) light = "dim";
       }
       fs.setRoomLight(c.key, light);
-      this.labels.setTally(c.key, doneByRoom.get(c.key) ?? 0);
+      this.labels.set(c.key, { done: doneByRoom.get(c.key) ?? 0, light });
     }
+    // v3: one fiber per parent room to child room pair, drawn between the room centers
+    this.fibers?.setLinks(fiberLinks(
+      s,
+      team.key,
+      (agent) => this.roomCell(agent.role.room)?.key ?? null,
+      main && mainHere ? boss.key : null,
+      this.stairsKey(),
+    ));
     this.bubblePositionsDirty = true;
     this.updateSign(s); // also refreshes the head count after walks end
     this.marker.update(s, boss);
@@ -424,7 +499,7 @@ export class OfficeScene {
     return true;
   }
 
-  private acceptReport(report: ReportEvent): void {
+  private acceptReport(report: ReportEvent, burstDone = false): void {
     const from = this.people.get(report.fromAgentId);
     const to = this.people.get(report.toAgentId);
     const sender = this.session?.agents.find((agent) => agent.id === report.fromAgentId);
@@ -432,6 +507,9 @@ export class OfficeScene {
     const animated = !!(from && to && from !== to && sender && plan && !from.person.busy && !to.person.busy
       && !this.liveWalks.has(from.person) && this.allowLiveMotion() && canWalk());
     if (!this.rememberReport(report, animated)) return;
+    const burstFrom = this.roomKeyOf(report.fromAgentId);
+    const burstTo = this.roomKeyOf(report.toAgentId);
+    if (!burstDone && burstFrom && burstTo) this.burst(burstFrom, burstTo); // v3: the report travels the fiber
     if (animated && from && to && plan && sender) void this.deliver(from, to, plan, sender.role.label);
     else if (sender) this.noteActivity(`${sender.role.label} · Informe entregado`);
   }
@@ -493,7 +571,7 @@ export class OfficeScene {
         const from = this.roomCell(relay.role.room);
         if (!from || !canWalk()) return null;
         return async () => {
-          const c = this.makeCourier(s);
+          const c = this.makeCourier();
           await walk(c, routeFor(plan, { desk: [from.key, 0] }, "stairs"), {
             carry: true,
             endAction: down ? "sink" : "vanish",
@@ -520,7 +598,7 @@ export class OfficeScene {
       if (relay) {
         // to-floor: a courier rises from the stairs and walks to the room door
         return async () => {
-          const c = this.makeCourier(s);
+          const c = this.makeCourier();
           await walk(c, routeFor(plan, "stairs", { door: room.key }), { carry: true, endAction: "rise" });
           if (!alive()) return;
           arrive();
@@ -531,7 +609,7 @@ export class OfficeScene {
       const mainEntry = this.people.get("main");
       return async () => {
         const useMain = !!mainEntry && !mainEntry.person.busy;
-        const actor = useMain ? mainEntry!.person : this.makeCourier(s);
+        const actor = useMain ? mainEntry!.person : this.makeCourier();
         if (useMain) actor.busy = true;
         await walk(actor, routeFor(plan, "boss", { door: room.key }), { endAction: useMain ? undefined : "vanish" });
         if (!alive()) return;
@@ -588,10 +666,8 @@ export class OfficeScene {
     return this.catalog?.teams.find((t) => t.key === team)?.floor ?? 0;
   }
 
-  private makeCourier(s: SessionView): Person {
-    const main = s.agents.find((a) => a.id === "main");
-    const role: RoleInfo = main?.role ?? { key: "main", label: "Main", color: "#F2C14E", team: null, room: "boss" };
-    const c = buildPerson(role, `courier-${this.courierSeq++}`, null);
+  private makeCourier(): Person {
+    const c = buildPerson(`courier-${this.courierSeq++}`, null);
     c.busy = true;
     for (const m of c.meshes) m.userData.agentId = "main";
     scene.add(c.root);
@@ -622,20 +698,35 @@ export class OfficeScene {
     const session = name.detail ? `${name.title} · ${name.detail}` : name.title;
     const heading = this.team.label;
     const n = this.people.size;
+    let working = 0;
+    for (const { person } of this.people.values()) if (person.working) working++;
     const extra = s.archivedDone > 0 ? ` · ${s.archivedDone} archivados` : "";
     const count = occupied ? `${n} ${n === 1 ? "agente" : "agentes"}${extra}` : "Sin agentes";
-    const text = [`${session} · Piso ${this.team.floor}`, heading, count];
+    // v3: session and floor, the floor name, a big «working / agents» numeral and the plain count.
     if (!this.sign.firstElementChild) {
-      for (const cls of ["sign-project", "sign-title", "sign-count"]) {
-        const line = document.createElement("span");
-        line.className = cls;
-        this.sign.append(line);
-      }
+      const project = document.createElement("span");
+      project.className = "sign-project";
+      const title = document.createElement("span");
+      title.className = "sign-title";
+      const num = document.createElement("span");
+      num.className = "sign-num";
+      const value = document.createElement("span");
+      value.className = "sign-num__v";
+      const label = document.createElement("span");
+      label.className = "sign-num__l";
+      label.textContent = "trabajando / agentes";
+      num.append(value, label);
+      const total = document.createElement("span");
+      total.className = "sign-count";
+      this.sign.append(project, title, num, total);
     }
-    text.forEach((value, index) => {
-      const line = this.sign.children[index];
-      if (line.textContent !== value) line.textContent = value;
-    });
+    const set = (el: Element, value: string): void => {
+      if (el.textContent !== value) el.textContent = value;
+    };
+    set(this.sign.children[0], `${session} · Piso ${this.team.floor}`);
+    set(this.sign.children[1], heading);
+    set(this.sign.children[2].children[0], `${working} / ${n}`);
+    set(this.sign.children[3], count);
   }
 
 
@@ -652,9 +743,17 @@ export class OfficeScene {
     this.marker.reposition(width, height);
   }
 
-  debug(): { floor: string; lit: number; dim: number; dark: number; walkers: number; cells: number; decor: FloorScene["decor"] | null } {
+  debug(): {
+    floor: string; lit: number; dim: number; dark: number; walkers: number; cells: number; decor: FloorScene["decor"] | null;
+    edges: number; fibers: { links: number; particles: number; bursts: number }; buildMs: number;
+  } {
     const n = this.fs?.lightCounts() ?? { lit: 0, dim: 0, dark: 0 };
-    return { floor: this.floorKey ?? "-", ...n, walkers: walkers(), cells: this.labels.count(), decor: this.fs?.decor ?? null };
+    return {
+      floor: this.floorKey ?? "-", ...n, walkers: walkers(), cells: this.labels.count(), decor: this.fs?.decor ?? null,
+      edges: this.fs?.edgeCount() ?? 0,
+      fibers: { ...(this.fibers?.stats() ?? { links: 0, particles: 0 }), bursts: this.burstTotal },
+      buildMs: this.fs?.buildMs ?? 0,
+    };
   }
 
   /** Per-frame: ambient motion and speech bubble positions. */
@@ -665,15 +764,11 @@ export class OfficeScene {
     }
     const ambient = ambientEnabled();
     if (ambient || this.ambientWasEnabled) this.fs?.animateAmbient(now, ambient);
+    this.fibers?.frame(now, ambient); // v3: particles flow on ambient frames only, and rest otherwise
     const resetTyping = this.ambientWasEnabled && !ambient;
     this.ambientWasEnabled = ambient;
     const updateBubbles = this.bubblePositionsDirty || hasTweens();
     this.bubblePositionsDirty = false;
-    if (this.fs && (updateBubbles || walkers() > 0)) {
-      const roots = [...this.people.values()].map(({ person }) => person.root);
-      for (const courier of this.couriers) roots.push(courier.root);
-      this.peopleShadows.update(scene, roots);
-    }
     for (const e of this.people.values()) {
       const p = e.person;
       if (!this.toolTweens.has(p) && (ambient || resetTyping)) animateTyping(p, ambient ? now : 0);

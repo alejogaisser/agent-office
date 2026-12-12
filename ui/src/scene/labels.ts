@@ -25,12 +25,14 @@ export class Labels {
     }
   }
 
-  /** Done tally next to the room name. */
-  setTally(key: string, done: number): void {
+  /** Done tally and state next to the room name: « · trabaja» (lit) or « · espera» (dim); `data-light` always. */
+  set(key: string, state: { done: number; light: "lit" | "dim" | "dark" }): void {
     const it = this.items.get(key);
     if (!it) return;
-    const text = done > 0 ? `${it.base} ✓${done}` : it.base;
+    const suffix = state.light === "lit" ? " · trabaja" : state.light === "dim" ? " · espera" : "";
+    const text = (state.done > 0 ? `${it.base} ✓${state.done}` : it.base) + suffix;
     if (it.el.textContent !== text) it.el.textContent = text;
+    if (it.el.dataset.light !== state.light) it.el.dataset.light = state.light;
   }
 
   count(): number {

@@ -14,7 +14,7 @@ export const P = {
   pot: 0xb5653a,
   red: 0xd64545,
   lime: 0x4cd964,
-  blue: 0x4f7cac,
+  blue: 0x4e7bab,
   navy: 0x2c3e5c,
   yellow: 0xf2c94c,
   orange: 0xe07a2e,

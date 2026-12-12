@@ -1,14 +1,19 @@
 import * as THREE from "three";
-import { skyPaneMaterial } from "./decor";
 import { lighting, stepLighting } from "./lighting";
+import { sceneColor } from "../theme";
 import { addTween, hasTweens, killTween, stepTweens, type Tween } from "./tweens";
 
 /** `frames` is shown in the F3 overlay and used to verify render-on-demand. */
 export const stats = { frames: 0 };
 
 export const scene = new THREE.Scene();
-const hemisphere = new THREE.HemisphereLight(0xffffff, 0x667085, 1.1);
-const sun = new THREE.DirectionalLight(0xffffff, 1.2);
+// v3: white lights for the grey people only; their intensity follows the neutral hour `level`.
+const HEMISPHERE_BASE = 1.1;
+const SUN_BASE = 1.2;
+const hemisphere = new THREE.HemisphereLight(0xffffff, 0x808080, HEMISPHERE_BASE);
+const sun = new THREE.DirectionalLight(0xffffff, SUN_BASE);
+/** Pixel ratio cap (0008: the first thing to trim if a budget fails is this, down to 1). */
+const MAX_PIXEL_RATIO = 1.5;
 export const camera = new THREE.OrthographicCamera(-10, 10, 7, -7, 0.1, 400);
 
 let renderer: THREE.WebGLRenderer | null = null;
@@ -215,6 +220,11 @@ export function setFloorDimmed(dimmed: boolean): void {
   if (style.filter !== filter) style.filter = filter;
 }
 
+/** The ratio the canvas renders at (the particles scale their size with it). */
+export function pixelRatio(): number {
+  return renderer ? renderer.getPixelRatio() : 1;
+}
+
 export function renderInfo(): { calls: number; geometries: number } {
   return renderer
     ? { calls: renderer.info.render.calls, geometries: renderer.info.memory.geometries }
@@ -227,17 +237,18 @@ export function initRenderer(canvas: HTMLCanvasElement, stage: HTMLElement, fram
   reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
   reducedMotion.addEventListener("change", syncAmbient);
   document.addEventListener("visibilitychange", syncAmbient);
-  renderer = new THREE.WebGLRenderer({ canvas, antialias: false, alpha: false, powerPreference: "low-power" });
-  // GPU memory scales with canvas pixels; cap the ratio at 1 (flat low-poly art stays readable)
-  renderer.setPixelRatio(1);
+  // v3: hairlines need MSAA; GPU memory scales with canvas pixels, so the ratio is capped.
+  renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false, powerPreference: "low-power" });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, MAX_PIXEL_RATIO));
   renderer.shadowMap.enabled = false;
-  renderer.setClearColor(0x1b1f27, 1);
+  renderer.setClearColor(sceneColor("clear"), 1);
 
   scene.add(hemisphere);
   sun.position.set(6, 12, 4);
   scene.add(sun);
 
   const resize = (): void => {
+    renderer?.setPixelRatio(Math.min(window.devicePixelRatio || 1, MAX_PIXEL_RATIO));
     renderer?.setSize(Math.max(1, host.clientWidth), Math.max(1, host.clientHeight), false);
     applyCamera();
     requestRender();
@@ -278,12 +289,8 @@ function frame(now: number): void {
 
   const more = stepTweens(now);
   if (stepLighting(new Date())) {
-    renderer.setClearColor(lighting.background);
-    skyPaneMaterial.color.copy(lighting.sky);
-    hemisphere.color.copy(lighting.ambientColor);
-    hemisphere.intensity = lighting.ambient;
-    sun.color.copy(lighting.sunColor);
-    sun.intensity = lighting.sun;
+    hemisphere.intensity = HEMISPHERE_BASE * lighting.level;
+    sun.intensity = SUN_BASE * lighting.level;
   }
   onFrame?.(now);
   renderer.render(scene, camera);

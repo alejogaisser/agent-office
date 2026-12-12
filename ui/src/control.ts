@@ -200,38 +200,6 @@ function asError(e: unknown): OptinError {
   return { kind: "io", what: "error inesperado" };
 }
 
-/* TODO(S18): Codex absorbs these minimal rules into styles.css (tokens, spacing, states).
-   They only make the new markup usable until then; every state keeps its text visible. */
-const STYLE_ID = "control-style";
-const STYLE = `
-form.wform { margin: 6px 0 0; }
-form.wform fieldset.wqset { margin: 6px 0; padding: 6px 8px; border: 1px solid #333b4a; border-radius: 6px; }
-form.wform legend { padding: 0 4px; font-weight: 600; }
-label.wopt { display: flex; align-items: flex-start; gap: 6px; min-height: 28px; padding: 3px 0; cursor: pointer; }
-label.wopt input { margin-top: 3px; }
-.wbtn:disabled, .obtn:disabled { opacity: 0.6; cursor: default; }
-div.wnote { margin: 0 0 8px; padding: 6px 8px; border: 1px solid #4f7cac; border-radius: 6px; background: #11141a; color: #cfd6e2; font-size: 12px; }
-footer.pfoot.on { background: #3a2f12; color: #f0d79a; border-top-color: #8a6d1f; }
-button.plink { padding: 0; margin-left: 4px; background: none; border: 0; color: #9cc4ff; font: inherit; text-decoration: underline; cursor: pointer; }
-.orow { display: flex; flex-wrap: wrap; gap: 8px; margin: 6px 0 0; }
-.obtn { min-height: 32px; padding: 4px 12px; background: transparent; color: #e6e9ef; border: 1px solid #4a5568; border-radius: 6px; font: inherit; cursor: pointer; }
-.obtn:hover { background: #2c3340; }
-.obtn.primary { border-color: #4f7cac; background: #333c4d; font-weight: 600; }
-.obtn.danger { border-color: #c0504d; }
-div.wperm pre { max-height: 16em; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
-div.wperm p.wlabel { margin: 6px 0 2px; font-weight: 600; font-size: 12px; }
-div.wperm code.wpath { display: block; margin: 4px 0; overflow-wrap: anywhere; }
-.wbtn.danger { border-color: #c0504d; }
-`;
-
-function ensureStyle(): void {
-  if (document.getElementById(STYLE_ID)) return;
-  const st = document.createElement("style");
-  st.id = STYLE_ID;
-  st.textContent = STYLE;
-  document.head.append(st);
-}
-
 /** State of the control, the interactive card and the enable/undo flows. */
 export class ControlUi {
   status: ControlStatus | null = null;
@@ -255,9 +223,7 @@ export class ControlUi {
   private lastCheck = 0;
 
   /** `onChange` redraws what depends on the control (the panel and the options card). */
-  constructor(private onChange: () => void) {
-    ensureStyle();
-  }
+  constructor(private onChange: () => void) {}
 
   /** Subscribes first, then reads, so no change is lost between the two. */
   async start(): Promise<void> {
