@@ -2,7 +2,7 @@
 # Agent Office v4: data for the new interface (Phase 1), then the interface (Phase 2)
 
 > **Para leer primero (resumen en 5 líneas)**
-> 1. Qué es: el plan para que Agent Office se parezca a tu imagen de referencia. Fase 1 (los datos) **está terminada y verificada** (S20). Fase 2 (la interfaz) **está revisada y espera tu aprobación** (S21).
+> 1. Qué es: el plan para que Agent Office se parezca a tu imagen de referencia. Fase 1 (los datos) **está terminada y verificada** (S20). Fase 2 (la interfaz) **está aprobada (2026-12-12) y en construcción** como S21.
 > 2. Fase 1 ya calcula las etapas (lista de pasos de la app de escritorio, después `TodoWrite`/Task, después los subagentes), el % de progreso, los tokens por agente y el inicio de la sesión. Hoy solo se ven con F3.
 > 3. Fase 2 copia la referencia tan fiel como dejan los datos reales y aplica tus decisiones: sin verde (rojo = trabajando, anillo gris = esperando, tilde blanca = terminado), «Inicio» y «Transcurrido» desde el inicio de la sesión, e íconos Lucide (licencia ISC) guardados dentro de la app. Todo lo de hoy sigue a mano: el control de S13/S14, la línea de tiempo, el consumo y Opciones.
 > 4. Lo que no tiene dato real se reemplaza o se quita: CPU/RAM/GPU pasan a ventana de 5 h, consumo de la sesión y caché; el «tiempo restante» pasa a tiempo transcurrido; «+ Nuevo Workflow», «Impacto» y el avatar salen.
@@ -18,7 +18,9 @@ AC IDs are local; cite them elsewhere as `v4-AC<n>`. **Phase 1 (AC1–AC15 and A
 - **Codex (`graphics`, `C:\dev\agent-office-graphics`):** step 7 without `types.ts` (`ui/src/debug.ts` F3 lines, after Claude's types hash), step 8 (`floor-occupancy.ts`, `sidebar.ts`, `scene/office.ts`, `topbar.ts`, `main.ts`, `styles.css`) and step 9 (`src-tauri/src/{lib,toast,commands}.rs`, `scripts/restore-probe.ps1`), plus step 11. ACs: AC8–AC12, the F3 parts of AC5–AC7.
 - **Joint, after the local merge:** AC1, AC14, AC15 (Codex runs the budget measurements, S17 method). S20 closes when every Phase 1 AC passes on the merged branch.
 
-**Phase 2: revised on 2026-12-12 and pending the user's approval of this revision.** On 2026-12-12 the user chose «Revisar el plan primero» and resolved Open questions 2 and 3. This revision applies those answers and what Phase 1 delivered. Nothing of Phase 2 is built until the user approves. Once approved, it is built as slice S21 on base `d1a4b1a`, split into the two lanes of «Phase 2 lanes» (Ordered steps) and coordinated through the Obsidian note.
+**Phase 2: approved by the user on 2026-12-12** (textual answer: «Sí, apruebo»), as revised that day. It is built as slice S21 on base `16cfa81` (the revision commit on top of `d1a4b1a`). Open question 9 was not answered: Codex builds the default (the reference's red-filled circle with a white check), which is a CSS-only switch if the user changes it later.
+
+History of the revision: On 2026-12-12 the user chose «Revisar el plan primero» and resolved Open questions 2 and 3. This revision applies those answers and what Phase 1 delivered. Nothing of Phase 2 is built until the user approves. Once approved, it is built as slice S21 on base `d1a4b1a`, split into the two lanes of «Phase 2 lanes» (Ordered steps) and coordinated through the Obsidian note.
 
 Decisions recorded so far: (1) the equivalences between the reference and the real data are approved (Phase 2 data map); (2) the source of «Etapas» / stepper / «Progreso Global» is, in this order, the desktop step list (`update_plan`), then `TodoWrite`/Task tools, then subagents as steps; (3) icons come only from licensed sets (Lucide, Tabler or Phosphor, or custom SVG), and the user's suggestion of unlicensed Pinterest icons was declined; (4) the functional phase (Phase 1) goes before the UI (Phase 2). Decisions dated 2026-12-12.
 

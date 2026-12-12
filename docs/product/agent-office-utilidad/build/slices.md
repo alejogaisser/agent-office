@@ -34,6 +34,7 @@ Run folder: `docs/product/agent-office-utilidad/`. Spec: `spec.md` (AC1–AC75).
 | S18 | Rediseño visual: vida, tipografía, futurismo y nombres de sesión | nuevo (pedido del usuario, 2026-12-01) | a definir por Codex (AC desde su serie) | S11 | approved (dirección visual y plan pasan por el usuario antes de construir) **Superada en lo visual por S19 / v3 (ADR 0018):** los nombres de sesión (`displayName`) y el movimiento (`enter`, `deliver`, `acceptReport`) se conservan |
 | S19 | Rediseño v3: consola oscura, un acento rojo, oficina wireframe y fibras de partículas | nuevo (pedido del usuario, 2026-12-11) | AC1–AC29 locales de `docs/plan-v3-redesign.md` (citar como `v3-AC<n>`) | S18 (visual) | approved (plan aprobado 2026-12-11; pierde la luz por hora y las sombras de contacto de S11 AC72/AC73, reducidas a un brillo neutro; ver ADR 0018) |
 | S20 | v4 Fase 1: datos para la interfaz y pendientes funcionales | US1, US3, US4 | v4-AC1–AC15, AC32–AC34 | S19 | done (2026-12-12): verificada en `d3e18df`, pasan v4-AC1–AC15 y AC32–AC34. Prueba manual de restauración con el usuario: 16 restauraciones reales, por evento o por toast, nunca por el vigilante; clic en toast 1 de 3 (aceptado por el usuario). La Fase 2 no está aprobada |
+| S21 | v4 Fase 2: interfaz de referencia | US1, US3, US4, US6, US9, US13 | v4-AC16–AC31, AC35–AC37 | S20 | in progress (aprobada 2026-12-12; Claude: contrato de vistas, panel principal, lógica y `v4-demo`; Codex: estilo, tarjetas, escena, íconos y ADR 0020) |
 
 ## Coverage table
 
@@ -620,6 +621,7 @@ Los demás slices, Later (US11, US12, US14, US16) y el Out of scope del spec.
 - 2026-11-29, plan de S4: aprobado («Aprobar»). El tope del log de uso sube de 1 MB a 2 MB para garantizar 30 días (F21). Respuesta: «Subir a 2 MB». Esto cambia el límite de AC24 del spec, y queda anotado en el plan de S4.
 - 2026-12-12, plan v4 (`docs/plan-v4-interface.md`): **Fase 1 aprobada** («Aprobá la fase 1»). Se construye como S20, repartida entre Claude (core, tests, simulador y tipos) y Codex (F3, conteo de pisos, nota de «Te esperan» y restauración de la ventana); el reparto está en `## Approval` del plan. La Fase 2 sigue sin aprobar.
 - 2026-12-12, después de cerrar S20: Fase 2 del plan v4 → «Revisar el plan primero» (el architect la revisa y vuelve al usuario antes de construir). Puntos de estado sin verde: «Sin verde, solo rojo». «Inicio»/«Transcurrido» desde el comienzo de la sesión: «Desde el inicio de la sesión». PR de `functional` a `main`: «Abrir el PR, sin mergear».
+- 2026-12-12, Fase 2 revisada (S21): **aprobada** («Sí, apruebo»). La pregunta 9 (cómo se ven las etapas terminadas) quedó sin responder: se construye la opción por defecto del plan (círculo rojo con tilde blanca, como la referencia); cambiarla es solo CSS.
 
 ## S18: Rediseño visual (pedido del usuario, 2026-12-01)
 
