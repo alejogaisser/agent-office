@@ -25,6 +25,7 @@ code, pre { font: inherit; }
 .tb__item { display: flex; align-items: center; gap: var(--space-3); padding: 0 var(--space-4); border-left: 1px solid var(--line); min-width: 0; }
 .tb__label { color: var(--muted); text-transform: uppercase; letter-spacing: .08em; }
 .tb__val { color: var(--text); overflow: hidden; text-overflow: ellipsis; }
+.tb__note { color: var(--muted); }
 .tb__item[data-key="waiting"][data-on="1"] .tb__val { color: var(--accent-strong); }
 .tb__item:last-child { margin-left: auto; border-right: 0; }
 #app { flex: 1; min-height: 0; display: flex; }
