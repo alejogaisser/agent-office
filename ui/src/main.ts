@@ -3,7 +3,6 @@ import "./theme"; // v3: the design tokens become CSS custom properties first, b
 import { getQuota, onQuota, onQuotaClick } from "./ipc";
 import type { QuotaUpdate } from "./types";
 import { usagePanel } from "./usage-panel";
-import { FlowPanel } from "./flow-panel"; // codex: selected session detail.
 import "./styles.css";
 // graphics: local test clock
 import { getGraphicsTestHour } from "./ipc";
@@ -46,8 +45,7 @@ import { WaitPills } from "./pills";
 import { syncWaitClock } from "./waits";
 import { sessionNames } from "./session-name"; // codex: use display names in the session rankings.
 import type { Catalog, Delta, Handoff } from "./types";
-import { WORKING } from "./types";
-import { TopBar } from "./topbar"; // v3: live counters.
+import { TopNav, type ViewKey } from "./topbar"; // S21: top navigation (P2-7 moves the views into the Dashboard).
 
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
 
@@ -57,11 +55,20 @@ const stage = $("stage");
 const canvas = $<HTMLCanvasElement>("scene");
 const overlay = $("overlay");
 const empty = $("empty");
-const topbar = new TopBar($("topbar"));
+// S21 (P2-6, transitional): the nav only tracks the active view until P2-7 wires the Dashboard.
+let view: ViewKey = "control";
+function setView(v: ViewKey): void {
+  view = v;
+  refreshTopBar();
+}
+const topbar = new TopNav($("topbar"), {
+  onView: setView,
+  onBell: () => panel.focusFirst(),
+  onControl: () => setView("opciones"),
+});
 
 // S13: the control's state. It redraws the panel (footer, cards, Opciones) when it changes.
 const control = new ControlUi(() => {
-  panel.setOptIn(control.isOn());
   panel.invalidate();
   syncWaitClock(panel.cards().length > 0 && !isHidden()); // S14: a hold arrives without a core delta
   refreshTopBar();
@@ -69,7 +76,7 @@ const control = new ControlUi(() => {
 let ambientFps = 24; // graphics: fallback if the render setting is unavailable
 let catalog: Catalog | null = null;
 let catalogFailed = false;
-const panel = new Panel($("panel"), $<HTMLButtonElement>("panel-pill"), store, {
+const panel = new Panel($("panel"), store, {
   onSelect: (id) => {
     void usageMark("card", id);
     selectBuilding(id);
@@ -83,38 +90,24 @@ const panel = new Panel($("panel"), $<HTMLButtonElement>("panel-pill"), store, {
   onTimeline: (id) => {
     void usageMark("card", id);
     selectBuilding(id);
-    panel.openTab("sesion");
+    setView("trazabilidad");
   },
-  onTab: (key) => void usageMark("tab", null, key),
+  onOptions: () => {
+    void usageMark("tab", null, "opciones");
+    setView("opciones");
+  },
+  onShowControl: () => setView("control"),
 }, control);
 control.onNote = (text) => panel.note(text);
 let usageOn = false;
-const timeline = new TimelineTab(store, () => panel.invalidate("sesion"), () => usageOn);
-// codex: mount flow under the existing session heading, above the timeline.
-const flowPanel = new FlowPanel(() => panel.invalidate("sesion"));
-panel.registerTab({
-  key: "sesion",
-  label: "Sesión",
-  render: (body) => {
-    timeline.render(body);
-    const selected = store.selected();
-    if (selected) body.firstElementChild?.after(flowPanel.render(selected.id, selected.timelineRev ?? 0));
-  },
-  signature: () => timeline.signature() + "|" + flowPanel.signature(),
-});
-// S8: «Opciones», read-only.
-const options = new OptionsTab(() => panel.invalidate("opciones"), control);
-panel.registerTab({
-  key: "opciones",
-  label: "Opciones",
-  render: (b) => options.render(b),
-  signature: () => options.signature(),
-});
+const timeline = new TimelineTab(store, () => panel.invalidate(), () => usageOn);
+// S8: «Opciones», read-only. P2-7 mounts it (and the timeline, the flow and Consumo) in the Dashboard views.
+const options = new OptionsTab(() => panel.invalidate(), control);
 const pills = new WaitPills($("wait-pills"), (id) => {
   void usageMark("pill", id);
   selectBuilding(id);
   panel.render();
-  if (!panel.collapsed) panel.focusWait(id);
+  panel.focusWait(id);
 });
 const office = new OfficeScene(overlay, $("sign"), (id) => {
   void usageMark("marker", id);
@@ -166,20 +159,11 @@ function drawSidebar(): void {
 
 /** v3: sessions listed, agents working (open sessions), cards in Ahora and the panel pill's quota text. */
 function refreshTopBar(): void {
-  let working = 0;
-  for (const s of store.sessions.values()) {
-    if (s.status === "closed") continue;
-    for (const a of s.agents) if (WORKING.has(a.activity)) working++;
-  }
-  const listed = store.listed();
-  const listedIds = new Set(listed.map((s) => s.id));
-  const cards = panel.cards();
   topbar.update({
-    sessions: listed.length,
-    working,
-    waiting: cards.length,
-    waitingHidden: cards.filter((s) => !listedIds.has(s.id)).length,
-    quota: usagePanel.pillSummary(),
+    view,
+    sessions: store.listed().length,
+    waiting: panel.cards().length,
+    control: control.status?.state ?? "off",
   });
 }
 
@@ -281,8 +265,7 @@ async function handleNotifyClick(id: string | null): Promise<void> {
     panel.focusWait(id);
     return;
   }
-  if (panel.collapsed) panel.setCollapsed(false);
-  panel.openTab("ahora");
+  setView("control");
 }
 
 let minimized = false;
@@ -378,7 +361,7 @@ void start();
 
 // codex: reuse the existing panel tabs and keep the collapsed summary current.
 usagePanel.setNavigation(() => {
-  panel.openTab("consumo");
+  setView("consumo");
   usagePanel.focusRankings();
 }, (id) => {
   const session = store.sessions.get(id);
@@ -386,7 +369,6 @@ usagePanel.setNavigation(() => {
   const name = sessionNames(store.sessions.values()).get(id)!; // codex: project or disambiguating start time.
   return { title: name.detail ? `${name.title} · ${name.detail}` : name.title, closed: session.status === "closed" };
 });
-panel.registerTab({ key: "consumo", label: "Consumo", render: (body) => usagePanel.mountRankings(body) });
 
 function acceptQuota(update: QuotaUpdate): void {
   usagePanel.apply(update);
@@ -398,8 +380,7 @@ async function syncQuota(): Promise<void> {
   try {
     await onQuota(acceptQuota);
     await onQuotaClick(() => {
-      if (panel.collapsed) panel.setCollapsed(false);
-      panel.openTab("ahora");
+      setView("consumo");
       usagePanel.focus();
     });
   } finally {

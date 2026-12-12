@@ -5,6 +5,9 @@ import { sessionNames } from "./session-name"; // codex: presentation name and s
 import { el, mod } from "./ui-kit"; // v3: run-log module.
 
 const MIN_GAP_MS = 500;
+/** S21: `latest()` asks the core at most this often per session. */
+const LATEST_GAP_MS = 2000;
+const LATEST_MAX_SESSIONS = 32;
 
 export const KIND_LABEL: Record<TimelineKind, string> = {
   spawn: "Lanzó",
@@ -42,6 +45,8 @@ export class TimelineTab {
   private lastStart = 0;
   private timer: number | null = null;
   private failed = false;
+  /** S21: the newest entries per session for the Trazabilidad card (its own cache, not the full view). */
+  private recent = new Map<string, { rev: number; at: number; entries: TimelineEntry[] | null; inflight: boolean; timer: number | null }>();
 
   constructor(
     private store: Store,
@@ -52,7 +57,55 @@ export class TimelineTab {
   /** The window came back or the snapshot was reloaded: ask again next time it is drawn. */
   markStale(): void {
     this.stale = true;
+    for (const c of this.recent.values()) c.rev = -1;
     this.invalidate();
+  }
+
+  /**
+   * S21: the newest `n` entries of a session (newest first), or null until the first answer.
+   * It asks the core only when the session's `timelineRev` changed, and at most once every 2 s per
+   * session; an arrival calls the invalidate callback.
+   */
+  latest(sessionId: string, n: number): TimelineEntry[] | null {
+    const rev = this.store.sessions.get(sessionId)?.timelineRev ?? 0;
+    let c = this.recent.get(sessionId);
+    if (!c) {
+      if (this.recent.size >= LATEST_MAX_SESSIONS) {
+        const oldest = this.recent.keys().next().value;
+        if (oldest !== undefined) this.recent.delete(oldest);
+      }
+      c = { rev: -1, at: 0, entries: null, inflight: false, timer: null };
+      this.recent.set(sessionId, c);
+    }
+    if (c.rev !== rev && !c.inflight) {
+      const wait = c.at + LATEST_GAP_MS - Date.now();
+      if (wait > 0) {
+        if (c.timer === null) {
+          const slot = c;
+          slot.timer = window.setTimeout(() => {
+            slot.timer = null;
+            this.invalidate();
+          }, wait);
+        }
+      } else {
+        const slot = c;
+        slot.inflight = true;
+        slot.rev = rev;
+        slot.at = Date.now();
+        getTimeline(sessionId)
+          .then((v) => {
+            slot.entries = v ? v.entries : null;
+          })
+          .catch(() => {
+            slot.entries = null;
+          })
+          .finally(() => {
+            slot.inflight = false;
+            this.invalidate();
+          });
+      }
+    }
+    return c.entries ? c.entries.slice(0, n) : null;
   }
 
   signature(): string {

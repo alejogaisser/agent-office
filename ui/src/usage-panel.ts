@@ -155,10 +155,18 @@ class UsagePanel {
   }
 
   private countedTokens = 0;
+  private lastUpdate: QuotaUpdate | null = null;
 
-  apply({ revision, snapshot, rankings, threshold, costs }: QuotaUpdate): void {
+  /** S21: the last accepted update (null before the first), for the rings of the dashboard. */
+  latest(): QuotaUpdate | null {
+    return this.lastUpdate;
+  }
+
+  apply(update: QuotaUpdate): void {
+    const { revision, snapshot, rankings, threshold, costs } = update;
     if (revision <= this.revision) return;
     this.revision = revision;
+    this.lastUpdate = update;
     this.latestStatus = snapshot.status;
     this.latestPercent = snapshot.estimatedPercent;
     this.rankings = rankings;

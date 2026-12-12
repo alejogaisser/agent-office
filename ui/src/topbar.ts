@@ -1,60 +1,142 @@
-// v3 (ADR 0018): the 28 px live counter strip. It is redrawn only when a delta, a quota update or the
-// control changes a number (there is no clock timer here), and only when the text would differ.
+// v4 (S21, ADR 0020): the 52 px top navigation. Brand, the five view tabs (a tablist with a roving
+// tabindex and automatic activation), the control chip, the bell and the gear. It redraws only when
+// the view, a count or the control state changes (there is no clock timer here).
+import type { ControlRunState } from "./types";
 import { el } from "./ui-kit";
 
-export interface TopBarCounts {
-  sessions: number;
-  working: number;
-  waiting: number;
-  waitingHidden: number;
-  /** The quota text of the panel pill («~62 % (est.)», «calculando el %…»), or "" when there is none. */
-  quota: string;
+export type ViewKey = "control" | "sesiones" | "agentes" | "trazabilidad" | "consumo" | "opciones";
+
+/** The tabs, in order. «Opciones» is the gear, not a tab. */
+const TABS: { key: Exclude<ViewKey, "opciones">; label: string }[] = [
+  { key: "control", label: "Centro de control" },
+  { key: "sesiones", label: "Sesiones" },
+  { key: "agentes", label: "Agentes" },
+  { key: "trazabilidad", label: "Trazabilidad" },
+  { key: "consumo", label: "Consumo" },
+];
+
+export interface TopNavHandlers {
+  onView: (v: ViewKey) => void;
+  onBell: () => void;
+  /** The «Control activo» chip: opens Opciones. */
+  onControl: () => void;
 }
 
-export class TopBar {
-  private signature = "";
-  private values: HTMLElement[] = [];
-  private urgent: HTMLElement | null = null;
-  private waitingNote = el("span", "tb__note");
+export interface TopNavState {
+  view: ViewKey;
+  /** Sessions the Sesiones view lists (the count beside its tab). */
+  sessions: number;
+  /** Cards in «Decisiones pendientes» (the bell). */
+  waiting: number;
+  control: ControlRunState;
+}
 
-  constructor(root: HTMLElement) {
-    const brand = el("span", "tb__brand", "Agent Office");
-    const items: [string, string][] = [
-      ["Sesiones", "sessions"],
-      ["Trabajando", "working"],
-      ["Te esperan", "waiting"],
-      ["Límite 5 h", "quota"],
-    ];
-    root.replaceChildren(brand);
-    for (const [label, key] of items) {
-      const item = el("span", "tb__item");
-      item.dataset.key = key;
-      const value = el("span", "tb__val");
-      item.append(el("span", "tb__label", label), value);
-      this.values.push(value);
-      root.append(item);
-      if (key === "waiting") this.urgent = item;
-    }
+export class TopNav {
+  private signature = "";
+  /** The tab that holds `tabindex=0`: the active tab, or the last one while Opciones is open. */
+  private roving: Exclude<ViewKey, "opciones"> = "control";
+
+  constructor(
+    private root: HTMLElement,
+    private h: TopNavHandlers,
+  ) {
+    root.setAttribute("aria-label", "Navegación");
   }
 
-  update(c: TopBarCounts): void {
-    const sig = `${c.sessions}|${c.working}|${c.waiting}|${c.waitingHidden}|${c.quota}`;
+  update(st: TopNavState): void {
+    const sig = `${st.view}|${st.sessions}|${st.waiting}|${st.control}`;
     if (sig === this.signature) return;
     this.signature = sig;
-    const text = [String(c.sessions), String(c.working), String(c.waiting), c.quota || "—"];
-    this.values.forEach((v, i) => {
-      if (v.textContent !== text[i]) v.textContent = text[i];
-    });
-    if (this.urgent) {
-      this.urgent.dataset.on = c.waiting > 0 ? "1" : "0";
-      if (c.waitingHidden > 0) {
-        this.waitingNote.textContent = `· ${c.waitingHidden} en viejas`;
-        if (!this.waitingNote.parentElement) this.urgent.append(this.waitingNote);
-        this.urgent.title = `${c.waitingHidden} son de sesiones viejas ocultas`;
-      } else {
-        this.waitingNote.remove();
-        this.urgent.removeAttribute("title");
-      }
+    if (st.view !== "opciones") this.roving = st.view;
+    this.draw(st);
+  }
+
+  private draw(st: TopNavState): void {
+    const active = document.activeElement as HTMLElement | null;
+    const focusId = active && this.root.contains(active) ? (active.closest("[data-fid]")?.getAttribute("data-fid") ?? null) : null;
+
+    const brand = el("span", "nav__brand", "Agent Office");
+    const tabs = el("div", "nav__tabs");
+    tabs.setAttribute("role", "tablist");
+    tabs.setAttribute("aria-label", "Secciones");
+    for (const t of TABS) {
+      const b = el("button", "nav__tab", t.label);
+      b.type = "button";
+      b.setAttribute("role", "tab");
+      b.setAttribute("aria-selected", String(st.view === t.key));
+      b.tabIndex = t.key === this.roving ? 0 : -1;
+      b.dataset.fid = `nav:${t.key}`;
+      b.dataset.key = t.key;
+      if (t.key === "sesiones") b.append(" ", el("span", "nav__count", String(st.sessions)));
+      b.addEventListener("click", () => this.h.onView(t.key));
+      b.addEventListener("keydown", (ev) => this.onKey(ev, t.key));
+      tabs.append(b);
     }
+
+    const end = el("div", "nav__end");
+    if (st.control !== "off") {
+      const chip = el("button", "nav__chip", st.control === "down" ? "Control sin respuesta" : "Control activo");
+      chip.type = "button";
+      chip.dataset.fid = "nav:chip";
+      chip.dataset.state = st.control;
+      chip.title = "Abrir Opciones";
+      chip.addEventListener("click", () => this.h.onControl());
+      end.append(chip);
+    }
+    const bell = el("button", "nav__bell");
+    bell.type = "button";
+    bell.dataset.fid = "nav:bell";
+    // «1 te espera» for one; the card reads «N te esperan» otherwise
+    bell.setAttribute("aria-label", st.waiting === 0 ? "Nadie te espera" : st.waiting === 1 ? "1 te espera" : `${st.waiting} te esperan`);
+    bell.append(el("span", "nav__bell-icon", "\u{1F514}"));
+    bell.firstElementChild?.setAttribute("aria-hidden", "true");
+    if (st.waiting > 0) {
+      const dot = el("span", "nav__dot");
+      dot.setAttribute("aria-hidden", "true");
+      bell.append(dot);
+    }
+    bell.addEventListener("click", () => this.h.onBell());
+    const gear = el("button", "nav__gear");
+    gear.type = "button";
+    gear.dataset.fid = "nav:gear";
+    gear.setAttribute("aria-label", "Opciones");
+    gear.setAttribute("aria-pressed", String(st.view === "opciones"));
+    gear.append(el("span", "nav__gear-icon", "⚙"));
+    gear.firstElementChild?.setAttribute("aria-hidden", "true");
+    gear.addEventListener("click", () => this.h.onView("opciones"));
+    end.append(bell, gear);
+
+    this.root.replaceChildren(brand, tabs, end);
+    if (focusId) this.root.querySelector<HTMLElement>(`[data-fid="${CSS.escape(focusId)}"]`)?.focus();
+  }
+
+  /** Arrows, Home and End move and activate; focus follows. */
+  private onKey(ev: KeyboardEvent, from: Exclude<ViewKey, "opciones">): void {
+    const i = TABS.findIndex((t) => t.key === from);
+    let j: number;
+    switch (ev.key) {
+      case "ArrowRight":
+        j = (i + 1) % TABS.length;
+        break;
+      case "ArrowLeft":
+        j = (i - 1 + TABS.length) % TABS.length;
+        break;
+      case "Home":
+        j = 0;
+        break;
+      case "End":
+        j = TABS.length - 1;
+        break;
+      default:
+        return;
+    }
+    ev.preventDefault();
+    const next = TABS[j].key;
+    this.roving = next;
+    this.root.querySelectorAll<HTMLElement>(".nav__tab").forEach((b) => {
+      b.tabIndex = b.dataset.key === next ? 0 : -1;
+    });
+    this.root.querySelector<HTMLElement>(`[data-fid="nav:${next}"]`)?.focus();
+    this.h.onView(next);
   }
 }

@@ -67,6 +67,22 @@ export function isCommandTool(h: ControlPermHold): boolean {
 }
 
 /**
+ * S21: the one line a compact decision card shows for a permission. `complete` is true only when the
+ * whole action is that one visible line: a command of at most `LONG_CHARS` characters with no line
+ * break and no hidden character. Anything else (files, URLs, long or invisible text) opens the full card.
+ */
+export function permSummary(h: ControlPermHold): { text: string; complete: boolean } {
+  const input = rec(h.toolInput);
+  const command = str(input?.command);
+  if (command !== null) {
+    const v = visible(command);
+    return { text: v.text, complete: v.hidden === 0 && !/[\r\n]/.test(command) && command.length <= LONG_CHARS };
+  }
+  const target = str(input?.file_path) ?? str(input?.path) ?? str(input?.notebook_path) ?? str(input?.url);
+  return { text: target !== null ? visible(target).text : h.toolName, complete: false };
+}
+
+/**
  * The detail of the permission, in full. `sid` makes the `data-fid`s of this card
  * (`cmd:`, `content:`, `old:`, `new:` and `params:`).
  */
