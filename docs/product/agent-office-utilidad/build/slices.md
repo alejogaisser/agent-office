@@ -27,7 +27,7 @@ Run folder: `docs/product/agent-office-utilidad/`. Spec: `spec.md` (AC1–AC75).
 | S11 | Luz según la hora, sombras y legibilidad | US19, US1, US17, US18 | AC72, AC73, AC74, AC75 | S10 S2 | done (Codex, merged dbd431d) |
 | S12 | Mecanismo opt-in y % real | US8 | AC37, AC38, AC39, AC40, AC41 | S5 (Paso 0A antes; se saltea si falla) | skipped (Paso 0A falló el 2026-11-30, ver `paso-0a.md`; el mecanismo opt-in común pasa a S13) |
 | S13 | Responder preguntas desde la app | US13 | AC43, AC44, AC46, AC47, AC55 | S2 S12 (Paso 0B antes; partes que fallen → US15) | done (2026-12-03): simulador AC42–AC63 y AC150–AC167 pass; E2E con Claude real pass (AC63 tras la revisión R1); AC46 permiso con la app cerrada sin confirmar en E2E |
-| S14 | Aprobar permisos y deshacer el control | US13, US15 | AC45, AC48, AC49, AC59, AC60 | S13 | approved |
+| S14 | Aprobar permisos y deshacer el control | US13, US15 | AC45, AC48, AC49, AC59, AC60 | S13 | done (2026-12-12): simulador AC168–AC182 pass el 2026-12-03 (AC169 con un flake anotado de un test de S13) y AC184–AC187 pass el 2026-12-12; E2E con Claude real pass (2026-12-03, y revisión 2026-12-12: permisos de Main y de un subagente en segundo plano aprobados desde la app); F2 con dos sesiones reales sin E2E (cubierto por AC186 con el simulador); ver ADR 0017 |
 | S15 | Dos opciones juntas, desinstalar y bordes | US8, US13 | AC42, AC51, AC52, AC63 | S12 S14 | skipped (con una sola opción solo quedaba AC52, que necesita las dos; ver S13-plan.md, Revisions) |
 | S16 | Transversales A: red, solo lectura, *.key | US1–US15 | AC26, AC27, AC28 | todas las anteriores | pass adelantado (Codex `077f055`, sobre S1–S11); repetir al final con S13–S15 y el aviso de AC7 en la misma traza |
 | S17 | Transversales B: recursos, regresión y README | US1–US15 | AC29, AC30, AC31 | todas las anteriores | pass adelantado (Codex `30e6afa`, sobre S1–S11); repetir AC29 con las opciones opt-in cuando existan S13–S15 |
@@ -82,11 +82,11 @@ Run folder: `docs/product/agent-office-utilidad/`. Spec: `spec.md` (AC1–AC75).
 | AC42 | US8, borde | S13 | pendiente |
 | AC43 | US13 | S13 | pendiente |
 | AC44 | US13, responder | S13 | pendiente |
-| AC45 | US13, aprobar | S14 | pendiente |
+| AC45 | US13, aprobar | S14 | pass (simulador 2026-12-03; E2E con Claude real 2026-12-03, aprobar y rechazar un comando de 300 caracteres; revisión 2026-12-12, aprobar desde la app con Claude Code 2.1.319) |
 | AC46 | US13, borde | S13 | pendiente |
 | AC47 | US13, borde | S13 | pendiente |
 | AC48 | US13 | S13 | pendiente |
-| AC49 | US13 | S13 (adelantado) + S14 | pendiente |
+| AC49 | US13 | S13 (adelantado) + S14 | pass (simulador 2026-12-03: escucha solo en 127.0.0.1, `remoteConnections` 0, 13 mensajes mal formados cerrados sin respuesta; no se repitió con Claude real) |
 | AC50 | US15 | S2 | pass |
 | AC51 | US8, US13 | S13 (parte del control; la del % real queda descubierta) | pendiente |
 | AC52 | US8, US13 | S15 | descubierto (necesita las dos opciones; S15 skipped) |
@@ -96,8 +96,8 @@ Run folder: `docs/product/agent-office-utilidad/`. Spec: `spec.md` (AC1–AC75).
 | AC56 | US1 | S2 | pass |
 | AC57 | US1, US3 | S6 | pass (Codex) |
 | AC58 | US1, US15 | S2 (parcial: «Ir a Claude») + S4 (completo) | pass |
-| AC59 | US13, US15 | S13 (adelantado) + S14 | pendiente |
-| AC60 | US13 | S13 (adelantado) + S14 | pendiente |
+| AC59 | US13, US15 | S13 (adelantado) + S14 | pass (simulador 2026-12-03, a, b y c; E2E con Claude real 2026-12-03: `before`, `closed` y el siguiente interactivo; no se re-corrió el 2026-12-12) |
+| AC60 | US13 | S13 (adelantado) + S14 | pass (simulador 2026-12-03: aprobar de un toque, botones deshabilitados tras el clic, un solo `act approve` con doble clic, y responder en dos pasos de S13; E2E con Claude real: aprobar de un toque; no se re-corrió el 2026-12-12) |
 | AC61 | US2, US7, US17 | S8 | pass |
 | AC62 | US1–US15 | S8 | pass |
 | AC63 | US8, US13 | S13 | pendiente |
