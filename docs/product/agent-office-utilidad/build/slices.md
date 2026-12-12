@@ -80,20 +80,20 @@ Run folder: `docs/product/agent-office-utilidad/`. Spec: `spec.md` (AC1–AC75).
 | AC39 | US8 | S12 | descubierto (Paso 0A falló) |
 | AC40 | US8 | S12 | descubierto (Paso 0A falló) |
 | AC41 | US8, borde | S12 | descubierto (Paso 0A falló) |
-| AC42 | US8, borde | S13 | pendiente |
-| AC43 | US13 | S13 | pendiente |
-| AC44 | US13, responder | S13 | pendiente |
+| AC42 | US8, borde | S13 | pass (S13, simulador y E2E 2026-12-03; ver `S13-plan.md`) |
+| AC43 | US13 | S13 | pass (S13, simulador y E2E 2026-12-03; ver `S13-plan.md`) |
+| AC44 | US13, responder | S13 | pass (S13, simulador y E2E 2026-12-03; ver `S13-plan.md`) |
 | AC45 | US13, aprobar | S14 | pass (simulador 2026-12-03; E2E con Claude real 2026-12-03, aprobar y rechazar un comando de 300 caracteres; revisión 2026-12-12, aprobar desde la app con Claude Code 2.1.319) |
-| AC46 | US13, borde | S13 | pendiente |
-| AC47 | US13, borde | S13 | pendiente |
-| AC48 | US13 | S13 | pendiente |
+| AC46 | US13, borde | S13 | pass (pregunta, E2E); permiso con la app cerrada solo con simulador (S14 AC46 simulado) |
+| AC47 | US13, borde | S13 | pass (S13, simulador y E2E 2026-12-03; ver `S13-plan.md`) |
+| AC48 | US13 | S13 | pass (S13, simulador y E2E 2026-12-03; ver `S13-plan.md`) |
 | AC49 | US13 | S13 (adelantado) + S14 | pass (simulador 2026-12-03: escucha solo en 127.0.0.1, `remoteConnections` 0, 13 mensajes mal formados cerrados sin respuesta; no se repitió con Claude real) |
 | AC50 | US15 | S2 | pass |
-| AC51 | US8, US13 | S13 (parte del control; la del % real queda descubierta) | pendiente |
+| AC51 | US8, US13 | S13 (parte del control; la del % real queda descubierta) | pass (parte del control, tras el arreglo de `confirmEnable`; la del % real queda descubierta por S12) |
 | AC52 | US8, US13 | S15 | descubierto (necesita las dos opciones; S15 skipped) |
 | AC53 | US3, US10 | S5 | pass (Codex) |
 | AC54 | US1 | S2 | pass |
-| AC55 | US13 | S13 | pendiente |
+| AC55 | US13 | S13 | pass (S13, simulador y E2E 2026-12-03; ver `S13-plan.md`) |
 | AC56 | US1 | S2 | pass |
 | AC57 | US1, US3 | S6 | pass (Codex) |
 | AC58 | US1, US15 | S2 (parcial: «Ir a Claude») + S4 (completo) | pass |
@@ -101,7 +101,7 @@ Run folder: `docs/product/agent-office-utilidad/`. Spec: `spec.md` (AC1–AC75).
 | AC60 | US13 | S13 (adelantado) + S14 | pass (simulador 2026-12-03: aprobar de un toque, botones deshabilitados tras el clic, un solo `act approve` con doble clic, y responder en dos pasos de S13; E2E con Claude real: aprobar de un toque; no se re-corrió el 2026-12-12) |
 | AC61 | US2, US7, US17 | S8 | pass |
 | AC62 | US1–US15 | S8 | pass |
-| AC63 | US8, US13 | S13 | pendiente |
+| AC63 | US8, US13 | S13 | pass (una opción; desinstalador tras la revisión R1) |
 | AC64 | US17 | S9 | pass (Codex) |
 | AC65 | US17 | S9 | pass (Codex) |
 | AC66 | US17, borde | S9 | pass (Codex) |
