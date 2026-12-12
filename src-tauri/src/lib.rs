@@ -12,11 +12,12 @@ use commands::AppState;
 use office_core::Config;
 use std::path::PathBuf;
 use std::sync::mpsc::channel;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use tauri::{Emitter, Manager, RunEvent, WindowEvent};
 
 static MINIMIZED: AtomicBool = AtomicBool::new(false);
 static RECHECK_PENDING: AtomicBool = AtomicBool::new(false);
+static RECHECK_GEN: AtomicUsize = AtomicUsize::new(0);
 static WATCH_RUNNING: AtomicBool = AtomicBool::new(false);
 
 pub(crate) enum Via {
@@ -43,13 +44,54 @@ impl Via {
 fn real_minimized(window: &tauri::Window) -> Option<bool> {
     #[cfg(windows)]
     {
-        let hwnd = window.hwnd().ok()?;
-        Some(unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsIconic(hwnd.0 as _) } != 0)
+        use windows_sys::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindow};
+
+        let hwnd = window.hwnd().ok()?.0 as _;
+        unsafe { (IsWindow(hwnd) != 0).then(|| IsIconic(hwnd) != 0) }
     }
     #[cfg(not(windows))]
     {
         window.is_minimized().ok()
     }
+}
+
+/// Recheck once the relevant window events have settled.
+fn schedule_minimized_recheck(window: &tauri::Window) {
+    RECHECK_GEN.fetch_add(1, Ordering::SeqCst);
+    if RECHECK_PENDING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+
+    let window = window.clone();
+    std::thread::spawn(move || {
+        let mut generation = RECHECK_GEN.load(Ordering::SeqCst);
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            let current = RECHECK_GEN.load(Ordering::SeqCst);
+            if current != generation {
+                generation = current;
+                continue;
+            }
+
+            // Check and apply on the same thread as the window events.
+            let w = window.clone();
+            let _ = window.run_on_main_thread(move || {
+                if RECHECK_GEN.load(Ordering::SeqCst) == generation {
+                    if let Some(min) = real_minimized(&w) {
+                        apply_minimized(&w, min, Via::Recheck);
+                    }
+                }
+            });
+
+            // Catch any event that joined this worker just before it released the slot.
+            RECHECK_PENDING.store(false, Ordering::SeqCst);
+            let current = RECHECK_GEN.load(Ordering::SeqCst);
+            if current == generation || RECHECK_PENDING.swap(true, Ordering::SeqCst) {
+                break;
+            }
+            generation = current;
+        }
+    });
 }
 
 /// Backup while the window is believed minimized: once a second, ask Windows whether it
@@ -136,25 +178,12 @@ pub fn run() {
             control::control_release, control::control_check, control::control_retry])
         .on_window_event(|window, event| {
             usage::on_window_event(window, event);
-            // WebView2 never reports minimize as page-hidden, so detect it here, tell the UI
-            // to stop rendering, and let the worker stop emitting. `is_minimized()` can still
-            // show the old state inside the callback, so re-check once the event is over.
-            let min = match event {
-                WindowEvent::Focused(true) => Some(false),
-                WindowEvent::Focused(false) | WindowEvent::Resized(_) | WindowEvent::Moved(_) => {
-                    Some(window.is_minimized().unwrap_or(false))
-                }
-                _ => None,
-            };
-            if let Some(min) = min {
-                apply_minimized(window, min, Via::Event);
-                if !RECHECK_PENDING.swap(true, Ordering::SeqCst) {
-                    let w = window.clone();
-                    std::thread::spawn(move || {
-                        std::thread::sleep(std::time::Duration::from_millis(150));
-                        RECHECK_PENDING.store(false, Ordering::SeqCst);
-                        apply_minimized(&w, w.is_minimized().unwrap_or(false), Via::Recheck);
-                    });
+            // WebView2 never reports minimize as page-hidden, so detect it here and tell the
+            // UI and worker to pause. Recheck after the window events settle.
+            if matches!(event, WindowEvent::Focused(_) | WindowEvent::Resized(_) | WindowEvent::Moved(_)) {
+                schedule_minimized_recheck(window);
+                if let Some(min) = real_minimized(window) {
+                    apply_minimized(window, min, Via::Event);
                 }
             }
         })
