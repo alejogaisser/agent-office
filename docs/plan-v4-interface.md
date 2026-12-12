@@ -6,12 +6,19 @@
 > 2. «Etapas» y «Progreso Global» salen, en este orden, de: (a) la lista de pasos de la app de escritorio de Claude (`update_plan`, está en 33 de tus transcripts), (b) `TodoWrite`/`TaskCreate`/`TaskUpdate` si existen, (c) si no hay nada, los subagentes como etapas (rotulado «Etapas (subagentes)»).
 > 3. Fase 1 también unifica el conteo del cartel del piso con la barra lateral, aclara «Te esperan» vs «Sesiones», investiga el retraso al restaurar la ventana y actualiza la tabla de cobertura. Íconos: solo sets con licencia (Lucide/Tabler/Phosphor o SVG propio); los de Pinterest se descartaron.
 > 4. Fase 2 (la interfaz) no se construye hasta que termine y pase la Fase 1, y se vuelve a confirmar con vos en una revisión de este plan.
-> 5. Estado: **pendiente de tu aprobación** (ver `## Approval`). Por dónde empezar: `## Approval`, luego `### Goal` y `## Open questions and assumptions`.
+> 5. Estado: **Fase 1 aprobada el 2026-12-12** («Aprobá la fase 1»), en construcción como S20, repartida entre Claude y Codex (ver `## Approval`). La Fase 2 sigue sin aprobar.
 
 AC IDs are local; cite them elsewhere as `v4-AC<n>`. **Phase 1 (AC1–AC15 and AC32–AC34) is planned and is built only after the user approves it** (see `## Approval`). Phase 2 (AC16–AC31) is planned but is **not** built now: it is re-confirmed with the user, with a revision of this plan, once Phase 1 has passed. UI copy is rioplatense Spanish. Base commit: `57c4`. `README.md` has an uncommitted doc fix that nobody touches in Phase 1.
 
 ## Approval
-**Pending: the plan is to be read by the user (on another computer); Phase 1 must not be built yet.** Decisions recorded so far: (1) the equivalences between the reference and the real data are approved (Phase 2 data map); (2) the source of «Etapas» / stepper / «Progreso Global» is, in this order, the desktop step list (`update_plan`), then `TodoWrite`/Task tools, then subagents as steps; (3) icons come only from licensed sets (Lucide, Tabler or Phosphor, or custom SVG), and the user's suggestion of unlicensed Pinterest icons was declined; (4) the functional phase (Phase 1) goes before the UI (Phase 2). Decisions dated 2026-12-12.
+**Phase 1: approved by the user on 2026-12-12** (textual answer: «Aprobá la fase 1»). It is built as slice S20. Phase 2 is still not approved and is not built. Base for S20: `04b9ea2` (`main` = `functional`).
+
+**S20 lanes (Claude ↔ Codex, coordinated through the Obsidian note):**
+- **Claude (`functional`, `C:\dev\agent-office`):** steps 1–6 (`model.rs`, `line.rs`, `tasks.rs`, `lib.rs`, `reducer.rs`, `office.rs`, `tests/tasks.rs`, `scripts/simulate.mjs` scenario `tasks`), the `ui/src/types.ts` mirrors from step 7, step 12 (`slices.md`) and ADR 0019. ACs: AC2–AC5 (D part), AC7 (D part), AC13, AC32–AC34.
+- **Codex (`graphics`, `C:\dev\agent-office-graphics`):** step 7 without `types.ts` (`ui/src/debug.ts` F3 lines, after Claude's types hash), step 8 (`floor-occupancy.ts`, `sidebar.ts`, `scene/office.ts`, `topbar.ts`, `main.ts`, `styles.css`) and step 9 (`src-tauri/src/{lib,toast,commands}.rs`, `scripts/restore-probe.ps1`), plus step 11. ACs: AC8–AC12, the F3 parts of AC5–AC7.
+- **Joint, after the local merge:** AC1, AC14, AC15 (Codex runs the budget measurements, S17 method). S20 closes when every Phase 1 AC passes on the merged branch.
+
+Decisions recorded so far: (1) the equivalences between the reference and the real data are approved (Phase 2 data map); (2) the source of «Etapas» / stepper / «Progreso Global» is, in this order, the desktop step list (`update_plan`), then `TodoWrite`/Task tools, then subagents as steps; (3) icons come only from licensed sets (Lucide, Tabler or Phosphor, or custom SVG), and the user's suggestion of unlicensed Pinterest icons was declined; (4) the functional phase (Phase 1) goes before the UI (Phase 2). Decisions dated 2026-12-12.
 
 ## Handoff
 

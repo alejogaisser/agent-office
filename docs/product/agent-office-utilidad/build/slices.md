@@ -33,6 +33,7 @@ Run folder: `docs/product/agent-office-utilidad/`. Spec: `spec.md` (AC1–AC75).
 | S17 | Transversales B: recursos, regresión y README | US1–US15 | AC29, AC30, AC31 | todas las anteriores | pass adelantado (Codex `30e6afa`, sobre S1–S11); repetir AC29 con las opciones opt-in cuando existan S13–S15 |
 | S18 | Rediseño visual: vida, tipografía, futurismo y nombres de sesión | nuevo (pedido del usuario, 2026-12-01) | a definir por Codex (AC desde su serie) | S11 | approved (dirección visual y plan pasan por el usuario antes de construir) **Superada en lo visual por S19 / v3 (ADR 0018):** los nombres de sesión (`displayName`) y el movimiento (`enter`, `deliver`, `acceptReport`) se conservan |
 | S19 | Rediseño v3: consola oscura, un acento rojo, oficina wireframe y fibras de partículas | nuevo (pedido del usuario, 2026-12-11) | AC1–AC29 locales de `docs/plan-v3-redesign.md` (citar como `v3-AC<n>`) | S18 (visual) | approved (plan aprobado 2026-12-11; pierde la luz por hora y las sombras de contacto de S11 AC72/AC73, reducidas a un brillo neutro; ver ADR 0018) |
+| S20 | v4 Fase 1: datos para la interfaz y pendientes funcionales | US1, US3, US4 | v4-AC1–AC15, AC32–AC34 | S19 | in progress (Fase 1 aprobada 2026-12-12; Claude: core, tests, simulador y tipos; Codex: F3, conteo de pisos, nota de «Te esperan» y restauración) |
 
 ## Coverage table
 
@@ -617,6 +618,7 @@ Los demás slices, Later (US11, US12, US14, US16) y el Out of scope del spec.
 - 2026-11-28, Paso 0C: PASA (ver paso-0c.md). AC8 se exige en la rama con la sesión seleccionada. El clic desde el centro de notificaciones (banner vencido) y con la app cerrada no llega: queda fuera de alcance. La instalación temporal 0C se desinstaló y limpió por completo.
 - 2026-11-28, merge del carril gráfico (S9–S11, Codex) en functional: commit dbd431d. Respuesta del usuario: «Yes, merge». Conflictos aditivos en config.rs, commands.rs, lib.rs e ipc.ts, resueltos conservando los dos lados. Pasan todos los tests y los builds.
 - 2026-11-29, plan de S4: aprobado («Aprobar»). El tope del log de uso sube de 1 MB a 2 MB para garantizar 30 días (F21). Respuesta: «Subir a 2 MB». Esto cambia el límite de AC24 del spec, y queda anotado en el plan de S4.
+- 2026-12-12, plan v4 (`docs/plan-v4-interface.md`): **Fase 1 aprobada** («Aprobá la fase 1»). Se construye como S20, repartida entre Claude (core, tests, simulador y tipos) y Codex (F3, conteo de pisos, nota de «Te esperan» y restauración de la ventana); el reparto está en `## Approval` del plan. La Fase 2 sigue sin aprobar.
 
 ## S18: Rediseño visual (pedido del usuario, 2026-12-01)
 
