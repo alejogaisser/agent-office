@@ -1,15 +1,16 @@
 import * as THREE from "three";
 import { buildFloorScene, type FloorScene, type Light } from "./floorplan";
-import { Labels } from "./labels";
+import { Callouts, Labels } from "./labels";
 import { lighting } from "./lighting";
 import { Fibers, fiberLinks } from "./fibers";
 import { floorCounts, mainOccupiesFloor } from "./floor-occupancy";
 import { WaitMarker } from "./marker";
 import { animateTyping, buildPerson, disposePerson, setActivity, toolGesture, type Person } from "./person";
-import { ambientEnabled, camera, fitToBox, isHidden, requestRender, runTween, scene, setFloorDimmed } from "./renderer";
-import { hasTweens, killTween, type Tween } from "./tweens";
+import { ambientEnabled, fitToBox, isHidden, requestRender, runTween, scene, setFloorDimmed } from "./renderer";
+import { killTween, type Tween } from "./tweens";
 import { cancelAll, cancelWalk, canWalk, routeFor, seatOf, walk, walkers, type Spot } from "./walk";
 import { sessionName } from "../session-name";
+import { markOf } from "../view-models";
 import type { Activity, AgentView, Catalog, Cell, Handoff, ReportEvent, SessionView, Spawn, TeamSpec } from "../types";
 import { WORKING } from "../types";
 
@@ -111,13 +112,12 @@ export class OfficeScene {
   private reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
   private gen = 0;
   private labels: Labels;
+  private callouts: Callouts;
   private marker: WaitMarker;
   private sign: HTMLElement;
   private overlay: HTMLElement;
-  private tmp = new THREE.Vector3();
   private courierSeq = 0;
   private ambientWasEnabled = false;
-  private bubblePositionsDirty = true;
   private activityNote: HTMLDivElement;
   private activityNoteId = 0;
 
@@ -125,6 +125,7 @@ export class OfficeScene {
     this.overlay = overlay;
     this.sign = sign;
     this.labels = new Labels(overlay);
+    this.callouts = new Callouts(overlay);
     this.marker = new WaitMarker(overlay, onMarker);
     this.activityNote = document.createElement("div");
     this.activityNote.className = "scene-activity";
@@ -156,6 +157,7 @@ export class OfficeScene {
     this.pending.clear();
     this.activityNote.hidden = true;
     this.labels.clear();
+    this.callouts.clear();
     this.marker.clear();
     this.fibers?.dispose();
     this.fibers = null;
@@ -217,7 +219,6 @@ export class OfficeScene {
     this.labels.build(this.team.plan.cells, this.team.label);
     fitToBox(this.fs.box, changingFloor);
     this.sync(s);
-    this.updateSign(s);
     requestRender();
   }
 
@@ -355,6 +356,18 @@ export class OfficeScene {
     }
     if (main && mainHere) this.slots.set("main", 0);
 
+    // Main and present subagents with a room occupy the same places counted by the floor sign.
+    this.callouts.build(occupants, ({ cell }, id, anchor) => {
+      const slot = this.slots.get(id) ?? 0;
+      const desk = cell.desks[slot];
+      if (desk) {
+        anchor.set(desk[0], 0.9, desk[1]);
+      } else {
+        const spot = placement(cell, slot);
+        anchor.set(spot.x, 0.9, spot.z);
+      }
+    });
+
     // people
     for (const [id, e] of [...this.people]) {
       if (occupants.has(id) || e.person.busy) continue;
@@ -364,11 +377,15 @@ export class OfficeScene {
       this.slots.delete(id);
     }
     for (const [id, { agent, cell }] of occupants) {
+      const mark = markOf(agent.activity);
+      const text = mark === "work" ? "En ejecución" : mark === "done" ? "Terminó"
+        : agent.activity === "sleeping" ? "Inactivo" : "En espera";
+      this.callouts.set(id, { mark, text, name: id === "main" ? "Claude" : agent.role.label });
       if (this.pending.has(id)) continue;
       const slot = this.slots.get(id) ?? 0;
       let e = this.people.get(id);
       if (!e) {
-        const person = buildPerson(id, this.overlay);
+        const person = buildPerson(id, null);
         scene.add(person.root);
         e = { person, room: cell.key, slot, toolKey: "" };
         this.people.set(id, e);
@@ -382,7 +399,6 @@ export class OfficeScene {
         e.person.root.rotation.y = pl.yaw;
       }
       setActivity(e.person, agent, pl.atDesk);
-      if (id === "main" && s.wait && e.person.bubble) e.person.bubble.style.display = "none";
       const tool = pl.atDesk && agent.toolName && WORKING.has(agent.activity) && DESK_TOOLS.has(agent.toolName)
         ? agent.toolName : null;
       const toolKey = tool ? `${tool}:${agent.activitySince}` : "";
@@ -424,10 +440,12 @@ export class OfficeScene {
       main && mainHere ? boss.key : null,
       this.stairsKey(),
     ));
-    this.bubblePositionsDirty = true;
     this.updateSign(s);
     this.marker.update(s, boss);
-    this.marker.reposition(this.overlay.clientWidth, this.overlay.clientHeight);
+    const width = this.overlay.clientWidth;
+    const height = this.overlay.clientHeight;
+    this.callouts.reposition(width, height);
+    this.marker.reposition(width, height);
   }
 
   private stopTool(person: Person): void {
@@ -467,7 +485,6 @@ export class OfficeScene {
     const note = this.noteActivity(`${role} · Entrando al piso`);
     this.liveWalks.add(person);
     this.stopTool(person);
-    if (person.bubble) person.bubble.style.display = "none";
     await walk(person, route, { smooth: true, endAction: location.atDesk ? "sit" : undefined, finalYaw: location.yaw });
     if (gen !== this.gen) return;
     this.liveWalks.delete(person);
@@ -537,7 +554,6 @@ export class OfficeScene {
     const note = this.noteActivity(`${role} · Lleva un informe`);
     this.liveWalks.add(person);
     this.stopTool(person);
-    if (person.bubble) person.bubble.style.display = "none";
     await walk(person, route, { smooth: true, carry: true, deliver: true });
     if (gen !== this.gen) return;
     this.finishActivity(note, `${role} · Informe entregado`);
@@ -637,7 +653,6 @@ export class OfficeScene {
     const person = e.person;
     this.stopTool(person);
     person.busy = true;
-    if (person.bubble) person.bubble.style.display = "none";
     const toStairs = h.toTeam !== null && h.toTeam !== team.key;
     // Handback can finish an agent in the same delta. Let its existing return deliver the report.
     const recipient = report && !toStairs && this.allowLiveMotion() ? this.people.get(report.toAgentId) : undefined;
@@ -677,7 +692,6 @@ export class OfficeScene {
 
   private dropCourier(c: Person): void {
     this.couriers.delete(c);
-    this.bubblePositionsDirty = true;
     disposePerson(c);
     requestRender();
   }
@@ -699,7 +713,7 @@ export class OfficeScene {
     const heading = this.team.label;
     const extra = s.archivedDone > 0 ? ` · ${s.archivedDone} archivados` : "";
     const count = present > 0 ? `${present} ${present === 1 ? "agente" : "agentes"}${extra}` : "Sin agentes";
-    // v3: session and floor, the floor name, a big «working / agents» numeral and the plain count.
+    // Compact floor plate; the same working/total count remains available beside the sidebar.
     if (!this.sign.firstElementChild) {
       const project = document.createElement("span");
       project.className = "sign-project";
@@ -735,8 +749,8 @@ export class OfficeScene {
   }
 
   repositionLabels(width: number, height: number): void {
-    this.bubblePositionsDirty = true;
     this.labels.reposition(width, height);
+    this.callouts.reposition(width, height);
     this.marker.reposition(width, height);
   }
 
@@ -753,8 +767,8 @@ export class OfficeScene {
     };
   }
 
-  /** Per-frame: ambient motion and speech bubble positions. */
-  frame(now: number, width: number, height: number): void {
+  /** Per-frame: ambient motion. Callouts track the camera and session deltas separately. */
+  frame(now: number, _width?: number, _height?: number): void {
     if (this.lightRevision !== lighting.revision) {
       this.fs?.applyLighting();
       this.lightRevision = lighting.revision;
@@ -764,16 +778,10 @@ export class OfficeScene {
     this.fibers?.frame(now, ambient); // v3: particles flow on ambient frames only, and rest otherwise
     const resetTyping = this.ambientWasEnabled && !ambient;
     this.ambientWasEnabled = ambient;
-    const updateBubbles = this.bubblePositionsDirty || hasTweens();
-    this.bubblePositionsDirty = false;
-    for (const e of this.people.values()) {
-      const p = e.person;
-      if (!this.toolTweens.has(p) && (ambient || resetTyping)) animateTyping(p, ambient ? now : 0);
-      if (!updateBubbles || !p.bubble || p.bubble.style.display === "none") continue;
-      this.tmp.set(0, 1.98, 0);
-      p.root.localToWorld(this.tmp);
-      this.tmp.project(camera);
-      p.bubble.style.transform = `translate(${((this.tmp.x + 1) / 2) * width}px, ${((1 - this.tmp.y) / 2) * height}px) translate(-50%, -100%)`;
+    if (ambient || resetTyping) {
+      for (const { person } of this.people.values()) {
+        if (!this.toolTweens.has(person)) animateTyping(person, ambient ? now : 0);
+      }
     }
   }
 }

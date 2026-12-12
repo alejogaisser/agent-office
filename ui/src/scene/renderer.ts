@@ -269,7 +269,7 @@ export function initRenderer(canvas: HTMLCanvasElement, stage: HTMLElement, fram
 
 function frame(now: number): void {
   scheduled = false;
-  if (isHidden() || !renderer) return;
+  if (isHidden() || !renderer || host.clientWidth === 0 || host.clientHeight === 0) return;
   if (now + FRAME_JITTER < nextFrameAt) {
     requestRender();
     return;
