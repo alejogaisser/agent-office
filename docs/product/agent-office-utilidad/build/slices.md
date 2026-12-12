@@ -619,6 +619,7 @@ Los demás slices, Later (US11, US12, US14, US16) y el Out of scope del spec.
 - 2026-11-28, merge del carril gráfico (S9–S11, Codex) en functional: commit dbd431d. Respuesta del usuario: «Yes, merge». Conflictos aditivos en config.rs, commands.rs, lib.rs e ipc.ts, resueltos conservando los dos lados. Pasan todos los tests y los builds.
 - 2026-11-29, plan de S4: aprobado («Aprobar»). El tope del log de uso sube de 1 MB a 2 MB para garantizar 30 días (F21). Respuesta: «Subir a 2 MB». Esto cambia el límite de AC24 del spec, y queda anotado en el plan de S4.
 - 2026-12-12, plan v4 (`docs/plan-v4-interface.md`): **Fase 1 aprobada** («Aprobá la fase 1»). Se construye como S20, repartida entre Claude (core, tests, simulador y tipos) y Codex (F3, conteo de pisos, nota de «Te esperan» y restauración de la ventana); el reparto está en `## Approval` del plan. La Fase 2 sigue sin aprobar.
+- 2026-12-12, después de cerrar S20: Fase 2 del plan v4 → «Revisar el plan primero» (el architect la revisa y vuelve al usuario antes de construir). Puntos de estado sin verde: «Sin verde, solo rojo». «Inicio»/«Transcurrido» desde el comienzo de la sesión: «Desde el inicio de la sesión». PR de `functional` a `main`: «Abrir el PR, sin mergear».
 
 ## S18: Rediseño visual (pedido del usuario, 2026-12-01)
 

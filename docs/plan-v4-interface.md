@@ -18,6 +18,8 @@ AC IDs are local; cite them elsewhere as `v4-AC<n>`. **Phase 1 (AC1–AC15 and A
 - **Codex (`graphics`, `C:\dev\agent-office-graphics`):** step 7 without `types.ts` (`ui/src/debug.ts` F3 lines, after Claude's types hash), step 8 (`floor-occupancy.ts`, `sidebar.ts`, `scene/office.ts`, `topbar.ts`, `main.ts`, `styles.css`) and step 9 (`src-tauri/src/{lib,toast,commands}.rs`, `scripts/restore-probe.ps1`), plus step 11. ACs: AC8–AC12, the F3 parts of AC5–AC7.
 - **Joint, after the local merge:** AC1, AC14, AC15 (Codex runs the budget measurements, S17 method). S20 closes when every Phase 1 AC passes on the merged branch.
 
+**Phase 2: not approved yet.** On 2026-12-12 the user chose «Revisar el plan primero»: the architect revises Phase 2 with what Phase 1 taught, and the user approves the revision before anything is built. Same day, the user resolved Open questions 2 and 3 (see there).
+
 Decisions recorded so far: (1) the equivalences between the reference and the real data are approved (Phase 2 data map); (2) the source of «Etapas» / stepper / «Progreso Global» is, in this order, the desktop step list (`update_plan`), then `TodoWrite`/Task tools, then subagents as steps; (3) icons come only from licensed sets (Lucide, Tabler or Phosphor, or custom SVG), and the user's suggestion of unlicensed Pinterest icons was declined; (4) the functional phase (Phase 1) goes before the UI (Phase 2). Decisions dated 2026-12-12.
 
 ## Handoff
@@ -167,8 +169,8 @@ Setup **R**: `node scripts/simulate.mjs --root $tmp --scenario <x> [--hold]`, th
 
 ## Open questions and assumptions
 1. **Resolved (user, 2026-12-12).** Source of «Etapas», stepper and «Progreso Global»: the desktop step list (`update_plan`) when present, else `TodoWrite`/Task tools, else subagents as steps (labeled «Etapas (subagentes)»). Nothing is asked of the user and no variable is needed.
-2. **Needs the user.** The reference has green «Activo» dots. Assumed: no green (red = working, grey ring = waiting, white check = done), keeping v3's single accent.
-3. Assumed: «Inicio»/«Transcurrido» use the session start, even though desktop sessions can live for days. A per-turn start would need reliable user-prompt detection (`isMeta`, task notifications), so it is deferred.
+2. **Resolved (user, 2026-12-12: «Sin verde, solo rojo»).** No green: red = working, grey ring = waiting, white check = done, keeping v3's single accent.
+3. **Resolved (user, 2026-12-12: «Desde el inicio de la sesión»).** «Inicio»/«Transcurrido» use the session start, even though desktop sessions can live for days. A per-turn start would need reliable user-prompt detection (`isMeta`, task notifications), so it is deferred.
 4. Assumed: the Task tools of subagents write the same session list, while their `TodoWrite` calls do not. Likewise `update_plan` is read from Main only, because it belongs to the desktop app's turn; some subagent transcripts mention the tool, and if real calls turn up there, a revision decides how to merge them.
 7. Assumed: `update_plan` `scope` (`global` or `first_task`) does not change which list is shown, and `{"start":m}` leaves other in-progress steps untouched (the tool's own behavior was inferred from its schema and a few real calls, not from its source).
 8. Assumed: in the subagent fallback an idle or waiting subagent that has not returned counts as in progress.
