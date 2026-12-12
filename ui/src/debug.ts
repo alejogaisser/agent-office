@@ -11,7 +11,7 @@ export function noteDelta(size: number): void {
   lastDeltaSize = size;
 }
 
-/** F3 overlay: frames, deltas, sessions, agents, floor, room lights, walkers, draw calls, geometries, fit. */
+/** F3 overlay: frames, deltas, sessions, agents, floor, room lights, walkers, draw calls, geometries, fibers, fit. F4: scene only. */
 export function initDebug(el: HTMLElement, store: Store, office: OfficeScene): void {
   let timer: number | null = null;
   const draw = (): void => {
@@ -22,6 +22,11 @@ export function initDebug(el: HTMLElement, store: Store, office: OfficeScene): v
     const r = renderInfo();
     const moving = frameTiming(true);
     const idle = frameTiming(false);
+    const dpr = window.devicePixelRatio || 1;
+    const rect = document.getElementById("scene")?.getBoundingClientRect(); // v3: the crop for screenshots, in screen pixels
+    const stage = rect
+      ? `${Math.round(rect.left * dpr)},${Math.round(rect.top * dpr)} ${Math.round(rect.width * dpr)}x${Math.round(rect.height * dpr)} @${dpr}`
+      : "-";
     el.textContent = [
       `frames ${stats.frames}`,
       `hora ${lighting.time} (${lighting.source})`,
@@ -33,6 +38,9 @@ export function initDebug(el: HTMLElement, store: Store, office: OfficeScene): v
       `agents ${agents}`,
       `floor ${d.floor}`,
       `cells ${d.cells}`,
+      `edges ${d.edges}`,
+      `fibers links=${d.fibers.links} particles=${d.fibers.particles} bursts=${d.fibers.bursts}`,
+      `build ${d.buildMs.toFixed(1)} ms`,
       ...(d.decor ? [
         `decor rugs=${d.decor.rugs} doors=${d.decor.doors} windows=${d.decor.windows}`,
         `  ceiling=${d.decor.ceiling} teamSign=${d.decor.teamSign} common=${d.decor.common}`,
@@ -43,9 +51,16 @@ export function initDebug(el: HTMLElement, store: Store, office: OfficeScene): v
       `calls ${r.calls}`,
       `geometries ${r.geometries}`,
       `fit ${fit.ok ? "ok" : "BAD"} (${Math.round(fit.fill * 100)}%)`,
+      `stage ${stage}`,
     ].join("\n");
   };
   window.addEventListener("keydown", (e) => {
+    if (e.key === "F4" && !e.altKey) {
+      // v3: F4 hides every DOM overlay over the canvas (for screenshots); it never asks for a render.
+      e.preventDefault();
+      el.parentElement?.classList.toggle("scene-only");
+      return;
+    }
     if (e.key !== "F3") return;
     e.preventDefault();
     if (e.shiftKey) {

@@ -1,18 +1,12 @@
 import { getOptionsStatus, onOptionsChanged } from "./ipc";
 import type { ControlUi } from "./control"; // S13
 import type { OptionsStatus } from "./types";
+import { el, mod, type Mod } from "./ui-kit"; // v3: every card is a module.
 
 /** A fetch younger than this is reused when the tab is drawn again. */
 const FRESH_MS = 2000;
 const FOLLOW_UP_MS = 250;
 const DEFAULT_LOG_PATH = "%LOCALAPPDATA%\\agent-office\\usage.log";
-
-function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] {
-  const e = document.createElement(tag);
-  if (cls) e.className = cls;
-  if (text !== undefined) e.textContent = text;
-  return e;
-}
 
 const pad = (n: number): string => String(n).padStart(2, "0");
 
@@ -201,9 +195,10 @@ export class OptionsTab {
   /** S13: «Control desde Agent Office», with its state and the buttons to turn it on or off. */
   private controlCard(): HTMLElement {
     const st = this.control.status;
-    const c = el("section", "ocard card");
-    c.dataset.optin = "control";
-    c.append(el("h3", "otitle card__title", "Control desde Agent Office"));
+    const m = mod("Control desde Agent Office", { level: 3 });
+    m.root.classList.add("ocard");
+    m.root.dataset.optin = "control";
+    const c = m.body;
     const parts = el("ul", "olist");
     parts.append(el("li", undefined, "Responder preguntas: disponible"), el("li", undefined, "Aprobar o rechazar permisos: disponible"));
     c.append(parts);
@@ -217,7 +212,8 @@ export class OptionsTab {
     const row = el("div", "orow");
     if (!st || st.state === "off") {
       const p = el("p");
-      p.append(el("span", "otag chip", "Apagado"), " Contestás en Claude.");
+      p.append("Contestás en Claude.");
+      m.meta.replaceChildren(el("span", "otag chip", "Apagado"));
       c.append(p);
       if (st?.note === "state-without-hooks") {
         const n = el("p", "onote", "Los hooks de Agent Office ya no estaban en settings.json: el control quedó apagado.");
@@ -228,7 +224,10 @@ export class OptionsTab {
     } else {
       const down = st.state === "down";
       const p = el("p");
-      p.append(el("span", "otag chip", down ? "Sin respuesta" : "Activo"), " Hooks en ", el("code", "opath", st.settingsPath), " y un canal local solo en esta PC (127.0.0.1).");
+      const chip = el("span", "otag chip", down ? "Sin respuesta" : "Activo");
+      chip.dataset.tone = down ? "alert" : "working";
+      m.meta.replaceChildren(chip);
+      p.append("Hooks en ", el("code", "opath", st.settingsPath), " y un canal local solo en esta PC (127.0.0.1).");
       c.append(p);
       if (down) {
         const w = el("p", "onote", "El canal con Claude no responde. Las preguntas se ven en solo lectura: contestá en Claude. Tu sesión no queda trabada.");
@@ -262,18 +261,19 @@ export class OptionsTab {
       c.append(n);
     }
     c.append(row);
-    return c;
+    return m.root;
   }
 
-  private card(key: string, title: string): HTMLElement {
-    const c = el("section", "ocard card"); // codex: use the shared surface and heading.
-    c.dataset.card = key;
-    c.append(el("h3", "otitle card__title", title));
-    return c;
+  private card(key: string, title: string, meta: string): Mod {
+    const m = mod(title, { level: 3, meta });
+    m.root.classList.add("ocard");
+    m.root.dataset.card = key;
+    return m;
   }
 
   private avisos(s: OptionsStatus): HTMLElement {
-    const c = this.card("avisos", "Avisos de Windows");
+    const m = this.card("avisos", "Avisos de Windows", "Solo informa");
+    const c = m.body;
     const on = (v: boolean): string => (v ? "prendido" : "apagado");
     const rows: { key: string; label: string; state: string; note?: string }[] = [
       { key: "permission", label: "Permiso", state: on(s.notify.permission) },
@@ -311,16 +311,17 @@ export class OptionsTab {
       note.setAttribute("role", "status");
       c.append(note);
     }
-    return c;
+    return m.root;
   }
 
   private registro(s: OptionsStatus): HTMLElement {
-    const c = this.card("registro", "Registro de uso (para medir si te sirve)");
+    const m = this.card("registro", "Registro de uso (para medir si te sirve)", "");
+    const c = m.body;
     const on = s.usage.enabled;
     const head = el("p");
     const state = el("span", "otag chip", on ? "Prendido" : "Apagado"); // codex: state keeps its text label.
     state.dataset.tone = on ? "working" : "quiet";
-    head.append(state, " ");
+    m.meta.replaceChildren(state);
     head.append(
       on
         ? "Guarda solo hora, tipo y id de sesión: cuándo te avisó, cuándo tocaste un aviso, cuándo perdió o recuperó el foco la ventana y tus acciones (clics en tarjetas, píldoras o marcadores, cambio de pestaña, «Ir a Claude», respuestas). Nunca textos, rutas ni comandos. Pesa 2 MB como máximo."
@@ -352,11 +353,12 @@ export class OptionsTab {
       d.append(el("summary", undefined, "Ver las últimas marcas"), el("pre", "mono", marks.join("\n") || "(todavía sin marcas)"));
       c.append(d);
     }
-    return c;
+    return m.root;
   }
 
   private graficos(s: OptionsStatus): HTMLElement {
-    const c = this.card("graficos", "Gráficos");
+    const m = this.card("graficos", "Gráficos", "Solo informa");
+    const c = m.body;
     const { life, text } = lifeState(this.reduced.matches, s.ambientFps);
     const ul = el("ul", "olist");
     const li = el("li");
@@ -371,6 +373,6 @@ export class OptionsTab {
         "La vida en reposo (personas tecleando, pantallas, plantas, luces) solo corre con la ventana visible; minimizada no dibuja nada. Las caminatas de traspaso y la cámara siguen a 60 fps. Con ambientFps: 0 la app vuelve al modo de bajo consumo. Esta tarjeta solo informa.",
       ),
     );
-    return c;
+    return m.root;
   }
 }

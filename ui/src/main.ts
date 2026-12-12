@@ -1,3 +1,4 @@
+import "./theme"; // v3: the design tokens become CSS custom properties first, before anything draws.
 // codex: consumption summary starts independently of the office snapshot.
 import { getQuota, onQuota, onQuotaClick } from "./ipc";
 import type { QuotaUpdate } from "./types";
@@ -45,6 +46,8 @@ import { WaitPills } from "./pills";
 import { syncWaitClock } from "./waits";
 import { sessionNames } from "./session-name"; // codex: use display names in the session rankings.
 import type { Catalog, Delta, Handoff } from "./types";
+import { WORKING } from "./types";
+import { TopBar } from "./topbar"; // v3: live counters.
 
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
 
@@ -54,12 +57,14 @@ const stage = $("stage");
 const canvas = $<HTMLCanvasElement>("scene");
 const overlay = $("overlay");
 const empty = $("empty");
+const topbar = new TopBar($("topbar"));
 
 // S13: the control's state. It redraws the panel (footer, cards, Opciones) when it changes.
 const control = new ControlUi(() => {
   panel.setOptIn(control.isOn());
   panel.invalidate();
   syncWaitClock(panel.cards().length > 0 && !isHidden()); // S14: a hold arrives without a core delta
+  refreshTopBar();
 });
 let ambientFps = 24; // graphics: fallback if the render setting is unavailable
 let catalog: Catalog | null = null;
@@ -116,6 +121,7 @@ const office = new OfficeScene(overlay, $("sign"), (id) => {
   panel.focusWait(id);
 });
 
+refreshTopBar();
 initRenderer(canvas, stage, (now) => office.frame(now, stage.clientWidth, stage.clientHeight));
 onCameraChange(() => office.repositionLabels(stage.clientWidth, stage.clientHeight));
 initTooltip({
@@ -153,12 +159,29 @@ function drawSidebar(): void {
     onToggleStale: () => {
       store.showStale = !store.showStale;
       drawSidebar();
+      refreshTopBar(); // «Sesiones» counts store.listed(), which depends on showStale
     },
+  });
+}
+
+/** v3: sessions listed, agents working (open sessions), cards in Ahora and the panel pill's quota text. */
+function refreshTopBar(): void {
+  let working = 0;
+  for (const s of store.sessions.values()) {
+    if (s.status === "closed") continue;
+    for (const a of s.agents) if (WORKING.has(a.activity)) working++;
+  }
+  topbar.update({
+    sessions: store.listed().length,
+    working,
+    waiting: panel.cards().length,
+    quota: usagePanel.pillSummary(),
   });
 }
 
 function refreshWaits(): void {
   panel.render();
+  refreshTopBar();
   pills.update(store.waiting(), store.selectedId);
   syncWaitClock(panel.cards().length > 0 && !isHidden());
   control.scheduleCheck(panel.cards()); // S13
@@ -232,6 +255,7 @@ function onDeltaMsg(d: Delta): void {
   if (catalogFailed) return;
   if (office.sessionId !== sel.id || office.floorKey !== store.selectedFloor) {
     buildScene();
+    office.burstHandoffs(sel, handoffs); // the rebuild skips applyDelta: the handoffs of this delta still burst
   } else if (ch.sessions.has(sel.id) || d.reports?.some((report) => report.sessionId === sel.id)) {
     office.applyDelta(sel, handoffs, d.spawned, d.reports); // codex: tick only live events for the visible selection.
   }
@@ -363,6 +387,7 @@ panel.registerTab({ key: "consumo", label: "Consumo", render: (body) => usagePan
 function acceptQuota(update: QuotaUpdate): void {
   usagePanel.apply(update);
   panel.render();
+  refreshTopBar();
 }
 
 async function syncQuota(): Promise<void> {

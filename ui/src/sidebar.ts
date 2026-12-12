@@ -6,6 +6,9 @@ import { WORKING } from "./types";
 import { REASON_LABEL, timeEl } from "./waits";
 import { appendStaleToggle, STALE_TOGGLE_ID, staleRowTitle } from "./stale";
 import { bindFullSessionName, sessionNames } from "./session-name";
+import { blockRow, type BlockState } from "./ui-kit"; // v3: stage rows.
+
+const MAX_BLOCKS = 8;
 
 export interface SidebarHandlers {
   onBuilding: (id: string) => void;
@@ -42,9 +45,12 @@ export function renderSidebar(el: HTMLElement, store: Store, catalog: Catalog | 
   titleText.textContent = "Oficina";
   const titleHint = document.createElement("span");
   titleHint.textContent = "Sesiones de Claude";
-  head.append(titleText, titleHint);
-  el.appendChild(head);
   const listed = store.listed();
+  const titleCount = document.createElement("span");
+  titleCount.className = "elev-count";
+  titleCount.textContent = String(listed.length);
+  head.append(titleText, titleHint, titleCount);
+  el.appendChild(head);
   const names = sessionNames(listed);
   for (const s of listed) {
     const name = names.get(s.id)!;
@@ -54,8 +60,11 @@ export function renderSidebar(el: HTMLElement, store: Store, catalog: Catalog | 
     row.className = "building" + (selected ? " selected" : "");
     row.dataset.id = s.id;
     row.setAttribute("aria-pressed", String(selected));
+    // v3: a status square; the state is also in the text below (never color alone).
     const dot = document.createElement("span");
-    dot.className = "dot " + s.status;
+    dot.className = "sq";
+    dot.dataset.state = s.status === "closed" ? "closed" : s.wait && s.wait.reason !== "finished" ? "alert" : s.status;
+    dot.setAttribute("aria-hidden", "true");
     const text = document.createElement("span");
     text.className = "floor-text";
     const title = document.createElement("span");
@@ -89,7 +98,8 @@ export function renderSidebar(el: HTMLElement, store: Store, catalog: Catalog | 
     floors.className = "floors";
     for (const t of [...catalog.teams].sort((a, b) => b.floor - a.floor)) {
       const occupied = floorHasAgents(s, t); // graphics: finished tallies do not occupy the floor.
-      const working = s.agents.filter((a) => a.id !== "main" && a.role.team === t.key && WORKING.has(a.activity)).length;
+      const present = s.agents.filter((a) => a.id !== "main" && a.activity !== "done" && a.role.team === t.key);
+      const working = present.filter((a) => WORKING.has(a.activity)).length;
       const fr = document.createElement("button");
       fr.type = "button";
       fr.className = "floor" + (t.key === store.selectedFloor ? " selected" : "") + (occupied ? "" : " dim");
@@ -108,15 +118,16 @@ export function renderSidebar(el: HTMLElement, store: Store, catalog: Catalog | 
       if (!occupied) {
         const status = document.createElement("span");
         status.className = "floor-status";
-        status.style.color = "inherit";
         status.textContent = "Sin agentes";
         floorText.append(status);
-        if (t.key !== store.selectedFloor) fr.style.opacity = "0.72";
       }
       const count = document.createElement("span");
       count.className = "floor-count";
-      count.textContent = working > 0 ? String(working) : "";
+      count.textContent = `${working}/${present.length}`;
       count.title = "working agents";
+      const cells = Math.min(present.length, MAX_BLOCKS);
+      const states: BlockState[] = Array.from({ length: cells }, (_, i) => (i < working ? "work" : "idle"));
+      const blocks = blockRow(states, `${t.label}: ${working} trabajando de ${present.length}`);
       const arrow = document.createElement("span");
       arrow.className = "arrow";
       const a = arrows.get(`${s.id}:${t.key}`);
@@ -128,7 +139,7 @@ export function renderSidebar(el: HTMLElement, store: Store, catalog: Catalog | 
           arrow.style.animationDelay = `-${Math.round(elapsed)}ms`;
         }
       }
-      fr.append(num, floorText, count, arrow);
+      fr.append(num, floorText, blocks, count, arrow);
       fr.addEventListener("click", () => h.onFloor(t.key));
       floors.appendChild(fr);
     }

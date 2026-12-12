@@ -31,7 +31,8 @@ Run folder: `docs/product/agent-office-utilidad/`. Spec: `spec.md` (AC1–AC75).
 | S15 | Dos opciones juntas, desinstalar y bordes | US8, US13 | AC42, AC51, AC52, AC63 | S12 S14 | skipped (con una sola opción solo quedaba AC52, que necesita las dos; ver S13-plan.md, Revisions) |
 | S16 | Transversales A: red, solo lectura, *.key | US1–US15 | AC26, AC27, AC28 | todas las anteriores | pass adelantado (Codex `077f055`, sobre S1–S11); repetir al final con S13–S15 y el aviso de AC7 en la misma traza |
 | S17 | Transversales B: recursos, regresión y README | US1–US15 | AC29, AC30, AC31 | todas las anteriores | pass adelantado (Codex `30e6afa`, sobre S1–S11); repetir AC29 con las opciones opt-in cuando existan S13–S15 |
-| S18 | Rediseño visual: vida, tipografía, futurismo y nombres de sesión | nuevo (pedido del usuario, 2026-12-01) | a definir por Codex (AC desde su serie) | S11 | approved (dirección visual y plan pasan por el usuario antes de construir) |
+| S18 | Rediseño visual: vida, tipografía, futurismo y nombres de sesión | nuevo (pedido del usuario, 2026-12-01) | a definir por Codex (AC desde su serie) | S11 | approved (dirección visual y plan pasan por el usuario antes de construir) **Superada en lo visual por S19 / v3 (ADR 0018):** los nombres de sesión (`displayName`) y el movimiento (`enter`, `deliver`, `acceptReport`) se conservan |
+| S19 | Rediseño v3: consola oscura, un acento rojo, oficina wireframe y fibras de partículas | nuevo (pedido del usuario, 2026-12-11) | AC1–AC29 locales de `docs/plan-v3-redesign.md` (citar como `v3-AC<n>`) | S18 (visual) | approved (plan aprobado 2026-12-11; pierde la luz por hora y las sombras de contacto de S11 AC72/AC73, reducidas a un brillo neutro; ver ADR 0018) |
 
 ## Coverage table
 

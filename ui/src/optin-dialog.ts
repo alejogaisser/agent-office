@@ -14,32 +14,6 @@ function code(text: string): HTMLElement {
   return el("code", undefined, text);
 }
 
-/* TODO(S18): Codex absorbs this minimal style into styles.css (tokens, spacing, backdrop). */
-const STYLE_ID = "optin-dialog-style";
-const STYLE = `
-dialog.odialog { max-width: 560px; width: calc(100% - 32px); padding: 16px; border: 1px solid #4a5568; border-radius: 8px; background: #1b1f27; color: #e6e9ef; font: inherit; }
-dialog.odialog::backdrop { background: rgba(0, 0, 0, 0.6); }
-dialog.odialog h2 { margin: 0 0 8px; font-size: 16px; }
-dialog.odialog dl.odl { margin: 8px 0; }
-dialog.odialog dt { margin-top: 8px; font-weight: 600; }
-dialog.odialog dd { margin: 2px 0 0; color: #cfd6e2; overflow-wrap: anywhere; }
-dialog.odialog pre { margin: 4px 0; padding: 6px 8px; max-height: 220px; overflow: auto; background: #11141a; border: 1px solid #333b4a; border-radius: 6px; font-size: 11px; }
-dialog.odialog ul.ochecks { margin: 8px 0; padding-left: 18px; }
-dialog.odialog .oactions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
-dialog.odialog .obtn { min-height: 32px; padding: 4px 12px; background: transparent; color: #e6e9ef; border: 1px solid #4a5568; border-radius: 6px; font: inherit; cursor: pointer; }
-dialog.odialog .obtn:hover { background: #2c3340; }
-dialog.odialog .obtn.primary { border-color: #4f7cac; background: #333c4d; font-weight: 600; }
-dialog.odialog .obtn.danger { border-color: #c0504d; }
-`;
-
-function ensureStyle(): void {
-  if (document.getElementById(STYLE_ID)) return;
-  const st = document.createElement("style");
-  st.id = STYLE_ID;
-  st.textContent = STYLE;
-  document.head.append(st);
-}
-
 interface Built {
   dialog: HTMLDialogElement;
   /** Appends a button to the actions row. `value` is what the dialog resolves with. */
@@ -47,7 +21,6 @@ interface Built {
 }
 
 function build(title: string): Built {
-  ensureStyle();
   const dialog = el("dialog", "odialog");
   dialog.setAttribute("role", "dialog");
   dialog.setAttribute("aria-modal", "true");

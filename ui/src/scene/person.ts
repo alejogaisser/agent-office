@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { BUBBLE } from "./palette";
-import type { Activity, AgentView, RoleInfo } from "../types";
+import { sceneColor } from "../theme";
+import type { Activity, AgentView } from "../types";
 import { WORKING } from "../types";
 
 // Seven shared geometries: head, hair cap, torso, arm (x2), leg (x2).
@@ -11,28 +12,14 @@ const armGeo = new THREE.BoxGeometry(0.1, 0.45, 0.1).translate(0, -0.2, 0);
 const legGeo = new THREE.BoxGeometry(0.14, 0.5, 0.14).translate(0, -0.25, 0);
 const parcelGeo = new THREE.BoxGeometry(0.34, 0.26, 0.26);
 
-const SKIN = [0xf1c9a5, 0xe0ac81, 0xc68b5c, 0x9b6a45, 0x6f4a31];
-const HAIR = [0x2b2118, 0x5a3d26, 0x8a5a2b, 0xd2a85a, 0x1d1d22, 0x7d3b2e];
-const PANTS = 0x3a4252;
-
-function fnv1a(s: string): number {
-  let h = 0x811c9dc5;
-  for (let i = 0; i < s.length; i++) {
-    h ^= s.charCodeAt(i);
-    h = Math.imul(h, 0x01000193) >>> 0;
-  }
-  return h >>> 0;
-}
-
-const mats = new Map<number, THREE.MeshLambertMaterial>();
-function material(color: number): THREE.MeshLambertMaterial {
-  let m = mats.get(color);
-  if (!m) {
-    m = new THREE.MeshLambertMaterial({ color, flatShading: true });
-    mats.set(color, m);
-  }
-  return m;
-}
+// v3 (ADR 0018): people are grey, and only the torso and arms glow the accent while working.
+// Five shared materials for everybody: no role, skin or hair colors.
+const lambert = (color: number): THREE.MeshLambertMaterial => new THREE.MeshLambertMaterial({ color, flatShading: true });
+const headMat = lambert(sceneColor("personHead"));
+const bodyMat = lambert(sceneColor("personBody"));
+const workMat = lambert(sceneColor("personWork"));
+const sleepMat = lambert(sceneColor("personSleep"));
+const legsMat = lambert(sceneColor("personLegs"));
 
 export type Pose = "sit" | "stand" | "walk" | "sleep" | "done" | "hold";
 
@@ -60,17 +47,12 @@ export interface Person {
   seated: boolean;
 }
 
-export function roleColor(role: RoleInfo): number {
-  return parseInt(role.color.replace("#", ""), 16) || 0xcccccc;
-}
-
 /**
  * Low-poly person: head, hair, torso, two arms, two legs (7 meshes) plus a hidden parcel.
- * Torso and arms use the role color; skin and hair come from small palettes by hash of `seed`.
+ * Torso and arms swap between shared grey materials by activity (see `setActivity`).
  */
-export function buildPerson(role: RoleInfo, seed: string, overlay: HTMLElement | null): Person {
-  const h = fnv1a(seed);
-  const shirt = material(roleColor(role));
+export function buildPerson(seed: string, overlay: HTMLElement | null): Person {
+  const shirt = bodyMat;
   const root = new THREE.Group();
   const rig = new THREE.Group();
   rig.scale.y = 1.16;
@@ -78,9 +60,9 @@ export function buildPerson(role: RoleInfo, seed: string, overlay: HTMLElement |
 
   const torso = new THREE.Mesh(torsoGeo, shirt);
   torso.position.y = 0.75;
-  const head = new THREE.Mesh(headGeo, material(SKIN[h % SKIN.length]));
+  const head = new THREE.Mesh(headGeo, headMat);
   head.position.y = 1.2;
-  const hair = new THREE.Mesh(hairGeo, material(HAIR[(h >>> 8) % HAIR.length]));
+  const hair = new THREE.Mesh(hairGeo, headMat);
   hair.position.set(0, 0.15, -0.01);
   head.add(hair);
 
@@ -93,9 +75,9 @@ export function buildPerson(role: RoleInfo, seed: string, overlay: HTMLElement |
   };
   const [armL, armLm] = limb(armGeo, shirt, -0.26, 0.98);
   const [armR, armRm] = limb(armGeo, shirt, 0.26, 0.98);
-  const [legL, legLm] = limb(legGeo, material(PANTS), -0.1, 0.5);
-  const [legR, legRm] = limb(legGeo, material(PANTS), 0.1, 0.5);
-  const parcel = new THREE.Mesh(parcelGeo, material(0xb98a55));
+  const [legL, legLm] = limb(legGeo, legsMat, -0.1, 0.5);
+  const [legR, legRm] = limb(legGeo, legsMat, 0.1, 0.5);
+  const parcel = new THREE.Mesh(parcelGeo, headMat);
   parcel.position.set(0, 0.85, 0.3);
   parcel.visible = false;
   rig.add(torso, head, armL, armR, legL, legR, parcel);
@@ -176,6 +158,8 @@ export function swing(p: Person, phase: number): void {
 export function setActivity(p: Person, a: AgentView, atDesk: boolean): void {
   p.activity = a.activity;
   p.working = WORKING.has(a.activity);
+  const shirt = p.working ? workMat : a.activity === "sleeping" ? sleepMat : bodyMat;
+  for (const mesh of [p.torso, p.armL.children[0], p.armR.children[0]] as THREE.Mesh[]) mesh.material = shirt;
   if (!p.busy) {
     p.seated = atDesk;
     const seatPose = a.activity === "sleeping" ? "sleep" : a.activity === "waiting" ? "hold" : "sit";

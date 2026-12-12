@@ -5,6 +5,7 @@ import type { SessionView, WaitDetail } from "./types";
 import { ALERT_REASONS, RO_PERM_TEXT, RO_TEXT, withHeldPerms, type ControlUi } from "./control"; // S13, S14
 import { REASON_ICON, REASON_LABEL, timeEl } from "./waits";
 import { bindFullSessionName, sessionName, sessionNames, type SessionName } from "./session-name"; // codex: shared presentation.
+import { el, mod } from "./ui-kit"; // v3: modules and the shared DOM helper.
 
 export type TabKey = "ahora" | "consumo" | "sesion" | "opciones";
 
@@ -39,13 +40,6 @@ export interface PanelTab {
   render: (body: HTMLElement) => void;
   /** Extra state of the tab: when it changes, the panel renders again. */
   signature?: () => string;
-}
-
-function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] {
-  const e = document.createElement(tag);
-  if (cls) e.className = cls;
-  if (text !== undefined) e.textContent = text;
-  return e;
 }
 
 /** Right-hand panel: registrable tabs, a collapse button, a read-only footer and a pill when collapsed. */
@@ -293,12 +287,16 @@ export class Panel {
       note.setAttribute("role", "status");
       body.append(note);
     }
-    const head = el("h2", "psec", "Te esperan");
-    head.append(el("span", "pcount", String(waiting.length)));
-    body.append(head);
-    if (this.banner) body.append(this.bannerEl(this.banner));
+    // v3: the module meta is «<n> · <m:ss>» with the oldest wait as a live clock.
+    const m = mod("Te esperan", { meta: String(waiting.length) });
+    if (waiting.length > 0) {
+      const oldest = Math.min(...waiting.map((s) => s.wait!.since));
+      m.meta.replaceChildren(String(waiting.length), " · ", timeEl(oldest));
+    }
+    body.append(m.root);
+    if (this.banner) m.body.append(this.bannerEl(this.banner));
     if (waiting.length === 0) {
-      body.append(
+      m.body.append(
         el("p", "pempty", "Nadie te espera"),
         el("p", "phelp", "Cuando una sesión necesite algo tuyo, aparece acá y como marcador en el 3D."),
       );
@@ -308,12 +306,13 @@ export class Panel {
     const expanded = this.expandedIds(waiting);
     const names = sessionNames(waiting); // codex: disambiguate the project fallback.
     for (const s of waiting) ul.append(this.card(s, expanded.has(s.id), names.get(s.id)!));
-    body.append(ul);
+    m.body.append(ul);
   }
 
   private card(s: SessionView, expanded: boolean, name: SessionName): HTMLElement {
     const w = s.wait!;
-    const li = el("li", "wcard card" + (s.id === this.store.selectedId ? " sel" : "")); // codex: shared card surface.
+    const alert = w.reason !== "finished"; // v3: question and permission are the accent cards, «Terminó» stays grey.
+    const li = el("li", "wcard card" + (alert ? " wcard--alert" : "") + (s.id === this.store.selectedId ? " sel" : ""));
     const b = el("button", "whead");
     b.type = "button";
     b.dataset.id = s.id;
@@ -328,7 +327,9 @@ export class Panel {
     const title = el("span", "wtitle", name.title); // codex: full name remains keyboard-accessible.
     text.append(title);
     if (name.detail) text.append(el("span", "wproj card__meta", name.detail));
-    b.append(badge, text, timeEl(w.since));
+    const timer = timeEl(w.since);
+    timer.className = "wtimer";
+    b.append(badge, text, timer);
     bindFullSessionName(b, title, name);
     b.addEventListener("click", () => this.h.onSelect(s.id));
     li.append(b);
