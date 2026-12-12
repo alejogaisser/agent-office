@@ -1,0 +1,5 @@
+# 0020. Visual direction v4: reference dashboard
+- Date: 2026-12-12
+- Status: accepted
+- Decision: Agent Office keeps the near-black palette and single red accent from 0018. The user chose «Sin verde, solo rojo». A red dot marks work, a grey ring marks waiting or idle, and a white check marks completion. Status marks have adjacent text. Completed stepper circles use the plan default of red fill and a white check. The body uses Segoe UI Variable with system fallbacks and commands use monospaced type. Cards have 1 px borders, 8 px corners, 16 px padding and 12 px gaps. The dashboard has three columns at desktop widths and one below 1000 px. Lucide 1.8.0 icons use local inline SVG with ISC and Feather MIT notices in ui/src/icons/LICENSE-lucide.txt. The three-square logo is original.
+- Reason: The approved reference calls for larger headings, rounded panels, readable stages and one accent. Local system fonts and vendored path data support that direction without packaged fonts or external assets. This supersedes ADR 0018 in font, panel shape and layout. Its wireframe office, accent and render budgets still apply.

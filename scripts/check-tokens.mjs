@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// v3 (ADR 0018): token, stray-color, style-rule and contrast checks. Node 20, no dependencies.
+// ADR 0018 and 0020: token, stray-color, style-rule and contrast checks. Node 20, no dependencies.
 // Usage: node scripts/check-tokens.mjs        Prints TOKENS|STYLE|CONTRAST ok|fail and a JSON detail line each.
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
@@ -40,11 +40,15 @@ function report(name, problems, detail) {
   const expect = [
     ["color", "bg", "#0a0a0a"], ["color", "accent", "#c42b2b"], ["color", "accentStrong", "#e04848"],
     ["color", "accentDim", "#6e1a1a"], ["color", "accentFill", "#1a0d0d"],
-    ["size", "radius", "0px"], ["size", "radiusChip", "2px"], ["size", "hair", "1px"],
+    ["size", "radius", "8px"], ["size", "radiusCtl", "6px"], ["size", "radiusChip", "999px"], ["size", "hair", "1px"],
+    ["size", "fsMeta", "12px"], ["size", "fsBody", "14px"], ["size", "fsTitle", "18px"],
+    ["size", "fsHero", "clamp(32px,2.6vw,40px)"], ["size", "cardPad", "16px"], ["size", "gap", "12px"],
   ];
   for (const [group, key, value] of expect) {
     if (tokens[group]?.[key] !== value) problems.push(`${group}.${key} is ${tokens[group]?.[key]}, expected ${value}`);
   }
+  const sans = tokens.font?.sans ?? "";
+  if (!sans.startsWith('"Segoe UI Variable"')) problems.push('font.sans must start with "Segoe UI Variable"');
   const mono = tokens.font?.mono ?? "";
   if (!mono.startsWith('"Cascadia Mono"')) problems.push("font.mono must start with \"Cascadia Mono\"");
   if (!mono.includes("Consolas")) problems.push("font.mono must contain Consolas");
@@ -58,7 +62,7 @@ function report(name, problems, detail) {
   }
   // Every var(--x) in styles.css comes from a token, from the css itself or from a script.
   const kebab = (n) => n.replace(/[A-Z0-9]/g, (c) => "-" + c.toLowerCase());
-  const known = new Set(["mono"]);
+  const known = new Set(Object.keys(tokens.font));
   for (const g of ["color", "size"]) for (const k of Object.keys(tokens[g])) known.add(kebab(k));
   for (const m of css.matchAll(/(--[\w-]+)\s*:/g)) known.add(m[1].slice(2));
   for (const f of srcFiles.filter((x) => x.endsWith(".ts"))) {
@@ -99,8 +103,10 @@ function report(name, problems, detail) {
     if (prop === "border-radius" && !value.split(/\s+/).every((v) => v === "0" || v === "50%" || v.startsWith("var(--radius"))) {
       problems.push(`border-radius: ${value}`);
     }
-    if ((prop === "font" || prop === "font-family") && !(value.includes("var(--mono)") || /\binherit\b/.test(value))) {
-      problems.push(`${prop}: ${value}`);
+    if (prop === "font" || prop === "font-family") {
+      const font = value.replace(/\s*!important$/i, "").trim();
+      const token = prop === "font-family" ? /^var\(--(?:sans|mono)\)$/ : /(?:^|\s)var\(--(?:sans|mono)\)$/;
+      if (font !== "inherit" && !token.test(font)) problems.push(prop + ": " + value);
     }
     if (prop === "box-shadow" && !(value.includes("--accent-glow") || value === "none")) {
       problems.push(`box-shadow: ${value}`);
