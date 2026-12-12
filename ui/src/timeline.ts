@@ -6,7 +6,7 @@ import { el, mod } from "./ui-kit"; // v3: run-log module.
 
 const MIN_GAP_MS = 500;
 
-const KIND_LABEL: Record<TimelineKind, string> = {
+export const KIND_LABEL: Record<TimelineKind, string> = {
   spawn: "Lanzó",
   report: "Informe",
   file: "Archivo",
@@ -20,6 +20,15 @@ const KIND_LABEL: Record<TimelineKind, string> = {
 export function hhmm(ms: number): string {
   const d = new Date(ms);
   return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+/** One line for an entry: its summary, plus when a limit frees up (shared by the log and the trace card). */
+export function entrySentence(e: TimelineEntry): string {
+  let summary = e.summary;
+  if (e.kind === "limit" && e.resetsAt != null) {
+    summary += ` · ${e.resetsAt > Date.now() ? "se libera" : "se liberaba"} ${hhmm(e.resetsAt)}`;
+  }
+  return summary;
 }
 
 /** Pestaña «Sesión» > «Qué pasó». The core builds the timeline in memory; this only draws it. */
@@ -120,11 +129,7 @@ export class TimelineTab {
     li.dataset.kind = e.kind;
     const t = el("time", "tltime", hhmm(e.ts));
     t.dateTime = new Date(e.ts).toISOString();
-    let summary = e.summary;
-    if (e.kind === "limit" && e.resetsAt != null) {
-      summary += ` · ${e.resetsAt > Date.now() ? "se libera" : "se liberaba"} ${hhmm(e.resetsAt)}`;
-    }
-    li.append(t, el("span", "tlkind", KIND_LABEL[e.kind]), el("span", "tlagent", e.agent), el("span", "tlsum", summary));
+    li.append(t, el("span", "tlkind", KIND_LABEL[e.kind]), el("span", "tlagent", e.agent), el("span", "tlsum", entrySentence(e)));
     if (e.isNew) li.append(el("span", "tlnew", "nuevo"));
     return li;
   }
