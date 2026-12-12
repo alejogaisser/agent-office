@@ -61,7 +61,7 @@ pub fn focus_claude() -> FocusResult {
 /// Re-reads the real minimized state (the UI calls this on its first interaction while it thinks it is minimized).
 #[tauri::command]
 pub fn sync_window_state(window: tauri::Window) {
-    crate::apply_minimized(&window, window.is_minimized().unwrap_or(false));
+    crate::apply_minimized(&window, crate::real_minimized(&window).unwrap_or(false), crate::Via::Sync);
 }
 
 // graphics: test data is only re-read when explicitly enabled at startup.

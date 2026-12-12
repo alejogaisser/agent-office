@@ -159,7 +159,7 @@ function drawSidebar(): void {
     onToggleStale: () => {
       store.showStale = !store.showStale;
       drawSidebar();
-      refreshTopBar(); // «Sesiones» counts store.listed(), which depends on showStale
+      refreshTopBar(); // The session list and hidden waits both depend on showStale.
     },
   });
 }
@@ -171,10 +171,14 @@ function refreshTopBar(): void {
     if (s.status === "closed") continue;
     for (const a of s.agents) if (WORKING.has(a.activity)) working++;
   }
+  const listed = store.listed();
+  const listedIds = new Set(listed.map((s) => s.id));
+  const cards = panel.cards();
   topbar.update({
-    sessions: store.listed().length,
+    sessions: listed.length,
     working,
-    waiting: panel.cards().length,
+    waiting: cards.length,
+    waitingHidden: cards.filter((s) => !listedIds.has(s.id)).length,
     quota: usagePanel.pillSummary(),
   });
 }
