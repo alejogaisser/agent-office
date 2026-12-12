@@ -2,6 +2,45 @@ import { clearFrameTiming, fit, frameTiming, isHidden, renderInfo, stats } from 
 import { lighting } from "./scene/lighting";
 import type { OfficeScene } from "./scene/office";
 import type { Store } from "./store";
+import type { SessionView, TaskListView } from "./types";
+
+const startTime = new Intl.DateTimeFormat("es-AR", {
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
+
+function taskLine(tasks: TaskListView | null | undefined): string {
+  if (!tasks) return "sel tasks -";
+  const id = tasks.items.find((item) => item.status === "in_progress")?.id.replace(/[\r\n\u2028\u2029]/g, " ") ?? "-";
+  return `sel tasks ${tasks.completed}/${tasks.total} ${tasks.percent}% src=${tasks.source} in=${id} partial=${tasks.partial ? "yes" : "no"}`;
+}
+
+function sessionElapsed(ms: number): string {
+  const minutes = Math.max(0, Math.floor(ms / 60_000));
+  if (minutes === 0) return "<1 min";
+  const hours = Math.floor(minutes / 60);
+  if (hours === 0) return `${minutes} min`;
+  if (hours >= 24) return `${Math.floor(hours / 24)} d ${hours % 24} h`;
+  return `${hours} h ${String(minutes % 60).padStart(2, "0")} min`;
+}
+
+function startLine(startedAt: number | undefined): string {
+  if (startedAt === undefined || !Number.isFinite(new Date(startedAt).getTime())) return "sel inicio -";
+  return `sel inicio ${startTime.format(startedAt)} · transcurrido ${sessionElapsed(Date.now() - startedAt)}`;
+}
+
+function tokenLine(session: SessionView | null): string {
+  if (session?.countedTenths === undefined) return "sel tokens -";
+  const total = session.countedTenths;
+  const agents = session.agents.filter((agent) => agent.countedTenths !== undefined);
+  agents.sort((a, b) => (b.countedTenths ?? 0) - (a.countedTenths ?? 0));
+  const shares = agents.slice(0, 3).map(({ role, countedTenths = 0 }) => {
+    const percent = total > 0 ? countedTenths / total * 100 : 0;
+    return `${role.label} ${percent.toFixed(1)}%`;
+  });
+  return [`sel tokens ${(total / 10_000).toFixed(1)} k`, ...shares].join(" · ");
+}
 
 let lastDeltaAt = 0;
 let lastDeltaSize = 0;
@@ -27,6 +66,7 @@ export function initDebug(el: HTMLElement, store: Store, office: OfficeScene): v
     const stage = rect
       ? `${Math.round(rect.left * dpr)},${Math.round(rect.top * dpr)} ${Math.round(rect.width * dpr)}x${Math.round(rect.height * dpr)} @${dpr}`
       : "-";
+    const selected = store.selected();
     el.textContent = [
       `frames ${stats.frames}`,
       `hora ${lighting.time} (${lighting.source})`,
@@ -52,6 +92,9 @@ export function initDebug(el: HTMLElement, store: Store, office: OfficeScene): v
       `geometries ${r.geometries}`,
       `fit ${fit.ok ? "ok" : "BAD"} (${Math.round(fit.fill * 100)}%)`,
       `stage ${stage}`,
+      taskLine(selected?.tasks),
+      startLine(selected?.startedAt),
+      tokenLine(selected),
     ].join("\n");
   };
   window.addEventListener("keydown", (e) => {
