@@ -234,7 +234,9 @@ export class Panel {
     if (w.reason === "finished") return "Terminó su turno";
     const who = this.who(s);
     if (w.reason === "question") return who ? `Pregunta · ${who}` : "Pregunta";
-    const tool = s.waitDetail?.kind === "tool" ? s.waitDetail.tool : "Permiso";
+    // The held permission names the tool actually asked for; waitDetail can say «Agent» while a subagent asks.
+    const hold = this.control.status?.permHolds.find((x) => x.sessionId === s.id);
+    const tool = hold?.toolName ?? (s.waitDetail?.kind === "tool" ? s.waitDetail.tool : "Permiso");
     return who ? `${tool} · ${who}` : tool;
   }
 
