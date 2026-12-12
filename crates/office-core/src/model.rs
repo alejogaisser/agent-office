@@ -38,6 +38,18 @@ pub struct Tokens {
     pub partial: bool,
 }
 
+impl Tokens {
+    /// Same weighting as the 5-hour quota (`quota::Usage::counted_tenths`):
+    /// (input + cacheWrite + output) x 10 + cacheRead, in tenths of a token.
+    pub fn counted_tenths(&self) -> u64 {
+        self.input
+            .saturating_add(self.cache_write)
+            .saturating_add(self.output)
+            .saturating_mul(10)
+            .saturating_add(self.cache_read)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RoleInfo {
@@ -65,6 +77,9 @@ pub struct AgentView {
     pub tokens: Tokens,
     pub model: Option<String>,
     pub spawn_depth: u8,
+    /// `tokens.counted_tenths()`, so the UI does not repeat the formula.
+    #[serde(default)]
+    pub counted_tenths: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -160,6 +175,59 @@ pub struct SessionView {
     /// «Vieja»: hidden from the building list by default (S4b).
     #[serde(default)]
     pub stale: Option<StaleReason>,
+    /// Counted tokens of Main and every subagent, archived ones included (tenths).
+    #[serde(default)]
+    pub counted_tenths: u64,
+    /// Some agent's tokens miss the start of its transcript.
+    #[serde(default)]
+    pub tokens_partial: bool,
+    /// Step list of the session (desktop step list, todo/task tools or subagents).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tasks: Option<TaskListView>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskStatus {
+    Pending,
+    InProgress,
+    Completed,
+}
+
+/// Where the step list comes from, in priority order: plan, todo/tasks, subagents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TaskSource {
+    Plan,
+    Todo,
+    Tasks,
+    Subagents,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskItemView {
+    pub id: String,
+    pub subject: Option<String>,
+    pub active_form: Option<String>,
+    pub status: TaskStatus,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskListView {
+    pub source: TaskSource,
+    pub items: Vec<TaskItemView>,
+    pub total: u32,
+    pub completed: u32,
+    pub in_progress: u32,
+    pub percent: u8,
+    /// Items beyond the ones in `items` (the view keeps 50).
+    pub more: u32,
+    /// Some creates were not seen (truncated read window or unknown task id).
+    pub partial: bool,
+    /// epoch ms of the last change to the list.
+    pub updated_at: i64,
 }
 
 /// Why a session counts as «vieja».
