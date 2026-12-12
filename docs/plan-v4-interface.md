@@ -181,7 +181,7 @@ Setup **R**: `node scripts/simulate.mjs --root $tmp --scenario <x> [--hold]`, th
 - Decision records to add with 0019: the user's icon rule (licensed sets only; Pinterest declined) belongs in 0020.
 
 ## Verification
-**S20 joint run, `functional` @ `d3e18df` (2026-12-12, Claude's tester; evidence in `target/qa-s20/joint/`).** Pass: AC1–AC9, AC12–AC15, AC32–AC34, and the programmatic part of AC10. Pending: the manual part of AC10 and the manual rows of AC11 (taskbar, Win+D, Alt+Tab, toast), which wait for the user.
+**S20 joint run, `functional` @ `d3e18df` (2026-12-12, Claude's tester; evidence in `target/qa-s20/joint/`).** Pass: AC1–AC9, AC12–AC15, AC32–AC34, and the programmatic part of AC10. The manual part of AC10 and the manual rows of AC11 were done with the user the same day (below), so every Phase 1 AC passes.
 
 **AC11: restore investigation.** Baseline = Codex's runs on the instrumentation-only build (`dfe7b27`, `C:\dev\agent-office-graphics\target\qa-s20\restore-before-*`). After = the fixed build on `d3e18df`.
 
@@ -189,14 +189,16 @@ Setup **R**: `node scripts/simulate.mjs --root $tmp --scenario <x> [--hold]`, th
 |---|---|---|---|---|---|---|
 | `ShowWindow(9)` programmatic | 20 (2 runs) | 10 / 8 ms and 8 / 6 ms | event 20 | 20 (2 runs) | 7 / 5 ms | event 20 |
 | `ShowWindow(4)` programmatic | 20 (2 runs) | 9 / 8 ms and 8 / 6 ms | event 20 | 20 (2 runs) | 7 / 5.5 ms | event 20 |
-| Taskbar (5) | pendiente (usuario) | | | pendiente (usuario) | | |
-| Win+D then taskbar (5) | pendiente (usuario) | | | pendiente (usuario) | | |
-| Alt+Tab (5) | pendiente (usuario) | | | pendiente (usuario) | | |
-| Toast click (3) | pendiente (usuario) | | | pendiente (usuario) | | |
+| Taskbar (5) | not measured | | | 5 (user) | ≤12 ms / 3 ms | event 5 |
+| Win+D then taskbar (5) | not measured | | | 5 (user) | ≤23 ms / 8 ms | event 5 |
+| Alt+Tab (5) | not measured | | | 5 (user) | ≤13 ms / 1 ms | event 5 |
+| Toast click (3) | not measured | | | 1 (user) | 1 ms | toast 1 |
 
 Notes: one run by Codex on its worktree after the fix had one `via=watch` in show9 (11 ms), not seen again in 40 trials. In the baseline, F3 could not be read, so frame growth was not measured there.
 
-**Are real restores affected?** With programmatic `ShowWindow` the delay does not reproduce: the `minimized false` line always arrived in ≤11 ms, before and after the fix. Whether real restores (taskbar, Win+D, Alt+Tab, toast) are affected is still open until the user's manual test.
+**Are real restores affected?** With programmatic `ShowWindow` the delay does not reproduce: the `minimized false` line always arrived in ≤11 ms, before and after the fix. Real restores are not affected either: in the user's manual test on the fixed build (2026-12-12), all 16 real restores were detected by the event path (15) or the toast path (1), never by the 1 s watch, within the poller's resolution of Windows' own state change.
+
+Manual test method: debug build of `d3e18df`, plus a separate poller (`target/qa-s20/manual/watch-iconic.ps1`) that reads `IsIconic` on the test window every ~2 ms and records each transition in UTC ms. The delay is the app log's `minimized false` time minus the poller's transition time. Most values are slightly negative (the app logs before the poller sees the change), so the table gives the largest gap in absolute value and the median. Each attempt had exactly one `minimized true`, one `minimized false` and one `restore watch stopped`. Toast clicks: only 1 of the planned 3. The helper re-ran the `waiting-permission` scenario, which reuses the same session id, so the app correctly did not notify again for the same waiting session; the user accepted the single click («testeé una vez, está perfecto»). The baseline was not repeated with real restores (it was optional). One attempt in the taskbar block clicked another app's icon and is not counted. Evidence: `target/qa-s20/manual/`.
 
 **AC15 budgets (release build, `measure-resources.ps1 -ProcessId -Seconds 60 -SampleMemory`):** static, default ambient: 0.06 % CPU; multi-team with `ambientFps:0`: 0.06 %; static `--idle` with `ambientFps:0`: 0.04 %; minimized (AC12): 0.06 %. Private memory was about 166–169 MB and host memory about 5 MB in every case. Debug build on `overflow`: 98 draw calls, floor build 57.6 ms. The default-ambient figure may be a lower bound, because occlusion was not checked.
 
