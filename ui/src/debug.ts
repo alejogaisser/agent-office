@@ -72,6 +72,8 @@ export function initDebug(el: HTMLElement, store: Store, office: OfficeScene): v
     const selected = store.selected();
     el.textContent = [
       `frames ${stats.frames}`,
+      layoutLine(),
+      `stage ${stage}`,
       `hora ${lighting.time} (${lighting.source})`,
       `fps ${moving.fps.toFixed(1)} · reposo ${idle.fps.toFixed(1)}`,
       `frameMs p95 ${moving.p95.toFixed(1)} · ${moving.samples} muestras`,
@@ -94,8 +96,6 @@ export function initDebug(el: HTMLElement, store: Store, office: OfficeScene): v
       `calls ${r.calls}`,
       `geometries ${r.geometries}`,
       `fit ${fit.ok ? "ok" : "BAD"} (${Math.round(fit.fill * 100)}%)`,
-      `stage ${stage}`,
-      layoutLine(),
       taskLine(selected?.tasks),
       startLine(selected?.startedAt),
       tokenLine(selected),

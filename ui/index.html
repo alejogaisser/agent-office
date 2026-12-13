@@ -10,8 +10,8 @@
     <header id="topnav" aria-label="Navegación principal"></header>
     <main id="dash" aria-label="Centro de control">
       <section id="wf-active"></section>
-      <section id="decisions"></section>
-      <section id="wf-flow"></section>
+      <section id="decisions" tabindex="0"></section>
+      <section id="wf-flow" tabindex="0"></section>
       <section id="stage" aria-label="Oficina" tabindex="0">
         <canvas id="scene"></canvas>
         <div id="overlay"></div>
@@ -25,22 +25,15 @@
         <div id="tooltip" hidden></div>
         <pre id="debug" hidden></pre>
       </section>
-      <section id="wf-agents"></section>
+      <section id="progress" tabindex="0"></section>
+      <section id="wf-agents" tabindex="0"></section>
       <section id="trace"></section>
-      <div id="dash-bottom">
-        <section id="progress"></section>
-        <section id="resources"></section>
-        <section id="summary"></section>
-      </div>
+      <section id="resources"></section>
+      <section id="summary" tabindex="0"></section>
     </main>
-    <main id="view" class="view" hidden></main>
-    <div id="legacy" hidden>
-      <header id="topbar" aria-label="Resumen en vivo"></header>
-      <aside id="sidebar"></aside>
-      <aside id="panel" aria-label="Panel de Agent Office"></aside>
-      <div id="wait-pills" role="group" aria-label="Otras sesiones que te esperan" hidden></div>
-      <button id="panel-pill" type="button" hidden aria-label="Abrir el panel"></button>
-    </div>
+    <main id="view" class="view" hidden>
+      <aside id="sidebar" aria-label="Sesiones"></aside>
+    </main>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>
