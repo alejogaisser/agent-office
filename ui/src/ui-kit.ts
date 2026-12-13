@@ -173,6 +173,7 @@ export function ring(percent: number | null, text: string, aria: string): SVGSVG
   label.setAttribute("dominant-baseline", "central");
   if (percent === null) {
     label.classList.add("gauge-ring__label--empty");
+    label.style.whiteSpace = "pre";
     const words = text.split(" ");
     const middle = Math.ceil(words.length / 2);
     const lines = [words.slice(0, middle).join(" "), words.slice(middle).join(" ")].filter(Boolean);
@@ -181,6 +182,8 @@ export function ring(percent: number | null, text: string, aria: string): SVGSVG
       tspan.setAttribute("x", "36");
       tspan.setAttribute("y", String(36 + (i - (lines.length - 1) / 2) * 10));
       tspan.textContent = line;
+      // Absolute positions wrap visually; a separator keeps the underlying words distinct.
+      if (i > 0) label.append(" ");
       label.append(tspan);
     }
   } else {

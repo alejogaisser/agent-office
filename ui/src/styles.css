@@ -280,6 +280,8 @@ dialog.odialog .oactions { display: flex; justify-content: flex-end; gap: var(--
   border-bottom: var(--hair) solid var(--line);
   background: var(--surface);
 }
+/* Keep Windows LCD color fringes out of text in the nav and cards. */
+#topnav, .dash-card { opacity: .999; }
 .nav__brand, .nav__tabs, .nav__end { display: flex; align-items: center; gap: var(--space-3); min-width: 0; }
 .nav__brand { font-weight: 600; white-space: nowrap; }
 .nav__brand svg { width: 24px; height: 24px; color: var(--accent-strong); }
@@ -305,7 +307,7 @@ dialog.odialog .oactions { display: flex; justify-content: flex-end; gap: var(--
 
 #dash {
   --dash-bottom-height: 150px;
-  --dash-flow-height: 122px;
+  --dash-flow-height: 140px;
   --dash-decisions-height: 274px;
   --dash-workflow-height: 336px;
   flex: 1;
@@ -454,7 +456,7 @@ code, .wcmd { font-family: var(--mono); }
 .stepper__item[data-state="done"] .stepper__circle { color: var(--text); background: var(--accent); border-color: var(--accent); }
 .stepper__item[data-state="current"] .stepper__circle { color: var(--accent-strong); border: 2px solid var(--accent); }
 .stepper__circle svg { width: 17px; height: 17px; }
-.stepper__label { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; padding-inline: var(--space-1); margin-top: var(--space-2); font-size: var(--fs-meta); }
+.stepper__label { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; padding-inline: var(--space-1); margin-top: var(--space-2); font-size: var(--fs-meta); line-height: 1.25; }
 
 .trace-item { position: relative; display: grid; grid-template-columns: 15px 3.3em minmax(0, 1fr); grid-template-areas: "mark time content"; align-items: start; gap: var(--space-2); min-height: 34px; padding-block: var(--space-2); }
 .trace-item:not(:last-child)::before { content: ""; position: absolute; top: 12px; bottom: -12px; left: 7px; width: var(--hair); background: var(--accent-dim); }
@@ -475,8 +477,10 @@ code, .wcmd { font-family: var(--mono); }
 #progress .seg { margin-top: var(--space-3); }
 .resources-rings { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-2); }
 .resources-ring { display: grid; justify-items: center; min-width: 0; color: var(--text-2); text-align: center; }
-.resources-ring__label { font-size: var(--fs-meta); }
-.gauge-ring { display: block; width: min(100%, 72px); overflow: visible; }
+.resources-ring__label { font-size: var(--fs-meta); line-height: 1.1; }
+#resources .card__head { padding-bottom: var(--space-2); }
+#resources .card__body { margin-top: var(--space-2); }
+.gauge-ring { display: block; width: min(100%, 64px); overflow: visible; }
 .gauge-ring__track, .gauge-ring__value { fill: none; stroke-width: 5; }
 .gauge-ring__track { stroke: var(--line-strong); }
 .gauge-ring__value { stroke: var(--accent); stroke-linecap: round; }
@@ -496,16 +500,29 @@ code, .wcmd { font-family: var(--mono); }
 .dec__count { display: flex; gap: var(--space-2); align-items: center; }
 .badge { padding-inline: var(--space-3); border: var(--hair) solid var(--accent); border-radius: var(--radius-chip); background: var(--accent-fill); color: var(--accent-strong); font-variant-numeric: tabular-nums; }
 
-#decisions .wlist { min-height: 0; overflow: auto; }
-#decisions .card__body .wlist { overflow: visible; }
+#decisions .card__body { scroll-padding-block: var(--space-2); }
 #decisions .dcard { padding: 0; border-radius: var(--radius); box-shadow: none; }
 .dcard__title { font-weight: 600; }
 .dcard__icon { display: grid; place-items: center; color: var(--accent-strong); }
 .dcard__icon svg { width: 17px; height: 17px; }
 .dcard--compact .dcard__head { min-height: 36px; padding: var(--space-2) var(--space-3); }
 .dcard--compact .dcard__body { padding: var(--space-2) var(--space-3) var(--space-3); gap: var(--space-2); }
+.wperm--compact .wintro {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.wperm--compact .wrow { gap: var(--space-2); }
+.wperm--compact .wbtn, .dcard--compact .wdetail .wbtn { padding-inline: var(--space-3); }
+.wperm--compact pre { padding-block: var(--space-2); }
+.wperm--compact > .wrow > .btn--primary { background: var(--accent-fill); color: var(--text); border-color: var(--accent); }
+.wperm--compact > .wrow > .btn--primary:hover:not(:disabled) { border-color: var(--accent-strong); }
 #dash .wbtn, #dash .chip, #dash .wtag, #dash .wmulti, #viewctl button { text-transform: none; letter-spacing: normal; }
 #viewctl button { border-radius: var(--radius-ctl); }
+#dash .wait-marker { translate: 0 -22px; }
 #dash .cell-label { color: var(--muted); background: transparent; border-color: transparent; font-size: var(--fs-label); text-transform: none; letter-spacing: normal; }
 #dash #sign { border-radius: var(--radius-ctl); padding: var(--space-2) var(--space-3); column-gap: var(--space-3); }
 #dash .sign-project, #dash .sign-title, #dash .sign-num__l { text-transform: none; letter-spacing: normal; }
@@ -539,11 +556,11 @@ code, .wcmd { font-family: var(--mono); }
   .card__title { font-size: calc(var(--fs-title) + 2px); }
 }
 @media (max-height: 879px) {
-  #dash { --dash-bottom-height: 120px; --dash-flow-height: 112px; --dash-decisions-height: 242px; --dash-workflow-height: 266px; }
+  #dash { --dash-bottom-height: 120px; --dash-decisions-height: 292px; --dash-workflow-height: 316px; }
   :is(#progress, #resources, #summary) { padding-block: var(--space-3); }
   :is(#progress, #resources, #summary) .card__head { padding-bottom: var(--space-2); }
   :is(#progress, #resources, #summary) .card__body { margin-top: var(--space-2); }
-  .gauge-ring { width: min(100%, 47px); }
+  .gauge-ring { width: min(100%, 51px); }
   .summary-line { min-height: 20px; }
 }
 @media (max-height: 819px) {
@@ -556,13 +573,15 @@ code, .wcmd { font-family: var(--mono); }
   .nav__tabs, .nav__end { gap: var(--space-1); }
   #dash {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto;
+    grid-template-rows: repeat(9, max-content);
     grid-template-areas: "workflow" "decisions" "flow" "stage" "progress" "agents" "trace" "resources" "summary";
-    grid-auto-rows: auto;
+    align-content: start;
+    scroll-padding-block: var(--gap);
   }
   #progress { grid-area: progress; width: auto; justify-self: stretch; }
   #resources { grid-area: resources; width: auto; justify-self: stretch; margin-inline-start: 0; }
   #summary { grid-area: summary; width: auto; justify-self: stretch; }
   #stage { min-height: 340px; }
-  .card__body { overflow: visible; }
+  #dash .card__body { flex: 0 0 auto; overflow: visible; }
+  .gauge-ring { width: min(100%, 72px); }
 }
