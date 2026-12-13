@@ -153,7 +153,7 @@ export class Dashboard {
     const trace = traceModel(timeline.latest(s.id, TRACE_MAX + 1), TRACE_MAX, s.status === "working");
     const workflow = workflowModel(s, store.listed(), teams, now);
 
-    this.region("wf-active", workflow, (host) => renderWorkflow(host, workflow, { onSession: (id) => this.h.onSession(id) }));
+    this.region("wf-active", workflow, (host) => drawWorkflowKeepingSwitch(host, (h) => renderWorkflow(h, workflow, { onSession: (id) => this.h.onSession(id) })));
     this.region("wf-agents", agents, (host) => renderAgents(host, agents));
     this.region("wf-flow", flow, (host) => renderStepper(host, flow));
     this.region("trace", trace, (host) => renderTrace(host, trace, { onAll: () => this.h.onTraceAll() }));
@@ -243,4 +243,34 @@ export class Dashboard {
     if (name.detail) header.append(el("p", "card__meta", name.detail));
     return header;
   }
+}
+
+/**
+ * Redraws «Workflow activo» without detaching its session switcher: a detached <select> closes its open
+ * menu, so a delta or the 60 s tick would close it. The card is drawn off-DOM and everything but the
+ * switcher is swapped in; the live switcher only gets its options rebuilt when the session list changed.
+ */
+function drawWorkflowKeepingSwitch(host: HTMLElement, draw: (h: HTMLElement) => void): void {
+  const SEL = 'select[data-fid="wf-switch"]';
+  const old = host.querySelector<HTMLSelectElement>(SEL);
+  const oldBody = old?.parentElement;
+  const oldHead = host.querySelector(":scope > .card__head");
+  if (!old || !oldBody || !oldHead) return draw(host);
+  const scratch = document.createElement("section");
+  scratch.id = host.id;
+  draw(scratch);
+  const fresh = scratch.querySelector<HTMLSelectElement>(SEL);
+  const newHead = scratch.querySelector(":scope > .card__head");
+  const newBody = fresh?.parentElement;
+  if (!fresh || !newHead || !newBody) return draw(host);
+  oldHead.replaceWith(newHead);
+  for (const child of [...oldBody.childNodes]) if (child !== old) child.remove();
+  fresh.remove();
+  old.before(...newBody.childNodes);
+  const sig = (sel: HTMLSelectElement): string => [...sel.options].map((o) => o.value + "\u0000" + o.text).join("\u0001");
+  const value = fresh.value;
+  const disabled = fresh.disabled;
+  if (sig(old) !== sig(fresh)) old.replaceChildren(...fresh.options);
+  if (old.value !== value) old.value = value;
+  old.disabled = disabled;
 }
