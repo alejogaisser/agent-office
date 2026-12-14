@@ -308,7 +308,7 @@ dialog.odialog .oactions { display: flex; justify-content: flex-end; gap: var(--
 #dash {
   --dash-bottom-height: 150px;
   --dash-flow-height: 140px;
-  --dash-decisions-height: 274px;
+  --dash-decisions-height: 304px;
   --dash-workflow-height: 336px;
   flex: 1;
   min-height: 0;
@@ -372,13 +372,13 @@ code, .wcmd { font-family: var(--mono); }
 
 /* ---- workflow and agent shares ------------------------------------------------------------- */
 #wf-active .card__body { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-content: start; align-items: start; column-gap: var(--space-3); }
-.workflow__name { grid-area: 1 / 1; font-size: var(--fs-title); font-weight: 600; }
-.workflow__project { grid-area: 2 / 1 / 3 / -1; }
+.workflow__name { grid-area: 1 / 1 / 2 / -1; min-width: 0; overflow-wrap: anywhere; font-size: var(--fs-title); font-weight: 600; }
+.workflow__project { grid-area: 2 / 1; }
 .workflow__description, .workflow__details, .workflow__switch, #wf-active .card__empty, #wf-active .note { grid-column: 1 / -1; }
-.workflow__name, .workflow__project, .agent-row__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.workflow__project, .agent-row__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .workflow__project { color: var(--muted); font-size: var(--fs-meta); }
 .workflow__status {
-  grid-area: 1 / 2;
+  grid-area: 2 / 2;
   display: inline-flex;
   align-items: center;
   gap: var(--space-2);
@@ -522,7 +522,6 @@ code, .wcmd { font-family: var(--mono); }
 .wperm--compact > .wrow > .btn--primary:hover:not(:disabled) { border-color: var(--accent-strong); }
 #dash .wbtn, #dash .chip, #dash .wtag, #dash .wmulti, #viewctl button { text-transform: none; letter-spacing: normal; }
 #viewctl button { border-radius: var(--radius-ctl); }
-#dash .wait-marker { translate: 0 -22px; }
 #dash .cell-label { color: var(--muted); background: transparent; border-color: transparent; font-size: var(--fs-label); text-transform: none; letter-spacing: normal; }
 #dash #sign { border-radius: var(--radius-ctl); padding: var(--space-2) var(--space-3); column-gap: var(--space-3); }
 #dash .sign-project, #dash .sign-title, #dash .sign-num__l { text-transform: none; letter-spacing: normal; }
@@ -556,7 +555,7 @@ code, .wcmd { font-family: var(--mono); }
   .card__title { font-size: calc(var(--fs-title) + 2px); }
 }
 @media (max-height: 879px) {
-  #dash { --dash-bottom-height: 120px; --dash-decisions-height: 292px; --dash-workflow-height: 316px; }
+  #dash { --dash-bottom-height: 120px; --dash-workflow-height: 316px; }
   :is(#progress, #resources, #summary) { padding-block: var(--space-3); }
   :is(#progress, #resources, #summary) .card__head { padding-bottom: var(--space-2); }
   :is(#progress, #resources, #summary) .card__body { margin-top: var(--space-2); }
@@ -567,6 +566,30 @@ code, .wcmd { font-family: var(--mono); }
   .workflow__detail, .trace-item { min-height: 28px; }
   .workflow__description { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
   .trace-items .trace-item:nth-child(n+5), .trace-items .trace-item:nth-child(4)::before { display: none; }
+}
+@media (min-width: 1000px) {
+  #decisions .card__body { container-type: size; }
+  /* Keep both decision heads in view and scroll their open details independently. */
+  #decisions .dlist > .dcard:nth-child(-n+2):not(:only-child) {
+    display: flex;
+    flex-direction: column;
+    max-block-size: calc((100cqh - var(--space-3)) * .66);
+  }
+  #decisions .dlist > .dcard:nth-child(2):not(:only-child) { max-block-size: calc((100cqh - var(--space-3)) * .34); }
+  #decisions .dlist > .dcard:nth-child(-n+2):not(:only-child) > .dcard__head { flex-shrink: 0; }
+  #decisions .dlist > .dcard:first-child:not(:only-child) .wperm--compact pre { margin-block: 0; }
+  #decisions .dlist > .dcard:first-child:not(:only-child):has(.wperm--compact) .wproj {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  #decisions .dlist > .dcard:nth-child(-n+2):not(:only-child) > .dcard__body {
+    min-block-size: 0;
+    overflow: auto;
+    scroll-padding-block: var(--space-2);
+  }
 }
 @media (max-width: 999px) {
   #topnav { gap: var(--space-3); padding-inline: var(--space-3); }
