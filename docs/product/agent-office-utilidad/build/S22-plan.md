@@ -4,7 +4,14 @@
 ## Handoff
 
 ### Goal
-Confirm that the build on `main` (`32917e7`, branch `s22-final-verification`) is ready for daily use. This is a verification slice: **no code changes are expected**. If a check would need a code change, the tester records a finding (`## Findings`, see Ordered steps) and does not fix it. Three parts: (1) automated checks for the test engineer, which repeat the transversal ACs of S16/S17 with the S13–S14 opt-in control off and on; (2) a short manual checklist for the user (real banner clicks, real Claude Code session, notifications off); (3) optional cosmetic fixes by Codex if it comes back.
+Confirm that the build on `main` (`32917e7`, branch `s22-final-verification`) is ready for daily use. This is a verification slice: **no code changes are expected**. If a check would need a code change, the tester records a finding (`**Codex part (S22-AC23, AC24).** Codex `d2024cd` («S22: visual fixes for the S21 cosmetic points», `scene/fibers.ts`, `labels.ts`, `office.ts`, `styles.css`), merged as `137cbb6`. Evidence in `C:\dev\agent-office-graphics\target\qa-s22\codex\native-primary-20261214T220931595Z\primary\` and `budget-20261214T221419103Z\`.
+
+| AC | Result | Value |
+|---|---|---|
+| S22-AC23 | PASS | 0 px overlap of the «PERMISO» plate with the Claude callout; workflow title complete at 1200; second decision card head visible with scrollTop 0 at both sizes; active red link vs red floor 3,142:1 at both sizes (cycle 1 gave 2,683:1 at 1200, fixed with a 2 px CSS stroke in the same red) |
+| S22-AC24 | PASS, approved by the user on 2026-12-14 («Sí, apruebo») | 18/18 v4-AC16 items; accentPct/otherHuePct 1,897/0,022 at 1670 and 1,938/0,107 at 1200; F3 10/10 regions, no scroll at 1200, Tab 10/10 at 900; build and TOKENS/STYLE/CONTRAST ok (re-run by Claude after the merge); `crates`/`src-tauri` diff empty; release 60 s: visible 1,86 % CPU, minimized 0,07 %, peaks 300,2 MB tree / 6,2 MB host |
+
+## Findings`, see Ordered steps) and does not fix it. Three parts: (1) automated checks for the test engineer, which repeat the transversal ACs of S16/S17 with the S13–S14 opt-in control off and on; (2) a short manual checklist for the user (real banner clicks, real Claude Code session, notifications off); (3) optional cosmetic fixes by Codex if it comes back.
 
 ### Context
 - User start: 2026-12-14, «Sí, arrancá S22». `main` has plan v4 phases 1 and 2 (S20, S21). The S21 AC16 pair was approved on 2026-12-14. S12 and S15 are `skipped`, so «both options active» (S17 AC29) does not exist: the only opt-in is the control (S13–S14, ADR 0015, 0016, 0017).
@@ -15,7 +22,7 @@ Confirm that the build on `main` (`32917e7`, branch `s22-final-verification`) is
 
 ### Constraints
 - Build: `CARGO_TARGET_DIR=<repo>\target\qa-s22\build\debug` and `...\release`, `npm --prefix ui run build` first, then `cargo build --offline [--release] -p agent-office --bin agent-office --features tauri/custom-protocol`. Never build in `target/` proper and never reuse another QA target dir.
-- Every app run: isolated `AGENT_OFFICE_CLAUDE_DIR`, `APPDATA`, `LOCALAPPDATA`, `AGENT_OFFICE_USAGE_DIR`, `AGENT_OFFICE_SETTINGS_PATH` (throwaway file), `AGENT_OFFICE_LOG=debug`, all under `target/qa-s22/run/<name>/`. Drive the UI only through WebView2 CDP on loopback (`--remote-debugging-port`). No real mouse or keyboard by the tester; apps run one at a time.
+- Every app run: isolated `AGENT_OFFICE_CLAUDE_DIR`, `APPDATA`, `LOCALAPPDATA`, `AGENT_OFFICE_USAGE_DIR`, `AGENT_OFFICE_SETTINGS_PATH` (throwaway file), `WEBVIEW2_USER_DATA_FOLDER` (added 2026-12-14, F-2: WebView2 ignores the isolated `LOCALAPPDATA`), `AGENT_OFFICE_LOG=debug`, all under `target/qa-s22/run/<name>/`. Drive the UI only through WebView2 CDP on loopback (`--remote-debugging-port`). No real mouse or keyboard by the tester; apps run one at a time.
 - Simulator: `node scripts/simulate.mjs` (not modified; QA copies only in `target/qa-s22/h/`). Budgets: `pwsh scripts/measure-resources.ps1 -ProcessId <pid> -Seconds 60 -SampleMemory` (S17 method; add `-Network` for 120 s runs).
 - Kill only own PIDs (recorded at launch). Never touch the user's own agent-office instances or install. Never read or write the real `~/.claude` (the real `settings.json` hash is taken by the user, step B1/B5). Never open `*.key`.
 - The tester must not start the manual part while an automated run is live (banners and focus interfere). Order: automated, then manual, then Codex.
@@ -174,11 +181,11 @@ Builds: `target/qa-s22/build/{debug,release}` (own CARGO_TARGET_DIR; exes land i
 | S22-AC14 | SKIPPED by the user | | |
 
 ### Manual kit (ready, pending one re-test)
-Files in `target/qa-s22/manual/`: `CHECKLIST.md` (Spanish, about 40 min: P 8, A 10, B 20), `a.ps1` (-Step 1|2|3), `b.ps1` (-Reopen), `b-undo.ps1`, `p.ps1` + `p-run.mjs` + `ac6-analyze.mjs`, `common.ps1`, `win.ps1`. A4 skipped by the user (no `a4.ps1`). Run with `powershell -NoProfile -ExecutionPolicy Bypass -File ...`. Dry-run tested before the profile isolation change: a1, a2, a3, b, b -Reopen, b-undo, p. **Pending:** one re-run of the dry-runs after adding `WEBVIEW2_USER_DATA_FOLDER` to `common.ps1`/`p-run.mjs` (needs the screen, which Codex holds).
+Files in `target/qa-s22/manual/`: `CHECKLIST.md` (Spanish, about 40 min: P 8, A 10, B 20), `a.ps1` (-Step 1|2|3), `b.ps1` (-Reopen), `b-undo.ps1`, `p.ps1` + `p-run.mjs` + `ac6-analyze.mjs`, `common.ps1`, `win.ps1`. A4 skipped by the user (no `a4.ps1`). Run with `powershell -NoProfile -ExecutionPolicy Bypass -File ...`. Dry-run tested before the profile isolation change: a1, a2, a3, b, b -Reopen, b-undo, p. **Launcher re-test done (2026-12-14, after Codex freed the screen, with `WEBVIEW2_USER_DATA_FOLDER`):** a.ps1 steps 1, 2, 3, b.ps1, b.ps1 -Reopen, b-undo.ps1 and p.ps1 all start and stop cleanly in dry-run; the only FALLA lines are the expected missing clicks. The real `%LOCALAPPDATA%\dev.agent-office.app` was not touched (newest file 14:50:15 before and after). No QA process left.
 
 ## Findings
 - **F-1 (AC3, design, owner architect):** the criterion «`webviewRemoteConnections` 0» contradicts README «Network lockdown» (52.97.x.x:443 known and accepted). Restate as «`hostRemoteConnections` 0 and webview remotes limited to the documented set». **Resolved 2026-12-14:** the user approved the restatement («Sí, reescribilo»); AC3 now passes with the measured values.
-- **F-2 (AC13/plan, design, owner architect, minor):** the plan's isolation list omits `WEBVIEW2_USER_DATA_FOLDER`; without it QA runs share and write the user's real WebView2 profile and can fail with `0x8007139F` if the user's own instance is open.
+- **F-2 (AC13/plan, design, owner architect, minor; harness, launchers and the plan's isolation list fixed on 2026-12-14):** the plan's isolation list omits `WEBVIEW2_USER_DATA_FOLDER`; without it QA runs share and write the user's real WebView2 profile and can fail with `0x8007139F` if the user's own instance is open.
 - **F-3 (AC10, minor, owner engineer or architect):** with a stale `control.port` (app killed hard) the `ask` hook takes about 375 ms (`--no-app`), above 300 ms; the `perm` hook is 30–55 ms. With a graceful close it is 37–53 ms. Matches the S13 note «stale port costs 300 ms»; the AC should say «closed gracefully».
 - **F-4 (AC3/AC9, harness note, owner architect):** `usage-climb` only alerts if its session exists before the app starts (the launchers do that); reusing session ids across scenarios in one app run hides waits («hold without wait»).
 - **F-5 (minor):** `pwsh` is not installed here; the plan and scripts that say `pwsh` must be run with `powershell`.
