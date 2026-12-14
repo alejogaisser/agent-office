@@ -445,6 +445,68 @@ Manual test method: debug build of `d3e18df`, plus a separate poller (`target/qa
 
 **AC15 budgets (release build, `measure-resources.ps1 -ProcessId -Seconds 60 -SampleMemory`):** static, default ambient: 0.06 % CPU; multi-team with `ambientFps:0`: 0.06 %; static `--idle` with `ambientFps:0`: 0.04 %; minimized (AC12): 0.06 %. Private memory was about 166–169 MB and host memory about 5 MB in every case. Debug build on `overflow`: 98 draw calls, floor build 57.6 ms. The default-ambient figure may be a lower bound, because occlusion was not checked.
 
+**Phase 2 (S21) joint results.** Run on `s21-phase2-interface` @ `0b2f679` (Claude lane up to `c3ffa7d` + Codex P2-8 `40a522a`), 2026-12-14, Claude's tester (Codex was out of quota, so the Codex-assigned parts, AC16 captures and AC30 measurements, were run here too). Own build dirs `target/qa-s21/joint2/build/{debug,release}` (`agent-office.d` lists only `C:\dev\agent-office` sources, no `agent-office-graphics`; the embedded assets are `index-DeU1cj5j.js` / `index-RcXU4nS9.css`, read back from the running page). Every app ran on isolated `AGENT_OFFICE_CLAUDE_DIR`, `APPDATA`, `LOCALAPPDATA`, usage dir and `AGENT_OFFICE_SETTINGS_PATH`, with CDP on loopback only, on the tester's own PIDs. Evidence in `target/qa-s21/joint2/` (harness `h/`, results `h/*.json`, `final/`, `budgets/`, `ac1/`). Result: **AC1, AC8, AC14, AC16 (checklist), AC21, AC28, AC30, AC37 pass, and the quick re-checks of AC17, AC20, AC22, AC24, AC26, AC27, AC35, AC36 pass.** Open: the user's approval of the AC16 pair.
+
+| AC | Result | Value | Evidence |
+|---|---|---|---|
+| AC1 | PASS | `cargo test -p office-core` 312 passed / 0 failed; `cargo test -p agent-office --lib` 51 passed, 1 ignored; `npm --prefix ui run build` exit 0; `check-tokens` prints `TOKENS ok`, `STYLE ok`, `CONTRAST ok`; `git diff --name-only --diff-filter=MD 57c4 -- crates/office-core/tests` prints nothing | `ac1/` |
+| AC37 | PASS | `git diff --name-only d1a4b1a -- crates src-tauri` prints nothing | `ac1/ac37-diff.txt` |
+| AC14 | PASS | 3 min of app use each (F3, 5 tabs, switcher) on `tasks --kind tasks`, `--kind plan`, `--kind subagents` and `v4-demo`: SHA-256 of every file under the root identical before/after (2, 2, 8, 14 files), 0 new files, 0 matches of `SUBJ-` or the v4-demo step/task texts in `usage.log`, the debug log and the app log | `h/ac14-{tasks,plan,subagents,v4demo}.result.json`, `*.hash-{before,after}.json` |
+| AC8 | PASS | `multi-team` team0: Game 0/0, Content 2/2, Product 2/2, Software 4/4, General 0/0; `static` static0: Software 2/2, General 0/0; `static --idle` static0 General 0/1. On every floor the sign's big `w / n` and «n agentes» equal that floor row's `w/n` and its aria-label «<Equipo>: w trabajando de n». Notes: (a) the sign element has no aria-label of its own, only the row has (it never had one); (b) with default `static` Main is drawn on Software, so General is `0/0`, not `<0\|1>/1`; `0/1` appears with `--idle` (AC wording, no code defect) | `h/ac8.json` |
+| AC21 | PASS | Control on (isolated settings), from `#decisions`: `perm --tool bash` Aprobar → `MATCH bash allow`, Rechazar → `MATCH bash deny`, `--sub` Aprobar → allow (`HOOK-END exit=0`); one-line command ≤120 chars shows Aprobar/Rechazar/Decidir en Claude/Ver detalle on the compact card; `bash300` opens the full card by itself; `huge` shows `toolong` read-only «Ir a Claude» (needs the QA copy `h/sim-keepwait.mjs`, because the stock simulator sets the registry to busy when the hook ends, an old simulator trait); `control --step a` and `b` answered with the expected options → `HOOK-END exit=0`, `MATCH answers-a/b true` (a different pick gives `false`, as designed); «Decidir en Claude» → `HOOK-END exit=0 out=""`, `MATCH none`; «Contestar en Claude» → `out=""`, `MATCH no-output`; `waiting-readonly` reason line + «Ir a Claude»/«Ir a Opciones»; `waiting-finished` «Ver qué pasó»/«Ir a Claude»; control port removed → chip «Control sin respuesta», reason «El canal con Claude no responde», «Reintentar canal» → chip «Control activo», «El canal volvió»; countdown «Tenés 9:47 para decidir acá…»; badge = number of cards in every case; with `v4-demo --with-hook` the question card opens by itself and the compact permission card stays open | `h/t9.json`, `t10.json`, `t13-15.json`, `t16.json`, `t17b.out`, `t23.json`, `final/ac16-run.json` |
+| AC28 | PASS | V1200: `layout 1200x760 cols=3 scroll=no hscroll=no regions=10/10`, `fit ok (95%)`, `stage 929x600 @1.5` = 619x400 logical (≥560x340), every region inside the 760 px (bottom row ends at 748). V900: `layout 900x600 cols=1 scroll=yes hscroll=no regions=10/10`; top order `#wf-active` 64, `#decisions` 372, `#wf-flow` 972, `#stage` 1103, `#progress` 1455, `#wf-agents` 1569, `#trace` 1883, `#resources` 2156, `#summary` 2307 = the AC order; 90 Tab presses reach all 10 regions. V1670: `cols=3 scroll=no hscroll=no regions=10/10` | `final/ac16-run.json`, `final/v4-900.png` |
+| AC30 | PASS | Release build, S17 method (below): all AC15 limits hold; `frames` delta 0 in the four cases (30 s idle `ambientFps:0`: 5→5; 30 s minimized: 516→516; 30 s reduced motion: 445→445; 30 s on Consumo with default ambient: 443→443; 559 after restoring); `overflow`: `calls 98`, `build 49.3 ms`. The AC15 control runs were done on the debug build (hook path in the isolated settings points to the debug exe); the budgets on the release build | `budgets/*/result.json` |
+| AC16 | PASS (checklist), pendiente de aprobación del usuario | `v4-1670.png`: accentPct 1.804, otherHuePct 0.022; `v4-1200.png`: accentPct 2.034, otherHuePct 0.107; both with `--with-hook` (the permission shows the countdown «Tenés 9:47» and the question card its actions, so both were interactive) | `final/` |
+| AC17 (smoke) | PASS | V1670 F3 `layout 1670x940 cols=3 scroll=no hscroll=no regions=10/10`; rects: left `#wf-active` (12,64) over `#wf-agents` (12,412), center `#wf-flow` (381,64) over `#stage` (381,216), right `#decisions` (1269,64) over `#trace` (1269,350), bottom `#progress` x12, `#resources` x640, `#summary` x1107 | `final/ac16-run.json` |
+| AC20 (smoke) | PASS | `none`: flow and progress «Esta sesión no tiene lista de etapas», summary only «Tiempo transcurrido»; `subagents`: «Etapas (subagentes)», 3 steps `SUBJ-n` (1 done, 2 current), «1 / 3 subagentes», aria «1 de 3 subagentes terminados»; `tasks` PHASE 3: «100%», «4 / 4 etapas», `data-filled=20`; `usage-climb`: «sin estimación» with no number when no estimate (empty root, v4-demo) and 70 % / 50 % when there is one; `rg -w "CPU\|RAM\|GPU\|Nuevo Workflow\|Impacto\|restante" ui/src` finds only a code comment (`scene/renderer.ts:240`; the literal pattern also hits `FRAME_*` constants), so no UI text. v4-demo vs `office-dump`: plan 2/5 40 in=3; `startedAt` 11:32 = «Inicio»; elapsed 47 min = «Transcurrido»; agent shares 64/0/9/9/18 % and 0,8/0,0/0,1/0,1/0,2 k = `countedTenths` ÷ session | `h/t4.json`, `ac20.json` |
+| AC22 (smoke) | PASS | Dot and aria «2 te esperan» with cards, «Nadie te espera» and no dot on an empty root; Enter and Space on the bell from Consumo/Agentes/Trazabilidad show Centro de control and focus the first card head | `h/ac22.json`, `t3.json`, `t4.json` |
+| AC24 (smoke) | PASS | Switcher lists the 3 `store.listed()` sessions; picking Rediseño updates the cards in 143 ms, focus stays on `wf-switch`; across 11 s of phase redraws the switcher was never replaced | `h/t3.json`, `t20.json` |
+| AC26 (smoke) | PASS | Steps «Completada: Analizar», «Completada: Planificar», «En ejecución: 3», «Pendiente: 4/5»; red-filled check circles and red connectors up to 3 on screen; «40%», «2 / 5 etapas», 8 of 20 cells on, aria «2 de 5 etapas completadas»; F3 `sel tasks 2/5 40% src=plan in=3 partial=no` | `h/t2.json`, `t5.json`, `final/` |
+| AC27 (smoke) | PASS | «Ventana 5 h» = the usage-climb `estimatedPercent` (70, 50); «Esta sesión» 85 % = 84,6 % in `rankings.sessions`; «Caché» 99 % = 13.000/(130+0+13.000); rings `svg role=img` with aria «<label>: N %»; Resumen «2 etapas completadas / 1 etapa en ejecución / 2 etapas pendientes»; «Tiempo transcurrido» 47 min = «Transcurrido» = F3 `transcurrido 47 min`; «Inicio» 11:44 = F3 | `h/ac27.json` |
+| AC35 (smoke) | PASS | `stale`: before the toggle «Sesiones 4», badge 5 with «· 2 en viejas» and title «2 son de sesiones viejas ocultas», bell «5 te esperan»; after: «Sesiones 7», badge 5, no note | `h/t6.json` |
+| AC36 (smoke) | PASS | `--long`: `✓ 3`, steps 4–8 with 6 current, `+4`, titles on every slot, F3 `sel tasks 5/12 41% src=plan in=6`; `--partial`: «Etapa 7», «lista parcial» with title, F3 `sel tasks 1/6 16% src=tasks in=7 partial=yes` | `h/t4.json`, `t5.json` |
+
+**AC15/AC30 budgets (release build, `measure-resources.ps1 -ProcessId -Seconds 60 -SampleMemory`, 7 processes each, CDP port open but no client attached during the measurement):**
+
+| Case | CPU % (limit) | privateMB (≤500) | hostPrivateMB (≤40) |
+|---|---|---|---|
+| `static`, default ambient | 1.08 (≤3.0) | 255.8 | 6.2 |
+| `multi-team`, `ambientFps:0` | 0.10 (≤1.0) | 263.8 | 6.1 |
+| `static --idle`, `ambientFps:0` | 0.13 (≤0.3) | 295.4 | 6.1 |
+| `static --idle`, minimized | 0.07 (≤0.3) | 291.0 | 6.3 |
+| `v4-demo`, default ambient | 1.01 (≤3.0) | 280.9 | 6.1 |
+| `v4-demo`, `ambientFps:0` | 0.10 (≤1.0) | 269.6 | 6.1 |
+| `v4-demo`, minimized | 0.05 (≤0.3) | 281.7 | 6.1 |
+| `v4-demo`, Consumo view, default ambient | 0.03 (≤3.0) | 275.4 | 6.1 |
+| `overflow` (F3) | `calls 98` (≤400), `build 49.3 ms` (≤150) | | |
+
+**AC16 ticked «Reference checklist» (pair `target/qa-s21/joint2/final/v4-1670.png` and `v4-1200.png`, each next to `reference-user.webp` in `side-by-side-1670.png` and `side-by-side-1200.png`; stats at 1670: accentPct 1.804, otherHuePct 0.022, at 1200: 2.034 and 0.107):**
+
+| # | Item | 1670x940 | 1200x760 |
+|---|---|---|---|
+| 1 | logo and «Agent Office» | ✓ | ✓ |
+| 2 | centered tabs, active one outlined in red | ✓ | ✓ |
+| 3 | bell with a red dot | ✓ | ✓ |
+| 4 | «Workflow activo»: title, project, pill, description, 4 icon rows | ✓ | ✓ (title truncated «Rediseño legi…») |
+| 5 | «Agentes y consumo» rows: icon, name, mark, status, bar, 2 numbers | ✓ (5 rows) | ✓ (3.5 rows, scrolls inside) |
+| 6 | stepper, 5 circles in 3 states, no green | ✓ | ✓ |
+| 7 | wireframe office with callouts | ✓ (Claude, Tester, Debugger) | ✓ |
+| 8 | working room red with glow | ✓ | ✓ |
+| 9 | dashed and red links | ✓ (`crop-links-1670.png`) | ✓ (`crop-links-1200.png`; the red link is faint inside the red room) |
+| 10 | «Decisiones pendientes» with a badge | ✓ (2) | ✓ (2) |
+| 11 | decision cards: icon, title, meta, 2 buttons | ✓ the compact permission card (mark «!», title, meta, Aprobar/Rechazar plus Decidir en Claude/Ver detalle); the question card is the second one and needs the inner scroll | ✓ same |
+| 12 | trace: time, markers, bold title, grey subtitle | ✓ (6 entries) | ✓ (4 entries, scrolls inside, subtitles ellipsized) |
+| 13 | «Progreso global»: big %, «c / t etapas», cell bar | ✓ 40%, 2 / 5, 8/20 | ✓ |
+| 14 | 3 rings with % and label | ✓ (the window ring reads «sin estimación»: no estimate in the fixture) | ✓ |
+| 15 | «Resumen»: 3 icon lines and the red-bordered big number | ✓ | ✓ |
+| 16 | an icon on every card title | ✓ (8) | ✓ (8) |
+| 17 | sentence case everywhere | ✓ | ✓ |
+| 18 | no green (`otherHuePct` ≤0.5) | ✓ 0.022 | ✓ 0.107 |
+
+Cosmetic points for the user's review (not criteria failures): at 1200x760 the «PERMISO · 0:17» plate overlaps the top of the Claude callout; the second decision card sits below the fold at both sizes; the trace and agents cards scroll internally at 1200. **User approval of the AC16 pair: pendiente de aprobación del usuario.**
+
+Method notes: AC21's hook runs use the isolated settings that the app wrote itself («Activar control», `t7`); launching several WebView2 apps at the same moment failed with `0x8007139F` (harness only), so the runs were sequential. The stock `perm --tool huge` hook returns in about 100 ms; the card was observed with a QA copy of the simulator (`h/sim-keepwait.mjs`, one line different) that keeps the wait registered.
+
 ## Revisions
 - 2026-12-12 (Phase 2 revision, before approval). **What changed:**
   - the Spanish summary, the status paragraph and `## Approval` now say Phase 1 is done and Phase 2 is pending approval;
