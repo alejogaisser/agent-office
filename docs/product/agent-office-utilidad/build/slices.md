@@ -29,13 +29,13 @@ Run folder: `docs/product/agent-office-utilidad/`. Spec: `spec.md` (AC1–AC75).
 | S13 | Responder preguntas desde la app | US13 | AC43, AC44, AC46, AC47, AC55 | S2 S12 (Paso 0B antes; partes que fallen → US15) | done (2026-12-03): simulador AC42–AC63 y AC150–AC167 pass; E2E con Claude real pass (AC63 tras la revisión R1); AC46 permiso con la app cerrada sin confirmar en E2E |
 | S14 | Aprobar permisos y deshacer el control | US13, US15 | AC45, AC48, AC49, AC59, AC60 | S13 | done (2026-12-12): simulador AC168–AC182 pass el 2026-12-03 (AC169 con un flake anotado de un test de S13) y AC184–AC187 pass el 2026-12-12; E2E con Claude real pass (2026-12-03, y revisión 2026-12-12: permisos de Main y de un subagente en segundo plano aprobados desde la app); F2 con dos sesiones reales sin E2E (cubierto por AC186 con el simulador); ver ADR 0017 |
 | S15 | Dos opciones juntas, desinstalar y bordes | US8, US13 | AC42, AC51, AC52, AC63 | S12 S14 | skipped (con una sola opción solo quedaba AC52, que necesita las dos; ver S13-plan.md, Revisions) |
-| S16 | Transversales A: red, solo lectura, *.key | US1–US15 | AC26, AC27, AC28 | todas las anteriores | pass adelantado (Codex `077f055`, sobre S1–S11); repetir al final con S13–S15 y el aviso de AC7 en la misma traza |
-| S17 | Transversales B: recursos, regresión y README | US1–US15 | AC29, AC30, AC31 | todas las anteriores | pass adelantado (Codex `30e6afa`, sobre S1–S11); repetir AC29 con las opciones opt-in cuando existan S13–S15 |
+| S16 | Transversales A: red, solo lectura, *.key | US1–US15 | AC26, AC27, AC28 | todas las anteriores | pass final (S22, 2026-12-14, sobre `32917e7` con el control apagado y activo; AC28 en vivo sin verificar, aceptado por el usuario) |
+| S17 | Transversales B: recursos, regresión y README | US1–US15 | AC29, AC30, AC31 | todas las anteriores | pass final (S22, 2026-12-14, sobre `32917e7` con el control apagado y activo; AC28 en vivo sin verificar, aceptado por el usuario) |
 | S18 | Rediseño visual: vida, tipografía, futurismo y nombres de sesión | nuevo (pedido del usuario, 2026-12-01) | a definir por Codex (AC desde su serie) | S11 | approved (dirección visual y plan pasan por el usuario antes de construir) **Superada en lo visual por S19 / v3 (ADR 0018):** los nombres de sesión (`displayName`) y el movimiento (`enter`, `deliver`, `acceptReport`) se conservan |
 | S19 | Rediseño v3: consola oscura, un acento rojo, oficina wireframe y fibras de partículas | nuevo (pedido del usuario, 2026-12-11) | AC1–AC29 locales de `docs/plan-v3-redesign.md` (citar como `v3-AC<n>`) | S18 (visual) | approved (plan aprobado 2026-12-11; pierde la luz por hora y las sombras de contacto de S11 AC72/AC73, reducidas a un brillo neutro; ver ADR 0018) |
 | S20 | v4 Fase 1: datos para la interfaz y pendientes funcionales | US1, US3, US4 | v4-AC1–AC15, AC32–AC34 | S19 | done (2026-12-12): verificada en `d3e18df`, pasan v4-AC1–AC15 y AC32–AC34. Prueba manual de restauración con el usuario: 16 restauraciones reales, por evento o por toast, nunca por el vigilante; clic en toast 1 de 3 (aceptado por el usuario). La Fase 2 no está aprobada |
 | S21 | v4 Fase 2: interfaz de referencia | US1, US3, US4, US6, US9, US13 | v4-AC16–AC31, AC35–AC37 | S20 | done; par AC16 aprobado por el usuario el 2026-12-14 («Sí, apruebo»), junto con el estilo por defecto de etapas terminadas (pregunta 9: círculo rojo con tilde blanca) (aprobada 2026-12-12; Claude: contrato de vistas, panel principal, lógica y `v4-demo`; Codex: estilo, tarjetas, escena, íconos y ADR 0020). P2-1…P2-10 hechos en `s21-phase2-interface` (`0b2f679` = Claude `c3ffa7d` + Codex P2-8 `40a522a`); los AC conjuntos de P2-10 pasan (ver `docs/plan-v4-interface.md` «Phase 2 (S21) joint results»). PR #3 sobre `functional` |
-| S22 | Verificación final: confirmar que `main` sirve para el uso diario | US1–US15 | repite AC26–AC31 (S16, S17) con el control apagado y activo, y cierra los pendientes manuales de AC7, AC8, AC10 (c), AC11, AC15 y AC23; ACs `S22-AC<n>` en `S22-plan.md` | S21 | in progress (arrancó 2026-12-14, «Sí, arrancá S22»; rama `s22-final-verification` = `main` `32917e7`; sin cambios de código previstos: lo que pida un cambio queda como hallazgo; plan en `build/S22-plan.md`) |
+| S22 | Verificación final: confirmar que `main` sirve para el uso diario | US1–US15 | repite AC26–AC31 (S16, S17) con el control apagado y activo, y cierra los pendientes manuales de AC7, AC8, AC10 (c), AC11, AC15 y AC23; ACs `S22-AC<n>` en `S22-plan.md` | S21 | done (2026-12-14): automáticos S22-AC1–AC5 y AC7–AC13 pass sobre `e27639e` (= `main` `32917e7`), con el control apagado y activo; AC3 con el criterio de red reescrito («Sí, reescribilo»); AC6 sin verificar en vivo, aceptado por el usuario (revisión de código pass); arreglos de Codex `d2024cd` (S22-AC23/AC24) pass y aprobados («Sí, apruebo»); parte manual AC14–AC22 salteada por el usuario («Saltear todo lo manual»). Ver `S22-plan.md` |
 
 ## Coverage table
 
@@ -50,7 +50,7 @@ Run folder: `docs/product/agent-office-utilidad/`. Spec: `spec.md` (AC1–AC75).
 | AC7 | US2 | S3 | pass |
 | AC8 | US2 | S3 | pass |
 | AC9 | US2, borde | S3 | pass |
-| AC10 | US2, borde | S3 (parcial: a, b) + S13 (c) | parcial (a, b pass; c en S13) |
+| AC10 | US2, borde | S3 (parcial: a, b) + S13 (c) | pass (a, b; S22-AC9); (c) no aplica (Paso 0B B1(b)) |
 | AC11 | US2, borde | S3 | pass (camino real con la notificación apagada en Windows sin verificar, a pedido del usuario) |
 | AC12 | US3 | S5 | pass (Codex) |
 | AC13 | US3 | S5 | pass (Codex) |
@@ -66,12 +66,12 @@ Run folder: `docs/product/agent-office-utilidad/`. Spec: `spec.md` (AC1–AC75).
 | AC23 | US7 | S8 | pass |
 | AC24 | US7, borde | S4 | pass (tope de 2 MB, decisión del usuario) |
 | AC25 | US7 | S8 | pass |
-| AC26 | US1–US7, US9, US10, US15 | S16 | pass adelantado (repetir con S13–S15) |
-| AC27 | US1–US7, US9, US10, US15 | S16 | pass adelantado (repetir con S13–S15) |
-| AC28 | US1–US15 | S16 | pass adelantado (repetir con S13–S15) |
-| AC29 | US1–US15 | S17 | pass adelantado (repetir con S13–S15) |
-| AC30 | US1–US7 | S17 | pass adelantado (repetir con S13–S15) |
-| AC31 | US1–US7 | S17 | pass adelantado (repetir con S13–S15) |
+| AC26 | US1–US7, US9, US10, US15 | S16 | pass (S22, con el control apagado y activo) |
+| AC27 | US1–US7, US9, US10, US15 | S16 | pass (S22, con el control apagado y activo) |
+| AC28 | US1–US15 | S16 | pass adelantado (S16); en S22 revisión de código pass, prueba en vivo sin verificar (aceptado por el usuario) |
+| AC29 | US1–US15 | S17 | pass (S22, con el control apagado y activo) |
+| AC30 | US1–US7 | S17 | pass (S22, con el control apagado y activo) |
+| AC31 | US1–US7 | S17 | pass (S22, con el control apagado y activo) |
 | AC32 | US9 | S7 | pass (Codex) |
 | AC33 | US9, borde | S7 | pass (Codex) |
 | AC34 | US10 | S7 | pass (Codex) |
@@ -624,6 +624,7 @@ Los demás slices, Later (US11, US12, US14, US16) y el Out of scope del spec.
 - 2026-12-12, después de cerrar S20: Fase 2 del plan v4 → «Revisar el plan primero» (el architect la revisa y vuelve al usuario antes de construir). Puntos de estado sin verde: «Sin verde, solo rojo». «Inicio»/«Transcurrido» desde el comienzo de la sesión: «Desde el inicio de la sesión». PR de `functional` a `main`: «Abrir el PR, sin mergear».
 - 2026-12-12, Fase 2 revisada (S21): **aprobada** («Sí, apruebo»). La pregunta 9 (cómo se ven las etapas terminadas) quedó sin responder: se construye la opción por defecto del plan (círculo rojo con tilde blanca, como la referencia); cambiarla es solo CSS.
 - 2026-12-14, S21 cerrada: el par de capturas AC16 queda **aprobado** («Sí, apruebo»), junto con la respuesta a la pregunta 9: las etapas terminadas se quedan con el círculo rojo con tilde blanca.
+- 2026-12-14, S22: el usuario aceptó dejar sin verificar en vivo el AC de `*.key` y saltear toda la parte manual («Saltear todo lo manual»); el criterio de red se reescribió para aceptar las conexiones del runtime de WebView2 ya documentadas («Sí, reescribilo»); los arreglos visuales de Codex quedaron aprobados («Sí, apruebo»).
 
 ## S18: Rediseño visual (pedido del usuario, 2026-12-01)
 
