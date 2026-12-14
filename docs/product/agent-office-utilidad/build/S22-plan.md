@@ -135,6 +135,8 @@ Necesitás la app de escritorio de Claude Code con sesión iniciada y el modo de
 Cuando termines, borrá a mano lo que quieras de `C:\dev\ao-s22` (es solo de prueba); el tester borra el resto de `target\qa-s22\`.
 
 ## Open questions and assumptions
+**Answered by the user on 2026-12-14:** (1) Process Monitor: «Lo corro yo», so the user runs step P during the manual session; (2) optional checks: «Ninguna», so S22-AC14 and A4 are skipped; (4) CPU pass line: «3 %», with 3.0–4.0 % recorded as a finding. (3) Codex: the user offered Codex and has the v6 prompt; S22-AC23/AC24 run if Codex comes back and still do not block the close.
+
 1. **Process Monitor for S22-AC6** (does not change the design). S16 had the user configure it. Is the user willing to run step P (elevated capture), or should S22-AC6 stay `NOT VERIFIED` with the static review? Assumed: ask in step 2 only if the tester cannot run it.
 2. **Installer path (S22-AC14) and Windows-notices-off (A4)** are optional. Assumed: skipped unless the user says «sí» (A4 was declined in S3; AC14 needs a temporary install).
 3. **Codex availability.** Codex was out of quota on 2026-12-14. Assumed: S22 closes without S22-AC23/AC24; the four cosmetic points move to «fuera de alcance / decisiones futuras» in the close entry.
