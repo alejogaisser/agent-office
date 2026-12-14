@@ -60,7 +60,9 @@ pub fn classify(tool: &str) -> Activity {
         "Bash" | "PowerShell" | "BashOutput" | "KillShell" => Activity::Running,
         "WebFetch" | "WebSearch" => Activity::Browsing,
         "Agent" | "Task" | "SendMessage" | "ListAgents" | "ReadNotifications" => Activity::Delegating,
-        "TodoWrite" => Activity::Planning,
+        "TodoWrite" | "TaskCreate" | "TaskUpdate" | "TaskList" | "TaskGet" | "mcp__ccd_turn__update_plan" => {
+            Activity::Planning
+        }
         ASK_TOOL => Activity::Waiting,
         _ => Activity::Tool,
     }
@@ -116,6 +118,7 @@ impl AgentTracker {
             tokens: self.tokens,
             model: self.model.clone(),
             spawn_depth: self.spawn_depth,
+            counted_tenths: self.tokens.counted_tenths(),
         }
     }
 

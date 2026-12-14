@@ -47,8 +47,58 @@ pub enum ToolDetail {
     Command { text: String, truncated: bool },
 }
 
+/// Name of the Claude desktop app's step-list tool.
+pub const PLAN_TOOL: &str = "mcp__ccd_turn__update_plan";
+/// Cap for step and task text.
+pub const MAX_STEP_CHARS: usize = 120;
+
+/// One step of a `TodoWrite` or `update_plan` list (text cut to `MAX_STEP_CHARS`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct TodoRaw {
+    pub content: String,
+    pub status: String,
+    pub active_form: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LineEvent {
+    /// `update_plan` with a full `items` list.
+    PlanList {
+        items: Vec<TodoRaw>,
+        ts: i64,
+    },
+    /// `update_plan` with `{"advance":true}`.
+    PlanAdvance {
+        ts: i64,
+    },
+    /// `update_plan` with `done` (1-based) and/or `start`.
+    PlanMark {
+        done: Vec<u32>,
+        start: Option<u32>,
+        ts: i64,
+    },
+    TodoList {
+        items: Vec<TodoRaw>,
+        ts: i64,
+    },
+    TaskCreate {
+        tool_use_id: String,
+        subject: Option<String>,
+        active_form: Option<String>,
+        ts: i64,
+    },
+    TaskUpdate {
+        task_id: String,
+        status: Option<String>,
+        subject: Option<String>,
+        active_form: Option<String>,
+        ts: i64,
+    },
+    /// The result of a `TaskCreate` carried the new task id (`toolUseResult.task.id`).
+    TaskCreated {
+        tool_use_id: String,
+        task_id: String,
+    },
     ToolDetail {
         id: String,
         detail: ToolDetail,
@@ -351,6 +401,30 @@ struct Input {
     run_in_background: Option<Value>,
     questions: Option<Value>,
     message: Option<FirstLine>,
+    // step lists and task tools
+    todos: Option<Value>,
+    subject: Option<Value>,
+    status: Option<Value>,
+    id: Option<Value>,
+    #[serde(rename = "taskId", alias = "task_id")]
+    task_id: Option<Value>,
+    #[serde(rename = "activeForm", alias = "active_form")]
+    active_form: Option<Value>,
+    // `update_plan`
+    items: Option<Value>,
+    advance: Option<Value>,
+    done: Option<Value>,
+    start: Option<Value>,
+}
+
+#[derive(Deserialize)]
+struct ToolUseResultRaw {
+    task: Option<Lenient<TaskRefRaw>>,
+}
+
+#[derive(Deserialize)]
+struct TaskRefRaw {
+    id: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -390,6 +464,8 @@ struct Raw {
     last_prompt: Option<String>,
     #[serde(rename = "quotaLimits")]
     quota_limits: Option<Lenient<QuotaRaw>>,
+    #[serde(rename = "toolUseResult")]
+    tool_use_result: Option<Lenient<ToolUseResultRaw>>,
 }
 
 #[derive(Deserialize)]
@@ -438,6 +514,88 @@ fn str_field(v: &Value, key: &str, max: usize) -> Option<String> {
     match v.get(key) {
         Some(Value::String(s)) if !s.is_empty() => Some(truncate(s, max)),
         _ => None,
+    }
+}
+
+fn text_of(v: &Option<Value>) -> Option<String> {
+    sv(v).map(|s| truncate(s, MAX_STEP_CHARS))
+}
+
+/// A task id as text: a string, or a number in decimal.
+fn id_text(v: &Option<Value>) -> Option<String> {
+    match v {
+        Some(Value::String(s)) if !s.is_empty() => Some(truncate(s, MAX_STEP_CHARS)),
+        Some(Value::Number(n)) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+/// Steps of a `todos`/`items` array; anything that is not an object is skipped.
+fn parse_steps(v: &Option<Value>) -> Option<Vec<TodoRaw>> {
+    let Some(Value::Array(items)) = v else { return None };
+    let mut out = Vec::new();
+    for it in items {
+        if !it.is_object() {
+            continue;
+        }
+        out.push(TodoRaw {
+            content: str_field(it, "content", MAX_STEP_CHARS).unwrap_or_default(),
+            status: str_field(it, "status", 40).unwrap_or_default(),
+            active_form: str_field(it, "activeForm", MAX_STEP_CHARS)
+                .or_else(|| str_field(it, "active_form", MAX_STEP_CHARS)),
+        });
+    }
+    Some(out)
+}
+
+/// 1-based, non-zero step numbers; anything else is dropped.
+fn step_number(v: &Value) -> Option<u32> {
+    v.as_u64().filter(|n| *n > 0).and_then(|n| u32::try_from(n).ok())
+}
+
+/// Events of the step-list and task tools, in the order they must be applied.
+fn plan_events(name: &str, input: &Input, id: &str, ts: i64, out: &mut Vec<LineEvent>) {
+    match name {
+        PLAN_TOOL => {
+            if let Some(items) = parse_steps(&input.items) {
+                out.push(LineEvent::PlanList { items, ts });
+            }
+            if matches!(input.advance, Some(Value::Bool(true))) {
+                out.push(LineEvent::PlanAdvance { ts });
+            }
+            let done: Vec<u32> = match &input.done {
+                Some(Value::Array(a)) => a.iter().filter_map(step_number).collect(),
+                _ => Vec::new(),
+            };
+            let start = input.start.as_ref().and_then(step_number);
+            if !done.is_empty() || start.is_some() {
+                out.push(LineEvent::PlanMark { done, start, ts });
+            }
+        }
+        "TodoWrite" => {
+            if let Some(items) = parse_steps(&input.todos) {
+                out.push(LineEvent::TodoList { items, ts });
+            }
+        }
+        "TaskCreate" => out.push(LineEvent::TaskCreate {
+            tool_use_id: truncate(id, MAX_STR),
+            subject: text_of(&input.subject),
+            active_form: text_of(&input.active_form),
+            ts,
+        }),
+        "TaskUpdate" => {
+            let task_id = id_text(&input.task_id).or_else(|| id_text(&input.id));
+            if let Some(task_id) = task_id {
+                out.push(LineEvent::TaskUpdate {
+                    task_id,
+                    status: text_of(&input.status),
+                    subject: text_of(&input.subject),
+                    active_form: text_of(&input.active_form),
+                    ts,
+                });
+            }
+        }
+        _ => {}
     }
 }
 
@@ -601,6 +759,8 @@ pub fn parse_line(bytes: &[u8]) -> Result<Vec<LineEvent>, ParseError> {
                             _ => None,
                         };
                         let detail_id = id.clone();
+                        let mut plan_evs = Vec::new();
+                        plan_events(&name, &input, &id, ts, &mut plan_evs);
                         let handback = if name == "SubagentHandback" {
                             input.message.as_ref().and_then(|m| m.0.clone())
                         } else {
@@ -620,12 +780,34 @@ pub fn parse_line(bytes: &[u8]) -> Result<Vec<LineEvent>, ParseError> {
                         if let Some(first_line) = handback {
                             out.push(LineEvent::Handback { first_line, ts });
                         }
+                        out.append(&mut plan_evs);
                     }
                 }
             } else {
                 match msg.content {
                     Some(Content::Text) => out.push(LineEvent::UserPrompt { ts }),
                     Some(Content::Blocks(blocks)) => {
+                        // a create's result carries the new task id; only trusted when it is the only result
+                        let results: Vec<&str> = blocks
+                            .iter()
+                            .filter_map(|b| b.0.as_ref())
+                            .filter(|b| b.ty.as_deref() == Some("tool_result"))
+                            .filter_map(|b| b.tool_use_id.as_deref())
+                            .collect();
+                        if let [only] = results.as_slice() {
+                            let task_id = match raw.tool_use_result.take() {
+                                Some(Lenient(Some(ToolUseResultRaw { task: Some(Lenient(Some(t))) }))) => {
+                                    id_text(&t.id)
+                                }
+                                _ => None,
+                            };
+                            if let Some(task_id) = task_id {
+                                out.push(LineEvent::TaskCreated {
+                                    tool_use_id: truncate(only, MAX_STR),
+                                    task_id,
+                                });
+                            }
+                        }
                         let mut has_text = false;
                         let mut has_result = false;
                         for b in blocks.into_iter().filter_map(|b| b.0) {

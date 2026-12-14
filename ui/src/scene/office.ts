@@ -3,7 +3,7 @@ import { buildFloorScene, type FloorScene, type Light } from "./floorplan";
 import { Labels } from "./labels";
 import { lighting } from "./lighting";
 import { Fibers, fiberLinks } from "./fibers";
-import { floorHasAgents, mainOccupiesFloor } from "./floor-occupancy";
+import { floorCounts, mainOccupiesFloor } from "./floor-occupancy";
 import { WaitMarker } from "./marker";
 import { animateTyping, buildPerson, disposePerson, setActivity, toolGesture, type Person } from "./person";
 import { ambientEnabled, camera, fitToBox, isHidden, requestRender, runTween, scene, setFloorDimmed } from "./renderer";
@@ -425,7 +425,7 @@ export class OfficeScene {
       this.stairsKey(),
     ));
     this.bubblePositionsDirty = true;
-    this.updateSign(s); // also refreshes the head count after walks end
+    this.updateSign(s);
     this.marker.update(s, boss);
     this.marker.reposition(this.overlay.clientWidth, this.overlay.clientHeight);
   }
@@ -691,17 +691,14 @@ export class OfficeScene {
       this.sign.hidden = true;
       return;
     }
-    const occupied = floorHasAgents(s, this.team);
-    setFloorDimmed(!occupied);
+    const { working, present } = floorCounts(s, this.team);
+    setFloorDimmed(present === 0);
     this.sign.hidden = false;
     const name = sessionName(s);
     const session = name.detail ? `${name.title} · ${name.detail}` : name.title;
     const heading = this.team.label;
-    const n = this.people.size;
-    let working = 0;
-    for (const { person } of this.people.values()) if (person.working) working++;
     const extra = s.archivedDone > 0 ? ` · ${s.archivedDone} archivados` : "";
-    const count = occupied ? `${n} ${n === 1 ? "agente" : "agentes"}${extra}` : "Sin agentes";
+    const count = present > 0 ? `${present} ${present === 1 ? "agente" : "agentes"}${extra}` : "Sin agentes";
     // v3: session and floor, the floor name, a big «working / agents» numeral and the plain count.
     if (!this.sign.firstElementChild) {
       const project = document.createElement("span");
@@ -725,7 +722,7 @@ export class OfficeScene {
     };
     set(this.sign.children[0], `${session} · Piso ${this.team.floor}`);
     set(this.sign.children[1], heading);
-    set(this.sign.children[2].children[0], `${working} / ${n}`);
+    set(this.sign.children[2].children[0], `${working} / ${present}`);
     set(this.sign.children[3], count);
   }
 

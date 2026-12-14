@@ -1,8 +1,7 @@
 import type { Store } from "./store";
 // graphics: occupancy matches the people represented in the scene.
-import { floorHasAgents } from "./scene/floor-occupancy";
+import { floorCounts } from "./scene/floor-occupancy";
 import type { Catalog } from "./types";
-import { WORKING } from "./types";
 import { REASON_LABEL, timeEl } from "./waits";
 import { appendStaleToggle, STALE_TOGGLE_ID, staleRowTitle } from "./stale";
 import { bindFullSessionName, sessionNames } from "./session-name";
@@ -97,9 +96,8 @@ export function renderSidebar(el: HTMLElement, store: Store, catalog: Catalog | 
     const floors = document.createElement("div");
     floors.className = "floors";
     for (const t of [...catalog.teams].sort((a, b) => b.floor - a.floor)) {
-      const occupied = floorHasAgents(s, t); // graphics: finished tallies do not occupy the floor.
-      const present = s.agents.filter((a) => a.id !== "main" && a.activity !== "done" && a.role.team === t.key);
-      const working = present.filter((a) => WORKING.has(a.activity)).length;
+      const { working, present } = floorCounts(s, t);
+      const occupied = present > 0;
       const fr = document.createElement("button");
       fr.type = "button";
       fr.className = "floor" + (t.key === store.selectedFloor ? " selected" : "") + (occupied ? "" : " dim");
@@ -123,11 +121,11 @@ export function renderSidebar(el: HTMLElement, store: Store, catalog: Catalog | 
       }
       const count = document.createElement("span");
       count.className = "floor-count";
-      count.textContent = `${working}/${present.length}`;
+      count.textContent = `${working}/${present}`;
       count.title = "working agents";
-      const cells = Math.min(present.length, MAX_BLOCKS);
+      const cells = Math.min(present, MAX_BLOCKS);
       const states: BlockState[] = Array.from({ length: cells }, (_, i) => (i < working ? "work" : "idle"));
-      const blocks = blockRow(states, `${t.label}: ${working} trabajando de ${present.length}`);
+      const blocks = blockRow(states, `${t.label}: ${working} trabajando de ${present}`);
       const arrow = document.createElement("span");
       arrow.className = "arrow";
       const a = arrows.get(`${s.id}:${t.key}`);

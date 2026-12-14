@@ -2,7 +2,7 @@
 // Writes synthetic Claude Code sessions into a temp "claude dir" so the app can be
 // exercised without real sessions. No dependencies.
 //
-//   node scripts/simulate.mjs --root <dir> --scenario static|basic|spawn|multi|soak|multi-team|walk|relay|overflow|waiting|waiting-background|waiting-finished|waiting-readonly|waiting-permission|waiting-burst|stale
+//   node scripts/simulate.mjs --root <dir> --scenario static|basic|spawn|multi|soak|multi-team|walk|relay|overflow|waiting|waiting-background|waiting-finished|waiting-readonly|waiting-permission|waiting-burst|stale|tasks
 //        [--subs 4] [--sessions 5] [--idle] [--minutes 10] [--rate 20] [--seconds 600]
 //        basic:              [--hold <s>]  keep the registry file alive s seconds after end of turn
 //        waiting:            [--quiet] [--question-age <s>] [--answer-after 180]   (prints C_PID; C has its own process)
@@ -42,6 +42,12 @@
 //                            CMD <x> <len>, EXPECT allow-<x> <json>, EXPECT deny-<x> <json>, HOOK-END <x> exit=<n> ms=<dur> out=<json|"">, MATCH <x> allow|deny|none.
 //                            Then it writes what Claude would do: the result, the rejection or, with --decide-in-claude <s>, kills the hook after s seconds
 //                            and writes the decision. --no-app only runs the hook, to time it.)
+//        tasks:              [--kind tasks|todo|plan|subagents|mixed|none] [--phase-seconds 8] [--hold [<s>]] [--seconds 600]
+//                            (S20: session «Sim Tasks» whose step list moves through phases, one every --phase-seconds; step text is SUBJ-n.
+//                            tasks: TaskCreate x5, then updates (task 4 deleted); todo: TodoWrite lists; plan: update_plan list/advance/done+start/new list;
+//                            subagents: 3 launched, 1 returned; mixed: subagents, TodoWrite, update_plan, update_plan with no items; none: Main only.
+//                            Prints PHASE <n> <what> (n from 0) and, after each write, EXPECT tasks <c>/<t> <percent> in_progress=<id|none> or
+//                            EXPECT source <plan|todo|tasks|subagents>. --hold keeps the session alive after the last phase (default --seconds).)
 //        settings-diff:      --orig <file> --new <file>   (S13: needs no --root; prints SETTINGS-DIFF added= userHooksIntact= outsideIdentical= types=)
 //
 // Run the app with AGENT_OFFICE_CLAUDE_DIR=<dir>. Prints `WRITE <iso> <what>` per write.
@@ -101,7 +107,7 @@ if (scenario === "settings-diff") {
 }
 
 if (!root || typeof root !== "string") {
-  console.error("usage: simulate.mjs --root <dir> --scenario static|basic|spawn|multi|soak|multi-team|walk|relay|overflow|waiting|waiting-background|waiting-finished|waiting-readonly|waiting-permission|waiting-burst|stale|timeline|timeline-new|timeline-big|metrics|usage-climb|usage-ranking|flow-basic|flow-nested|flow-main-only|tokens-causes|control|settings-diff");
+  console.error("usage: simulate.mjs --root <dir> --scenario static|basic|spawn|multi|soak|multi-team|walk|relay|overflow|waiting|waiting-background|waiting-finished|waiting-readonly|waiting-permission|waiting-burst|stale|timeline|timeline-new|timeline-big|metrics|usage-climb|usage-ranking|flow-basic|flow-nested|flow-main-only|tokens-causes|control|settings-diff|tasks");
   process.exit(2);
 }
 const projectsDir = path.join(root, "projects");
@@ -1426,7 +1432,126 @@ async function permScenario() {
   await hold(Number(args.seconds ?? 120));
 }
 
+/** S20: «Sim Tasks». The step list of a session through its sources (see the header). Step text is `SUBJ-n`. */
+const PLAN_TOOL = "mcp__ccd_turn__update_plan";
+const planItems = (rows) => rows.map(([content, status]) => ({ content, status }));
+const taskCreatedResult = (id, taskId, subject) =>
+  JSON.stringify({
+    type: "user",
+    timestamp: iso(),
+    toolUseResult: { task: { id: String(taskId), subject } },
+    message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: `Task #${taskId} created successfully: ${subject}` }] },
+  });
+
+async function tasksScenario() {
+  const kind = typeof args.kind === "string" ? args.kind : "tasks";
+  if (!["tasks", "todo", "plan", "subagents", "mixed", "none"].includes(kind)) {
+    console.error(`unknown --kind ${kind}: use tasks|todo|plan|subagents|mixed|none`);
+    process.exit(2);
+  }
+  const phaseMs = Number(args["phase-seconds"] ?? 8) * 1000;
+  const s = makeSession(0, "tasks");
+  console.log(`READY tasks ${kind}`);
+  let phase = 0;
+  const expectTasks = (counts, inProgress) => console.log(`EXPECT tasks ${counts} in_progress=${inProgress ?? "none"}`);
+  const step = async (what, lines, expect) => {
+    if (phase > 0) await sleep(phaseMs);
+    const out = typeof lines === "function" ? lines() : lines;
+    if (Array.isArray(out) && out.length > 0) append(s.main, out, what);
+    console.log(`PHASE ${phase++} ${what}`);
+    expect();
+  };
+  const call = (name, input) => {
+    const id = uid("toolu");
+    return [toolUse(id, name, input), toolResult(id, "ok")];
+  };
+  const plan = (input) => call(PLAN_TOOL, input);
+  const update = (taskId, input) => call("TaskUpdate", { taskId: String(taskId), ...input });
+  const todo = (rows) => call("TodoWrite", { todos: rows.map(([content, status]) => ({ content, status, activeForm: `${content} (en curso)` })) });
+  const subLaunches = (n, returned) => {
+    for (let i = 0; i < n; i++) spawnSub(s, i, { role: ["gaisser-agents:software-engineer", `SUBJ-${i + 1}`] });
+    for (let i = 0; i < returned; i++) append(s.main, [toolResult(s.subs[i].toolUseId, "listo")], `subagent ${i + 1} returned`);
+  };
+  const firstWorking = () => s.subs.find((x, i) => i >= 1)?.agentId ?? "none";
+
+  switch (kind) {
+    case "tasks": {
+      const subj = (n) => `SUBJ-${n}`;
+      const creates = [];
+      for (let n = 1; n <= 5; n++) {
+        const id = uid("toolu");
+        creates.push(toolUse(id, "TaskCreate", { subject: subj(n), description: "simulated", activeForm: `${subj(n)} (en curso)` }), taskCreatedResult(id, n, subj(n)));
+      }
+      await step("TaskCreate x5", creates, () => expectTasks("0/5 0"));
+      await step("task 1 done, 2 in progress", [...update(1, { status: "completed" }), ...update(2, { status: "in_progress" })], () => expectTasks("1/5 20", "2"));
+      await step("task 2 done, 3 in progress", [...update(2, { status: "completed" }), ...update(3, { status: "in_progress" })], () => expectTasks("2/5 40", "3"));
+      await step(
+        "task 3 and 5 done, task 4 deleted",
+        [...update(3, { status: "completed" }), ...update(5, { status: "completed" }), ...update(4, { status: "deleted" })],
+        () => expectTasks("4/4 100"),
+      );
+      break;
+    }
+    case "todo": {
+      const rows = (st) => [1, 2, 3, 4, 5].map((n, i) => [`SUBJ-${n}`, st[i]]);
+      await step("TodoWrite 0/5", todo(rows(["pending", "pending", "pending", "pending", "pending"])), () => expectTasks("0/5 0"));
+      await step("TodoWrite 1/5", todo(rows(["completed", "in_progress", "pending", "pending", "pending"])), () => expectTasks("1/5 20", "2"));
+      await step("TodoWrite 2/5", todo(rows(["completed", "completed", "in_progress", "pending", "pending"])), () => expectTasks("2/5 40", "3"));
+      await step("TodoWrite 4/4", todo([1, 2, 3, 5].map((n) => [`SUBJ-${n}`, "completed"])), () => expectTasks("4/4 100"));
+      break;
+    }
+    case "plan": {
+      const list = (rows) => ({ items: planItems(rows), intro: "SUBJ-intro", scope: "global" });
+      await step(
+        "update_plan list of 5",
+        plan(list([["SUBJ-1", "in_progress"], ["SUBJ-2", "pending"], ["SUBJ-3", "pending"], ["SUBJ-4", "pending"], ["SUBJ-5", "pending"]])),
+        () => expectTasks("0/5 0", "1"),
+      );
+      await step("update_plan advance", plan({ advance: true }), () => expectTasks("1/5 20", "2"));
+      await step("update_plan done [2,3] start 4", plan({ done: [2, 3], start: 4 }), () => expectTasks("3/5 60", "4"));
+      await step(
+        "update_plan new list of 4",
+        plan(list([["SUBJ-1", "completed"], ["SUBJ-2", "completed"], ["SUBJ-3", "in_progress"], ["SUBJ-4", "pending"]])),
+        () => expectTasks("2/4 50", "3"),
+      );
+      await step("update_plan advance", plan({ advance: true }), () => expectTasks("3/4 75", "4"));
+      break;
+    }
+    case "subagents": {
+      await step("3 subagents, 1 returned", () => subLaunches(3, 1), () => {
+        expectTasks("1/3 33", firstWorking());
+        console.log("EXPECT source subagents");
+      });
+      break;
+    }
+    case "mixed": {
+      await step("2 subagents, 1 returned", () => subLaunches(2, 1), () => console.log("EXPECT source subagents"));
+      await step(
+        "TodoWrite list",
+        todo([["SUBJ-1", "completed"], ["SUBJ-2", "pending"]]),
+        () => console.log("EXPECT source todo"),
+      );
+      await step(
+        "update_plan list",
+        plan({ items: planItems([["SUBJ-1", "in_progress"], ["SUBJ-2", "pending"], ["SUBJ-3", "pending"]]), intro: "SUBJ-intro", scope: "global" }),
+        () => console.log("EXPECT source plan"),
+      );
+      await step("update_plan with no items", plan({ items: [] }), () => console.log("EXPECT source todo"));
+      break;
+    }
+    case "none": {
+      await step("main only, no step list", [toolUse(uid("toolu"), "Read", { file_path: "src/file.ts" })], () => console.log("EXPECT tasks none"));
+      break;
+    }
+  }
+  console.log(`DONE tasks ${kind}`);
+  if (args.hold) await hold(args.hold === true ? Number(args.seconds ?? 600) : Number(args.hold));
+}
+
 switch (scenario) {
+  case "tasks":
+    await tasksScenario();
+    break;
   case "perm":
     await permScenario();
     break;

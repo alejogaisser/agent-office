@@ -10,6 +10,7 @@ use crate::probe::ProcessProbe;
 use crate::reducer::{AgentTracker, ASK_TOOL};
 use crate::roles::{role_for, team_order};
 use crate::tail::{StartAt, TailReader};
+use crate::tasks::{SubStep, TaskBoard};
 use crate::timeline::{self, Timeline};
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -83,6 +84,8 @@ struct Session {
     pending_reports: Vec<(String, String, i64)>,
     /// Last `ReportEvent.seq` handed out (starts at 1, never repeats).
     report_seq: u64,
+    /// Step list: desktop plan, todo/task tools (subagent fallback is computed in `views`).
+    tasks: TaskBoard,
 }
 
 #[derive(Deserialize)]
@@ -315,6 +318,7 @@ impl Session {
     fn on_event(&mut self, agent: &str, ev: &LineEvent, now: i64) {
         self.timeline_event(agent, ev, now);
         let main = agent == "main";
+        let clamp = |ts: i64| if ts <= 0 || ts > now { now } else { ts };
         match ev {
             LineEvent::Context { cwd, git_branch } => {
                 if self.cwd.is_empty() {
@@ -342,7 +346,28 @@ impl Session {
                     );
                 }
             }
-            LineEvent::ToolResult { tool_use_id, .. } => {
+            LineEvent::PlanList { items, ts } if main => self.tasks.plan_list(items, clamp(*ts)),
+            LineEvent::PlanAdvance { ts } if main => self.tasks.plan_advance(clamp(*ts)),
+            LineEvent::PlanMark { done, start, ts } if main => self.tasks.plan_mark(done, *start, clamp(*ts)),
+            LineEvent::TodoList { items, ts } if main => self.tasks.todo_write(items, clamp(*ts)),
+            LineEvent::TaskCreate { tool_use_id, subject, active_form, ts } => {
+                self.tasks.create_pending(tool_use_id, subject.as_deref(), active_form.as_deref(), clamp(*ts))
+            }
+            LineEvent::TaskUpdate { task_id, status, subject, active_form, ts } => self.tasks.update(
+                task_id,
+                status.as_deref(),
+                subject.as_deref(),
+                active_form.as_deref(),
+                clamp(*ts),
+            ),
+            LineEvent::TaskCreated { tool_use_id, task_id } => self.tasks.created(tool_use_id, task_id, now),
+            LineEvent::ResultText { tool_use_id, first_line, .. } => {
+                self.tasks.result_text(tool_use_id, first_line, now)
+            }
+            LineEvent::ToolResult { tool_use_id, is_error, .. } => {
+                if *is_error {
+                    self.tasks.create_failed(tool_use_id);
+                }
                 if let Some(rec) = self.spawns.get(tool_use_id.as_str()) {
                     if !rec.info.background {
                         self.results.insert(tool_use_id.clone());
@@ -381,6 +406,9 @@ impl Session {
         );
         tracker.tokens.partial = tail.truncated_start || !parse;
         let tl_truncated = tail.truncated_start;
+        if tl_truncated {
+            self.tasks.set_partial();
+        }
         let mut sub = Sub {
             tracker,
             tail,
@@ -739,6 +767,27 @@ impl Session {
         let wait_tool_use_id = self.wait_tool_use_id(&wait);
         let status = self.status(&wait);
         let stale = self.stale(now, &wait, status, cfg.stale_after_ms(), registry_ok);
+        let mut by_start: Vec<&Sub> = self.subs.values().collect();
+        by_start.sort_by(|a, b| {
+            a.tracker.started_at.cmp(&b.tracker.started_at).then_with(|| a.tracker.id.cmp(&b.tracker.id))
+        });
+        let steps: Vec<SubStep> = by_start
+            .iter()
+            .map(|s| SubStep {
+                id: s.tracker.id.clone(),
+                label: s.tracker.description.clone().or_else(|| Some(s.tracker.role.label.clone())),
+                done: s.tracker.activity == Activity::Done,
+            })
+            .collect();
+        let mut tasks = self.tasks.view(&steps);
+        if let Some(t) = tasks.as_mut().filter(|t| t.source == TaskSource::Subagents) {
+            t.updated_at = last;
+        }
+        let counted_tenths = self
+            .subs
+            .values()
+            .fold(self.main.tokens.counted_tenths(), |acc, s| acc.saturating_add(s.tracker.tokens.counted_tenths()));
+        let tokens_partial = self.main.tokens.partial || self.subs.values().any(|s| s.tracker.tokens.partial);
         let header = SessionView {
             id: self.id.clone(),
             title: self.title(),
@@ -758,6 +807,9 @@ impl Session {
             active_teams,
             timeline_rev: self.timeline.rev,
             stale,
+            counted_tenths,
+            tokens_partial,
+            tasks,
         };
         (header, agents)
     }
@@ -1111,7 +1163,11 @@ impl Office {
             tl_truncated,
             pending_reports: Vec::new(),
             report_seq: 0,
+            tasks: TaskBoard::new(),
         };
+        if s.tl_truncated {
+            s.tasks.set_partial();
+        }
         s.load_title_json();
         s.read_agent("main", now);
         for sf in files.subagents {

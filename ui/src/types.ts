@@ -44,6 +44,35 @@ export interface AgentView {
   tokens: Tokens;
   model: string | null;
   spawnDepth: number;
+  /** Counted tokens in tenths (5-hour formula): (input + cacheWrite + output) * 10 + cacheRead. */
+  countedTenths?: number;
+}
+
+export type TaskStatus = "pending" | "in_progress" | "completed";
+/** Where the step list comes from, in priority order: desktop step list, TodoWrite, Task tools, subagents. */
+export type TaskSource = "plan" | "todo" | "tasks" | "subagents";
+
+export interface TaskItemView {
+  id: string;
+  subject: string | null;
+  activeForm: string | null;
+  status: TaskStatus;
+}
+
+export interface TaskListView {
+  source: TaskSource;
+  /** The first 50 items; `more` counts the rest. */
+  items: TaskItemView[];
+  total: number;
+  completed: number;
+  inProgress: number;
+  /** Floor of completed * 100 / total. */
+  percent: number;
+  more: number;
+  /** Some creates were not seen (truncated read window or unknown task id). */
+  partial: boolean;
+  /** epoch ms of the last change to the list. */
+  updatedAt: number;
 }
 
 export type SessionStatus = "working" | "waiting" | "idle" | "closed";
@@ -97,6 +126,12 @@ export interface SessionView {
   timelineRev?: number;
   /** «Vieja» (S4b): hidden from the building list by default. */
   stale?: StaleReason | null;
+  /** Counted tokens of Main and every subagent, archived ones included (tenths). */
+  countedTenths?: number;
+  /** Some agent's tokens miss the start of its transcript. */
+  tokensPartial?: boolean;
+  /** Step list of the session; absent when it has none. */
+  tasks?: TaskListView | null;
 }
 
 export interface Snapshot {

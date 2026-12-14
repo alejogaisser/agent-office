@@ -13,6 +13,7 @@ pub mod peer;
 pub mod probe;
 pub mod reducer;
 pub mod roles;
+pub mod tasks;
 pub mod tail;
 pub mod timeline;
 pub mod usage;

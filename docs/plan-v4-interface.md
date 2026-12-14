@@ -6,12 +6,21 @@
 > 2. «Etapas» y «Progreso Global» salen, en este orden, de: (a) la lista de pasos de la app de escritorio de Claude (`update_plan`, está en 33 de tus transcripts), (b) `TodoWrite`/`TaskCreate`/`TaskUpdate` si existen, (c) si no hay nada, los subagentes como etapas (rotulado «Etapas (subagentes)»).
 > 3. Fase 1 también unifica el conteo del cartel del piso con la barra lateral, aclara «Te esperan» vs «Sesiones», investiga el retraso al restaurar la ventana y actualiza la tabla de cobertura. Íconos: solo sets con licencia (Lucide/Tabler/Phosphor o SVG propio); los de Pinterest se descartaron.
 > 4. Fase 2 (la interfaz) no se construye hasta que termine y pase la Fase 1, y se vuelve a confirmar con vos en una revisión de este plan.
-> 5. Estado: **pendiente de tu aprobación** (ver `## Approval`). Por dónde empezar: `## Approval`, luego `### Goal` y `## Open questions and assumptions`.
+> 5. Estado: **Fase 1 aprobada el 2026-12-12** («Aprobá la fase 1»), en construcción como S20, repartida entre Claude y Codex (ver `## Approval`). La Fase 2 sigue sin aprobar.
 
 AC IDs are local; cite them elsewhere as `v4-AC<n>`. **Phase 1 (AC1–AC15 and AC32–AC34) is planned and is built only after the user approves it** (see `## Approval`). Phase 2 (AC16–AC31) is planned but is **not** built now: it is re-confirmed with the user, with a revision of this plan, once Phase 1 has passed. UI copy is rioplatense Spanish. Base commit: `57c4`. `README.md` has an uncommitted doc fix that nobody touches in Phase 1.
 
 ## Approval
-**Pending: the plan is to be read by the user (on another computer); Phase 1 must not be built yet.** Decisions recorded so far: (1) the equivalences between the reference and the real data are approved (Phase 2 data map); (2) the source of «Etapas» / stepper / «Progreso Global» is, in this order, the desktop step list (`update_plan`), then `TodoWrite`/Task tools, then subagents as steps; (3) icons come only from licensed sets (Lucide, Tabler or Phosphor, or custom SVG), and the user's suggestion of unlicensed Pinterest icons was declined; (4) the functional phase (Phase 1) goes before the UI (Phase 2). Decisions dated 2026-12-12.
+**Phase 1: approved by the user on 2026-12-12** (textual answer: «Aprobá la fase 1»). It is built as slice S20. Phase 2 is still not approved and is not built. Base for S20: `04b9ea2` (`main` = `functional`).
+
+**S20 lanes (Claude ↔ Codex, coordinated through the Obsidian note):**
+- **Claude (`functional`, `C:\dev\agent-office`):** steps 1–6 (`model.rs`, `line.rs`, `tasks.rs`, `lib.rs`, `reducer.rs`, `office.rs`, `tests/tasks.rs`, `scripts/simulate.mjs` scenario `tasks`), the `ui/src/types.ts` mirrors from step 7, step 12 (`slices.md`) and ADR 0019. ACs: AC2–AC5 (D part), AC7 (D part), AC13, AC32–AC34.
+- **Codex (`graphics`, `C:\dev\agent-office-graphics`):** step 7 without `types.ts` (`ui/src/debug.ts` F3 lines, after Claude's types hash), step 8 (`floor-occupancy.ts`, `sidebar.ts`, `scene/office.ts`, `topbar.ts`, `main.ts`, `styles.css`) and step 9 (`src-tauri/src/{lib,toast,commands}.rs`, `scripts/restore-probe.ps1`), plus step 11. ACs: AC8–AC12, the F3 parts of AC5–AC7.
+- **Joint, after the local merge:** AC1, AC14, AC15 (Codex runs the budget measurements, S17 method). S20 closes when every Phase 1 AC passes on the merged branch.
+
+**Phase 2: not approved yet.** On 2026-12-12 the user chose «Revisar el plan primero»: the architect revises Phase 2 with what Phase 1 taught, and the user approves the revision before anything is built. Same day, the user resolved Open questions 2 and 3 (see there).
+
+Decisions recorded so far: (1) the equivalences between the reference and the real data are approved (Phase 2 data map); (2) the source of «Etapas» / stepper / «Progreso Global» is, in this order, the desktop step list (`update_plan`), then `TodoWrite`/Task tools, then subagents as steps; (3) icons come only from licensed sets (Lucide, Tabler or Phosphor, or custom SVG), and the user's suggestion of unlicensed Pinterest icons was declined; (4) the functional phase (Phase 1) goes before the UI (Phase 2). Decisions dated 2026-12-12.
 
 ## Handoff
 
@@ -160,8 +169,8 @@ Setup **R**: `node scripts/simulate.mjs --root $tmp --scenario <x> [--hold]`, th
 
 ## Open questions and assumptions
 1. **Resolved (user, 2026-12-12).** Source of «Etapas», stepper and «Progreso Global»: the desktop step list (`update_plan`) when present, else `TodoWrite`/Task tools, else subagents as steps (labeled «Etapas (subagentes)»). Nothing is asked of the user and no variable is needed.
-2. **Needs the user.** The reference has green «Activo» dots. Assumed: no green (red = working, grey ring = waiting, white check = done), keeping v3's single accent.
-3. Assumed: «Inicio»/«Transcurrido» use the session start, even though desktop sessions can live for days. A per-turn start would need reliable user-prompt detection (`isMeta`, task notifications), so it is deferred.
+2. **Resolved (user, 2026-12-12: «Sin verde, solo rojo»).** No green: red = working, grey ring = waiting, white check = done, keeping v3's single accent.
+3. **Resolved (user, 2026-12-12: «Desde el inicio de la sesión»).** «Inicio»/«Transcurrido» use the session start, even though desktop sessions can live for days. A per-turn start would need reliable user-prompt detection (`isMeta`, task notifications), so it is deferred.
 4. Assumed: the Task tools of subagents write the same session list, while their `TodoWrite` calls do not. Likewise `update_plan` is read from Main only, because it belongs to the desktop app's turn; some subagent transcripts mention the tool, and if real calls turn up there, a revision decides how to merge them.
 7. Assumed: `update_plan` `scope` (`global` or `first_task`) does not change which list is shown, and `{"start":m}` leaves other in-progress steps untouched (the tool's own behavior was inferred from its schema and a few real calls, not from its source).
 8. Assumed: in the subagent fallback an idle or waiting subagent that has not returned counts as in progress.
@@ -173,5 +182,28 @@ Setup **R**: `node scripts/simulate.mjs --root $tmp --scenario <x> [--hold]`, th
 - Lessons noticed: (1) Before designing UI around a transcript signal, grep real transcripts for it, and grep for every tool name, not only the documented ones. The task tools appear 0 times in 61 sessions because Claude Code turns them off by default on newer models, while the desktop app's own `update_plan` appears in 33. (2) Counts shown in two places need one shared function, or they drift (sign 4/4 vs sidebar 3/3).
 - Decision records to add with 0019: the user's icon rule (licensed sets only; Pinterest declined) belongs in 0020.
 
+## Verification
+**S20 joint run, `functional` @ `d3e18df` (2026-12-12, Claude's tester; evidence in `target/qa-s20/joint/`).** Pass: AC1–AC9, AC12–AC15, AC32–AC34, and the programmatic part of AC10. The manual part of AC10 and the manual rows of AC11 were done with the user the same day (below), so every Phase 1 AC passes.
+
+**AC11: restore investigation.** Baseline = Codex's runs on the instrumentation-only build (`dfe7b27`, `C:\dev\agent-office-graphics\target\qa-s20\restore-before-*`). After = the fixed build on `d3e18df`.
+
+| Method | Baseline samples | Baseline max / median | Baseline via | After samples | After max / median | After via |
+|---|---|---|---|---|---|---|
+| `ShowWindow(9)` programmatic | 20 (2 runs) | 10 / 8 ms and 8 / 6 ms | event 20 | 20 (2 runs) | 7 / 5 ms | event 20 |
+| `ShowWindow(4)` programmatic | 20 (2 runs) | 9 / 8 ms and 8 / 6 ms | event 20 | 20 (2 runs) | 7 / 5.5 ms | event 20 |
+| Taskbar (5) | not measured | | | 5 (user) | ≤12 ms / 3 ms | event 5 |
+| Win+D then taskbar (5) | not measured | | | 5 (user) | ≤23 ms / 8 ms | event 5 |
+| Alt+Tab (5) | not measured | | | 5 (user) | ≤13 ms / 1 ms | event 5 |
+| Toast click (3) | not measured | | | 1 (user) | 1 ms | toast 1 |
+
+Notes: one run by Codex on its worktree after the fix had one `via=watch` in show9 (11 ms), not seen again in 40 trials. In the baseline, F3 could not be read, so frame growth was not measured there.
+
+**Are real restores affected?** With programmatic `ShowWindow` the delay does not reproduce: the `minimized false` line always arrived in ≤11 ms, before and after the fix. Real restores are not affected either: in the user's manual test on the fixed build (2026-12-12), all 16 real restores were detected by the event path (15) or the toast path (1), never by the 1 s watch, within the poller's resolution of Windows' own state change.
+
+Manual test method: debug build of `d3e18df`, plus a separate poller (`target/qa-s20/manual/watch-iconic.ps1`) that reads `IsIconic` on the test window every ~2 ms and records each transition in UTC ms. The delay is the app log's `minimized false` time minus the poller's transition time. Most values are slightly negative (the app logs before the poller sees the change), so the table gives the largest gap in absolute value and the median. Each attempt had exactly one `minimized true`, one `minimized false` and one `restore watch stopped`. Toast clicks: only 1 of the planned 3. The helper re-ran the `waiting-permission` scenario, which reuses the same session id, so the app correctly did not notify again for the same waiting session; the user accepted the single click («testeé una vez, está perfecto»). The baseline was not repeated with real restores (it was optional). One attempt in the taskbar block clicked another app's icon and is not counted. Evidence: `target/qa-s20/manual/`.
+
+**AC15 budgets (release build, `measure-resources.ps1 -ProcessId -Seconds 60 -SampleMemory`):** static, default ambient: 0.06 % CPU; multi-team with `ambientFps:0`: 0.06 %; static `--idle` with `ambientFps:0`: 0.04 %; minimized (AC12): 0.06 %. Private memory was about 166–169 MB and host memory about 5 MB in every case. Debug build on `overflow`: 98 draw calls, floor build 57.6 ms. The default-ambient figure may be a lower bound, because occlusion was not checked.
+
 ## Revisions
+- 2026-12-12 (S20 joint verification). Added `## Verification` with the joint results and the AC11 table. Step 11 was Codex's; Claude wrote it because Codex ran out of quota.
 - 2026-12-12 (user decisions). Added the Spanish summary and `## Approval` at the top (Phase 1 is not approved yet). Step source order now desktop `update_plan` → `TodoWrite`/Task tools → subagents; `TaskSource` gained `plan` and `subagents`; Phase 1 steps 1, 2, 3, 4, 5, 6, 10 and 12 changed to match; Open question 1 resolved. Edited in place: AC2 (≥35 tests), AC5 (`--kind none`), AC14 (plan and subagent kinds in the leak check), AC20 (step wording and «Etapas (subagentes)»), AC31 (README describes the source order). Added AC32 (desktop step list), AC33 (source order), AC34 (subagent fallback); they belong to Phase 1 despite following AC31. Icon rule clarified (licensed sets only). Why: the user asked to see the desktop step list and, failing that, subagents as stages; tool shapes were verified against a real transcript (read-only).

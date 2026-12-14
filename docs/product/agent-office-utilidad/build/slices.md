@@ -33,6 +33,7 @@ Run folder: `docs/product/agent-office-utilidad/`. Spec: `spec.md` (AC1–AC75).
 | S17 | Transversales B: recursos, regresión y README | US1–US15 | AC29, AC30, AC31 | todas las anteriores | pass adelantado (Codex `30e6afa`, sobre S1–S11); repetir AC29 con las opciones opt-in cuando existan S13–S15 |
 | S18 | Rediseño visual: vida, tipografía, futurismo y nombres de sesión | nuevo (pedido del usuario, 2026-12-01) | a definir por Codex (AC desde su serie) | S11 | approved (dirección visual y plan pasan por el usuario antes de construir) **Superada en lo visual por S19 / v3 (ADR 0018):** los nombres de sesión (`displayName`) y el movimiento (`enter`, `deliver`, `acceptReport`) se conservan |
 | S19 | Rediseño v3: consola oscura, un acento rojo, oficina wireframe y fibras de partículas | nuevo (pedido del usuario, 2026-12-11) | AC1–AC29 locales de `docs/plan-v3-redesign.md` (citar como `v3-AC<n>`) | S18 (visual) | approved (plan aprobado 2026-12-11; pierde la luz por hora y las sombras de contacto de S11 AC72/AC73, reducidas a un brillo neutro; ver ADR 0018) |
+| S20 | v4 Fase 1: datos para la interfaz y pendientes funcionales | US1, US3, US4 | v4-AC1–AC15, AC32–AC34 | S19 | done (2026-12-12): verificada en `d3e18df`, pasan v4-AC1–AC15 y AC32–AC34. Prueba manual de restauración con el usuario: 16 restauraciones reales, por evento o por toast, nunca por el vigilante; clic en toast 1 de 3 (aceptado por el usuario). La Fase 2 no está aprobada |
 
 ## Coverage table
 
@@ -79,20 +80,20 @@ Run folder: `docs/product/agent-office-utilidad/`. Spec: `spec.md` (AC1–AC75).
 | AC39 | US8 | S12 | descubierto (Paso 0A falló) |
 | AC40 | US8 | S12 | descubierto (Paso 0A falló) |
 | AC41 | US8, borde | S12 | descubierto (Paso 0A falló) |
-| AC42 | US8, borde | S13 | pendiente |
-| AC43 | US13 | S13 | pendiente |
-| AC44 | US13, responder | S13 | pendiente |
+| AC42 | US8, borde | S13 | pass (S13, simulador y E2E 2026-12-03; ver `S13-plan.md`) |
+| AC43 | US13 | S13 | pass (S13, simulador y E2E 2026-12-03; ver `S13-plan.md`) |
+| AC44 | US13, responder | S13 | pass (S13, simulador y E2E 2026-12-03; ver `S13-plan.md`) |
 | AC45 | US13, aprobar | S14 | pass (simulador 2026-12-03; E2E con Claude real 2026-12-03, aprobar y rechazar un comando de 300 caracteres; revisión 2026-12-12, aprobar desde la app con Claude Code 2.1.319) |
-| AC46 | US13, borde | S13 | pendiente |
-| AC47 | US13, borde | S13 | pendiente |
-| AC48 | US13 | S13 | pendiente |
+| AC46 | US13, borde | S13 | pass (pregunta, E2E); permiso con la app cerrada solo con simulador (S14 AC46 simulado) |
+| AC47 | US13, borde | S13 | pass (S13, simulador y E2E 2026-12-03; ver `S13-plan.md`) |
+| AC48 | US13 | S13 | pass (S13, simulador y E2E 2026-12-03; ver `S13-plan.md`) |
 | AC49 | US13 | S13 (adelantado) + S14 | pass (simulador 2026-12-03: escucha solo en 127.0.0.1, `remoteConnections` 0, 13 mensajes mal formados cerrados sin respuesta; no se repitió con Claude real) |
 | AC50 | US15 | S2 | pass |
-| AC51 | US8, US13 | S13 (parte del control; la del % real queda descubierta) | pendiente |
+| AC51 | US8, US13 | S13 (parte del control; la del % real queda descubierta) | pass (parte del control, tras el arreglo de `confirmEnable`; la del % real queda descubierta por S12) |
 | AC52 | US8, US13 | S15 | descubierto (necesita las dos opciones; S15 skipped) |
 | AC53 | US3, US10 | S5 | pass (Codex) |
 | AC54 | US1 | S2 | pass |
-| AC55 | US13 | S13 | pendiente |
+| AC55 | US13 | S13 | pass (S13, simulador y E2E 2026-12-03; ver `S13-plan.md`) |
 | AC56 | US1 | S2 | pass |
 | AC57 | US1, US3 | S6 | pass (Codex) |
 | AC58 | US1, US15 | S2 (parcial: «Ir a Claude») + S4 (completo) | pass |
@@ -100,7 +101,7 @@ Run folder: `docs/product/agent-office-utilidad/`. Spec: `spec.md` (AC1–AC75).
 | AC60 | US13 | S13 (adelantado) + S14 | pass (simulador 2026-12-03: aprobar de un toque, botones deshabilitados tras el clic, un solo `act approve` con doble clic, y responder en dos pasos de S13; E2E con Claude real: aprobar de un toque; no se re-corrió el 2026-12-12) |
 | AC61 | US2, US7, US17 | S8 | pass |
 | AC62 | US1–US15 | S8 | pass |
-| AC63 | US8, US13 | S13 | pendiente |
+| AC63 | US8, US13 | S13 | pass (una opción; desinstalador tras la revisión R1) |
 | AC64 | US17 | S9 | pass (Codex) |
 | AC65 | US17 | S9 | pass (Codex) |
 | AC66 | US17, borde | S9 | pass (Codex) |
@@ -617,6 +618,8 @@ Los demás slices, Later (US11, US12, US14, US16) y el Out of scope del spec.
 - 2026-11-28, Paso 0C: PASA (ver paso-0c.md). AC8 se exige en la rama con la sesión seleccionada. El clic desde el centro de notificaciones (banner vencido) y con la app cerrada no llega: queda fuera de alcance. La instalación temporal 0C se desinstaló y limpió por completo.
 - 2026-11-28, merge del carril gráfico (S9–S11, Codex) en functional: commit dbd431d. Respuesta del usuario: «Yes, merge». Conflictos aditivos en config.rs, commands.rs, lib.rs e ipc.ts, resueltos conservando los dos lados. Pasan todos los tests y los builds.
 - 2026-11-29, plan de S4: aprobado («Aprobar»). El tope del log de uso sube de 1 MB a 2 MB para garantizar 30 días (F21). Respuesta: «Subir a 2 MB». Esto cambia el límite de AC24 del spec, y queda anotado en el plan de S4.
+- 2026-12-12, plan v4 (`docs/plan-v4-interface.md`): **Fase 1 aprobada** («Aprobá la fase 1»). Se construye como S20, repartida entre Claude (core, tests, simulador y tipos) y Codex (F3, conteo de pisos, nota de «Te esperan» y restauración de la ventana); el reparto está en `## Approval` del plan. La Fase 2 sigue sin aprobar.
+- 2026-12-12, después de cerrar S20: Fase 2 del plan v4 → «Revisar el plan primero» (el architect la revisa y vuelve al usuario antes de construir). Puntos de estado sin verde: «Sin verde, solo rojo». «Inicio»/«Transcurrido» desde el comienzo de la sesión: «Desde el inicio de la sesión». PR de `functional` a `main`: «Abrir el PR, sin mergear».
 
 ## S18: Rediseño visual (pedido del usuario, 2026-12-01)
 
