@@ -3,7 +3,6 @@ import "./theme"; // v3: the design tokens become CSS custom properties first, b
 import { getQuota, onQuota, onQuotaClick } from "./ipc";
 import type { QuotaUpdate } from "./types";
 import { usagePanel } from "./usage-panel";
-import { FlowPanel } from "./flow-panel"; // codex: selected session detail.
 import "./styles.css";
 // graphics: local test clock
 import { getGraphicsTestHour } from "./ipc";
@@ -24,6 +23,7 @@ import {
   usageMark,
 } from "./ipc";
 import { Store } from "./store";
+import { el } from "./ui-kit";
 import { flashArrow, renderSidebar } from "./sidebar";
 import { initTooltip } from "./tooltip";
 import { initDebug, noteDelta } from "./debug";
@@ -41,13 +41,13 @@ import { OfficeScene } from "./scene/office";
 import { Panel } from "./panel";
 import { TimelineTab } from "./timeline";
 import { OptionsTab } from "./options";
+import { FlowPanel } from "./flow-panel";
+import { Dashboard, type ViewKey } from "./dashboard"; // S21: the cards and the views
 import { ControlUi } from "./control"; // S13
-import { WaitPills } from "./pills";
 import { syncWaitClock } from "./waits";
 import { sessionNames } from "./session-name"; // codex: use display names in the session rankings.
 import type { Catalog, Delta, Handoff } from "./types";
-import { WORKING } from "./types";
-import { TopBar } from "./topbar"; // v3: live counters.
+import { TopNav } from "./topbar"; // S21: top navigation
 
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
 
@@ -57,19 +57,33 @@ const stage = $("stage");
 const canvas = $<HTMLCanvasElement>("scene");
 const overlay = $("overlay");
 const empty = $("empty");
-const topbar = new TopBar($("topbar"));
+/** S21: switches the view; the scene only runs (and only gets frames) on Centro de control. */
+function setView(v: ViewKey): void {
+  dashboard.setView(v);
+  updateAmbient();
+  if (dashboard.sceneVisible()) requestRender(); // the stage has its size back: draw once
+  refreshTopBar();
+}
+const topbar = new TopNav($("topnav"), {
+  onView: setView,
+  onBell: () => {
+    setView("control");
+    panel.focusFirst();
+  },
+  onControl: () => setView("opciones"),
+});
 
 // S13: the control's state. It redraws the panel (footer, cards, Opciones) when it changes.
 const control = new ControlUi(() => {
-  panel.setOptIn(control.isOn());
   panel.invalidate();
   syncWaitClock(panel.cards().length > 0 && !isHidden()); // S14: a hold arrives without a core delta
   refreshTopBar();
+  dashboard.render(); // Opciones shows the control's state
 });
 let ambientFps = 24; // graphics: fallback if the render setting is unavailable
 let catalog: Catalog | null = null;
 let catalogFailed = false;
-const panel = new Panel($("panel"), $<HTMLButtonElement>("panel-pill"), store, {
+const panel = new Panel($("decisions"), store, {
   onSelect: (id) => {
     void usageMark("card", id);
     selectBuilding(id);
@@ -83,39 +97,29 @@ const panel = new Panel($("panel"), $<HTMLButtonElement>("panel-pill"), store, {
   onTimeline: (id) => {
     void usageMark("card", id);
     selectBuilding(id);
-    panel.openTab("sesion");
+    setView("trazabilidad");
   },
-  onTab: (key) => void usageMark("tab", null, key),
+  onOptions: () => {
+    void usageMark("tab", null, "opciones");
+    setView("opciones");
+  },
+  onShowControl: () => setView("control"),
 }, control);
 control.onNote = (text) => panel.note(text);
 let usageOn = false;
-const timeline = new TimelineTab(store, () => panel.invalidate("sesion"), () => usageOn);
-// codex: mount flow under the existing session heading, above the timeline.
-const flowPanel = new FlowPanel(() => panel.invalidate("sesion"));
-panel.registerTab({
-  key: "sesion",
-  label: "Sesión",
-  render: (body) => {
-    timeline.render(body);
-    const selected = store.selected();
-    if (selected) body.firstElementChild?.after(flowPanel.render(selected.id, selected.timelineRev ?? 0));
-  },
-  signature: () => timeline.signature() + "|" + flowPanel.signature(),
-});
+// The timeline feeds the trace card and the Trazabilidad view; the flow, the Agentes view; Opciones, its own view.
+const timeline = new TimelineTab(store, () => dashboard.render(), () => usageOn);
+const flowPanel = new FlowPanel(() => dashboard.render());
 // S8: «Opciones», read-only.
-const options = new OptionsTab(() => panel.invalidate("opciones"), control);
-panel.registerTab({
-  key: "opciones",
-  label: "Opciones",
-  render: (b) => options.render(b),
-  signature: () => options.signature(),
-});
-const pills = new WaitPills($("wait-pills"), (id) => {
-  void usageMark("pill", id);
-  selectBuilding(id);
-  panel.render();
-  if (!panel.collapsed) panel.focusWait(id);
-});
+const options = new OptionsTab(() => dashboard.render(), control);
+const dashboard = new Dashboard(
+  { store, timeline, flow: flowPanel, options, catalog: () => catalog, sidebar },
+  {
+    onSession: (id) => selectBuilding(id),
+    onTraceAll: () => setView("trazabilidad"),
+    onConsumo: () => setView("consumo"),
+  },
+);
 const office = new OfficeScene(overlay, $("sign"), (id) => {
   void usageMark("marker", id);
   panel.focusWait(id);
@@ -137,19 +141,19 @@ $("fit").addEventListener("click", () => resetZoom());
 
 function updateAmbient(): void {
   // graphics: the visible office has ambient motion even when nobody is working.
-  setAmbient(ambientFps, !isHidden() && office.floorKey !== null);
+  setAmbient(ambientFps, !isHidden() && office.floorKey !== null && dashboard.sceneVisible());
 }
 
 function updateEmpty(): void {
-  const msg = catalogFailed
-    ? "catalog unavailable"
-    : store.error
-      ? store.error
-      : store.sessions.size === 0
-        ? "No open Claude Code sessions found."
-        : "";
-  empty.textContent = msg;
-  empty.hidden = msg === "";
+  const none = !catalogFailed && !store.error && store.sessions.size === 0;
+  const msg = catalogFailed ? "catalog unavailable" : (store.error ?? "");
+  if (none) {
+    // S21: Spanish empty state, a title and one line.
+    empty.replaceChildren(el("p", "empty__title", "No hay sesiones abiertas"), el("p", "empty__hint", "Abrí Claude Code en un proyecto y aparece acá."));
+  } else {
+    empty.textContent = msg;
+  }
+  empty.hidden = !none && msg === "";
 }
 
 function drawSidebar(): void {
@@ -160,33 +164,25 @@ function drawSidebar(): void {
       store.showStale = !store.showStale;
       drawSidebar();
       refreshTopBar(); // The session list and hidden waits both depend on showStale.
+      dashboard.render(); // the switcher lists the same sessions
     },
   });
 }
 
-/** v3: sessions listed, agents working (open sessions), cards in Ahora and the panel pill's quota text. */
+/** S21: the tab count (sessions listed), the bell and the control chip. */
 function refreshTopBar(): void {
-  let working = 0;
-  for (const s of store.sessions.values()) {
-    if (s.status === "closed") continue;
-    for (const a of s.agents) if (WORKING.has(a.activity)) working++;
-  }
-  const listed = store.listed();
-  const listedIds = new Set(listed.map((s) => s.id));
-  const cards = panel.cards();
   topbar.update({
-    sessions: listed.length,
-    working,
-    waiting: cards.length,
-    waitingHidden: cards.filter((s) => !listedIds.has(s.id)).length,
-    quota: usagePanel.pillSummary(),
+    view: dashboard.current(),
+    sessions: store.listed().length,
+    waiting: panel.cards().length,
+    control: control.status?.state ?? "off",
   });
 }
 
 function refreshWaits(): void {
   panel.render();
   refreshTopBar();
-  pills.update(store.waiting(), store.selectedId);
+  dashboard.render();
   syncWaitClock(panel.cards().length > 0 && !isHidden());
   control.scheduleCheck(panel.cards()); // S13
 }
@@ -272,7 +268,7 @@ async function reloadSnapshot(): Promise<void> {
   timeline.markStale();
 }
 
-/** A notification was clicked: reload, then show that session on Ahora (or just open Ahora). */
+/** A notification was clicked: reload, then show that session's card in Centro de control (or just open it). */
 async function handleNotifyClick(id: string | null): Promise<void> {
   await reloadSnapshot().catch(() => {});
   if (typeof id === "string" && store.sessions.has(id)) {
@@ -281,8 +277,7 @@ async function handleNotifyClick(id: string | null): Promise<void> {
     panel.focusWait(id);
     return;
   }
-  if (panel.collapsed) panel.setCollapsed(false);
-  panel.openTab("ahora");
+  setView("control");
 }
 
 let minimized = false;
@@ -376,9 +371,9 @@ async function start(): Promise<void> {
 
 void start();
 
-// codex: reuse the existing panel tabs and keep the collapsed summary current.
+// codex: the quota entry points open the Consumo view.
 usagePanel.setNavigation(() => {
-  panel.openTab("consumo");
+  setView("consumo");
   usagePanel.focusRankings();
 }, (id) => {
   const session = store.sessions.get(id);
@@ -386,20 +381,19 @@ usagePanel.setNavigation(() => {
   const name = sessionNames(store.sessions.values()).get(id)!; // codex: project or disambiguating start time.
   return { title: name.detail ? `${name.title} · ${name.detail}` : name.title, closed: session.status === "closed" };
 });
-panel.registerTab({ key: "consumo", label: "Consumo", render: (body) => usagePanel.mountRankings(body) });
 
 function acceptQuota(update: QuotaUpdate): void {
   usagePanel.apply(update);
   panel.render();
   refreshTopBar();
+  dashboard.render(); // the rings
 }
 
 async function syncQuota(): Promise<void> {
   try {
     await onQuota(acceptQuota);
     await onQuotaClick(() => {
-      if (panel.collapsed) panel.setCollapsed(false);
-      panel.openTab("ahora");
+      setView("consumo");
       usagePanel.focus();
     });
   } finally {

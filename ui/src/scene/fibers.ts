@@ -113,6 +113,7 @@ export class Fibers {
   private points: THREE.Points;
   private linePos: THREE.BufferAttribute;
   private lineColor: THREE.BufferAttribute;
+  private lineDistance: THREE.BufferAttribute;
   private pointPos: THREE.BufferAttribute;
   private pointColor: THREE.BufferAttribute;
   private material: THREE.ShaderMaterial;
@@ -142,7 +143,13 @@ export class Fibers {
     lineGeo.setAttribute("position", this.linePos);
     lineGeo.setAttribute("color", this.lineColor);
     lineGeo.setDrawRange(0, 0);
-    this.lines = new THREE.LineSegments(lineGeo, new THREE.LineBasicMaterial({ vertexColors: true }));
+    this.lines = new THREE.LineSegments(lineGeo, new THREE.LineDashedMaterial({
+      vertexColors: true, dashSize: 0.24, gapSize: 0.22,
+    }));
+    this.lines.computeLineDistances();
+    // Update the same attribute on deltas so WebGL keeps one distance buffer per floor.
+    this.lineDistance = lineGeo.getAttribute("lineDistance") as THREE.BufferAttribute;
+    this.lineDistance.setUsage(THREE.DynamicDrawUsage);
     this.lines.frustumCulled = false;
 
     const pointGeo = new THREE.BufferGeometry();
@@ -197,15 +204,19 @@ export class Fibers {
       c.y = 1.6 + 0.08 * a.distanceTo(b);
       const placed: Placed = { link, a, b, c, first };
       const color = link.working ? this.colors.work : this.colors.idle;
-      let prev = curvePoint(placed, 0, new THREE.Vector3());
+      let distance = 0;
+      const prev = curvePoint(placed, 0, new THREE.Vector3());
       for (let s = 1; s <= SEGMENTS; s++) {
-        const next = curvePoint(placed, s / SEGMENTS, new THREE.Vector3());
+        const next = curvePoint(placed, s / SEGMENTS, this.tmp);
+        this.lineDistance.setX(vertex, distance);
+        distance += prev.distanceTo(next);
+        this.lineDistance.setX(vertex + 1, distance);
         this.linePos.setXYZ(vertex, prev.x, prev.y, prev.z);
         this.linePos.setXYZ(vertex + 1, next.x, next.y, next.z);
         this.lineColor.setXYZ(vertex, color.r, color.g, color.b);
         this.lineColor.setXYZ(vertex + 1, color.r, color.g, color.b);
         vertex += 2;
-        prev = next;
+        prev.copy(next);
       }
       for (let j = 0; j < link.particles; j++) this.setColor(first + j, link.working ? this.colors.particle : this.colors.idle);
       first += link.particles;
@@ -215,6 +226,7 @@ export class Fibers {
     this.lines.geometry.setDrawRange(0, vertex);
     this.linePos.needsUpdate = true;
     this.lineColor.needsUpdate = true;
+    this.lineDistance.needsUpdate = true;
     this.pointColor.needsUpdate = true;
     this.placeStatic();
   }

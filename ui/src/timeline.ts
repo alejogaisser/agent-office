@@ -5,8 +5,11 @@ import { sessionNames } from "./session-name"; // codex: presentation name and s
 import { el, mod } from "./ui-kit"; // v3: run-log module.
 
 const MIN_GAP_MS = 500;
+/** S21: `latest()` asks the core at most this often per session. */
+const LATEST_GAP_MS = 2000;
+const LATEST_MAX_SESSIONS = 32;
 
-const KIND_LABEL: Record<TimelineKind, string> = {
+export const KIND_LABEL: Record<TimelineKind, string> = {
   spawn: "Lanzó",
   report: "Informe",
   file: "Archivo",
@@ -22,6 +25,15 @@ export function hhmm(ms: number): string {
   return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
+/** One line for an entry: its summary, plus when a limit frees up (shared by the log and the trace card). */
+export function entrySentence(e: TimelineEntry): string {
+  let summary = e.summary;
+  if (e.kind === "limit" && e.resetsAt != null) {
+    summary += ` · ${e.resetsAt > Date.now() ? "se libera" : "se liberaba"} ${hhmm(e.resetsAt)}`;
+  }
+  return summary;
+}
+
 /** Pestaña «Sesión» > «Qué pasó». The core builds the timeline in memory; this only draws it. */
 export class TimelineTab {
   private view: TimelineView | null = null;
@@ -33,6 +45,8 @@ export class TimelineTab {
   private lastStart = 0;
   private timer: number | null = null;
   private failed = false;
+  /** S21: the newest entries per session for the Trazabilidad card (its own cache, not the full view). */
+  private recent = new Map<string, { rev: number; at: number; entries: TimelineEntry[] | null; inflight: boolean; timer: number | null }>();
 
   constructor(
     private store: Store,
@@ -43,7 +57,55 @@ export class TimelineTab {
   /** The window came back or the snapshot was reloaded: ask again next time it is drawn. */
   markStale(): void {
     this.stale = true;
+    for (const c of this.recent.values()) c.rev = -1;
     this.invalidate();
+  }
+
+  /**
+   * S21: the newest `n` entries of a session (newest first), or null until the first answer.
+   * It asks the core only when the session's `timelineRev` changed, and at most once every 2 s per
+   * session; an arrival calls the invalidate callback.
+   */
+  latest(sessionId: string, n: number): TimelineEntry[] | null {
+    const rev = this.store.sessions.get(sessionId)?.timelineRev ?? 0;
+    let c = this.recent.get(sessionId);
+    if (!c) {
+      if (this.recent.size >= LATEST_MAX_SESSIONS) {
+        const oldest = this.recent.keys().next().value;
+        if (oldest !== undefined) this.recent.delete(oldest);
+      }
+      c = { rev: -1, at: 0, entries: null, inflight: false, timer: null };
+      this.recent.set(sessionId, c);
+    }
+    if (c.rev !== rev && !c.inflight) {
+      const wait = c.at + LATEST_GAP_MS - Date.now();
+      if (wait > 0) {
+        if (c.timer === null) {
+          const slot = c;
+          slot.timer = window.setTimeout(() => {
+            slot.timer = null;
+            this.invalidate();
+          }, wait);
+        }
+      } else {
+        const slot = c;
+        slot.inflight = true;
+        slot.rev = rev;
+        slot.at = Date.now();
+        getTimeline(sessionId)
+          .then((v) => {
+            slot.entries = v ? v.entries : null;
+          })
+          .catch(() => {
+            slot.entries = null;
+          })
+          .finally(() => {
+            slot.inflight = false;
+            this.invalidate();
+          });
+      }
+    }
+    return c.entries ? c.entries.slice(0, n) : null;
   }
 
   signature(): string {
@@ -59,7 +121,7 @@ export class TimelineTab {
   render(body: HTMLElement): void {
     const s = this.store.selected();
     if (!s) {
-      body.append(el("p", "pempty", "Elegí una sesión en la barra lateral."));
+      body.append(el("p", "pempty", "Elegí una sesión en la vista Sesiones."));
       return;
     }
     this.fetchIfNeeded(s.id, s.timelineRev ?? 0);
@@ -120,11 +182,7 @@ export class TimelineTab {
     li.dataset.kind = e.kind;
     const t = el("time", "tltime", hhmm(e.ts));
     t.dateTime = new Date(e.ts).toISOString();
-    let summary = e.summary;
-    if (e.kind === "limit" && e.resetsAt != null) {
-      summary += ` · ${e.resetsAt > Date.now() ? "se libera" : "se liberaba"} ${hhmm(e.resetsAt)}`;
-    }
-    li.append(t, el("span", "tlkind", KIND_LABEL[e.kind]), el("span", "tlagent", e.agent), el("span", "tlsum", summary));
+    li.append(t, el("span", "tlkind", KIND_LABEL[e.kind]), el("span", "tlagent", e.agent), el("span", "tlsum", entrySentence(e)));
     if (e.isNew) li.append(el("span", "tlnew", "nuevo"));
     return li;
   }

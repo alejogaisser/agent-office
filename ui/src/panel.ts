@@ -1,23 +1,22 @@
-import { usagePanel } from "./usage-panel"; // codex: mount in Ahora.
 import type { Store } from "./store";
 import type { FocusResult } from "./ipc";
-import type { SessionView, WaitDetail } from "./types";
+import type { ControlPermHold, SessionView, WaitDetail } from "./types";
 import { ALERT_REASONS, RO_PERM_TEXT, RO_TEXT, withHeldPerms, type ControlUi } from "./control"; // S13, S14
+import { permSummary } from "./perm-card"; // S21: a one-line command shows the compact card
 import { REASON_ICON, REASON_LABEL, timeEl } from "./waits";
 import { bindFullSessionName, sessionName, sessionNames, type SessionName } from "./session-name"; // codex: shared presentation.
-import { el, mod } from "./ui-kit"; // v3: modules and the shared DOM helper.
-
-export type TabKey = "ahora" | "consumo" | "sesion" | "opciones";
+import { card, el } from "./ui-kit"; // v3: the shared DOM helper; S21: the shared card shell.
 
 export interface PanelHandlers {
   onSelect: (id: string) => void;
   onGoClaude: (id: string) => void;
+  /** «Ver qué pasó»: the Trazabilidad view of that session. */
   onTimeline: (id: string) => void;
-  /** The user switched to another tab by clicking its button (not by code). */
-  onTab?: (key: TabKey) => void;
+  /** «Ir a Opciones». */
+  onOptions?: () => void;
+  /** The dashboard shows the Centro de control view (the cards live there). */
+  onShowControl?: () => void;
 }
-
-const TAB_ORDER: TabKey[] = ["ahora", "consumo", "sesion", "opciones"];
 
 const CMD_HINT_CHARS = 120;
 
@@ -34,23 +33,14 @@ function limitPhrase(min: number): string {
   return `a los ${min} min`;
 }
 
-export interface PanelTab {
-  key: TabKey;
-  label: string;
-  render: (body: HTMLElement) => void;
-  /** Extra state of the tab: when it changes, the panel renders again. */
-  signature?: () => string;
-}
-
-/** Right-hand panel: registrable tabs, a collapse button, a read-only footer and a pill when collapsed. */
+/**
+ * «Decisiones pendientes» (S21): the cards of what waits for the user, drawn into `#decisions`.
+ * It keeps every S13/S14 rule (cards(), pinned, announce, banner, note, control flows); only the
+ * shell changed: no tabs, header, collapse pill or footer.
+ */
 export class Panel {
-  collapsed = false;
-  private tab: TabKey = "ahora";
-  private tabs: PanelTab[];
   private body: HTMLElement;
-  private tablist: HTMLElement;
   private live: HTMLElement;
-  private hideBtn: HTMLButtonElement;
   private signature = "";
   private announced = new Map<string, string>();
   private firstRender = true;
@@ -58,15 +48,15 @@ export class Panel {
   private banner: Banner | null = null;
   /** S14 (revision): sessions whose card was interactive; their card stays open next to the others. */
   private pinned = new Set<string>();
-  // S13: the footer, the confirmation note and whether an opt-in option is on.
-  private foot: HTMLElement;
-  private optIn = false;
+  /** S21: sessions whose compact permission card shows its full detail («Ver detalle»). */
+  private detail = new Set<string>();
   private noteText: string | null = null;
   private noteTimer: number | null = null;
+  /** How many cards the last render drew (the badge). */
+  count = 0;
 
   constructor(
     private root: HTMLElement,
-    private pill: HTMLButtonElement,
     private store: Store,
     private h: PanelHandlers,
     private control: ControlUi,
@@ -74,60 +64,19 @@ export class Panel {
     control.goClaude = (id) => this.h.onGoClaude(id);
     // S14: the label of the subagent that asks for a permission
     control.agentLabel = (sid, aid) => this.store.agent(sid, aid)?.role.label ?? null;
-    // S4 to S8 register their tabs with registerTab.
-    this.tabs = [{ key: "ahora", label: "Ahora", render: (b) => this.renderAhora(b) }];
     root.lang = "es-AR";
-    const head = el("header", "phead");
-    head.append(el("h1", undefined, "Actividad")); // codex: Control de misión heading.
-    this.hideBtn = el("button", "phide btn", "Ocultar ›"); // codex: unified controls.
-    this.hideBtn.type = "button";
-    this.hideBtn.title = "Ocultar el panel y devolverle espacio al 3D";
-    this.hideBtn.addEventListener("click", () => this.setCollapsed(true));
-    head.append(this.hideBtn);
-    this.tablist = el("div", "ptabs");
-    this.tablist.setAttribute("role", "tablist");
-    this.tablist.setAttribute("aria-label", "Secciones del panel");
-    this.body = el("div", "pbody");
-    this.body.setAttribute("role", "tabpanel");
+    root.tabIndex = -1;
+    this.body = el("div", "dec");
     this.live = el("div", "sr-only");
     this.live.setAttribute("aria-live", "polite");
-    const foot = el("footer", "pfoot");
-    this.foot = foot;
-    this.drawFoot();
-    root.replaceChildren(head, this.tablist, this.body, this.live, foot);
-    pill.addEventListener("click", () => this.setCollapsed(false));
+    root.replaceChildren(this.body, this.live);
     this.render();
   }
 
-  openTab(key: TabKey): void {
-    if (!this.tabs.some((t) => t.key === key)) return;
-    this.tab = key;
+  /** Draws again even if nothing the panel tracks changed (control or presentation data arrived). */
+  invalidate(): void {
     this.signature = "";
     this.render();
-  }
-
-  /** Adds (or replaces) a tab, keeping the order Ahora, Consumo, Sesión, Opciones. */
-  registerTab(t: PanelTab): void {
-    this.tabs = this.tabs.filter((x) => x.key !== t.key);
-    this.tabs.push(t);
-    this.tabs.sort((a, b) => TAB_ORDER.indexOf(a.key) - TAB_ORDER.indexOf(b.key));
-    this.signature = "";
-    this.render();
-  }
-
-  /** Draws again even if nothing the panel tracks changed (a tab's data arrived). */
-  invalidate(key?: TabKey): void {
-    if (key !== undefined && key !== this.tab) return;
-    this.signature = "";
-    this.render();
-  }
-
-  get activeTab(): TabKey {
-    return this.tab;
-  }
-
-  hasTab(key: TabKey): boolean {
-    return this.tabs.some((t) => t.key === key);
   }
 
   setFinishedLimit(min: number): void {
@@ -136,36 +85,14 @@ export class Panel {
     this.render();
   }
 
-  /** S13: the footer says which mode the app is in, with a link to Opciones when an option is on. */
-  setOptIn(on: boolean): void {
-    if (on === this.optIn) return;
-    this.optIn = on;
-    this.drawFoot();
-  }
-
-  private drawFoot(): void {
-    this.foot.classList.toggle("on", this.optIn);
-    if (!this.optIn) {
-      this.foot.replaceChildren("Solo lectura. Sin red, sin tokens, sin escribir en ~/.claude.");
-      return;
-    }
-    const link = el("button", "plink", "Opciones");
-    link.type = "button";
-    link.addEventListener("click", () => {
-      this.openTab("opciones");
-      this.h.onTab?.("opciones");
-    });
-    this.foot.replaceChildren("Opciones activas: control. Escribe en settings.json (con backup y deshacer).", link);
-  }
-
-  /** S13: a confirmation above «Te esperan» for 10 s (`role=status`). */
+  /** S13: a confirmation above the cards for 10 s (`role=status`). */
   note(text: string): void {
     this.noteText = text;
     if (this.noteTimer !== null) clearTimeout(this.noteTimer);
     this.noteTimer = window.setTimeout(() => {
       this.noteTimer = null;
       this.noteText = null;
-      this.invalidate("ahora");
+      this.invalidate();
     }, 10_000);
     this.signature = "";
     this.render();
@@ -201,18 +128,16 @@ export class Panel {
     return ids;
   }
 
-  setCollapsed(c: boolean): void {
-    this.collapsed = c;
-    this.root.hidden = c;
-    this.pill.hidden = !c;
-    if (c) this.pill.focus();
-    else this.hideBtn.focus();
+  /** The bell: puts focus on the first card head (or on the card itself when nobody waits). */
+  focusFirst(): void {
+    this.root.scrollIntoView({ block: "nearest" });
+    const first = this.body.querySelector<HTMLElement>(".whead");
+    (first ?? this.root).focus();
   }
 
-  /** Opens the panel on Ahora and puts focus on the card of `id`. */
+  /** Asks for the control view, then puts focus on the card of `id`. */
   focusWait(id: string): void {
-    if (this.collapsed) this.setCollapsed(false);
-    this.openTab("ahora");
+    this.h.onShowControl?.();
     const card = this.body.querySelector<HTMLElement>(`.whead[data-id="${CSS.escape(id)}"]`);
     if (card) {
       card.scrollIntoView({ block: "nearest" });
@@ -223,13 +148,7 @@ export class Panel {
   render(): void {
     const waiting = this.cards();
     const n = waiting.length;
-    this.pill.textContent = n === 0 ? "Panel · nadie te espera" : n === 1 ? "Panel · 1 te espera" : `Panel · ${n} te esperan`;
-    // codex: include the quota in the existing visual and accessible summary.
-    const quotaSummary = usagePanel.pillSummary();
-    if (quotaSummary) this.pill.textContent += " · " + quotaSummary;
-    this.pill.setAttribute("aria-label", quotaSummary ? "Abrir el panel. " + this.pill.textContent : "Abrir el panel");
-    this.pill.hidden = !this.collapsed;
-    this.root.hidden = this.collapsed;
+    this.count = n;
     this.announce(waiting);
     if (this.banner && !waiting.some((s) => s.id === this.banner!.id)) this.banner = null;
     for (const s of waiting) {
@@ -238,98 +157,123 @@ export class Panel {
       }
     }
     for (const id of [...this.pinned]) if (!waiting.some((s) => s.id === id)) this.pinned.delete(id);
+    for (const id of [...this.detail]) if (!waiting.some((s) => s.id === id)) this.detail.delete(id);
     const expanded = this.expandedIds(waiting);
     const open = waiting.filter((s) => expanded.has(s.id));
     const detail = JSON.stringify(open.map((s) => s.waitDetail ?? null));
+    const listed = this.hiddenCount(waiting);
     const sig = [
-      this.tab,
       this.store.selectedId ?? "",
       `${open.map((s) => s.id).join(",")}|${detail}|${this.banner ? this.banner.id + this.banner.result : ""}|${this.finishedLimit}`,
       // S13: the control's state and the confirmation note
-      `${this.control.signature()}|${this.noteText ?? ""}`,
+      `${this.control.signature()}|${this.noteText ?? ""}|${[...this.detail].join(",")}|${listed}`,
       ...waiting.map((s) => `${s.id}|${s.wait!.reason}|${s.wait!.since}|${s.displayName}|${s.project}|${s.startedAt}`), // codex: presentation changes invalidate the panel.
-      this.tabs.find((t) => t.key === this.tab)?.signature?.() ?? "",
     ].join("\n");
     if (sig === this.signature) return;
     this.signature = sig;
     const active = document.activeElement as HTMLElement | null;
     const focusId =
       active && this.body.contains(active) ? (active.closest("[data-fid]")?.getAttribute("data-fid") ?? null) : null;
-    this.renderTabs(n);
-    this.body.replaceChildren();
-    this.tabs.find((t) => t.key === this.tab)?.render(this.body);
+    const scrollTop = this.body.scrollTop;
+    this.renderCards(waiting, listed);
+    this.body.scrollTop = scrollTop;
     this.control.restoreScroll(this.body); // S14: keep the scroll of a permission's blocks
-    if (this.tab === "ahora") this.body.append(usagePanel.element); // codex: consumption section.
     if (focusId) this.body.querySelector<HTMLElement>(`[data-fid="${CSS.escape(focusId)}"]`)?.focus();
   }
 
-  private renderTabs(n: number): void {
-    this.tablist.replaceChildren();
-    for (const t of this.tabs) {
-      const b = el("button", "ptab", t.label);
-      b.type = "button";
-      b.setAttribute("role", "tab");
-      b.setAttribute("aria-selected", String(t.key === this.tab));
-      if (t.key === "ahora" && n > 0) b.append(el("span", "pcount", String(n)));
-      b.addEventListener("click", () => {
-        const changed = t.key !== this.tab;
-        this.openTab(t.key);
-        if (changed) this.h.onTab?.(t.key);
-      });
-      this.tablist.append(b);
-    }
+  /** Cards whose session is not in the list the Sesiones view shows (old sessions hidden). */
+  private hiddenCount(waiting: SessionView[]): number {
+    const listed = new Set(this.store.listed().map((s) => s.id));
+    return waiting.filter((s) => !listed.has(s.id)).length;
   }
 
-  private renderAhora(body: HTMLElement): void {
-    const waiting = this.cards();
+  private renderCards(waiting: SessionView[], hidden: number): void {
+    const count = el("span", "dec__count");
+    const badge = el("span", "badge", String(waiting.length));
+    count.append(badge);
+    if (hidden > 0) {
+      count.append(" ", el("span", "note", `· ${hidden} en viejas`));
+      count.title = `${hidden} son de sesiones viejas ocultas`;
+    }
+    // The shared card shell (title, gavel icon, badge as meta); the live region stays outside the body.
+    this.body = card(this.root, { title: "Decisiones pendientes", icon: "gavel", meta: count });
+    this.body.classList.add("dec");
+    this.root.append(this.live);
     if (this.noteText) {
       const note = el("div", "wnote", this.noteText);
       note.setAttribute("role", "status");
-      body.append(note);
+      this.body.append(note);
     }
-    // v3: the module meta is «<n> · <m:ss>» with the oldest wait as a live clock.
-    const m = mod("Te esperan", { meta: String(waiting.length) });
-    if (waiting.length > 0) {
-      const oldest = Math.min(...waiting.map((s) => s.wait!.since));
-      m.meta.replaceChildren(String(waiting.length), " · ", timeEl(oldest));
-    }
-    body.append(m.root);
-    if (this.banner) m.body.append(this.bannerEl(this.banner));
+    if (this.banner) this.body.append(this.bannerEl(this.banner));
     if (waiting.length === 0) {
-      m.body.append(
+      this.body.append(
         el("p", "pempty", "Nadie te espera"),
         el("p", "phelp", "Cuando una sesión necesite algo tuyo, aparece acá y como marcador en el 3D."),
       );
       return;
     }
-    const ul = el("ul", "wlist");
+    const ul = el("ul", "wlist dlist");
     const expanded = this.expandedIds(waiting);
     const names = sessionNames(waiting); // codex: disambiguate the project fallback.
     for (const s of waiting) ul.append(this.card(s, expanded.has(s.id), names.get(s.id)!));
-    m.body.append(ul);
+    this.body.append(ul);
+  }
+
+  /** Who asks: «Main» or the subagent of the held permission; null when the core does not say. */
+  private who(s: SessionView): string | null {
+    if (s.wait?.reason === "question") return "Main";
+    const h: ControlPermHold | undefined = this.control.status?.permHolds.find((x) => x.sessionId === s.id);
+    if (!h) return null;
+    if (h.agentId) return this.store.agent(s.id, h.agentId)?.role.label ?? h.agentType ?? "Subagente";
+    return h.agentType ?? "Main";
+  }
+
+  /** The meta line of a card: «<tool> · <rol>», «Pregunta · <rol>» or «Terminó su turno». */
+  private metaText(s: SessionView): string {
+    const w = s.wait!;
+    if (w.reason === "finished") return "Terminó su turno";
+    const who = this.who(s);
+    if (w.reason === "question") return who ? `Pregunta · ${who}` : "Pregunta";
+    // The held permission names the tool actually asked for; waitDetail can say «Agent» while a subagent asks.
+    const hold = this.control.status?.permHolds.find((x) => x.sessionId === s.id);
+    const tool = hold?.toolName ?? (s.waitDetail?.kind === "tool" ? s.waitDetail.tool : "Permiso");
+    return who ? `${tool} · ${who}` : tool;
+  }
+
+  /** An interactive permission whose command is one complete line shows the compact card. */
+  private compactPerm(s: SessionView): boolean {
+    if (s.wait?.reason !== "permission" || this.detail.has(s.id)) return false;
+    const m = this.control.permModeFor(s);
+    return m.kind === "interactive" && permSummary(m.hold).complete;
   }
 
   private card(s: SessionView, expanded: boolean, name: SessionName): HTMLElement {
     const w = s.wait!;
     const alert = w.reason !== "finished"; // v3: question and permission are the accent cards, «Terminó» stays grey.
-    const li = el("li", "wcard card" + (alert ? " wcard--alert" : "") + (s.id === this.store.selectedId ? " sel" : ""));
-    const b = el("button", "whead");
+    const compact = w.reason === "finished" || this.compactPerm(s);
+    const li = el(
+      "li",
+      "dcard wcard card" + (alert ? " dcard--alert wcard--alert" : "") + (compact ? " dcard--compact" : "") + (s.id === this.store.selectedId ? " sel dcard--sel" : ""),
+    );
+    const b = el("button", "whead dcard__head");
     b.type = "button";
     b.dataset.id = s.id;
     b.dataset.fid = `head:${s.id}`;
     b.setAttribute("aria-expanded", String(expanded));
-    const badge = el("span", `wbadge chip ${w.reason}`); // codex: chip retains the textual reason.
-    badge.dataset.tone = w.reason === "finished" ? "done" : "waiting";
-    const icon = el("span", "wicon", REASON_ICON[w.reason]);
+    const icon = el("span", "wicon dcard__icon", REASON_ICON[w.reason]);
     icon.setAttribute("aria-hidden", "true");
-    badge.append(icon, document.createTextNode(REASON_LABEL[w.reason]));
-    const text = el("span", "wtext");
-    const title = el("span", "wtitle", name.title); // codex: full name remains keyboard-accessible.
+    icon.dataset.reason = w.reason;
+    const text = el("span", "wtext dcard__text");
+    const title = el("span", "wtitle dcard__title", name.title); // codex: full name remains keyboard-accessible.
     text.append(title);
     if (name.detail) text.append(el("span", "wproj card__meta", name.detail));
+    // The reason is text (never color or glyph alone): a hidden label, then the meta line.
+    const meta = el("span", "dcard__meta card__meta");
+    meta.append(el("span", "sr-only", `${REASON_LABEL[w.reason]}: `), this.metaText(s));
+    text.append(meta);
     const timer = timeEl(w.since);
-    timer.className = "wtimer";
-    b.append(badge, text, timer);
+    timer.className = "wtimer dcard__timer";
+    b.append(icon, text, timer);
     bindFullSessionName(b, title, name);
     b.addEventListener("click", () => this.h.onSelect(s.id));
     li.append(b);
@@ -348,19 +292,18 @@ export class Panel {
   /** Read-only body of an expanded card (S2: no controls to answer or decide). */
   private cardBody(s: SessionView): HTMLElement {
     const w = s.wait!;
-    const body = el("div", "wbody");
+    const body = el("div", "wbody dcard__body");
     const goClaude = this.button("Ir a Claude", `claude:${s.id}`, () => this.h.onGoClaude(s.id), true);
     if (w.reason === "finished") {
       body.append(
-        el("p", "whint", "Main terminó su turno y no hay subagentes trabajando. Cuando le escribas, la sesión sale de esta lista."),
         el(
           "p",
           "whint",
-          `Sale de esta lista cuando le escribas o ${limitPhrase(this.finishedLimit)} (se cambia en config.json); después queda «inactiva».`,
+          `Main terminó su turno y no hay subagentes trabajando. Sale de esta lista cuando le escribas o ${limitPhrase(this.finishedLimit)} (se cambia en config.json); después queda «inactiva».`,
         ),
       );
       const row = el("div", "wrow");
-      if (this.hasTab("sesion")) row.append(this.button("Ver qué pasó", `timeline:${s.id}`, () => this.h.onTimeline(s.id)));
+      row.append(this.button("Ver qué pasó", `timeline:${s.id}`, () => this.h.onTimeline(s.id)));
       row.append(goClaude);
       body.append(row);
       return body;
@@ -378,7 +321,24 @@ export class Panel {
       return body;
     }
     // S14: with the control on and the permission held, the card is the interactive one
-    if (this.control.permissionBody(body, s)) return body;
+    const compact = this.compactPerm(s);
+    if (this.control.permissionBody(body, s, compact)) {
+      const m = this.control.permModeFor(s);
+      if (m.kind === "interactive" && permSummary(m.hold).complete) {
+        const open = this.detail.has(s.id);
+        const row = el("div", "wrow wdetail");
+        row.append(
+          this.button(open ? "Ocultar detalle" : "Ver detalle", `detail:${s.id}`, () => {
+            if (open) this.detail.delete(s.id);
+            else this.detail.add(s.id);
+            this.signature = "";
+            this.render();
+          }),
+        );
+        body.append(row);
+      }
+      return body;
+    }
     this.permissionBody(body, s);
     const reason = this.control.permReasonFor(s);
     if (reason === "pending") {
@@ -395,10 +355,7 @@ export class Panel {
     row.append(el("span", "wtag chip", "Solo lectura"), goClaude);
     if (reason === "off") {
       row.append(
-        this.button("Ir a Opciones", `opts:${s.id}`, () => {
-          this.openTab("opciones");
-          this.h.onTab?.("opciones");
-        }),
+        this.button("Ir a Opciones", `opts:${s.id}`, () => this.h.onOptions?.()),
       );
     }
     if (reason === "down") row.append(this.button("Reintentar canal", `retry:${s.id}`, () => void this.control.retry()));

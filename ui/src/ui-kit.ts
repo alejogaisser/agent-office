@@ -1,5 +1,7 @@
 // v3 (ADR 0018): the small DOM vocabulary of the dense console look. Only builders: the look is in styles.css.
 
+import { icon, type IconName } from "./icons";
+
 export function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] {
   const e = document.createElement(tag);
   if (cls) e.className = cls;
@@ -108,4 +110,85 @@ export function bigNum(value: string, label: string, tone: "neutral" | "accent" 
   root.dataset.tone = tone;
   root.append(el("span", "bignum__v", value), el("span", "bignum__l", label));
   return root;
+}
+
+export interface CardOptions {
+  title: string;
+  icon: IconName;
+  meta?: string | HTMLElement;
+}
+
+/** Draws the shared header and returns the body for the caller's own content. */
+export function card(host: HTMLElement, options: CardOptions): HTMLElement {
+  const header = el("header", "card__head");
+  const title = el("h2", "card__title");
+  if (host.id) {
+    title.id = host.id + "-title";
+    host.setAttribute("aria-labelledby", title.id);
+  }
+  title.append(icon(options.icon), el("span", undefined, options.title));
+  header.append(title);
+  if (options.meta !== undefined) {
+    const meta = el("div", "card__meta");
+    meta.append(options.meta);
+    header.append(meta);
+  }
+  const body = el("div", "card__body");
+  host.classList.add("card", "dash-card");
+  host.replaceChildren(header, body);
+  return body;
+}
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+export function ring(percent: number | null, text: string, aria: string): SVGSVGElement {
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.classList.add("gauge-ring");
+  svg.setAttribute("viewBox", "0 0 72 72");
+  svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label", aria);
+
+  const circle = (className: string): SVGCircleElement => {
+    const element = document.createElementNS(SVG_NS, "circle");
+    element.setAttribute("cx", "36");
+    element.setAttribute("cy", "36");
+    element.setAttribute("r", "30");
+    element.classList.add(className);
+    return element;
+  };
+  svg.append(circle("gauge-ring__track"));
+  if (percent !== null && Number.isFinite(percent) && percent > 0) {
+    const value = circle("gauge-ring__value");
+    value.setAttribute("pathLength", "100");
+    value.setAttribute("stroke-dasharray", String(Math.min(100, percent)) + " 100");
+    value.setAttribute("transform", "rotate(-90 36 36)");
+    svg.append(value);
+  }
+
+  const label = document.createElementNS(SVG_NS, "text");
+  label.classList.add("gauge-ring__label", "num");
+  label.setAttribute("x", "36");
+  label.setAttribute("y", "36");
+  label.setAttribute("text-anchor", "middle");
+  label.setAttribute("dominant-baseline", "central");
+  if (percent === null) {
+    label.classList.add("gauge-ring__label--empty");
+    label.style.whiteSpace = "pre";
+    const words = text.split(" ");
+    const middle = Math.ceil(words.length / 2);
+    const lines = [words.slice(0, middle).join(" "), words.slice(middle).join(" ")].filter(Boolean);
+    for (const [i, line] of lines.entries()) {
+      const tspan = document.createElementNS(SVG_NS, "tspan");
+      tspan.setAttribute("x", "36");
+      tspan.setAttribute("y", String(36 + (i - (lines.length - 1) / 2) * 10));
+      tspan.textContent = line;
+      // Absolute positions wrap visually; a separator keeps the underlying words distinct.
+      if (i > 0) label.append(" ");
+      label.append(tspan);
+    }
+  } else {
+    label.textContent = text;
+  }
+  svg.append(label);
+  return svg;
 }

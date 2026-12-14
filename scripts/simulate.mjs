@@ -2,7 +2,7 @@
 // Writes synthetic Claude Code sessions into a temp "claude dir" so the app can be
 // exercised without real sessions. No dependencies.
 //
-//   node scripts/simulate.mjs --root <dir> --scenario static|basic|spawn|multi|soak|multi-team|walk|relay|overflow|waiting|waiting-background|waiting-finished|waiting-readonly|waiting-permission|waiting-burst|stale|tasks
+//   node scripts/simulate.mjs --root <dir> --scenario static|basic|spawn|multi|soak|multi-team|walk|relay|overflow|waiting|waiting-background|waiting-finished|waiting-readonly|waiting-permission|waiting-burst|stale|tasks|v4-demo
 //        [--subs 4] [--sessions 5] [--idle] [--minutes 10] [--rate 20] [--seconds 600]
 //        basic:              [--hold <s>]  keep the registry file alive s seconds after end of turn
 //        waiting:            [--quiet] [--question-age <s>] [--answer-after 180]   (prints C_PID; C has its own process)
@@ -48,6 +48,15 @@
 //                            subagents: 3 launched, 1 returned; mixed: subagents, TodoWrite, update_plan, update_plan with no items; none: Main only.
 //                            Prints PHASE <n> <what> (n from 0) and, after each write, EXPECT tasks <c>/<t> <percent> in_progress=<id|none> or
 //                            EXPECT source <plan|todo|tasks|subagents>. --hold keeps the session alive after the last phase (default --seconds).)
+//        v4-demo:            [--hold [<s>]] [--phase-seconds 8] [--with-hook] [--long | --partial] [--settings <file>] [--seconds 600]
+//                            (S21: the state the v4 dashboard is checked with, in 3 phases, one every --phase-seconds. Session «Rediseño legibilidad»
+//                            (project agent-office) has an update_plan list «Analizar, Planificar, Ejecutar, Revisar, Finalizar» and 4 subagents on the
+//                            Software floor; «Paleta actual» asks a question; «Script de backups» is idle. PHASE 0: list, 1st step in progress, architect
+//                            working. PHASE 1: architect returned, step 2. PHASE 2 (final): engineer returned, step 3 (2/5 40), a test engineer works with
+//                            a Bash permission pending, a debugger is idle, and the question is asked. --with-hook runs the installed PermissionRequest and
+//                            PreToolUse hooks (as perm --sub and control --step a), so both cards stay interactive until the hook timeout.
+//                            --long: a 12-step list, 5 completed and the 6th in progress. --partial: Task tools with one update to the unseen id 7.
+//                            Prints PHASE <n> <what> (n from 0) and EXPECT tasks <c>/<t> <percent> in_progress=<id|none>.)
 //        settings-diff:      --orig <file> --new <file>   (S13: needs no --root; prints SETTINGS-DIFF added= userHooksIntact= outsideIdentical= types=)
 //
 // Run the app with AGENT_OFFICE_CLAUDE_DIR=<dir>. Prints `WRITE <iso> <what>` per write.
@@ -107,7 +116,7 @@ if (scenario === "settings-diff") {
 }
 
 if (!root || typeof root !== "string") {
-  console.error("usage: simulate.mjs --root <dir> --scenario static|basic|spawn|multi|soak|multi-team|walk|relay|overflow|waiting|waiting-background|waiting-finished|waiting-readonly|waiting-permission|waiting-burst|stale|timeline|timeline-new|timeline-big|metrics|usage-climb|usage-ranking|flow-basic|flow-nested|flow-main-only|tokens-causes|control|settings-diff|tasks");
+  console.error("usage: simulate.mjs --root <dir> --scenario static|basic|spawn|multi|soak|multi-team|walk|relay|overflow|waiting|waiting-background|waiting-finished|waiting-readonly|waiting-permission|waiting-burst|stale|timeline|timeline-new|timeline-big|metrics|usage-climb|usage-ranking|flow-basic|flow-nested|flow-main-only|tokens-causes|control|settings-diff|tasks|v4-demo");
   process.exit(2);
 }
 const projectsDir = path.join(root, "projects");
@@ -198,8 +207,8 @@ function append(file, lines, what) {
 }
 
 /** `pid` is the process the registry file points at; `registry: false` writes no registry file. */
-function makeSession(index, name, { pid = process.pid, registry = "busy" } = {}) {
-  const cwd = `C:\\sim\\${name}`;
+function makeSession(index, name, { pid = process.pid, registry = "busy", display, project, startedAgo } = {}) {
+  const cwd = `C:\\sim\\${project ?? name}`;
   const slug = cwd.replace(/[^A-Za-z0-9]/g, "-");
   const sid = `00000000-0000-4000-8000-${String(1000 + index).padStart(12, "0")}`;
   const dir = path.join(projectsDir, slug);
@@ -207,11 +216,11 @@ function makeSession(index, name, { pid = process.pid, registry = "busy" } = {})
   const main = path.join(dir, `${sid}.jsonl`);
   fs.writeFileSync(main, userPrompt(cwd) + "\n");
   const regFile = path.join(sessionsDir, `${process.pid}${index === 0 ? "" : String(index).padStart(3, "0")}.json`);
-  const s = { sid, cwd, name, index, pid, regFile, main, subDir: path.join(dir, sid, "subagents"), subs: [] };
+  const s = { sid, cwd, name, index, pid, regFile, main, subDir: path.join(dir, sid, "subagents"), subs: [], display: display ?? `Sim ${name}`, startedAgo: startedAgo ?? index * 60000 };
   if (registry) {
     fs.writeFileSync(
       regFile,
-      JSON.stringify({ pid, sessionId: sid, cwd, name: `Sim ${name}`, status: registry, startedAt: Date.now() - index * 60000, updatedAt: Date.now() }),
+      JSON.stringify({ pid, sessionId: sid, cwd, name: s.display, status: registry, startedAt: Date.now() - s.startedAgo, updatedAt: Date.now() }),
     );
     registryFiles.push(regFile);
   }
@@ -222,14 +231,14 @@ function makeSession(index, name, { pid = process.pid, registry = "busy" } = {})
 function setRegistry(s, status) {
   fs.writeFileSync(
     s.regFile,
-    JSON.stringify({ pid: s.pid, sessionId: s.sid, cwd: s.cwd, name: `Sim ${s.name}`, status, startedAt: Date.now() - s.index * 60000, updatedAt: Date.now() }),
+    JSON.stringify({ pid: s.pid, sessionId: s.sid, cwd: s.cwd, name: s.display, status, startedAt: Date.now() - s.startedAgo, updatedAt: Date.now() }),
   );
   if (!registryFiles.includes(s.regFile)) registryFiles.push(s.regFile);
   log(`registry ${s.name} ${status}`);
 }
 
 /** Spawns a foreground (or background) subagent: parent tool_use + subagent files. */
-function spawnSub(s, i, { idle = false, background = false, role } = {}) {
+function spawnSub(s, i, { idle = false, background = false, role, sleepy = false } = {}) {
   const [type, desc] = role ?? ROLES[i % ROLES.length];
   const agentId = `a${String(i).padStart(3, "0")}${Math.random().toString(16).slice(2, 8)}`;
   const toolUseId = uid("toolu");
@@ -243,11 +252,12 @@ function spawnSub(s, i, { idle = false, background = false, role } = {}) {
     JSON.stringify({ agentType: type, description: desc, toolUseId, spawnDepth: 1 }),
   );
   const file = path.join(s.subDir, `agent-${agentId}.jsonl`);
-  const body = [userPrompt(s.cwd, "simulated sub prompt")];
+  // sleepy: present but quiet, its only line is old, so the core shows it as sleeping (not done, not working)
+  const body = [userPrompt(s.cwd, "simulated sub prompt", sleepy ? Date.now() - 10 * 60000 : undefined)];
   const readId = uid("toolu");
-  body.push(idle ? endTurn() : toolUse(readId, "Read", { file_path: `src/file${i}.ts` }));
+  if (!sleepy) body.push(idle ? endTurn() : toolUse(readId, "Read", { file_path: `src/file${i}.ts` }));
   append(file, body, `subagent ${agentId} (${type})`);
-  s.subs.push({ agentId, file, toolUseId, readId: idle ? null : readId });
+  s.subs.push({ agentId, file, toolUseId, readId: idle || sleepy ? null : readId });
   return s.subs[s.subs.length - 1];
 }
 
@@ -1548,7 +1558,181 @@ async function tasksScenario() {
   if (args.hold) await hold(args.hold === true ? Number(args.seconds ?? 600) : Number(args.hold));
 }
 
+/** S21: the state the v4 dashboard is checked with (see the header). Step text is the demo's own Spanish. */
+async function v4DemoScenario() {
+  const long = args.long === true;
+  const partial = args.partial === true;
+  if (long && partial) {
+    console.error("--long and --partial exclude each other");
+    process.exit(2);
+  }
+  const withHook = args["with-hook"] === true;
+  const phaseMs = Number(args["phase-seconds"] ?? 8) * 1000;
+  const settingsFile = typeof args.settings === "string" ? args.settings : path.join(root, "settings.json");
+  const findHook = (event) => {
+    try {
+      return (readJson(settingsFile).hooks?.[event] ?? []).find(isOurGroup)?.hooks?.find((h) => h?.args?.[0] === "--ao-control-hook") ?? null;
+    } catch {
+      return null;
+    }
+  };
+  const MIN = 60000;
+  const a = makeSession(0, "agent-office", { display: "Rediseño legibilidad", startedAgo: 47 * MIN });
+  const b = makeSession(1, "paleta-actual", { display: "Paleta actual", startedAgo: 12 * MIN });
+  const c = makeSession(2, "backups", { display: "Script de backups", startedAgo: 185 * MIN });
+  append(b.main, [toolUse(uid("toolu"), "Read", { file_path: "styles.css" })], "Paleta actual working");
+  // quiet for 10 minutes: Main shows as idle (not working) once the core ticks
+  fs.writeFileSync(c.main, userPrompt(c.cwd, "simulated prompt", Date.now() - 10 * 60000) + "\n");
+  setRegistry(c, "idle");
+  console.log("READY v4-demo");
+
+  const call = (name, input) => {
+    const id = uid("toolu");
+    return [toolUse(id, name, input), toolResult(id, "ok")];
+  };
+  const plan = (input) => call(PLAN_TOOL, input);
+  const NAMES = ["Analizar", "Planificar", "Ejecutar", "Revisar", "Finalizar"];
+  const LONG = ["Analizar", "Relevar", "Planificar", "Diseñar", "Implementar", "Probar", "Revisar", "Documentar", "Ajustar", "Medir", "Pulir", "Finalizar"];
+  const list = (names, done, current) => ({
+    items: planItems(names.map((n, i) => [n, i < done ? "completed" : i === current ? "in_progress" : "pending"])),
+    intro: "Rediseño de la interfaz",
+    scope: "global",
+  });
+  const update = (taskId, input) => call("TaskUpdate", { taskId: String(taskId), ...input });
+  const expectTasks = (counts, inProgress) => console.log(`EXPECT tasks ${counts} in_progress=${inProgress ?? "none"}`);
+  const ROLE = {
+    architect: ["gaisser-agents:software-architect", "Planificar el rediseño"],
+    engineer: ["gaisser-agents:software-engineer", "Implementar el tablero"],
+    tester: ["gaisser-agents:software-test-engineer", "Verificar la interfaz"],
+    debugger: ["gaisser-agents:software-debugger", "Buscar el defecto de foco"],
+  };
+  const hooks = [];
+  const runHook = (event, stdinObj, onDone) => {
+    const group = findHook(event);
+    if (!group) {
+      console.log(`NO-HOOK ${event}`);
+      return;
+    }
+    const t0 = Date.now();
+    hooks.push(
+      new Promise((resolve) => {
+        const child = spawn(group.command, group.args ?? [], { stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
+        let out = "";
+        child.stdout.on("data", (d) => (out += d));
+        child.stdin.on("error", () => {});
+        child.stdin.end(JSON.stringify(stdinObj));
+        child.on("error", () => resolve({ code: -1, signal: null, out: "" }));
+        child.on("close", (code, signal) => resolve({ code, signal, out: out.trim() }));
+      }).then(async (r) => {
+        console.log(`HOOK-END ${event} exit=${r.code ?? (r.signal ? "killed" : "none")} ms=${Date.now() - t0} out=${r.out === "" ? '""' : r.out}`);
+        if (r.out !== "") {
+          await sleep(300);
+          onDone();
+        }
+      }),
+    );
+  };
+
+  let phase = 0;
+  const step = async (what, run, expect) => {
+    if (phase > 0) await sleep(phaseMs);
+    await run();
+    console.log(`PHASE ${phase++} ${what}`);
+    expect();
+  };
+  let architect;
+  let engineer;
+  await step(
+    "list written, architect working",
+    async () => {
+      if (partial) {
+        const creates = [];
+        NAMES.forEach((n, i) => {
+          const id = uid("toolu");
+          creates.push(toolUse(id, "TaskCreate", { subject: n, description: "demo", activeForm: `${n} en curso` }), taskCreatedResult(id, i + 1, n));
+        });
+        append(a.main, [...creates, ...update(1, { status: "completed" }), ...update(7, { status: "in_progress" })], "Task tools with an unseen id 7");
+      } else {
+        append(a.main, plan(long ? list(LONG, 5, 5) : list(NAMES, 0, 0)), long ? "update_plan list of 12" : "update_plan list of 5");
+      }
+      architect = spawnSub(a, 0, { role: ROLE.architect });
+    },
+    () => (partial ? expectTasks("1/6 16", "7") : long ? expectTasks("5/12 41", "6") : expectTasks("0/5 0", "1")),
+  );
+  await step(
+    "architect returned, step 2 in progress",
+    async () => {
+      append(a.main, [toolResult(architect.toolUseId, "listo")], "architect returned");
+      if (!long && !partial) append(a.main, plan({ advance: true }), "update_plan advance");
+      engineer = spawnSub(a, 1, { role: ROLE.engineer });
+    },
+    () => (partial ? expectTasks("1/6 16", "7") : long ? expectTasks("5/12 41", "6") : expectTasks("1/5 20", "2")),
+  );
+  await step(
+    "engineer returned, tester waits for a permission, question asked",
+    async () => {
+      append(a.main, [toolResult(engineer.toolUseId, "listo")], "engineer returned");
+      if (!long && !partial) append(a.main, plan({ advance: true }), "update_plan advance");
+      const tester = spawnSub(a, 2, { role: ROLE.tester });
+      spawnSub(a, 3, { sleepy: true, role: ROLE.debugger });
+      const bashId = uid("toolu");
+      const command = "npm --prefix ui run build";
+      const toolInput = { command, description: "Compila la interfaz" };
+      append(tester.file, [toolResult(tester.readId, "ok"), toolUse(bashId, "Bash", toolInput)], `perm Bash ${Date.now()}`);
+      setRegistry(a, "waiting");
+      const qid = uid("toolu");
+      append(b.main, [askQuestions(qid, [DEFAULT_QUESTION])], `ask ${Date.now()}`);
+      setRegistry(b, "waiting");
+      if (withHook) {
+        runHook(
+          "PermissionRequest",
+          {
+            session_id: a.sid,
+            transcript_path: tester.file,
+            cwd: a.cwd,
+            permission_mode: "default",
+            hook_event_name: "PermissionRequest",
+            tool_name: "Bash",
+            tool_input: toolInput,
+            permission_suggestions: [],
+            agent_id: tester.agentId,
+            agent_type: ROLE.tester[0],
+          },
+          () => {
+            append(tester.file, [toolResult(bashId, "ok")], "result perm");
+            setRegistry(a, "busy");
+          },
+        );
+        runHook(
+          "PreToolUse",
+          {
+            session_id: b.sid,
+            transcript_path: b.main,
+            cwd: b.cwd,
+            permission_mode: "default",
+            hook_event_name: "PreToolUse",
+            tool_name: "AskUserQuestion",
+            tool_input: { questions: [DEFAULT_QUESTION] },
+            tool_use_id: qid,
+          },
+          () => {
+            append(b.main, [answer(qid)], "result ask");
+            setRegistry(b, "busy");
+          },
+        );
+      }
+    },
+    () => (partial ? expectTasks("1/6 16", "7") : long ? expectTasks("5/12 41", "6") : expectTasks("2/5 40", "3")),
+  );
+  console.log("DONE v4-demo");
+  const holding = args.hold ? hold(args.hold === true ? Number(args.seconds ?? 600) : Number(args.hold)) : Promise.resolve();
+  await Promise.all([holding, ...hooks]);
+}
+
 switch (scenario) {
+  case "v4-demo":
+    await v4DemoScenario();
+    break;
   case "tasks":
     await tasksScenario();
     break;

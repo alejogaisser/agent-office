@@ -3,12 +3,7 @@ import { lighting } from "./scene/lighting";
 import type { OfficeScene } from "./scene/office";
 import type { Store } from "./store";
 import type { SessionView, TaskListView } from "./types";
-
-const startTime = new Intl.DateTimeFormat("es-AR", {
-  hour: "2-digit",
-  minute: "2-digit",
-  hourCycle: "h23",
-});
+import { elapsed, hhmm } from "./view-models";
 
 function taskLine(tasks: TaskListView | null | undefined): string {
   if (!tasks) return "sel tasks -";
@@ -16,18 +11,9 @@ function taskLine(tasks: TaskListView | null | undefined): string {
   return `sel tasks ${tasks.completed}/${tasks.total} ${tasks.percent}% src=${tasks.source} in=${id} partial=${tasks.partial ? "yes" : "no"}`;
 }
 
-function sessionElapsed(ms: number): string {
-  const minutes = Math.max(0, Math.floor(ms / 60_000));
-  if (minutes === 0) return "<1 min";
-  const hours = Math.floor(minutes / 60);
-  if (hours === 0) return `${minutes} min`;
-  if (hours >= 24) return `${Math.floor(hours / 24)} d ${hours % 24} h`;
-  return `${hours} h ${String(minutes % 60).padStart(2, "0")} min`;
-}
-
 function startLine(startedAt: number | undefined): string {
   if (startedAt === undefined || !Number.isFinite(new Date(startedAt).getTime())) return "sel inicio -";
-  return `sel inicio ${startTime.format(startedAt)} · transcurrido ${sessionElapsed(Date.now() - startedAt)}`;
+  return `sel inicio ${hhmm(startedAt)} · transcurrido ${elapsed(Date.now() - startedAt)}`;
 }
 
 function tokenLine(session: SessionView | null): string {
@@ -40,6 +26,23 @@ function tokenLine(session: SessionView | null): string {
     return `${role.label} ${percent.toFixed(1)}%`;
   });
   return [`sel tokens ${(total / 10_000).toFixed(1)} k`, ...shares].join(" · ");
+}
+
+const REGIONS = ["dash", "topnav", "wf-active", "wf-agents", "wf-flow", "stage", "decisions", "trace", "progress", "resources", "summary"] as const;
+
+function layoutLine(): string {
+  const dash = document.getElementById("dash");
+  const html = document.documentElement;
+  const width = html.clientWidth;
+  const height = html.clientHeight;
+  const columns = dash && !dash.hidden
+    ? getComputedStyle(dash).gridTemplateColumns.trim().split(/\s+/).length
+    : window.matchMedia("(max-width: 999px)").matches ? 1 : 3;
+  const scroll = html.scrollHeight > height || !!dash && dash.scrollHeight > dash.clientHeight;
+  const hscroll = html.scrollWidth > width || !!dash && dash.scrollWidth > dash.clientWidth;
+  const found = REGIONS.filter((id) => id !== "dash" && document.getElementById(id)).length;
+  return "layout " + width + "x" + height + " cols=" + columns + " scroll=" + (scroll ? "yes" : "no")
+    + " hscroll=" + (hscroll ? "yes" : "no") + " regions=" + found + "/10";
 }
 
 let lastDeltaAt = 0;
@@ -69,6 +72,8 @@ export function initDebug(el: HTMLElement, store: Store, office: OfficeScene): v
     const selected = store.selected();
     el.textContent = [
       `frames ${stats.frames}`,
+      layoutLine(),
+      `stage ${stage}`,
       `hora ${lighting.time} (${lighting.source})`,
       `fps ${moving.fps.toFixed(1)} · reposo ${idle.fps.toFixed(1)}`,
       `frameMs p95 ${moving.p95.toFixed(1)} · ${moving.samples} muestras`,
@@ -91,7 +96,6 @@ export function initDebug(el: HTMLElement, store: Store, office: OfficeScene): v
       `calls ${r.calls}`,
       `geometries ${r.geometries}`,
       `fit ${fit.ok ? "ok" : "BAD"} (${Math.round(fit.fill * 100)}%)`,
-      `stage ${stage}`,
       taskLine(selected?.tasks),
       startLine(selected?.startedAt),
       tokenLine(selected),

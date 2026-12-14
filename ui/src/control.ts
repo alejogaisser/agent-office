@@ -308,10 +308,10 @@ export class ControlUi {
   }
 
   /** S14: draws the interactive permission card into `body`. False when the card is read-only. */
-  permissionBody(body: HTMLElement, s: SessionView): boolean {
+  permissionBody(body: HTMLElement, s: SessionView, compact = false): boolean {
     const m = this.permModeFor(s);
     if (m.kind !== "interactive") return false;
-    body.append(this.permCard(s, m.hold));
+    body.append(this.permCard(s, m.hold, compact));
     return true;
   }
 
@@ -323,15 +323,15 @@ export class ControlUi {
     });
   }
 
-  private permCard(s: SessionView, h: ControlPermHold): HTMLElement {
+  private permCard(s: SessionView, h: ControlPermHold, compact: boolean): HTMLElement {
     const sending = h.sending;
-    const box = el("div", "wperm");
+    const box = el("div", compact ? "wperm wperm--compact" : "wperm");
     box.dataset.control = "perm";
     box.dataset.holdId = h.holdId;
-    const intro = el("p", "whint", "Pide permiso para usar ");
+    const intro = el("p", "whint wintro", "Pide permiso para usar ");
     intro.append(el("strong", undefined, h.toolName), ":");
     box.append(intro);
-    if (h.agentId || h.agentType) box.append(el("p", "wagent", `Lo pide ${this.who(s, h)} (subagente).`));
+    if (h.agentId || h.agentType) box.append(el("p", "wagent wintro", `Lo pide ${this.who(s, h)} (subagente).`));
     for (const e of permDetail(h, s.id)) {
       box.append(e);
       if (e instanceof HTMLPreElement) {

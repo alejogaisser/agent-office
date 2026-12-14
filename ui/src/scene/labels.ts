@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { camera } from "./renderer";
 import type { Cell } from "../types";
+import type { Mark } from "../view-models";
 
 /** One DOM label per cell. Positions change only when the camera changes, not every frame. */
 export class Labels {
@@ -25,12 +26,11 @@ export class Labels {
     }
   }
 
-  /** Done tally and state next to the room name: « · trabaja» (lit) or « · espera» (dim); `data-light` always. */
+  /** Keep the room name and its completed tally; the individuals show their own state. */
   set(key: string, state: { done: number; light: "lit" | "dim" | "dark" }): void {
     const it = this.items.get(key);
     if (!it) return;
-    const suffix = state.light === "lit" ? " · trabaja" : state.light === "dim" ? " · espera" : "";
-    const text = (state.done > 0 ? `${it.base} ✓${state.done}` : it.base) + suffix;
+    const text = state.done > 0 ? `${it.base} ✓${state.done}` : it.base;
     if (it.el.textContent !== text) it.el.textContent = text;
     if (it.el.dataset.light !== state.light) it.el.dataset.light = state.light;
   }
@@ -52,6 +52,85 @@ export class Labels {
 
   clear(): void {
     for (const it of this.items.values()) it.el.remove();
+    this.items.clear();
+  }
+}
+
+interface Callout {
+  plate: HTMLDivElement;
+  name: HTMLElement;
+  mark: HTMLElement;
+  status: HTMLElement;
+  world: THREE.Vector3;
+}
+
+/** A plate per assigned place. Its leader points to the desk, even while the agent walks. */
+export class Callouts {
+  private items = new Map<string, Callout>();
+  private projected = new THREE.Vector3();
+
+  constructor(private parent: HTMLElement) {}
+
+  build<T>(occupants: ReadonlyMap<string, T>, anchor: (occupant: T, id: string, out: THREE.Vector3) => void): void {
+    for (const [id, callout] of this.items) {
+      if (occupants.has(id)) continue;
+      callout.plate.remove();
+      this.items.delete(id);
+    }
+
+    for (const [id, occupant] of occupants) {
+      let callout = this.items.get(id);
+      if (!callout) {
+        const plate = document.createElement("div");
+        plate.className = "scene-callout";
+        plate.dataset.agentId = id;
+
+        const name = document.createElement("strong");
+        name.className = "scene-callout__name";
+        const statusRow = document.createElement("span");
+        statusRow.className = "scene-callout__status";
+        const mark = document.createElement("span");
+        mark.className = "scene-callout__mark";
+        mark.setAttribute("aria-hidden", "true");
+        const status = document.createElement("span");
+        status.className = "scene-callout__text";
+
+        statusRow.append(mark, status);
+        plate.append(name, statusRow);
+        this.parent.append(plate);
+
+        callout = { plate, name, mark, status, world: new THREE.Vector3() };
+        this.items.set(id, callout);
+      }
+      anchor(occupant, id, callout.world);
+    }
+  }
+
+  set(agentId: string, state: { name: string; mark: Mark; text: string }): void {
+    const callout = this.items.get(agentId);
+    if (!callout) return;
+    if (callout.name.textContent !== state.name) callout.name.textContent = state.name;
+    if (callout.status.textContent !== state.text) callout.status.textContent = state.text;
+    if (callout.plate.dataset.mark !== state.mark) {
+      callout.plate.dataset.mark = state.mark;
+      callout.mark.textContent = state.mark === "done" ? "✓" : "";
+    }
+  }
+
+  reposition(width: number, height: number): void {
+    if (width === 0 || height === 0) return;
+    for (const { plate, world } of this.items.values()) {
+      const { x, y } = this.projected.copy(world).project(camera);
+      const visible = Math.abs(x) <= 1.05 && Math.abs(y) <= 1.05;
+      if (plate.hidden === visible) plate.hidden = !visible;
+      if (!visible) continue;
+      const transform = `translate(${((x + 1) / 2) * width}px, ${((1 - y) / 2) * height}px)`;
+      if (plate.style.transform !== transform) plate.style.transform = transform;
+    }
+  }
+
+  clear(): void {
+    for (const { plate } of this.items.values()) plate.remove();
     this.items.clear();
   }
 }

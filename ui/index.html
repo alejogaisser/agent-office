@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="es-AR">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -7,26 +7,33 @@
     <title>Agent Office</title>
   </head>
   <body>
-    <header id="topbar" aria-label="Resumen en vivo"></header>
-    <div id="app">
-      <aside id="sidebar"></aside>
-      <main id="stage">
+    <header id="topnav" aria-label="Navegación principal"></header>
+    <main id="dash" aria-label="Centro de control">
+      <section id="wf-active"></section>
+      <section id="decisions" tabindex="0"></section>
+      <section id="wf-flow" tabindex="0"></section>
+      <section id="stage" aria-label="Oficina" tabindex="0">
         <canvas id="scene"></canvas>
         <div id="overlay"></div>
         <div id="sign"></div>
-        <div id="wait-pills" role="group" aria-label="Otras sesiones que te esperan" hidden></div>
-        <div id="viewctl">
-          <button id="rot-left" type="button" title="Rotate left">&#x27F2;</button>
-          <button id="fit" type="button" title="Fit to view">Fit</button>
-          <button id="rot-right" type="button" title="Rotate right">&#x27F3;</button>
+        <div id="viewctl" role="group" aria-label="Controles de la vista">
+          <button id="rot-left" type="button" title="Girar a la izquierda" aria-label="Girar a la izquierda">&#x27F2;</button>
+          <button id="fit" type="button" title="Ajustar a la vista">Ajustar</button>
+          <button id="rot-right" type="button" title="Girar a la derecha" aria-label="Girar a la derecha">&#x27F3;</button>
         </div>
-        <button id="panel-pill" type="button" hidden aria-label="Abrir el panel"></button>
         <div id="empty" hidden></div>
         <div id="tooltip" hidden></div>
         <pre id="debug" hidden></pre>
-      </main>
-      <aside id="panel" aria-label="Panel de Agent Office"></aside>
-    </div>
+      </section>
+      <section id="progress" tabindex="0"></section>
+      <section id="wf-agents" tabindex="0"></section>
+      <section id="trace"></section>
+      <section id="resources"></section>
+      <section id="summary" tabindex="0"></section>
+    </main>
+    <main id="view" class="view" hidden>
+      <aside id="sidebar" aria-label="Sesiones"></aside>
+    </main>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

@@ -4,7 +4,7 @@
 .DESCRIPTION
   Finds the visible top-level window of class "Tauri Window" owned by the app process
   (Get-Process MainWindowHandle is the hidden "Tao Thread Event Target" window, lesson 2026-11-28),
-  brings it forward, copies its client rect with CopyFromScreen (or PrintWindow with -PrintWindow: flag 2 render-full-content plus 1 client-only, so the crop matches),
+  copies its client rect with PrintWindow (flags 2|1) or brings it forward for CopyFromScreen,
   crops, saves a PNG and prints one JSON line:
   {width,height,nearBlackPct,accentPct,otherHuePct,cyanPct,hash,out}
   All percentages are of the cropped pixels. HSV definitions (hue in degrees, S and V in 0..1):
@@ -19,17 +19,22 @@
   Use this process id instead of looking it up by name.
 .PARAMETER Crop
   "x,y,w,h" in client-area pixels. Omit it for the whole client area. The F3 line `stage` prints the canvas crop.
+.PARAMETER Size
+  "WxH" in logical client-area pixels. Omit it to keep the current window size.
 .PARAMETER Out
   PNG path (default: capture-<yyyyMMdd-HHmmss>.png in the current folder).
 .PARAMETER PrintWindow
   Use PrintWindow (flags 2|1) instead of CopyFromScreen, so the window can be covered or behind another one.
 .EXAMPLE
   pwsh scripts/capture-window.ps1 -Name agent-office -Crop 200,60,700,500 -Out stage.png
+.EXAMPLE
+  pwsh scripts/capture-window.ps1 -ProcessId 12345 -Size 1200x760 -PrintWindow -Out dashboard.png
 #>
 param(
   [string]$Name = "agent-office",
   [ValidateRange(1, 2147483647)][int]$ProcessId,
   [string]$Crop,
+  [ValidatePattern('^[1-9][0-9]*[xX][1-9][0-9]*$')][string]$Size,
   [string]$Out,
   [switch]$PrintWindow
 )
@@ -37,7 +42,7 @@ param(
 $ErrorActionPreference = "Stop"
 
 Add-Type -AssemblyName System.Drawing
-Add-Type -TypeDefinition @"
+$captureSource = @'
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
@@ -59,6 +64,12 @@ public static class AoCapture {
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
   [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr dc, uint flags);
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr h);
+  [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr h);
+  [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+  [DllImport("user32.dll", SetLastError = true)] static extern bool GetWindowRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll", SetLastError = true)]
+  static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int height, uint flags);
 
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
   [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
@@ -75,6 +86,27 @@ public static class AoCapture {
       return true;
     }, IntPtr.Zero);
     return found;
+  }
+
+  public static void SetLogicalClient(IntPtr h, int width, int height) {
+    // Per-monitor aware coordinates keep non-client borders and DPI in the same pixel units.
+    IntPtr previousDpi = SetThreadDpiAwarenessContext(new IntPtr(-4));
+    try {
+      RECT outer, inner;
+      if (!GetWindowRect(h, out outer) || !GetClientRect(h, out inner))
+        throw new InvalidOperationException("Could not read the Tauri window size.");
+      uint dpi = GetDpiForWindow(h);
+      if (dpi == 0) throw new InvalidOperationException("Could not read the Tauri window DPI.");
+      int w = checked((int)Math.Round(width * (dpi / 96.0), MidpointRounding.AwayFromZero)
+        + (outer.Right - outer.Left) - (inner.Right - inner.Left));
+      int ht = checked((int)Math.Round(height * (dpi / 96.0), MidpointRounding.AwayFromZero)
+        + (outer.Bottom - outer.Top) - (inner.Bottom - inner.Top));
+      const uint noMoveOrActivate = 0x0016; // SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE
+      if (!SetWindowPos(h, IntPtr.Zero, 0, 0, w, ht, noMoveOrActivate))
+        throw new InvalidOperationException("SetWindowPos failed: " + Marshal.GetLastWin32Error());
+    } finally {
+      if (previousDpi != IntPtr.Zero) SetThreadDpiAwarenessContext(previousDpi);
+    }
   }
 
   public static Bitmap Grab(IntPtr h, bool print) {
@@ -128,7 +160,13 @@ public static class AoCapture {
     return hash;
   }
 }
-"@ -ReferencedAssemblies System.Drawing
+'@
+$references = @("System.Drawing")
+if ($PSVersionTable.PSEdition -eq "Core") {
+  $references += "System.Collections", "System.Drawing.Primitives", "System.Security.Cryptography", [System.Drawing.Bitmap].Assembly.Location
+  $references += @(Get-ChildItem -LiteralPath $PSHOME -Filter "System.Private.Windows*.dll" | ForEach-Object FullName)
+}
+Add-Type -TypeDefinition $captureSource -ReferencedAssemblies $references
 
 [void][AoCapture]::SetProcessDPIAware()
 
@@ -139,11 +177,18 @@ if ($ProcessId) {
   foreach ($p in Get-Process -Name $Name -ErrorAction SilentlyContinue) { [void]$pids.Add([uint32]$p.Id) }
 }
 if ($pids.Count -eq 0) { throw "No process named '$Name' (use -ProcessId or start the app)." }
+if ($Size -and $pids.Count -gt 1) { throw "Use -ProcessId with -Size when multiple instances are running." }
 
 $hwnd = [AoCapture]::Find($pids)
 if ($hwnd -eq [IntPtr]::Zero) { throw "No visible 'Tauri Window' for the process. Is the window minimized to the tray?" }
-if ([AoCapture]::IsIconic($hwnd)) { [void][AoCapture]::ShowWindow($hwnd, 9) }
-[void][AoCapture]::SetForegroundWindow($hwnd)
+if ([AoCapture]::IsIconic($hwnd) -or ($Size -and [AoCapture]::IsZoomed($hwnd))) {
+  [void][AoCapture]::ShowWindow($hwnd, 9)
+}
+if ($Size) {
+  $width, $height = $Size -split 'x'
+  [AoCapture]::SetLogicalClient($hwnd, [int]$width, [int]$height)
+}
+if (!$PrintWindow) { [void][AoCapture]::SetForegroundWindow($hwnd) }
 Start-Sleep -Milliseconds 300
 
 $full = [AoCapture]::Grab($hwnd, [bool]$PrintWindow)
