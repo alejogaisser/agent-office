@@ -1,7 +1,10 @@
 // v3 (ADR 0018): fibers are the glowing lines between rooms that hand work to each other.
-// One LineSegments (the curves) and one Points (the particles, a tiny shader, no texture).
+// One instanced LineSegments2 for the curves and one Points for the particles.
 // Nothing here runs a timer: particles move only on ambient frames, bursts are finite tweens.
 import * as THREE from "three";
+import { LineMaterial } from "three/examples/jsm/lines/LineMaterial.js";
+import { LineSegments2 } from "three/examples/jsm/lines/LineSegments2.js";
+import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeometry.js";
 import { sceneColor } from "../theme";
 import { isHidden, pixelRatio, runTween } from "./renderer";
 import { killTween, type Tween } from "./tweens";
@@ -19,6 +22,8 @@ const MAX_LINKS = 24;
 const MAX_LINK_PARTICLES = 192;
 const MAX_PER_LINK = 8;
 const SEGMENTS = 24;
+const WORK_DASH_PX = 2;
+const IDLE_DASH_PX = 0.8;
 const BURST_SLOTS = 6;
 const BURST_PARTICLES = 12;
 const RESERVED = BURST_SLOTS * BURST_PARTICLES; // 72
@@ -109,11 +114,11 @@ function curvePoint(p: Placed | { a: THREE.Vector3; b: THREE.Vector3; c: THREE.V
 }
 
 export class Fibers {
-  private lines: THREE.LineSegments;
+  private lines: LineSegments2;
   private points: THREE.Points;
-  private linePos: THREE.BufferAttribute;
-  private lineColor: THREE.BufferAttribute;
-  private lineDistance: THREE.BufferAttribute;
+  private linePos: THREE.InstancedInterleavedBuffer;
+  private lineColor: THREE.InstancedInterleavedBuffer;
+  private lineDistanceAndWidth: THREE.InstancedInterleavedBuffer;
   private pointPos: THREE.BufferAttribute;
   private pointColor: THREE.BufferAttribute;
   private material: THREE.ShaderMaterial;
@@ -124,7 +129,6 @@ export class Fibers {
   private moving = false;
   private tmp = new THREE.Vector3();
   private colors = {
-    work: new THREE.Color(sceneColor("fiberWork")),
     idle: new THREE.Color(sceneColor("fiberIdle")),
     particle: new THREE.Color(sceneColor("particle")),
   };
@@ -135,21 +139,28 @@ export class Fibers {
     private group: THREE.Group,
     private centerOf: (key: string) => THREE.Vector3 | null,
   ) {
-    const lineGeo = new THREE.BufferGeometry();
-    this.linePos = new THREE.BufferAttribute(new Float32Array(MAX_LINKS * SEGMENTS * 2 * 3), 3);
-    this.lineColor = new THREE.BufferAttribute(new Float32Array(MAX_LINKS * SEGMENTS * 2 * 3), 3);
+    const lineGeo = new LineSegmentsGeometry();
+    const capacity = MAX_LINKS * SEGMENTS;
+    this.linePos = new THREE.InstancedInterleavedBuffer(new Float32Array(capacity * 6), 6);
+    this.lineColor = new THREE.InstancedInterleavedBuffer(new Float32Array(capacity * 6), 6);
+    this.lineDistanceAndWidth = new THREE.InstancedInterleavedBuffer(new Float32Array(capacity * 3), 3);
     this.linePos.setUsage(THREE.DynamicDrawUsage);
     this.lineColor.setUsage(THREE.DynamicDrawUsage);
-    lineGeo.setAttribute("position", this.linePos);
-    lineGeo.setAttribute("color", this.lineColor);
-    lineGeo.setDrawRange(0, 0);
-    this.lines = new THREE.LineSegments(lineGeo, new THREE.LineDashedMaterial({
-      vertexColors: true, dashSize: 0.24, gapSize: 0.22,
-    }));
-    this.lines.computeLineDistances();
-    // Update the same attribute on deltas so WebGL keeps one distance buffer per floor.
-    this.lineDistance = lineGeo.getAttribute("lineDistance") as THREE.BufferAttribute;
-    this.lineDistance.setUsage(THREE.DynamicDrawUsage);
+    this.lineDistanceAndWidth.setUsage(THREE.DynamicDrawUsage);
+    lineGeo.setAttribute("instanceStart", new THREE.InterleavedBufferAttribute(this.linePos, 3, 0));
+    lineGeo.setAttribute("instanceEnd", new THREE.InterleavedBufferAttribute(this.linePos, 3, 3));
+    lineGeo.setAttribute("instanceColorStart", new THREE.InterleavedBufferAttribute(this.lineColor, 3, 0));
+    lineGeo.setAttribute("instanceColorEnd", new THREE.InterleavedBufferAttribute(this.lineColor, 3, 3));
+    lineGeo.setAttribute("instanceDistanceStart", new THREE.InterleavedBufferAttribute(this.lineDistanceAndWidth, 1, 0));
+    lineGeo.setAttribute("instanceDistanceEnd", new THREE.InterleavedBufferAttribute(this.lineDistanceAndWidth, 1, 1));
+    lineGeo.setAttribute("instanceWidth", new THREE.InterleavedBufferAttribute(this.lineDistanceAndWidth, 1, 2));
+    lineGeo.instanceCount = 0;
+    const lineMat = new LineMaterial({ vertexColors: true, dashed: true, dashSize: 0.24, gapSize: 0.22 });
+    // Batch both widths together. LineSegments2 supplies viewport resolution when it draws.
+    lineMat.vertexShader = lineMat.vertexShader
+      .replace("uniform vec2 resolution;", "uniform vec2 resolution;\nattribute float instanceWidth;")
+      .replace("offset *= linewidth;", "offset *= instanceWidth;");
+    this.lines = new LineSegments2(lineGeo, lineMat);
     this.lines.frustumCulled = false;
 
     const pointGeo = new THREE.BufferGeometry();
@@ -194,7 +205,7 @@ export class Fibers {
     this.placed = [];
     for (let i = 0; i < MAX_LINK_PARTICLES; i++) this.hide(i);
     let first = 0;
-    let vertex = 0;
+    let segment = 0;
     for (const link of links.slice(0, MAX_LINKS)) {
       const a = this.centerOf(link.from);
       const b = this.centerOf(link.to);
@@ -203,19 +214,31 @@ export class Fibers {
       const c = a.clone().add(b).multiplyScalar(0.5);
       c.y = 1.6 + 0.08 * a.distanceTo(b);
       const placed: Placed = { link, a, b, c, first };
-      const color = link.working ? this.colors.work : this.colors.idle;
+      // Use the brighter red shared with the particles so the dash separates from the lit floor.
+      const color = link.working ? this.colors.particle : this.colors.idle;
+      const width = link.working ? WORK_DASH_PX : IDLE_DASH_PX;
       let distance = 0;
       const prev = curvePoint(placed, 0, new THREE.Vector3());
       for (let s = 1; s <= SEGMENTS; s++) {
         const next = curvePoint(placed, s / SEGMENTS, this.tmp);
-        this.lineDistance.setX(vertex, distance);
+        const stats = segment * 3;
+        this.lineDistanceAndWidth.array[stats] = distance;
         distance += prev.distanceTo(next);
-        this.lineDistance.setX(vertex + 1, distance);
-        this.linePos.setXYZ(vertex, prev.x, prev.y, prev.z);
-        this.linePos.setXYZ(vertex + 1, next.x, next.y, next.z);
-        this.lineColor.setXYZ(vertex, color.r, color.g, color.b);
-        this.lineColor.setXYZ(vertex + 1, color.r, color.g, color.b);
-        vertex += 2;
+        this.lineDistanceAndWidth.array[stats + 1] = distance;
+        this.lineDistanceAndWidth.array[stats + 2] = width;
+        const pair = segment * 6;
+        const positions = this.linePos.array;
+        positions[pair] = prev.x;
+        positions[pair + 1] = prev.y;
+        positions[pair + 2] = prev.z;
+        positions[pair + 3] = next.x;
+        positions[pair + 4] = next.y;
+        positions[pair + 5] = next.z;
+        const colors = this.lineColor.array;
+        colors[pair] = colors[pair + 3] = color.r;
+        colors[pair + 1] = colors[pair + 4] = color.g;
+        colors[pair + 2] = colors[pair + 5] = color.b;
+        segment++;
         prev.copy(next);
       }
       for (let j = 0; j < link.particles; j++) this.setColor(first + j, link.working ? this.colors.particle : this.colors.idle);
@@ -223,10 +246,10 @@ export class Fibers {
       this.placed.push(placed);
     }
     this.particleCount = first;
-    this.lines.geometry.setDrawRange(0, vertex);
+    this.lines.geometry.instanceCount = segment;
     this.linePos.needsUpdate = true;
     this.lineColor.needsUpdate = true;
-    this.lineDistance.needsUpdate = true;
+    this.lineDistanceAndWidth.needsUpdate = true;
     this.pointColor.needsUpdate = true;
     this.placeStatic();
   }
@@ -323,7 +346,7 @@ export class Fibers {
     this.busy.fill(null);
     this.group.remove(this.lines, this.points);
     this.lines.geometry.dispose();
-    (this.lines.material as THREE.Material).dispose();
+    this.lines.material.dispose();
     this.points.geometry.dispose();
     this.material.dispose();
   }
