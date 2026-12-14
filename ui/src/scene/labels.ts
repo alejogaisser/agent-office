@@ -129,6 +129,29 @@ export class Callouts {
     }
   }
 
+  /** Place the notice clear of Claude's plate, without moving the desk anchor. */
+  separateMarker(marker: HTMLElement): void {
+    const main = this.items.get("main")?.plate;
+    if (!main || main.hidden || marker.style.display === "none") return;
+    const plate = main.getBoundingClientRect();
+    const notice = marker.getBoundingClientRect();
+    if (plate.width === 0 || notice.width === 0 || plate.right <= notice.left || plate.left >= notice.right
+        || plate.bottom <= notice.top || plate.top >= notice.bottom) return;
+
+    const gap = 8;
+    const bounds = this.parent.getBoundingClientRect();
+    const offsets = [
+      { x: 0, y: plate.top - notice.bottom - gap },
+      { x: 0, y: plate.bottom - notice.top + gap },
+      { x: plate.left - notice.right - gap, y: 0 },
+      { x: plate.right - notice.left + gap, y: 0 },
+    ];
+    offsets.sort((a, b) => Math.abs(a.x) + Math.abs(a.y) - Math.abs(b.x) - Math.abs(b.y));
+    const offset = offsets.find(({ x, y }) => notice.left + x >= bounds.left && notice.right + x <= bounds.right
+      && notice.top + y >= bounds.top && notice.bottom + y <= bounds.bottom);
+    if (offset) marker.style.transform += ` translate(${offset.x}px, ${offset.y}px)`;
+  }
+
   clear(): void {
     for (const { plate } of this.items.values()) plate.remove();
     this.items.clear();

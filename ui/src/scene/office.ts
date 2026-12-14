@@ -444,8 +444,7 @@ export class OfficeScene {
     this.marker.update(s, boss);
     const width = this.overlay.clientWidth;
     const height = this.overlay.clientHeight;
-    this.callouts.reposition(width, height);
-    this.marker.reposition(width, height);
+    this.repositionAgentOverlays(width, height);
   }
 
   private stopTool(person: Person): void {
@@ -750,8 +749,14 @@ export class OfficeScene {
 
   repositionLabels(width: number, height: number): void {
     this.labels.reposition(width, height);
+    this.repositionAgentOverlays(width, height);
+  }
+
+  private repositionAgentOverlays(width: number, height: number): void {
     this.callouts.reposition(width, height);
     this.marker.reposition(width, height);
+    const marker = this.overlay.querySelector<HTMLElement>(".wait-marker");
+    if (marker) this.callouts.separateMarker(marker);
   }
 
   debug(): {
