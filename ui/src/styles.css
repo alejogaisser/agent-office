@@ -371,7 +371,7 @@ dialog.odialog .oactions { display: flex; justify-content: flex-end; gap: var(--
 code, .wcmd { font-family: var(--mono); }
 
 /* ---- workflow and agent shares ------------------------------------------------------------- */
-#wf-active .card__body { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-content: start; align-items: start; column-gap: var(--space-3); }
+#wf-active .card__body { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-auto-rows: max-content; align-content: start; align-items: start; column-gap: var(--space-3); }
 .workflow__name { grid-area: 1 / 1 / 2 / -1; min-width: 0; overflow-wrap: anywhere; font-size: var(--fs-title); font-weight: 600; }
 .workflow__project { grid-area: 2 / 1; }
 .workflow__description, .workflow__details, .workflow__switch, #wf-active .card__empty, #wf-active .note { grid-column: 1 / -1; }
@@ -564,7 +564,8 @@ code, .wcmd { font-family: var(--mono); }
 }
 @media (max-height: 819px) {
   .workflow__detail, .trace-item { min-height: 28px; }
-  .workflow__description { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+  .workflow__description { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1; overflow: hidden; padding-block: var(--space-1); margin-top: var(--space-1); }
+  .workflow__details { margin-block: var(--space-1); }
   .trace-items .trace-item:nth-child(n+5), .trace-items .trace-item:nth-child(4)::before { display: none; }
 }
 @media (min-width: 1000px) {
