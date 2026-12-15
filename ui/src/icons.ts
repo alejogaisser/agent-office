@@ -104,10 +104,15 @@ const ICONS = {
     ["circle", { cx: "12", cy: "12", r: "10" }],
     ["path", { d: "m9 12 2 2 4-4" }],
   ],
+  // Agent network: an isometric floor (muted), three subagents joined to Main by dashed fibers, Main in red.
   logo: [
-    ["rect", { x: "3", y: "3", width: "7", height: "7" }],
-    ["rect", { x: "14", y: "3", width: "7", height: "7" }],
-    ["rect", { x: "3", y: "14", width: "7", height: "7" }],
+    ["path", { d: "M12 3.5 21.5 9 12 14.5 2.5 9Z", style: "stroke: var(--muted)" }],
+    ["path", { d: "M2.5 9v5L12 19.5l9.5-5.5V9", style: "stroke: var(--muted)" }],
+    ["path", { d: "M12 9 6.5 9M12 9l4 2.3M12 9l1.6-3.2", "stroke-dasharray": "1.4 1.6", style: "stroke: var(--text-2)" }],
+    ["circle", { cx: "6", cy: "9", r: "1.3", style: "stroke: var(--text-2)" }],
+    ["circle", { cx: "16.6", cy: "11.6", r: "1.3", style: "stroke: var(--text-2)" }],
+    ["circle", { cx: "13.8", cy: "5.3", r: "1.3", style: "stroke: var(--text-2)" }],
+    ["circle", { cx: "12", cy: "9", r: "2.1", style: "fill: var(--accent-strong); stroke: var(--accent-strong)" }],
   ],
 } as const;
 
