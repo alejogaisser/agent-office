@@ -644,7 +644,9 @@ body:has(.voxel-canvas) #dash {
   display: block;
   width: 100%;
   height: 100%;
-  background: linear-gradient(170deg, var(--voxel-sky-top), var(--voxel-sky-horizon) 50%, var(--voxel-sky-low));
+  background:
+    radial-gradient(ellipse at 19% 36%, var(--voxel-sky-glow), transparent 60%),
+    linear-gradient(168deg, var(--voxel-sky-top), var(--voxel-sky-horizon) 49%, var(--voxel-sky-low) 87%);
 }
 
 .voxel-label {

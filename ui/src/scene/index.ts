@@ -7,12 +7,14 @@ import type { IslandModel, WorldModel } from "../view-models";
 import type { CreateWorld, RelayEvent, WorldApi } from "../world-api";
 import { initVoxelDebug } from "./voxel-debug";
 import { createIsland, makeRoute, routeKey, type Island, type Route } from "./voxel-layout";
-import { voxelKinds, voxelMaterial, type VoxelKind } from "./voxel-materials";
+import { voxelKinds, voxelMaterial, voxelTraceMaterial, type VoxelKind } from "./voxel-materials";
 import type { Block } from "./voxel-recipes";
 
 const BUILD = 860;
 const TRAVEL = 540;
 const PULSE = 530;
+const LANTERN_SPACING = 2.5;
+const LANTERN_HEIGHT = 0.95;
 const clamp = (n: number) => Math.min(1, Math.max(0, n));
 const direction = new Vector3(0.78, 0.67, 1).normalize();
 const horizontal = new Vector3(0, 1, 0).cross(direction).normalize();
@@ -24,6 +26,7 @@ interface Relay {
   to: string;
   path: Route;
   start: number;
+  outbound: boolean;
   arrived: boolean;
 }
 
@@ -31,7 +34,16 @@ interface Diagnostics {
   recipes: { agentId: string; recipeId: string; height: number }[];
   overlap: number;
   accentPct: number;
-  routes: { from: string; to: string; fixtureOnly: boolean; shown: number; total: number }[];
+  routes: {
+    from: string;
+    to: string;
+    fixtureOnly: boolean;
+    shown: number;
+    total: number;
+    lit: number;
+    tone: "gold" | "violet" | null;
+    firstLight: "from" | "to" | null;
+  }[];
   relay: { from: string; to: string; progress: number } | null;
   pulse: string | null;
 }
@@ -92,10 +104,11 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   renderer.info.autoReset = false;
 
   const scene = new Scene();
-  scene.fog = new FogExp2(0x748e98, 0.0046);
-  scene.add(new HemisphereLight(0xc3e0eb, 0x4d4d58, 1.49));
-  const sunlight = new DirectionalLight(0xffbd82, 2.76);
-  sunlight.position.set(-70, 36, 55);
+  scene.fog = new FogExp2(0x9e9c99, 0.0062);
+  scene.add(new HemisphereLight(0xcbe2ff, 0x4c5264, 1.24));
+  const sunDirection = new Vector3(-74, 32, 46);
+  const sunlight = new DirectionalLight(0xffcc96, 3.18);
+  sunlight.position.copy(sunDirection);
   sunlight.castShadow = true;
   sunlight.shadow.camera.left = sunlight.shadow.camera.bottom = -56;
   sunlight.shadow.camera.right = sunlight.shadow.camera.top = 56;
@@ -114,8 +127,15 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   const bucket = new Map<VoxelKind, { block: Block; x: number; y: number; z: number; color: Color }[]>();
   const working = new Color(1, 1, 1);
   const dormant = new Color(0.36, 0.41, 0.46);
-  const softBridge = new Color(0.57, 0.62, 0.68);
-  const brightBridge = new Color(1, 0.88, 0.65);
+  const idleLantern = new Color(0x76868c);
+  const fixtureLantern = new Color(0x667b8b);
+  const outboundLantern = new Color(0xffce61);
+  const inboundLantern = new Color(0xbb91ff);
+  const traceMaterial = voxelTraceMaterial();
+  const tracePoints = new WeakMap<Route, Vector3[]>();
+  const traceColor = new Color();
+  const surfaceColor = new Color();
+  let traceMesh: InstancedMesh | null = null;
   const matrix = new Matrix4();
   const project = new Vector3();
   const islands = new Map<string, Island>();
@@ -320,12 +340,79 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
         const size = block.size ?? 1;
         matrix.makeScale(size, size, size).setPosition(x + block.x, y + block.y, z + block.z);
         mesh!.setMatrixAt(i, matrix);
-        mesh!.setColorAt(i, color);
+        mesh!.setColorAt(i, block.shade === undefined ? color : surfaceColor.copy(color).multiplyScalar(block.shade));
       });
       mesh.instanceMatrix.needsUpdate = true;
       if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
     }
-    voxels = [...batch.values()].reduce((total, mesh) => total + mesh.count, 0);
+  }
+
+  function lanternPositions(route: Route): Vector3[] {
+    const cached = tracePoints.get(route);
+    if (cached) return cached;
+    const last = route.points.length - 1;
+    const steps = Math.max(1, Math.round(last / LANTERN_SPACING));
+    const positions = last < 0 ? [] : Array.from({ length: last === 0 ? 1 : steps + 1 }, (_, i) => {
+      const point = i * last / steps;
+      const p = route.points[Math.floor(point)].clone().lerp(route.points[Math.ceil(point)], point % 1);
+      p.y += LANTERN_HEIGHT;
+      return p;
+    });
+    tracePoints.set(route, positions);
+    return positions;
+  }
+
+  function drawLanterns(now: number): void {
+    const total = [...routes.values()].reduce((n, route) => n + lanternPositions(route).length, 0);
+    if (total && (!traceMesh || traceMesh.instanceMatrix.count < total)) {
+      if (traceMesh) {
+        scene.remove(traceMesh);
+        traceMesh.dispose();
+      }
+      traceMesh = new InstancedMesh(geometry, traceMaterial, Math.max(16, 2 ** Math.ceil(Math.log2(total))));
+      traceMesh.name = "voxel-route-lanterns";
+      traceMesh.instanceMatrix.setUsage(DynamicDrawUsage);
+      traceMesh.frustumCulled = false;
+      scene.add(traceMesh);
+    }
+    diagnosticRoutes = [];
+    let instance = 0;
+    for (const route of routes.values()) {
+      const points = lanternPositions(route);
+      const building = route.building;
+      const progress = building === null ? 1 : clamp((now - building) / BUILD);
+      const count = Math.ceil(points.length * progress);
+      const transfer = queued.find((item) => item.path === route);
+      const reverse = transfer !== undefined && transfer.from !== route.from;
+      const accent = transfer?.outbound ? outboundLantern : inboundLantern;
+      const idle = route.fixtureOnly ? fixtureLantern : idleLantern;
+      const lead = transfer ? clamp((now - transfer.start) / TRAVEL * 1.19) : 0;
+      let lit = 0;
+      for (let i = 0; i < count; i++) {
+        const point = points[i];
+        const fraction = (reverse ? points.length - 1 - i : i) / Math.max(1, points.length - 1);
+        const illuminated = transfer !== undefined && (building !== null || lead >= fraction);
+        const intensity = illuminated ? 0.52 + 0.48 * clamp(1 - Math.abs(lead - fraction) * 2.8) : 0;
+        const size = illuminated ? 0.35 : 0.26;
+        if (illuminated) lit++;
+        traceColor.copy(idle).lerp(accent, intensity);
+        matrix.makeScale(size, size, size).setPosition(point);
+        traceMesh!.setMatrixAt(instance, matrix);
+        traceMesh!.setColorAt(instance++, traceColor);
+      }
+      if (progress === 1) route.building = null;
+      diagnosticRoutes.push({
+        from: route.from, to: route.to, fixtureOnly: route.fixtureOnly,
+        shown: count, total: points.length, lit,
+        tone: !transfer ? null : transfer.outbound ? "gold" : "violet",
+        firstLight: !transfer ? null : reverse ? "to" : "from",
+      });
+    }
+    if (traceMesh) {
+      traceMesh.count = instance;
+      traceMesh.instanceMatrix.needsUpdate = true;
+      if (traceMesh.instanceColor) traceMesh.instanceColor.needsUpdate = true;
+    }
   }
 
   function assemble(now: number): void {
@@ -334,7 +421,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     const nearestLight = [...islands.values()].find((island) => island.model.agentId === model?.activeAgentId);
     const lightCenter = nearestLight?.center.clone().multiplyScalar(0.46) ?? new Vector3();
     sunlight.target.position.copy(lightCenter);
-    sunlight.position.copy(lightCenter).add(new Vector3(-70, 36, 55));
+    sunlight.position.copy(lightCenter).add(sunDirection);
     for (const island of islands.values()) {
       const { blocks, top } = island.recipe;
       const progress = island.building === null ? 1 : clamp((now - island.building) / BUILD);
@@ -354,27 +441,17 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       }
     }
 
-    diagnosticRoutes = [];
-    for (const route of routes.values()) {
-      const progress = route.building === null ? 1 : clamp((now - route.building) / BUILD);
-      const count = Math.ceil(route.blocks.length * progress);
-      const highlight = queued.some((item) => item.path === route && !item.arrived);
-      const color = highlight ? brightBridge : softBridge;
-      for (let i = 0; i < count; i++) {
-        const block = route.blocks[i];
-        push(block, 0, 0, 0, color);
-        if (i % 3 === 1) push({ ...block, y: block.y + 0.61, kind: highlight ? "lantern" : "wire", size: 0.27 }, 0, 0, 0, color);
-      }
-      if (progress === 1) route.building = null;
-      diagnosticRoutes.push({ from: route.from, to: route.to, fixtureOnly: route.fixtureOnly, shown: count, total: route.blocks.length });
-    }
-
-    // Distant suspended cloud bands are also assembled from cubes.
-    if (model) for (const [x, y, z, n] of [[-41, -20, 15, 10], [23, -21, -43, 13], [-42, -16, -20, 7], [36, -25, 31, 13], [13, -18, 48, 10]]) {
-      for (let i = 0; i < n; i++) for (let j = 0; j < 4; j++) {
-        if ((i <= 1 || i >= n - 2) && j % 3 === 0) continue;
+    // Broad, offset cloud banks show three depths without an extra render pass.
+    if (model) for (const [x, y, z, n, depth] of [
+      [-54, -27, 10, 23, 7], [31, -36, 40, 22, 7], [8, -20, 47, 18, 5],
+      [-45, -24, -26, 19, 5], [9, -19, -48, 21, 6], [41, -24, -54, 15, 5],
+    ]) {
+      for (let i = 0; i < n; i++) for (let j = 0; j < depth; j++) {
+        const distance = Math.abs(i - (n - 1) / 2) / (n * 0.58) + Math.abs(j - (depth - 1) / 2) / depth;
+        if (distance > 0.91 || (distance > 0.73 && (i + j) % 3 === 0)) continue;
+        const lift = distance < 0.48 && (i + j * 2) % 5 !== 0 ? 1 : 0;
         push({ x: x + i, y, z: z + j, kind: "cloud" });
-        if (j === 1 && i > 2 && i < n - 3) push({ x: x + i, y: y + 1, z: z + j, kind: "cloud" });
+        if (lift) push({ x: x + i, y: y + lift, z: z + j, kind: "cloud" });
       }
     }
     upload(false);
@@ -455,15 +532,16 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     const building = [...islands.values()].some((island) => island.building !== null);
     if (treeDirty || building) renderer.shadowMap.needsUpdate = true;
     const shouldAnimate = queued.length > 0 || pulsesUntil.size > 0 || building;
-    if (worldDirty || building) {
-      const started = performance.now();
-      assemble(now);
-      if (measureBuild) {
-        buildMs = layoutMs + performance.now() - started;
-        measureBuild = false;
-      }
-    }
+    const reload = worldDirty || building;
+    const started = measureBuild ? performance.now() : 0;
+    if (reload) assemble(now);
     if (shouldAnimate || batch.get("packet")?.count) updateEffects(now);
+    if (reload || shouldAnimate) drawLanterns(now);
+    if (measureBuild) {
+      buildMs = layoutMs + performance.now() - started;
+      measureBuild = false;
+    }
+    voxels = (traceMesh?.count ?? 0) + [...batch.values()].reduce((total, mesh) => total + mesh.count, 0);
     if (labelsDirty || building) placeLabels();
     phase.value = animated ? now / 1000 : 0;
     renderer.info.reset();
@@ -554,7 +632,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     routes.set(key, route);
     const now = performance.now();
     const animated = ambient && fps > 0 && !reduced.matches && !minimized;
-    const expanding = spawn && real && to.building === null && now - to.born < 1550 && route.blocks.length > 0;
+    const expanding = spawn && real && to.building === null && now - to.born < 1550 && route.points.length > 0;
     packets++;
     if (expanding) {
       expansions++;
@@ -565,6 +643,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     if (animated) {
       queued.push({
         from: event.fromAgentId, to: event.toAgentId, path: route,
+        outbound: spawn,
         start: Math.max(now, route.building === null ? now : route.building + BUILD), arrived: false,
       });
     } else {
