@@ -21,13 +21,13 @@ Lista viva de lo que falta cambiar o revisar. Actualizada el 2026-12-16, sobre l
 5. ~~**Verificar los arreglos de `e31594f`**~~ HECHO: el tester los dio PASS en el ciclo 2. El cambio de Opciones tarda 117 ms.
    - Opciones pasa de «APAGADO» a «ACTIVO» sin reiniciar la app;
    - una delegación sin agente resuelto muestra un nombre de rol legible.
-6. **Aviso de «No se pudo dar por terminada».**
+6. **Aviso de «No se pudo dar por terminada».** Lado Claude HECHO en `8df9210` (`ChatLine.urgent`). Falta que Codex lo implemente en `chat.ts` (pedido en la nota).
    - Hoy aparece unos 7 s después del clic, porque queda en cola detrás de las líneas del chat.
    - Darle prioridad para que salga enseguida.
 7. **Cierre inesperado sin explicar.**
    - En una medición de reposo con `ambientFps:0`, la app se cerró sola una vez: sin log y sin evento de Windows.
    - No se reprodujo. Si vuelve a pasar, investigarlo con el debugger.
-8. **Fixture: regrabar `ui/src/dev/islas.ndjson` desde el núcleo real (D2).**
+8. ~~**Fixture: regrabar `ui/src/dev/islas.ndjson` desde el núcleo real (D2).**~~ HECHO en `4d0fdf9` con `scripts/record-fixture.mjs`. En `041c905`, una delegación sin id se resuelve por rol.
    - Hoy está escrito a mano. Coincide con los eventos reales, pero conviene regrabarlo.
 
 ## Sin probar todavía
