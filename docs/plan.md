@@ -633,7 +633,7 @@ export interface ChatApi { say(line: ChatLine): void; setHistory(lines: ChatLine
     - Pasa: salen `TOKENS ok`, `STYLE ok` y `CONTRAST ok`, con código 0; el build termina bien; el diff lista solo `ui/src/styles.css`, `ui/src/optin-dialog.ts` y `docs/plan.md` (y `docs/` de la nota si se actualiza). Los pares nuevos de texto sobre fondo (por ejemplo `--text` sobre `--surface-2` en el hover) dan ≥4,5 en la cuenta del reporte.
   - **F1-AC24 Rojo solo de estado.**
     - Comprobar: con el control «Apagado» y el consumo bajo el umbral, recorrer `#view *` y contar los que tengan `color`, `backgroundColor` o `borderTopColor` iguales a los valores de `--accent`, `--accent-strong`, `--accent-dim` o `--accent-fill`; después con el control «Activo» y con el consumo sobre el umbral.
-    - Pasa: 0 elementos rojos en el primer caso. En el segundo, rojos solo `.chip[data-tone]`, `.btn--danger`, `.mod--alert`, `.quota-warning`, `.quota-alert` y las celdas llenas de `.seg[data-tone="accent"]`.
+    - Pasa: 0 elementos rojos en el primer caso. Incluye el chip «Prendido» del registro de uso: es una opción pasiva, no un estado que pida atención, así que va con un tono neutro existente (revisión 9). En el segundo, rojos solo `.chip[data-tone]` del control, `.btn--danger`, `.mod--alert`, `.quota-warning` (incluido su `.bignum__v` sobre el umbral), `.quota-alert` y las celdas llenas de `.seg[data-tone="accent"]`.
   - **F1-AC25 Teclado, Volver y Escape (camino feliz y borde).**
     - Comprobar: abrir cada capa con teclado (Enter en el engranaje y en el bloque de esquina). Mirar `document.activeElement.dataset.fid`, recorrer con Tab y Shift+Tab, y apretar Escape. Después, con el diálogo del control abierto, apretar Escape una vez y otra vez. Con el foco en `quota-rank-link` o en `optin:enable`, esperar un redibujo (un delta del fixture o un cambio del control) y volver a mirar `data-fid`.
     - Pasa:
@@ -659,6 +659,13 @@ export interface ChatApi { say(line: ChatLine): void; setHistory(lines: ChatLine
     - Comprobar: guardar en `target/qa-voxel/capas/`: `consumo-1670x940.png`, `consumo-900x600.png`, `opciones-1670x940.png`, `opciones-900x600.png`, `activar-control-900x600.png`; con `scripts/capture-window.ps1` o desde Edge a ese tamaño.
     - Pasa: están los 5 archivos, en cada uno el texto se ve nítido y en Monocraft, sin recortes, y el usuario las aprueba (como J-AC3).
 - **Memoria (para cuando termine el run).** Lección: la fuente pixel y el `text-transform: uppercase` no se llevan en español, porque las mayúsculas con tilde no están verificadas en Monocraft; las capas voxel van en minúsculas y mayúsculas normales. Sin ADR nuevo: no cambia la arquitectura (0026 ya cubre lo visual).
+
+## Revisions (9)
+- 2026-12-16 · QA final sobre 0562c77. F1-AC24: el chip «Prendido» del registro de uso pasa a un tono neutro y el número grande sobre el umbral queda permitido en rojo. Arreglos de implementación para el ciclo 2:
+  - el radio del diálogo;
+  - el `.layer-head` fijo con 16 px de hueco;
+  - el `.oactions` fijo que deja ver contenido debajo;
+  - la base de tiempos del fixture regrabado: tiene que ir relativa al inicio del guion, porque `fixture.ts` suma solo `base`.
 
 ## Anexo A · Handoff para Codex (copiar tal cual a `docs/handoff-codex-voxel.md`)
 
