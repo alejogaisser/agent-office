@@ -21,3 +21,6 @@
 - 2026-12-16: The real core emits `delegated` before the subagent file exists (`toAgentId` is null), so the UI resolves the target by role and never shows the raw key. Source: Phase 1 voxel joint QA on 459560a.
 - 2026-12-16: A chat queue that lives in a visual-lane file can delay a user-facing reply (a refusal waited about 7 s), so replies to the user need an `urgent` contract flag that skips the queue. Source: Phase 1 voxel revision 7 (`ChatLine.urgent`).
 - 2026-12-16: Claude Code auto-backgrounds subagents without `run_in_background`, so «Async agent launched» is an acknowledgement and not «done». Source: Phase 1 voxel plan, session `4980a1b9` (ADR 0024).
+
+## Changing the app icon needs the build script to rerun
+- 2026-12-16 · Replacing `src-tauri/icons/*` and running `tauri build` kept the old icon inside the exe: the Windows resource (`resource.lib`) is only regenerated when the agent-office build script reruns. Touch `src-tauri/build.rs` (or change `tauri.conf.json`) before building, then check the icon extracted from the built exe, not just the files.
