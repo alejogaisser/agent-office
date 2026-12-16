@@ -141,7 +141,7 @@ try {
       ok(!b.endsWith(" "), `trailing space: ${line.text}`);
       ok(allowed.test(b), `characters: ${b}`);
       ok(!/[▸—…«»]/u.test(b) && !/\p{Extended_Pictographic}/u.test(b), `forbidden glyph: ${b}`);
-      ok(!/<1|un rato\./.test(line.text) || /Descanso un rato\.$/.test(line.text), `bad text: ${line.text}`);
+      ok(!/<1|un rato/.test(line.text), `bad text: ${line.text}`);
       eq(Object.keys(line).sort().join(","), "key,live,roleKey,sessionId,speaker,speakerAgentId,text,time", "ChatLine fields");
       ok(/^sess-A:\d+$/.test(line.key), `key ${line.key}`);
       ok(s.id === "sess-A");

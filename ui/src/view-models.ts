@@ -401,7 +401,7 @@ const LIMIT_AT = [
 const LIMIT_NO_AT = [
   "Se apagaron {inst}: límite de 5 h. Espero que se libere.",
   "Sin luz: llegué al límite de 5 h.",
-  "Límite de 5 h alcanzado. Descanso un rato.",
+  "Límite de 5 h alcanzado. Descanso hasta que se libere.",
 ] as const;
 const ERROR_BODY = [
   "Parpadearon {inst}: error de API.",

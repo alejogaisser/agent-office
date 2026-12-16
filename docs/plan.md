@@ -69,6 +69,7 @@ Reemplazar el centro de control por un único visor voxel de islas flotantes a p
 ### Constraints
 - Solo lectura sobre `~/.claude`. Sin red, sin `*.key`. Solo se escribe `dismissed.json`, en la carpeta del usage log, con ids y números.
 - El chat **nunca** muestra texto copiado de transcripts. La única excepción es lo que ya se muestra hoy para decidir una espera (`waitDetail`: la pregunta, las opciones, el comando). Los mensajes son plantillas con números reales. Nada de eso va a logs, avisos ni `usage.log`.
+- **Voz de juego (C6):** los mensajes del chat tienen voz propia por rol, son textos fijos con datos reales, nunca dicen «<1 m» y no afirman resultados del trabajo. El contrato `ChatLine` y `clock()` no cambian.
 - ADR 0001: sin frameworks ni dependencias npm o cargo nuevas. Three.js ya está. La fuente y las texturas van guardadas en el repo, sin CDN.
 - Los campos nuevos del core son aditivos (`serde(default)`, `skip_serializing_if`). Los tests existentes no se modifican.
 - Presupuestos:
@@ -93,7 +94,8 @@ Reemplazar el centro de control por un único visor voxel de islas flotantes a p
   - crear `ui/src/story-feed.ts`;
   - crear `ui/src/dev/fixture.ts` y `ui/src/dev/islas.ndjson`.
 - **UI que se borra (12):** `ui/src/{dashboard,topbar,sidebar,stale,timeline}.ts` y `ui/src/cards/*.ts` (7).
-- **Otros (2):** `scripts/simulate.mjs` (escenario `islas`) y `README.md`.
+- **Otros (4):** `scripts/simulate.mjs` (escenario `islas`), `README.md`, `scripts/test-chat.mjs` (nuevo, paso C6.8) y `ui/package.json` (solo el script `test:chat`).
+- La voz de juego (C6) toca `ui/src/view-models.ts` y `ui/src/story-feed.ts` (`permissionLine`), que ya están en la lista de UI.
 
 **Carril Codex** (rama nueva `voxel-islas`, sacada de `fase1-ui-limpia` en el hash del paso C0, en `C:\dev\agent-office-graphics`):
 - `ui/index.html`, `ui/src/styles.css`, `ui/src/tokens.json`, `ui/src/theme.ts`;
@@ -188,6 +190,40 @@ Reemplazar el centro de control por un único visor voxel de islas flotantes a p
 - **F1-AC13 Docs**
   - Comprobar: `rg -n "Dar por terminada|dismissed.json|islas|chat" README.md`.
   - Pasa: hay ≥4 resultados, y las secciones Interface, Data access y Config están al día.
+- **F1-AC14 Duraciones legibles** (C6.1)
+  - Comprobar: `node scripts/test-chat.mjs` (o `npm --prefix ui run test:chat`); imprime una línea `CHECK <nombre> ok` o `FAIL`.
+  - Pasa: `CHECK humanDur ok`, con estos casos exactos: 0, 59 999 y `NaN` → «menos de un minuto»; 60 000 → «1 minuto»; 17 min → «17 minutos»; 60 min → «1 h»; 72 min → «1 h 12 min»; 232 min → «3 h 52 min»; 25 h → «1 d 1 h»; 48 h → «2 d». Además, `clock(30_000)` sigue devolviendo «<1 m» (no se tocó) y ninguna línea de chat contiene «<1» ni «un rato».
+- **F1-AC15 Cobertura de eventos y roles** (C6.3-C6.5)
+  - Comprobar: el script genera, para cada una de las 8 clases de evento, cada voz de C6.3 (12) y cada variante, la línea de `chatLine`; con `resetsAt` y sin `resetsAt`; con `workedMs` y con `null`; con `toAgentId` y con `null`.
+  - Pasa: `CHECK coverage ok`: no falta ninguna combinación, y se usan las 12 voces en `handback` y `milestone` (ninguna línea es igual a la de otra voz, salvo las compartidas de la tabla). No sale ninguna cadena con `{` o `}` sin resolver, ni `undefined`, ni `NaN`.
+- **F1-AC16 Claves de `roles.rs`** (C6.3)
+  - Comprobar: el script lee `crates/office-core/src/roles.rs`, extrae todos los alias de `TABLE` y todas las claves de `KNOWN_FAMILY_ROLES` (`<familia>-<rol>`), y suma `main`, `subagent` y una clave inventada (`zzz`).
+  - Pasa: `CHECK roles ok`: `voiceOf` devuelve una voz definida para cada una; las únicas claves que dan `general` son `general-purpose`, `subagent`, `product-ux`, `content-designer`, `game-designer` y `zzz`. Si se agrega un rol a `roles.rs` sin mapearlo, el chequeo falla y lo dice.
+- **F1-AC17 Prefijo, largo y tipografía** (C6.5, C6.7)
+  - Comprobar: sobre todas las líneas de AC15, con el peor caso de datos (`humanDur` de 11 h 59 min y de 2 d 23 h, `1,2M` tokens, `23:59`, un `role.label` de 16 caracteres, como «Network Engineer», y el nombre «Claude»).
+  - Pasa: `CHECK format ok`:
+    - `line.text` empieza con `` `${line.speaker}: ` `` y `line.text.slice(speaker.length + 2)` no repite el prefijo;
+    - el cuerpo mide ≤90 caracteres y es no vacío, y no termina en espacio;
+    - solo tiene caracteres de `[\x20-\x7E áéíóúñ¿¡]`, y ninguno de `▸ — … « »` ni emoji;
+    - los campos de `ChatLine` son los mismos de hoy (`key`, `sessionId`, `speakerAgentId`, `roleKey`, `speaker`, `text`, `time`, `live`) y `key` sigue siendo `<sessionId>:<seq>`.
+- **F1-AC18 Variantes deterministas** (C6.2)
+  - Comprobar: el script llama dos veces a `chatLine` con el mismo evento, y arma 12 eventos consecutivos de un mismo `kind` (`seq` 1 a 12).
+  - Pasa: `CHECK determinism ok`:
+    - las dos llamadas dan el mismo `text`, aunque el reloj (`Date.now`) haya cambiado entre una y otra;
+    - en los 12 eventos aparecen todas las variantes del `kind` (3 para `delegated`, `turnEnded`, `question`, `limit`, `error` y `compact`; 3 de `handback`; 2 de `milestone`);
+    - no hay dos seguidas iguales dentro de un mismo `kind` y sesión;
+    - cambiar `sessionId` cambia el orden de al menos un caso;
+    - el script no usa `Math.random` (`rg -n "Math.random" ui/src/view-models.ts` da 0 resultados).
+- **F1-AC19 Hechos reales y sin transcripts** (C6, constraint de privacidad)
+  - Comprobar: el script arma eventos con números marcadores (`workedMs` = 1 023 000, `countedTokens` = 183 000, `sessionElapsedMs` = 13 920 000, `resetsAt` = una hora local conocida) y una sesión con un `role.label` y un `agentId` con texto reconocible (`SUBJ-123`, `Plan the change`).
+  - Pasa: `CHECK facts ok`:
+    - cada número del texto (17 minutos, 183k, 3 h 52 min, la hora) sale de esos datos, y si el dato falta no queda ningún número en su lugar;
+    - ninguna línea contiene `SUBJ-`, `Plan the change`, `simulated` ni el `title` de la sesión;
+    - las líneas de `handback` no contienen `arregl`, `resuelt`, `pasaron`, `aprob`, `encontr`, `atrap` ni `éxito`;
+    - `permissionText` y `waitDialog` incluyen el nombre de la herramienta solo si `waitDetail.kind === "tool"`, y para `kind: "questions"` el texto sigue siendo la pregunta real o el respaldo «Antes de seguir necesito tu palabra.».
+- **F1-AC20 Se ve en la app** (C6 en el fixture)
+  - Comprobar: F con `&loop=1`; abrir el historial al terminar la vuelta, seleccionar todo su texto (Ctrl+A) y guardarlo en `$tmp/hist.txt`; `rg -c "<1 m|un rato|Trabajé|Terminé mi turno|Choqué con" $tmp/hist.txt`.
+  - Pasa: da 0 resultados, y el historial tiene las 9 líneas de F1-AC8 en el mismo orden, cada una con la voz de su rol (por ejemplo, la del Architect en `handback` termina con «…en N minutos.», «Me llevó N minutos.» o «Fueron N minutos de dibujo.»). Con movimiento reducido, la caja pasajera muestra el texto entero. Se repite F1-AC1 (`npm --prefix ui run build` y `check-tokens`) después de C6.
 
 **Carril Codex:** V-AC1 a V-AC16, en el Anexo A.
 
@@ -290,18 +326,20 @@ export interface WorldApi {
 export interface HudApi { render(corner: CornerModel, bar: HotbarModel, h: { onSelect(id: string): void; onDismiss(id: string): void; onConsumo(): void; onOptions(): void; onHistory(): void }): void } // bloque de esquina + selector mínimo + engranaje + botón de historial
 export interface ChatApi { say(line: ChatLine): void; setHistory(lines: ChatLine[]): void; toggleHistory(open?: boolean): void; setWait(d: WaitDialog | null, choices: (host: HTMLElement) => void): void; onSpeaker(cb: (agentId: string) => void): void } // say = caja pasajera (se desvanece); la espera se queda; historial oculto por defecto
 ```
-**Plantillas de `chatLine`.** El nombre de Main se muestra como «Claude». El de cualquier otro agente es su `role.label`.
+**Plantillas de `chatLine` (voz de juego, paso C6).** El contrato `ChatLine` no cambia: `text` sigue siendo `"<speaker>: <cuerpo>"`, con `speaker` = «Claude» para Main o el `role.label`. Lo de abajo es solo el cuerpo (≤90 caracteres). Cada evento tiene 2 o 3 variantes y se elige una con `pick` (C6.2). Los cuerpos propios de cada rol (`handback`, `milestone`) y sus datos (`ask`, `inst`) están en C6.4; acá van las plantillas compartidas. `{To}` = nombre del destino, `{d}` = `humanDur(ms)`, `{t}` = `tokensShort`, `{hh}` = `hhmm(resetsAt)`, `{inst}` = el `inst` de la voz de quien habla, `{ask}` = el `ask` de la voz del destino.
 
-| Evento | Texto |
+| Evento | Variantes (cuerpo, tras el prefijo) |
 |---|---|
-| `delegated` | «{from}: {to}, te toca.» |
-| `handback` | «{from}: Listo, lo entregué. Trabajé {dur}.» |
-| `milestone` | «{agent}: Llevo {k} tokens y {dur}.» |
-| `turnEnded` | «Claude: Terminé mi turno. La sesión lleva {dur}.» |
-| `question` | «Claude: Tengo una pregunta.» |
-| `limit` | «{agent}: Choqué con el límite de 5 h. Se libera {hh:mm}.» |
-| `error` | «{agent}: Tuve un error de API.» |
-| `compact` | «{agent}: Compacté el contexto.» |
+| `delegated` | 1 «{To}, te paso el mapa: {ask}.» · 2 «{To}, cruzá el puente: {ask}.» · 3 «Va un paquete para {To}: {ask}.» |
+| `handback` | por voz, 3 variantes «cabeza \| cola»; la cola lleva `{d}` y se omite si `workedMs` es `null` (C6.4) |
+| `milestone` | por voz, 2 variantes con `{t}` y `{d}` (C6.4) |
+| `turnEnded` (voz de Main) | 1 «Cierro la torre por ahora: {d} de sesión.» · 2 «Fin del turno. El observatorio acumula {d} de sesión.» · 3 «Apago los lentes por ahora: {d} de guardia.» |
+| `question` (voz de Main) | 1 «Antes de seguir necesito tu palabra.» · 2 «Subí a la torre: te dejé una pregunta.» · 3 «Hay una decisión que es tuya.» |
+| `limit`, con `resetsAt` | 1 «Se apagaron {inst}: límite de 5 h. Vuelven a las {hh}.» · 2 «Sin luz: llegué al límite de 5 h. Reanudo a las {hh}.» · 3 «Límite de 5 h alcanzado. Descanso hasta las {hh}.» |
+| `limit`, sin `resetsAt` | 1 «Se apagaron {inst}: límite de 5 h. Espero que se libere.» · 2 «Sin luz: llegué al límite de 5 h.» · 3 «Límite de 5 h alcanzado. Descanso hasta que se libere.» |
+| `error` | 1 «Parpadearon {inst}: error de API.» · 2 «Se cortó el puente un instante: error de API.» · 3 «Tropecé con un bloque suelto: error de API.» |
+| `compact` | 1 «Ordené la mochila: compacté el contexto.» · 2 «Guardé lo que pesa en el cofre: contexto compactado.» · 3 «Limpié el inventario: contexto compactado.» |
+| permiso (`waitDialog` y línea local) | 1 «Necesito tu sello para usar {tool}.» · 2 «{tool} está tras la puerta: ¿me das la llave?» · 3 «Pido paso para usar {tool}.» Sin herramienta: «Necesito tu sello para continuar.» · «¿Me das la llave para seguir?» · «Pido paso para continuar.» |
 
 ## Risks and edge cases
 - **Draw calls con sombras.**
@@ -319,6 +357,11 @@ export interface ChatApi { say(line: ChatLine): void; setHistory(lines: ChatLine
 - **Muchos terminados.** Los que pasan `max_done_shown` (`config.rs:103`) quedan como `archived` en el cartel de Main.
 - **Fixture desactualizado.** Si el contrato cambia, F1-AC10 y F1-AC11 lo detectan y Claude lo regraba.
 - **Segundo plano.** El arreglo también tiene que saltear el falso informe en `timeline_event` (`office.rs:226-245`); si no, aparece un `handback` al nacer. Lo cubre F1-AC6.
+- **Voz de juego (C6).**
+  - Un `role.label` desconocido puede ser largo (sale de `title_case` de la clave). F1-AC17 prueba con 16 caracteres; si un rol real pasa de 90 en `delegated`, se recorta `{To}` a 16 con un «.» y se agrega el caso al test.
+  - Monocraft puede no tener algún glifo: por eso solo se usa ASCII y `áéíóúñ¿¡`, ya verificados. Si Codex descubre uno ausente, se cambia el texto y no la fuente.
+  - `esbuild` es una dependencia transitiva de Vite. Si una versión de Vite deja de traerlo, el script falla con un mensaje claro y se cambia a `vite build --ssr`; no se agrega ninguna dependencia.
+  - Un `delegated` con `toAgentId` nulo muestra la clave cruda (`software-architect`) en `{To}`. Se acepta (es el comportamiento de hoy) y no se inventa un nombre; si molesta en el fixture, se resuelve en el core con `toAgentId`.
 - **`last_seen` nuevo.** Puede sacar antes una sesión callada, por ejemplo durante un Bash largo; el registro `busy` la protege. Si falla un test viejo, hay que avisar, no editarlo.
 
 ## Ordered steps
@@ -418,6 +461,47 @@ export interface ChatApi { say(line: ChatLine): void; setHistory(lines: ChatLine
   - se agrega `renderChoices(host, sessionId)`;
   - se borran el contenedor de tarjetas y las ramas de «finished».
 - C5. Borrar los 12 archivos listados y correr `npm --prefix ui run build`.
+- **C6. Voz de juego del chat** (solo Claude; no toca la escena ni a Codex). Reemplaza «Listo, lo entregué. Trabajé <1 m.» por líneas con voz propia y duraciones legibles. El texto es fijo, así que nunca se inventa un dato del trabajo ni se copia un transcript.
+  - **C6.1 `humanDur(ms: number | null): string`** en `view-models.ts`, exportada y aparte de `clock()` (que no se toca: la usan el bloque de esquina, las islas y el casillero). Devuelve el tramo sin preposición, con los mismos pisos que `clock`: `NaN`, negativo o `<60 s` → «menos de un minuto»; 1 min → «1 minuto»; `<60` → «N minutos»; `h` exactas → «N h»; si no, «N h M min» (M sin cero a la izquierda); desde 24 h → «D d H h» (o «D d» si H es 0). Las plantillas ponen «en» donde corresponde («en 17 minutos», «en 1 h 12 min»). `null` no llega a `humanDur`: la cola de `handback` se omite.
+  - **C6.2 Elección de la variante.** `pick<T>(variants: readonly T[], ev: { sessionId: string; seq: number }): T` devuelve `variants[(fnv1a(ev.sessionId) + ev.seq) % variants.length]`, con `fnv1a` igual al de `roles.rs` (`Math.imul(h, 0x01000193) >>> 0`, base `0x811c9dc5`). No hay `Math.random` ni reloj: la misma historia da las mismas líneas, y dos eventos seguidos de una sesión no repiten la variante. Para el permiso, la clave es `${s.id}:${s.wait?.since ?? 0}` con el mismo hash.
+  - **C6.3 `voiceOf(roleKey: string): VoiceKey`.** Pasa la clave a minúsculas, le saca el prefijo `software-` y busca en este mapa; lo que no esté da `general`.
+
+| Voz | Claves (después de normalizar) | `ask` (a quien recibe) | `inst` (plural, con artículo) |
+|---|---|---|---|
+| `main` | `main` | te toca | los lentes del observatorio |
+| `architect` | `architect`, `plan`, `product-spec` | traeme los planos | las lámparas de dibujo |
+| `forge` | `coder`, `engineer`, `game-programmer`, `game-network-engineer`, `game-technical-artist` | la forja es tuya | las brasas de la forja |
+| `lab` | `tester`, `test-engineer`, `qa`, `content-qa`, `game-qa` | encendé los faroles | los faroles del laboratorio |
+| `debugger` | `debugger` | rastreá el bicho | las lupas |
+| `review` | `code-reviewer`, `security-reviewer`, `performance-reviewer`, `product-reviewer` | la mesa de revisión te espera | las velas del escritorio |
+| `docs` | `docs-writer`, `content-writer`, `content-brand` | ponelo por escrito | las velas de la biblioteca |
+| `explore` | `explore`, `product-discovery`, `content-scout` | salí a explorar | las antorchas de la expedición |
+| `devops` | `devops` | preparame el puerto | las luces del puerto |
+| `db` | `db-engineer` | abrí el archivo | las luces del archivo |
+| `diagrammer` | `diagrammer` | trazame el diagrama | las lámparas del mapa |
+| `general` | todo lo demás: `general-purpose`, `subagent`, `product-ux`, `content-designer`, `game-designer`, familias desconocidas | te toca | las antorchas |
+
+  - **C6.4 Cuerpos por voz.** `{t}` = `tokensShort(countedTokens)`, `{d}` = `humanDur(...)`. En `handback`, «cabeza \| cola»: el texto es `cabeza` y, si `workedMs != null`, ` cola`. Ninguna cabeza afirma que algo anduvo bien (nada de «arreglé», «pasó», «encontré»): solo que se entregó. Los `handback` de Main usan la voz `general`.
+
+| Voz | `handback` (3) | `milestone` (2) |
+|---|---|---|
+| `main` | (usa `general`) | 1 «La torre registra {t} tokens y {d} de guardia.» · 2 «Desde el observatorio: {t} tokens, {d} de sesión.» |
+| `architect` | 1 «Planos sellados. \| Los tracé en {d}.» · 2 «El plano quedó firmado. \| Me llevó {d}.» · 3 «Dejo el mapa trazado sobre la mesa. \| Fueron {d} de dibujo.» | 1 «Ya gasté {t} tokens en estos planos; {d} sobre la mesa.» · 2 «{t} tokens de tinta y {d} de trazo.» |
+| `forge` | 1 «Pieza forjada y enfriada. \| La batí en {d}.» · 2 «Salió del yunque. \| Fueron {d} de forja.» · 3 «El horno quedó apagado y la pieza lista. \| Tardé {d}.» | 1 «Ya fundí {t} tokens en esta pieza; {d} de forja.» · 2 «El horno marca {t} tokens y {d} de fuego.» |
+| `lab` | 1 «Ronda de pruebas cerrada. \| Recorrí los faroles en {d}.» · 2 «Faroles encendidos, informe listo. \| Tomó {d}.» · 3 «Muestra analizada y archivada. \| Fueron {d} de laboratorio.» | 1 «{t} tokens de reactivo y {d} de ensayo.» · 2 «El laboratorio lleva {t} tokens y {d} de pruebas.» |
+| `debugger` | 1 «Vuelvo de la cacería con mi informe. \| Fueron {d} de rastreo.» · 2 «Dejo el rastro anotado en la bitácora. \| Seguí la pista durante {d}.» · 3 «Informe del bicho entregado. \| Cacería de {d}.» | 1 «{t} tokens de rastreo y {d} siguiendo la pista.» · 2 «Sigo la cacería: {t} tokens, {d}.» |
+| `review` | 1 «Revisión sellada. \| La mesa me llevó {d}.» · 2 «Dejé mis notas en el tablero. \| Revisé durante {d}.» · 3 «Mi ronda de revisión terminó. \| Fueron {d} de mesa.» | 1 «Revisión en marcha: {t} tokens y {d} de ronda.» · 2 «Llevo {t} tokens leyendo con atención; {d} de mesa.» |
+| `docs` | 1 «Capítulo cerrado en el libro. \| Escribí durante {d}.» · 2 «Tinta seca y página entregada. \| Fueron {d} de pluma.» · 3 «Dejé todo anotado en la biblioteca. \| Me llevó {d}.» | 1 «El libro lleva {t} tokens y {d} de escritura.» · 2 «Pluma en mano: {t} tokens, {d}.» |
+| `explore` | 1 «Vuelvo de la expedición con el mapa. \| La expedición duró {d}.» · 2 «Regreso con el cuaderno de campo. \| Exploré durante {d}.» · 3 «Terreno recorrido y brújula guardada. \| Fueron {d} de camino.» | 1 «{t} tokens de camino y {d} de expedición.» · 2 «Sigo explorando: {t} tokens, {d} a pie.» |
+| `devops` | 1 «Muelle despejado y carga entregada. \| Fueron {d} de puerto.» · 2 «Terminé mi guardia en el puerto. \| Duró {d}.» · 3 «Dejo el reporte en la baliza. \| Tardé {d}.» | 1 «{t} tokens de carga y {d} de guardia.» · 2 «El puerto lleva {t} tokens y {d} de turno.» |
+| `db` | 1 «Cofre del archivo cerrado. \| Fueron {d} entre estantes.» · 2 «Dejo mi informe en el archivo. \| Tardé {d}.» · 3 «Terminé de recorrer los estantes. \| Duró {d}.» | 1 «{t} tokens entre estantes y {d} de archivo.» · 2 «El archivo lleva {t} tokens y {d} de consulta.» |
+| `diagrammer` | 1 «Diagrama trazado, bloque por bloque. \| Tardé {d}.» · 2 «Dejo el mapa colgado en la pared. \| Fueron {d} de trazo.» · 3 «Líneas tendidas y mapa entregado. \| Me llevó {d}.» | 1 «El diagrama lleva {t} tokens y {d} de dibujo.» · 2 «Tendiendo líneas: {t} tokens, {d}.» |
+| `general` | 1 «Listo, entregado. \| Me llevó {d}.» · 2 «Dejo el paquete en el puente. \| Fueron {d} de viaje.» · 3 «Misión entregada, vuelvo a la isla. \| Tardé {d}.» | 1 «Llevo {t} tokens y {d} en esta isla.» · 2 «{t} tokens gastados; {d} de camino.» |
+
+  - **C6.5 Cómo se arma.** En `chatLine`, cada `case` calcula el cuerpo con `pick` y la voz de quien habla (`voiceOf(agentOf(s, speakerAgentId)?.role.key ?? "subagent")`; en `delegated`, `{ask}` sale de la voz del destino: `toAgentId`, o `toRole` si todavía es `null`). `text` sigue siendo `` `${name(speakerAgentId)}: ${cuerpo}` ``. Se quita `dur()` y su «un rato». Con `toAgentId` nulo, `{To}` es `ev.toRole` como hoy.
+  - **C6.6 Permisos.** Una función `permissionText(key: string, tool: string | null): string` en `view-models.ts`, con las variantes de la tabla. `waitDialog` la usa para la espera de permiso (`key` = `${s.id}:${s.wait?.since ?? 0}`) y `story-feed.ts` en `permissionLine`, en lugar de «Pedí permiso…». El texto de las preguntas sigue siendo el de hoy (la pregunta real); solo cambia el respaldo sin detalle: «Antes de seguir necesito tu palabra.». `localLine` de `main.ts` («No se pudo dar por terminada: volvió a trabajar.») no cambia, porque F1-AC5 lo exige textual.
+  - **C6.7 Tipografía.** Solo ASCII imprimible más `áéíóúñ¿¡`. Sin emoji, sin «▸», sin «—» ni «…», sin mayúsculas con tilde, sin `ü`.
+  - **C6.8 Prueba.** `ui/` no tiene corredor de TS ni se agregan dependencias (ADR 0001). Se escribe `scripts/test-chat.mjs`: arma `ui/src/view-models.ts` con el `esbuild` que ya trae Vite (`ui/node_modules/esbuild`, dependencia transitiva, sin tocar `dependencies`) a un archivo temporal `.mjs` en `os.tmpdir()`, lo importa y corre los chequeos de F1-AC14 a F1-AC19. Se agrega a `ui/package.json` solo el script `"test:chat": "node ../scripts/test-chat.mjs"`.
 
 **D. Simulador y docs (Claude)**
 - D1. `simulate.mjs`: escenario `islas [--hold] [--speed n] [--with-resume] [--revive s] [--revive-meta s] [--answer]`. Arma «Sim Islas» (`busy`), con un plan de 4 etapas, en 6 fases:
@@ -461,6 +545,7 @@ export interface ChatApi { say(line: ChatLine): void; setHistory(lines: ChatLine
   - **0024**: el segundo plano se detecta por el input, el resultado o `requestShape`.
   - **0025**: los eventos de historia van en el core (`StoryEvent`, sin texto).
   - **0026** (Codex): el mundo voxel de islas reemplaza a 0020 en lo visual.
+  - **0027**: el chat usa voz de juego por rol con textos fijos y variante determinista (`fnv1a(sessionId) + seq`); `clock()` queda para el HUD y `humanDur` para el chat.
 - Lecciones:
   - (1) La app de escritorio mantiene vivos los procesos y escribe líneas sin hora al reabrir: ni el pid ni el mtime prueban que haya actividad.
   - (2) `update_plan` dura un solo turno.
@@ -482,6 +567,13 @@ export interface ChatApi { say(line: ChatLine): void; setHistory(lines: ChatLine
   - se agrega `debug().expansions`;
   - V-AC8 y V-AC9 se reescriben y se agregan V-AC15 (expansión) y V-AC16 (bloque de esquina);
   - los supuestos 2 a 5 pasan a aceptados.
+- 2026-12-16 (4): voz de juego del chat. El usuario pidió mensajes estéticos y más elaborados «como un juego», y rechazó «Trabajé <1 m». Cambios:
+  - la tabla de plantillas de `chatLine` se reescribió en su lugar (2 o 3 variantes por evento, con las de `handback` y `milestone` por rol en C6.4);
+  - paso nuevo C6 (C6.1 a C6.8): `humanDur`, `pick` determinista, `voiceOf` con 12 voces, `permissionText` y `scripts/test-chat.mjs`;
+  - F1-AC14 a F1-AC20 nuevos (no cambia ningún ID existente);
+  - Files to touch: «Otros» pasa de 2 a 4 (`scripts/test-chat.mjs` y el script `test:chat` en `ui/package.json`); `story-feed.ts` suma el cambio de `permissionLine`;
+  - el contrato `ChatLine`, `clock()` y los V-AC de Codex no cambian; una línea nueva en el Anexo A le avisa que los textos ya vienen con voz;
+  - el respaldo de la pregunta y el texto del permiso cambian; «No se pudo dar por terminada: volvió a trabajar.» se mantiene por F1-AC5.
 
 ---
 
@@ -565,6 +657,7 @@ El chat Story Mode son cajas pasajeras dentro del mundo. No es otro lab ni una r
    - `say()` muestra una caja **pasajera**: el diálogo cuadriculado, el retrato voxel de la cara (según `roleKey`), la etiqueta con el nombre y el texto que se escribe solo (instantáneo con movimiento reducido).
    - La caja se desvanece sola unos 6 s después de terminar de escribirse. Si llegan varias, se encolan.
    - La cámara va suavemente a la isla de quien habla.
+   - Los textos ya llegan en voz de juego (por rol, ≤90 caracteres después del prefijo `"<speaker>: "`, solo ASCII y `áéíóúñ¿¡`). Seguí sacando el prefijo y escribiendo el resto; no los reescribas ni les agregues símbolos.
    - **No hay panel de chat fijo.** El historial va detrás del botón chico, oculto por defecto (`toggleHistory`), y reemplaza a la timeline.
    - Las esperas son diálogos que **no** se desvanecen hasta que se decide. Muestran las opciones que dibuja Claude.
 7. **Ventana baja.** Con tamaños chicos, Main, el agente activo y su ruta siguen siendo legibles.
