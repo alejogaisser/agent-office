@@ -4,16 +4,16 @@ Lista viva de lo que falta cambiar o revisar. Actualizada el 2026-12-16, sobre l
 
 ## Visual: después de que Codex termine su refactor
 
-1. **Opciones (el panel donde se activa el control) con la tipografía vieja.**
+1. ~~**Opciones (el panel donde se activa el control) con la tipografía vieja.**~~ HECHO en C7 (`0063d3d`, `c52e46e`); el tester lo dio PASS. Detalle menor: asoma algo de contenido en el hueco de 12 px debajo del encabezado.
    - Hoy toda la capa `#view` hereda `font-family: var(--sans)` del `body` (`styles.css:9`); solo las capas voxel usan Monocraft.
    - Hay que pasar Opciones al estilo voxel: Monocraft, cajas cuadriculadas, botones de bloque.
    - Dueño según el handoff: Codex (DOM y clases de `options.ts`). El usuario prefiere que lo haga Claude cuando Codex libere los archivos visuales. Acordarlo en la nota antes de tocarlo.
-2. **Consumo (la capa que abre el bloque de esquina): mismo problema que Opciones.**
+2. ~~**Consumo: mismo problema que Opciones.**~~ HECHO en C7.
    - Revisar `usage-panel.ts` y pasarlo al estilo voxel.
-3. **Unir el refactor visual de Codex.**
+3. ~~**Unir el refactor visual de Codex.**~~ HECHO: `83da3a2` une b979d98. La QA final dio PASS.
    - Rama `codex/voxel-islas-castillo-cielo` en `agent-office-graphics`, con castillo con patio y cielo atmosférico (AC240–AC249 de Codex).
    - Se une cuando Codex lo commitee y lo verifique. Después se repite la QA conjunta (J-AC1 a J-AC3) y se rehacen las 4 capturas.
-4. **Revisar a ojo cómo queda «recién» en los carteles.**
+4. ~~**Revisar «recién» en los carteles.**~~ HECHO: sin superposiciones ni recortes.
    - Los carteles de islas, el casillero y la esquina dicen «recién» en vez de «<1 m» (commit `3949f04`). Es más ancho que antes.
 
 ## Datos y lógica (Claude)
@@ -21,7 +21,7 @@ Lista viva de lo que falta cambiar o revisar. Actualizada el 2026-12-16, sobre l
 5. ~~**Verificar los arreglos de `e31594f`**~~ HECHO: el tester los dio PASS en el ciclo 2. El cambio de Opciones tarda 117 ms.
    - Opciones pasa de «APAGADO» a «ACTIVO» sin reiniciar la app;
    - una delegación sin agente resuelto muestra un nombre de rol legible.
-6. **Aviso de «No se pudo dar por terminada».** Lado Claude HECHO en `8df9210` (`ChatLine.urgent`). Falta que Codex lo implemente en `chat.ts` (pedido en la nota).
+6. ~~**Aviso de «No se pudo dar por terminada».**~~ HECHO (`8df9210` y `5eb2e1b`): ahora sale en menos de 0,4 s.
    - Hoy aparece unos 7 s después del clic, porque queda en cola detrás de las líneas del chat.
    - Darle prioridad para que salga enseguida.
 7. **Cierre inesperado sin explicar.**
