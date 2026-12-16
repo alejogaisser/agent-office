@@ -2,7 +2,7 @@
 // Writes synthetic Claude Code sessions into a temp "claude dir" so the app can be
 // exercised without real sessions. No dependencies.
 //
-//   node scripts/simulate.mjs --root <dir> --scenario static|basic|spawn|multi|soak|multi-team|walk|relay|overflow|waiting|waiting-background|waiting-finished|waiting-readonly|waiting-permission|waiting-burst|stale|tasks|v4-demo
+//   node scripts/simulate.mjs --root <dir> --scenario static|basic|spawn|multi|soak|multi-team|walk|relay|overflow|waiting|waiting-background|waiting-finished|waiting-readonly|waiting-permission|waiting-burst|stale|tasks|v4-demo|islas
 //        [--subs 4] [--sessions 5] [--idle] [--minutes 10] [--rate 20] [--seconds 600]
 //        basic:              [--hold <s>]  keep the registry file alive s seconds after end of turn
 //        waiting:            [--quiet] [--question-age <s>] [--answer-after 180]   (prints C_PID; C has its own process)
@@ -57,6 +57,16 @@
 //                            PreToolUse hooks (as perm --sub and control --step a), so both cards stay interactive until the hook timeout.
 //                            --long: a 12-step list, 5 completed and the 6th in progress. --partial: Task tools with one update to the unseen id 7.
 //                            Prints PHASE <n> <what> (n from 0) and EXPECT tasks <c>/<t> <percent> in_progress=<id|none>.)
+//        islas:              [--hold [<s>]] [--speed 1] [--phase-seconds 6] [--with-resume] [--revive <s>] [--revive-meta <s>] [--answer] [--seconds 600]
+//                            (Fase 1: «Sim Islas» (busy, a 4-step list) in 6 phases, one every phase-seconds/speed: P1 Main launches the architect
+//                            (foreground); P2 it returns; P3 Main launches the coder WITHOUT run_in_background and the result is «Async agent
+//                            launched», the meta says requestShape background; P4 the coder launches the tester (depth 2) and passes 100k counted
+//                            tokens; P5 the tester returns to the coder and the coder hands back; P6 Main asks a question. --answer adds the
+//                            user's answer and the end of the turn (needed for the AC that read turn-end and session-elapsed). Also «Sim Pausa»,
+//                            finished 20 min ago. --with-resume adds «Sim Reanudada» (finished 3 h ago, 7 lines without a time). --revive <s>
+//                            writes new timed activity to «Sim Pausa» after s seconds; --revive-meta <s> writes 7 lines without a time.
+//                            Prints PHASE n and EXPECT arch-worked, step1..step3, bg-start, milestone, bg-end, question, turn-end, session-elapsed,
+//                            resume-first, resume-end, and CHECK revive / CHECK revive-meta.)
 //        settings-diff:      --orig <file> --new <file>   (S13: needs no --root; prints SETTINGS-DIFF added= userHooksIntact= outsideIdentical= types=)
 //
 // Run the app with AGENT_OFFICE_CLAUDE_DIR=<dir>. Prints `WRITE <iso> <what>` per write.
@@ -116,7 +126,7 @@ if (scenario === "settings-diff") {
 }
 
 if (!root || typeof root !== "string") {
-  console.error("usage: simulate.mjs --root <dir> --scenario static|basic|spawn|multi|soak|multi-team|walk|relay|overflow|waiting|waiting-background|waiting-finished|waiting-readonly|waiting-permission|waiting-burst|stale|timeline|timeline-new|timeline-big|metrics|usage-climb|usage-ranking|flow-basic|flow-nested|flow-main-only|tokens-causes|control|settings-diff|tasks|v4-demo");
+  console.error("usage: simulate.mjs --root <dir> --scenario static|basic|spawn|multi|soak|multi-team|walk|relay|overflow|waiting|waiting-background|waiting-finished|waiting-readonly|waiting-permission|waiting-burst|stale|timeline|timeline-new|timeline-big|metrics|usage-climb|usage-ranking|flow-basic|flow-nested|flow-main-only|tokens-causes|control|settings-diff|tasks|v4-demo|islas");
   process.exit(2);
 }
 const projectsDir = path.join(root, "projects");
@@ -1729,7 +1739,169 @@ async function v4DemoScenario() {
   await Promise.all([holding, ...hooks]);
 }
 
+
+/**
+ * Fase 1: «Sim Islas». The script of the voxel world (docs/plan.md, D1), in 6 phases one every `--phase-seconds / --speed`
+ * (default 6 s). Every line is written with the real clock; the EXPECT lines print the instants the AC compare against.
+ */
+const metadataLines = (sid) =>
+  [
+    { type: "last-prompt", lastPrompt: "x", sessionId: sid },
+    { type: "custom-title", customTitle: "Sim", sessionId: sid },
+    { type: "relocated", relocatedCwd: "C:\\sim\\x", sessionId: sid },
+    { type: "agent-name", agentName: "Sim", sessionId: sid },
+    { type: "atis-latch", atis: "", sessionId: sid },
+    { type: "bridge-session", sessionId: sid, lastSequenceNum: 0 },
+    { type: "api-request-route", provider: "anthropic", sessionId: sid },
+  ].map((o) => JSON.stringify(o));
+
+/** An assistant message that reports `input` + `output` tokens (counted as is). */
+const usageLine = (at, input, output) =>
+  JSON.stringify({
+    type: "assistant",
+    timestamp: iso(at),
+    message: {
+      id: uid("msg"),
+      model: "sim-model",
+      stop_reason: "tool_use",
+      usage: { input_tokens: input, output_tokens: output, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+      content: [{ type: "text", text: "working" }],
+    },
+  });
+
+async function islasScenario() {
+  const speed = Math.max(0.1, Number(args.speed ?? 1));
+  const gapMs = (Number(args["phase-seconds"] ?? 6) * 1000) / speed;
+  const now = () => Date.now();
+  const s = makeSession(0, "islas", { display: "Sim Islas", startedAgo: 0 });
+  const regStart = JSON.parse(fs.readFileSync(s.regFile, "utf8")).startedAt;
+
+  // «Sim Pausa»: finished 20 minutes ago, process alive (the desktop app keeps it warm)
+  const p = makeSession(1, "pausa", { display: "Sim Pausa", registry: "idle", startedAgo: 40 * 60000 });
+  const pEnd = now() - 20 * 60000;
+  fs.writeFileSync(p.main, [userPrompt(p.cwd, "simulated prompt", pEnd - 5000), endTurn(pEnd), stopHook(pEnd + 100)].join("\n") + "\n");
+  // «Sim Reanudada»: finished 3 hours ago, reopened by the app: 7 lines without a time, a fresh registry start
+  if (args["with-resume"]) {
+    const r = makeSession(2, "reanudada", { display: "Sim Reanudada", registry: "idle", startedAgo: 0 });
+    const rEnd = now() - 3 * 3600000;
+    fs.writeFileSync(r.main, [userPrompt(r.cwd, "simulated prompt", rEnd - 5000), endTurn(rEnd), stopHook(rEnd)].join("\n") + "\n");
+    append(r.main, metadataLines(r.sid), "reanudada: 7 lines without a time");
+    console.log(`EXPECT resume-first ${rEnd - 5000}`);
+    console.log(`EXPECT resume-end ${rEnd}`);
+  }
+  if (args.revive) {
+    setTimeout(() => {
+      append(p.main, [userPrompt(p.cwd), toolUse(uid("toolu"), "Bash", { command: "ls" })], "pausa: new activity with a time");
+      console.log(`CHECK revive ${now()}`);
+    }, Number(args.revive) * 1000);
+  }
+  if (args["revive-meta"]) {
+    setTimeout(() => {
+      append(p.main, metadataLines(p.sid), "pausa: 7 lines without a time");
+      console.log(`CHECK revive-meta ${now()}`);
+    }, Number(args["revive-meta"]) * 1000);
+  }
+
+  console.log("READY islas");
+  const plan = (input) => {
+    const id = uid("toolu");
+    return [toolUse(id, PLAN_TOOL, input), toolResult(id, "ok")];
+  };
+  const stepList = (first) => planItems([["Analizar", first], ["Planificar", "pending"], ["Ejecutar", "pending"], ["Revisar", "pending"]]);
+  let phase = 0;
+  const next = async (what) => {
+    if (phase > 0) await sleep(gapMs);
+    console.log(`PHASE ${phase++} ${what}`);
+  };
+  const launch = (type, desc, owner, depth, toolUseId, meta = {}) => {
+    const agentId = `a${String(phase).padStart(3, "0")}${Math.random().toString(16).slice(2, 8)}`;
+    fs.writeFileSync(
+      path.join(s.subDir, `agent-${agentId}.meta.json`),
+      JSON.stringify({ agentType: type, description: desc, toolUseId, spawnDepth: depth, ...meta }),
+    );
+    return { agentId, file: path.join(s.subDir, `agent-${agentId}.jsonl`), toolUseId };
+  };
+
+  // P0: the list, first step in progress
+  await next("plan list, step 1 in progress");
+  append(s.main, plan({ items: stepList("in_progress") }), "plan list");
+
+  // P1: Main launches the architect in the foreground
+  await next("main launches the architect");
+  const tA = uid("toolu");
+  append(s.main, [toolUse(tA, "Agent", { subagent_type: "gaisser-agents:software-architect", description: "SUBJ-architect", prompt: "simulated" })], "main launches architect");
+  const arch = launch("gaisser-agents:software-architect", "SUBJ-architect", "main", 1, tA);
+  const archStart = now();
+  append(arch.file, [userPrompt(s.cwd, "simulated sub prompt", archStart), toolUse(uid("toolu"), "Read", { file_path: "src/a.ts" })], "architect works");
+
+  // P2: the architect returns; step 1 done, step 2 starts
+  await next("the architect returns");
+  append(arch.file, [endTurn()], "architect ends");
+  const archBack = now();
+  append(s.main, [toolResult(tA, "Plan ready: three steps.", archBack)], "result of the architect");
+  console.log(`EXPECT arch-worked ${archBack - archStart}`);
+  const step1 = now();
+  append(s.main, plan({ done: [1], start: 2 }), "plan: 1 done, 2 starts");
+  console.log(`EXPECT step1 ${step1}`);
+
+  // P3: Main launches the coder WITHOUT run_in_background; Claude Code moves it to the background by itself
+  await next("main launches the coder (goes to the background by itself)");
+  const tC = uid("toolu");
+  append(s.main, [toolUse(tC, "Agent", { subagent_type: "gaisser-agents:software-engineer", description: "SUBJ-coder", prompt: "simulated" })], "main launches coder");
+  const coder = launch("gaisser-agents:software-engineer", "SUBJ-coder", "main", 1, tC, { requestShape: "background" });
+  append(coder.file, [userPrompt(s.cwd, "simulated sub prompt"), toolUse(uid("toolu"), "Read", { file_path: "src/b.ts" })], "coder works");
+  const bgStart = now();
+  append(s.main, [toolResult(tC, "Async agent launched successfully. You will be notified when it completes.", bgStart)], "ack of the coder");
+  console.log(`EXPECT bg-start ${bgStart}`);
+  const step2 = now();
+  append(s.main, plan({ done: [2], start: 3 }), "plan: 2 done, 3 starts");
+  console.log(`EXPECT step2 ${step2}`);
+
+  // P4: the coder launches the tester (depth 2) and passes 100k counted tokens
+  await next("the coder launches the tester and passes 100k tokens");
+  const tT = uid("toolu");
+  append(coder.file, [toolUse(tT, "Agent", { subagent_type: "gaisser-agents:software-test-engineer", description: "SUBJ-tester", prompt: "simulated" })], "coder launches tester");
+  const tester = launch("gaisser-agents:software-test-engineer", "SUBJ-tester", coder.agentId, 2, tT);
+  append(tester.file, [userPrompt(s.cwd, "simulated sub prompt"), toolUse(uid("toolu"), "Read", { file_path: "src/c.ts" })], "tester works");
+  const milestone = now();
+  append(coder.file, [usageLine(milestone, 80000, 40000)], "coder reaches 120k counted tokens");
+  console.log(`EXPECT milestone 100000 ${milestone}`);
+  const step3 = now();
+  append(s.main, plan({ done: [3], start: 4 }), "plan: 3 done, 4 starts");
+  console.log(`EXPECT step3 ${step3}`);
+
+  // P5: the tester returns to the coder, the coder hands back to Main by itself
+  await next("the tester returns to the coder; the coder hands back");
+  append(tester.file, [endTurn()], "tester ends");
+  append(coder.file, [toolResult(tT, "Tests pass.")], "result of the tester");
+  const bgEnd = now();
+  append(coder.file, [toolUse(uid("toolu"), "SubagentHandback", { message: "Done: SUBJ-handback" })], "coder hands back");
+  console.log(`EXPECT bg-end ${bgEnd}`);
+
+  // P6: Main asks; with --answer the user answers and the turn ends (step 4 stays in progress)
+  await next("main asks a question");
+  const q = uid("toolu");
+  append(s.main, [askQuestion(q)], "main asks");
+  console.log(`EXPECT question ${now()}`);
+  if (args.answer) {
+    await sleep(gapMs);
+    append(s.main, [answer(q)], "the user answers");
+    const end = now();
+    append(s.main, [endTurn(end), stopHook(end)], "main ends the turn");
+    const first = Date.parse(JSON.parse(fs.readFileSync(s.main, "utf8").split("\n")[0]).timestamp);
+    console.log(`EXPECT turn-end ${end}`);
+    console.log(`EXPECT session-elapsed ${end - Math.min(regStart, first)}`);
+  } else {
+    console.log("NOTE turn-end needs --answer (without it the question stays pending)");
+  }
+  console.log("DONE islas");
+  await hold(args.hold === true || args.hold === undefined ? Number(args.seconds ?? 600) : Number(args.hold));
+}
+
 switch (scenario) {
+  case "islas":
+    await islasScenario();
+    break;
   case "v4-demo":
     await v4DemoScenario();
     break;
