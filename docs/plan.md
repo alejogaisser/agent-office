@@ -667,6 +667,9 @@ export interface ChatApi { say(line: ChatLine): void; setHistory(lines: ChatLine
   - el `.oactions` fijo que deja ver contenido debajo;
   - la base de tiempos del fixture regrabado: tiene que ir relativa al inicio del guion, porque `fixture.ts` suma solo `base`.
 
+## Revisions (10)
+- 2026-12-16: el usuario aprobó las capturas de la escena (castillo y cielo), de Opciones, de Consumo y del diálogo de activación en `target/qa-final/captures/`. Con esto pasan J-AC3 y F1-AC28.
+
 ## Anexo A · Handoff para Codex (copiar tal cual a `docs/handoff-codex-voxel.md`)
 
 # Agent Office · Mundo voxel de islas flotantes · Handoff para Codex

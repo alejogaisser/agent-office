@@ -44,7 +44,7 @@ Lista viva de lo que falta cambiar o revisar. Actualizada el 2026-12-16, sobre l
 
 ## Antes de llevar a `main`
 
-14. **Hacer QA conjunta final** con todo unido y aprobar las capturas.
+14. ~~**Hacer QA conjunta final** con todo unido y aprobar las capturas.~~ HECHO: QA final PASS y capturas aprobadas por el usuario el 2026-12-16 (J-AC3 y F1-AC28).
 15. **Escribir los registros de decisión** propuestos (0021–0025 y 0027) y las lecciones del plan.
 16. **Reinstalar la app y verificar que el exe instalado cambió** (ver la nota de reinstalación).
 17. **Push y PR a `main`**, solo con aprobación del usuario.
