@@ -760,7 +760,7 @@ body:has(.voxel-canvas) :is(.quota-panel, .ocard, .oactions button, .quota-panel
 }
 
 /* ---- C7: Opciones, Consumo and the control dialog in voxel style ------------------------------- */
-/* Only tokens already defined. Flat boxes, Monocraft everywhere, no shadows, no filters, no motion. */
+/* Only tokens already defined. Flat boxes, Monocraft everywhere, no effects, no motion. */
 body:has(.voxel-canvas) { font-family: var(--mono); }
 
 body:has(.voxel-canvas) :is(.view, dialog.odialog) { font: 13px/1.4 var(--mono); }
