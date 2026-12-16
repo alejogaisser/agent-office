@@ -2,6 +2,7 @@
 pub mod config;
 pub mod control;
 pub mod discovery;
+pub mod dismiss;
 pub mod layout;
 pub mod line;
 pub mod metrics;
@@ -13,12 +14,14 @@ pub mod peer;
 pub mod probe;
 pub mod reducer;
 pub mod roles;
+pub mod story;
 pub mod tasks;
 pub mod tail;
 pub mod timeline;
 pub mod usage;
 
 pub use config::Config;
+pub use dismiss::{DismissResult, Dismissals};
 pub use model::*;
 pub use office::Office;
 pub use probe::{ProcessProbe, SystemProbe};

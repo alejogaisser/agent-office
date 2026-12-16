@@ -1,6 +1,6 @@
 //! Prints the office state as JSON. `--once` prints one Snapshot; `--follow`
 //! then streams each Delta as NDJSON (renderer-agnostic contract, ADR 0003).
-use office_core::{Config, Office, SystemProbe};
+use office_core::{Config, Dismissals, Office, SystemProbe};
 use std::io::Write;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -15,6 +15,7 @@ fn main() {
     let mut catalog = false;
     let mut follow = false;
     let mut timeline: Option<String> = None;
+    let mut story: Option<String> = None;
     let mut usage_dir: Option<PathBuf> = None;
     let mut fixed_now: Option<i64> = None;
     let mut stale_minutes: Option<u32> = None;
@@ -30,6 +31,7 @@ fn main() {
             "--follow" => follow = true,
             "--catalog" => catalog = true,
             "--timeline" => timeline = args.next(),
+            "--story" => story = args.next(),
             "--usage-dir" => usage_dir = args.next().map(PathBuf::from),
             "--stale-minutes" => stale_minutes = args.next().and_then(|v| v.parse().ok()),
             "--metrics" => metrics = true,
@@ -40,7 +42,8 @@ fn main() {
             "-h" | "--help" => {
                 eprintln!(
                     "office-dump [--claude-dir DIR] [--once] [--follow] [--now-ms N] [--stale-minutes N] [--catalog]
-            [--timeline SESSION_ID [--usage-dir DIR]]
+            [--timeline SESSION_ID [--usage-dir DIR]] [--story SESSION_ID]
+            (--usage-dir also reads dismissed.json: sessions dismissed by hand stay hidden; never written here)
 office-dump --metrics --from YYYY-MM-DD --to YYYY-MM-DD [--utc-offset +HH:MM|-HH:MM] [--claude-dir DIR] [--usage-dir DIR]
             prints the three success metrics as JSON (offline, read-only; --utc-offset defaults to +00:00)"
                 );
@@ -100,7 +103,15 @@ office-dump --metrics --from YYYY-MM-DD --to YYYY-MM-DD [--utc-offset +HH:MM|-HH
     }
     let now = || fixed_now.unwrap_or_else(real_now);
     let mut office = Office::new(cfg, Box::new(SystemProbe));
+    if let Some(dir) = usage_dir.as_deref() {
+        // read-only: the dump never writes the list
+        office.set_dismissals(Dismissals::load(&dir.join(office_core::dismiss::FILE_NAME), now(), false));
+    }
     let snap = office.initial_scan(now());
+    if let Some(sid) = story {
+        println!("{}", serde_json::to_string(&office.story(&sid)).unwrap_or_default());
+        return;
+    }
     if let Some(sid) = timeline {
         // «nuevo» reference: the last blur/minimize/close of the usage log in --usage-dir.
         let ns = usage_dir.as_deref().and_then(office_core::usage::last_look_away);

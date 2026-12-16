@@ -184,6 +184,13 @@ pub struct SessionView {
     /// Step list of the session (desktop step list, todo/task tools or subagents).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tasks: Option<TaskListView>,
+    /// Fase 1: bumps with every story event, so the history knows when to ask again (0: none yet).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub story_rev: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -211,6 +218,11 @@ pub struct TaskItemView {
     pub subject: Option<String>,
     pub active_form: Option<String>,
     pub status: TaskStatus,
+    /// Fase 1: when the step became «in progress» / «completed», if it was seen (epoch ms).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -228,6 +240,11 @@ pub struct TaskListView {
     pub partial: bool,
     /// epoch ms of the last change to the list.
     pub updated_at: i64,
+    /// Fase 1: when the list was first seen, and when the turn that owned it ended (None: still open).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closed_at: Option<i64>,
 }
 
 /// Why a session counts as «vieja».
@@ -270,6 +287,9 @@ pub struct Delta {
     /// Reports delivered live to the agent that launched the reporter (no text).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reports: Vec<ReportEvent>,
+    /// Fase 1: story events seen live (never in the first look at a session).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub story: Vec<crate::story::StoryEvent>,
 }
 
 impl Delta {
@@ -281,6 +301,7 @@ impl Delta {
             && self.spawned.is_empty()
             && self.handoffs.is_empty()
             && self.reports.is_empty()
+            && self.story.is_empty()
     }
 }
 
