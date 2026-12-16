@@ -18,7 +18,7 @@ Lista viva de lo que falta cambiar o revisar. Actualizada el 2026-12-16, sobre l
 
 ## Datos y lógica (Claude)
 
-5. **Verificar los arreglos de `e31594f`** con el tester, ciclo 2, en curso:
+5. ~~**Verificar los arreglos de `e31594f`**~~ HECHO: el tester los dio PASS en el ciclo 2. El cambio de Opciones tarda 117 ms.
    - Opciones pasa de «APAGADO» a «ACTIVO» sin reiniciar la app;
    - una delegación sin agente resuelto muestra un nombre de rol legible.
 6. **Aviso de «No se pudo dar por terminada».**
