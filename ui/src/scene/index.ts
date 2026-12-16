@@ -5,6 +5,7 @@ import {
 } from "three";
 import type { IslandModel, WorldModel } from "../view-models";
 import type { CreateWorld, RelayEvent, WorldApi } from "../world-api";
+import { initVoxelDebug } from "./voxel-debug";
 import { createIsland, makeRoute, routeKey, type Island, type Route } from "./voxel-layout";
 import { voxelKinds, voxelMaterial, type VoxelKind } from "./voxel-materials";
 import type { Block } from "./voxel-recipes";
@@ -68,13 +69,20 @@ function fallBack(): WorldApi {
 }
 
 export const createWorld: CreateWorld = (canvas, overlay) => {
+  canvas.classList.add("voxel-canvas");
+  const debug = overlay.parentElement?.querySelector<HTMLElement>("#debug");
   let renderer: WebGLRenderer;
   try {
     renderer = new WebGLRenderer({ canvas, alpha: true, antialias: false, powerPreference: "low-power" });
   } catch {
-    return fallBack();
+    const unavailable = fallBack();
+    const message = document.createElement("p");
+    message.className = "voxel-empty";
+    message.textContent = "El mundo requiere WebGL 2.";
+    overlay.append(message);
+    if (debug) initVoxelDebug(debug, unavailable, () => undefined);
+    return unavailable;
   }
-  canvas.classList.add("voxel-canvas");
   renderer.setClearColor(0x192c3d, 0);
   renderer.outputColorSpace = SRGBColorSpace;
   renderer.toneMapping = ACESFilmicToneMapping;
@@ -660,6 +668,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       schedule();
     },
   });
+  if (debug) initVoxelDebug(debug, api, () => voxelDiagnostics(api));
   window.addEventListener("keydown", (event) => {
     if (event.key !== "F4") return;
     event.preventDefault();

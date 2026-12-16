@@ -1,6 +1,7 @@
 import { clearFrameTiming, fit, frameTiming, isHidden, renderInfo, stats } from "./scene/renderer";
 import { lighting } from "./scene/lighting";
 import { voxelDiagnostics } from "./scene";
+import { initVoxelDebug } from "./scene/voxel-debug";
 import type { OfficeScene } from "./scene/office";
 import type { Store } from "./store";
 import type { SessionView, TaskListView } from "./types";
@@ -55,39 +56,9 @@ export function noteDelta(size: number): void {
   lastDeltaSize = size;
 }
 
-function initVoxelDebug(el: HTMLElement, world: WorldApi): void {
-  let timer: number | undefined;
-  const draw = (): void => {
-    if (document.hidden) return;
-    const d = world.debug();
-    const extra = voxelDiagnostics(world);
-    el.textContent = [
-      `voxels ${d.voxels} islands ${d.islands}`,
-      `calls ${d.calls} · buildMs ${d.buildMs.toFixed(1)} · frames ${d.frames}`,
-      `packets ${d.packets} · pulses ${d.pulses} · expansions ${d.expansions}`,
-      d.fit.startsWith("fit ") ? d.fit : `fit ${d.fit}`,
-      `labels overlap=${extra?.overlap ?? 0}`,
-      `accentPct ${extra?.accentPct.toFixed(2) ?? "0.00"}`,
-      ...((extra?.recipes ?? []).map((r) => `${r.agentId} recipeId=${r.recipeId} height=${r.height}`)),
-    ].join("\n");
-  };
-  window.addEventListener("keydown", (event) => {
-    if (event.key !== "F3" || event.altKey || event.repeat) return;
-    event.preventDefault();
-    el.hidden = !el.hidden;
-    if (el.hidden) {
-      window.clearInterval(timer);
-      timer = undefined;
-    } else {
-      draw();
-      timer = window.setInterval(draw, 400);
-    }
-  });
-}
-
 export function initDebug(el: HTMLElement, store: Store, office: OfficeScene | WorldApi): void {
   if ("setWorld" in office) {
-    initVoxelDebug(el, office);
+    initVoxelDebug(el, office, () => voxelDiagnostics(office));
     return;
   }
   let timer: number | null = null;

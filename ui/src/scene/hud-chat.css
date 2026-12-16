@@ -364,6 +364,12 @@
   }
 }
 
+@media (max-height: 650px) {
+  .voxel-dialog--wait {
+    max-height: 28vh;
+  }
+}
+
 @media (max-width: 660px) {
   .voxel-hud,
   .voxel-chat {
