@@ -127,10 +127,10 @@ export interface WaitDialog {
   text: string;
 }
 
-/** `17 m`, `1 h 12 m`, `2 d 3 h`; `<1 m` under a minute. Compact form for the corner, the islands and the chat. */
+/** `17 m`, `1 h 12 m`, `2 d 3 h`; `recién` under a minute. Compact form for the corner, the island signs and the hotbar. */
 export function clock(ms: number): string {
   const minutes = Math.max(0, Math.floor(ms / 60_000));
-  if (minutes === 0) return "<1 m";
+  if (minutes === 0) return "recién";
   const hours = Math.floor(minutes / 60);
   if (hours === 0) return `${minutes} m`;
   if (hours >= 24) return `${Math.floor(hours / 24)} d ${hours % 24} h`;
@@ -214,7 +214,7 @@ export function hotbarModel(all: SessionView[], selectedId: string | null, now: 
   for (const s of sorted) {
     if (s.stale || s.status === "closed") continue;
     if (s.wait?.reason === "finished") {
-      paused.push({ sessionId: s.id, title: sessionName(s).title, meta: `en pausa hace ${clock(now - s.wait.since)}` });
+      paused.push({ sessionId: s.id, title: sessionName(s).title, meta: now - s.wait.since < 60_000 ? "en pausa recién" : `en pausa hace ${clock(now - s.wait.since)}` });
     } else if (s.status === "working" || s.wait) {
       active.push({
         sessionId: s.id,
@@ -514,7 +514,7 @@ export function cornerModel(s: SessionView | null, quota: QuotaSnapshot | null, 
   if (!s) return { sessionText: "Sin sesión", activeText: null, tokensText: "0 tokens", windowText };
   const active = activeAgent(s);
   return {
-    sessionText: `Sesión ${clock(now - s.startedAt)}`,
+    sessionText: now - s.startedAt < 60_000 ? "Sesión recién iniciada" : `Sesión ${clock(now - s.startedAt)}`,
     activeText: active ? `${agentName(active)} ${clock(now - active.startedAt)}` : null,
     tokensText: `${tokensShort((s.countedTenths ?? 0) / 10)} tokens`,
     windowText,

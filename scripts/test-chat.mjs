@@ -48,7 +48,8 @@ try {
     eq(humanDur(232 * MIN), "3 h 52 min");
     eq(humanDur(25 * H), "1 d 1 h");
     eq(humanDur(48 * H), "2 d");
-    eq(clock(30_000), "<1 m", "clock untouched");
+    eq(clock(30_000), "recién", "clock under a minute");
+    eq(clock(17 * 60_000), "17 m", "clock minutes");
   });
 
   // ---- fixtures ----

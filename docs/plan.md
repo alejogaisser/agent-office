@@ -192,7 +192,7 @@ Reemplazar el centro de control por un único visor voxel de islas flotantes a p
   - Pasa: hay ≥4 resultados, y las secciones Interface, Data access y Config están al día.
 - **F1-AC14 Duraciones legibles** (C6.1)
   - Comprobar: `node scripts/test-chat.mjs` (o `npm --prefix ui run test:chat`); imprime una línea `CHECK <nombre> ok` o `FAIL`.
-  - Pasa: `CHECK humanDur ok`, con estos casos exactos: 0, 59 999 y `NaN` → «menos de un minuto»; 60 000 → «1 minuto»; 17 min → «17 minutos»; 60 min → «1 h»; 72 min → «1 h 12 min»; 232 min → «3 h 52 min»; 25 h → «1 d 1 h»; 48 h → «2 d». Además, `clock(30_000)` sigue devolviendo «<1 m» (no se tocó) y ninguna línea de chat contiene «<1» ni «un rato».
+  - Pasa: `CHECK humanDur ok`, con estos casos exactos: 0, 59 999 y `NaN` → «menos de un minuto»; 60 000 → «1 minuto»; 17 min → «17 minutos»; 60 min → «1 h»; 72 min → «1 h 12 min»; 232 min → «3 h 52 min»; 25 h → «1 d 1 h»; 48 h → «2 d». Además, `clock(30_000)` devuelve «recién» (revisión 6: el usuario tampoco quiere «<1 m» en los carteles) y ninguna línea de chat contiene «<1» ni «un rato».
 - **F1-AC15 Cobertura de eventos y roles** (C6.3-C6.5)
   - Comprobar: el script genera, para cada una de las 8 clases de evento, cada voz de C6.3 (12) y cada variante, la línea de `chatLine`; con `resetsAt` y sin `resetsAt`; con `workedMs` y con `null`; con `toAgentId` y con `null`.
   - Pasa: `CHECK coverage ok`: no falta ninguna combinación, y se usan las 12 voces en `handback` y `milestone` (ninguna línea es igual a la de otra voz, salvo las compartidas de la tabla). No sale ninguna cadena con `{` o `}` sin resolver, ni `undefined`, ni `NaN`.
@@ -579,6 +579,9 @@ export interface ChatApi { say(line: ChatLine): void; setHistory(lines: ChatLine
 
 ## Revisions (5)
 - 2026-12-16 · QA conjunta sobre 459560a: F1-AC9 se mide en la app (no en `office-dump --follow`, que redescubre subagentes cada 15 s) y F1-AC10 busca los datos del fixture, no la propiedad `fixtureOnly` del contrato. Arreglos: Opciones se redibuja cuando cambia el control, y un `delegated` sin agente resuelto muestra la clave del rol legible.
+
+## Revisions (6)
+- 2026-12-16: a pedido del usuario, `clock()` ya no devuelve «<1 m» sino «recién» (carteles de islas, casillero y esquina). Casos especiales: «en pausa recién» y «Sesión recién iniciada». Solo cambia el texto que produce Claude; la escena no se toca.
 
 ## Anexo A · Handoff para Codex (copiar tal cual a `docs/handoff-codex-voxel.md`)
 
