@@ -758,3 +758,209 @@ body:has(.voxel-canvas) .view #sidebar {
 body:has(.voxel-canvas) :is(.quota-panel, .ocard, .oactions button, .quota-panel button) {
   border-radius: 0;
 }
+
+/* ---- C7: Opciones, Consumo and the control dialog in voxel style ------------------------------- */
+/* Only tokens already defined. Flat boxes, Monocraft everywhere, no shadows, no filters, no motion. */
+body:has(.voxel-canvas) { font-family: var(--mono); }
+
+body:has(.voxel-canvas) :is(.view, dialog.odialog) { font: 13px/1.4 var(--mono); }
+body:has(.voxel-canvas) :is(.view, dialog.odialog) * {
+  border-radius: 0;
+  letter-spacing: normal;
+  text-transform: none;
+  font-weight: 400;
+}
+
+body:has(.voxel-canvas) .view {
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+body:has(.voxel-canvas) .layer-head {
+  padding-block: 8px;
+  border-bottom: 1px solid var(--line-strong);
+}
+
+/* modules */
+body:has(.voxel-canvas) .view .mod {
+  margin: 0 0 var(--gap);
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+}
+
+body:has(.voxel-canvas) .view .mod__head {
+  min-height: 32px;
+  height: auto;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--line-strong);
+}
+
+body:has(.voxel-canvas) .view .mod__title { color: var(--text); font-size: 13px; }
+body:has(.voxel-canvas) .view .mod__meta { color: var(--text-2); font-size: 12px; }
+body:has(.voxel-canvas) .view .mod__body { padding: 12px; }
+body:has(.voxel-canvas) .view .ocard[data-optin="control"] { border-color: var(--muted); }
+body:has(.voxel-canvas) .view .mod.mod--alert,
+body:has(.voxel-canvas) .view .quota-panel.quota-warning { border-color: var(--accent); }
+
+/* buttons as blocks */
+body:has(.voxel-canvas) :is(.view, dialog.odialog) :is(.btn, .wbtn, .obtn, .layer-back) {
+  min-height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--line-strong);
+  border-bottom-width: 3px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 13px;
+}
+
+body:has(.voxel-canvas) :is(.view, dialog.odialog) :is(.btn, .wbtn, .obtn, .layer-back):hover:not(:disabled) {
+  background: var(--surface-2);
+  border-color: var(--text-2);
+}
+
+body:has(.voxel-canvas) :is(.view, dialog.odialog) :is(.btn, .wbtn, .obtn, .layer-back):active:not(:disabled) {
+  border-bottom-width: 1px;
+  padding-top: 2px;
+}
+
+body:has(.voxel-canvas) :is(.view, dialog.odialog) :is(.btn, .wbtn, .obtn).btn--primary {
+  background: var(--text);
+  border-color: var(--text);
+  color: var(--bg);
+}
+
+body:has(.voxel-canvas) :is(.view, dialog.odialog) :is(.btn, .wbtn, .obtn).btn--primary:hover:not(:disabled) {
+  background: var(--text-2);
+  border-color: var(--text-2);
+}
+
+body:has(.voxel-canvas) :is(.view, dialog.odialog) :is(.btn, .wbtn, .obtn).btn--danger {
+  background: var(--surface);
+  border-color: var(--accent);
+  color: var(--accent-strong);
+}
+
+body:has(.voxel-canvas) :is(.view, dialog.odialog) :is(.btn, .wbtn, .obtn).btn--danger:hover:not(:disabled) {
+  background: var(--surface-2);
+  border-color: var(--accent-strong);
+}
+
+body:has(.voxel-canvas) :is(.view, dialog.odialog) :is(.btn, .wbtn, .obtn):disabled { opacity: .5; }
+
+/* chips and tags */
+body:has(.voxel-canvas) :is(.view, dialog.odialog) :is(.chip, .otag) {
+  padding: 0 8px;
+  border: 1px solid var(--line-strong);
+  font-size: 12px;
+}
+
+body:has(.voxel-canvas) :is(.view, dialog.odialog) :is(.chip, .otag)[data-tone="working"] { border-color: var(--accent); }
+body:has(.voxel-canvas) :is(.view, dialog.odialog) :is(.chip, .otag)[data-tone="alert"] { border-color: var(--accent); background: var(--accent-fill); }
+
+/* text */
+body:has(.voxel-canvas) .view .ointro {
+  padding: 8px 12px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+body:has(.voxel-canvas) .view .onote { background: var(--surface-2); font-size: 12px; }
+
+body:has(.voxel-canvas) :is(.view, dialog.odialog) :is(.ohelp, .oref, .ofrom, .phelp, .quota-threshold) {
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+body:has(.voxel-canvas) :is(.view, dialog.odialog) code.opath {
+  padding: 0 4px;
+  border: 1px solid var(--line-strong);
+  background: var(--bg);
+}
+
+body:has(.voxel-canvas) :is(.view .omarks pre, dialog.odialog pre) {
+  border: 1px solid var(--line-strong);
+  background: var(--bg);
+  font-size: 12px;
+}
+
+/* lists and sections */
+body:has(.voxel-canvas) .view .olist { margin: var(--space-3) 0; padding: 0; list-style: none; }
+body:has(.voxel-canvas) .view .olist > li { padding: 4px 0; border-bottom: 1px solid var(--line-strong); }
+body:has(.voxel-canvas) .view .olist > li:last-child { border-bottom: 0; }
+body:has(.voxel-canvas) .view .ostate { color: var(--text); }
+
+body:has(.voxel-canvas) .view summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  list-style: none;
+}
+
+body:has(.voxel-canvas) .view summary::-webkit-details-marker { display: none; }
+body:has(.voxel-canvas) .view summary::before { content: "+" / ""; }
+body:has(.voxel-canvas) .view details[open] > summary::before { content: "-" / ""; }
+
+/* consumo */
+body:has(.voxel-canvas) .view .bignum__v { font-size: 32px; line-height: 1.1; }
+body:has(.voxel-canvas) .view .bignum__l { color: var(--muted); font-size: 12px; }
+
+body:has(.voxel-canvas) .view .seg {
+  gap: 2px;
+  height: 22px;
+  padding: 2px;
+  border: 1px solid var(--line-strong);
+  background: var(--bg);
+}
+
+body:has(.voxel-canvas) .view .rank {
+  grid-template-columns: 24px minmax(0, 1fr) 56px max-content;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--line-strong);
+}
+
+body:has(.voxel-canvas) .view .rank__n,
+body:has(.voxel-canvas) .view .rank__v { font-size: 12px; }
+
+body:has(.voxel-canvas) .view .minibar { height: 8px; background: var(--line); }
+body:has(.voxel-canvas) .view .minibar__fill { background: var(--text-2); }
+
+body:has(.voxel-canvas) .view .quota-rank-title {
+  color: var(--text);
+  font-size: 13px;
+  border-bottom: 1px solid var(--line-strong);
+}
+
+/* control dialog */
+body:has(.voxel-canvas) dialog.odialog {
+  width: min(600px, calc(100vw - 32px));
+  max-width: none;
+  max-height: calc(100vh - 32px);
+  overflow: auto;
+  padding: 16px;
+  border: 1px solid var(--muted);
+  background: var(--surface);
+}
+
+body:has(.voxel-canvas) dialog.odialog h2 {
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line-strong);
+  font-size: 14px;
+}
+
+body:has(.voxel-canvas) dialog.odialog dt { color: var(--muted); font-size: 12px; }
+body:has(.voxel-canvas) dialog.odialog dd { color: var(--text-2); }
+body:has(.voxel-canvas) dialog.odialog ul.ochecks { padding-left: 0; list-style: none; }
+body:has(.voxel-canvas) dialog.odialog ul.ochecks > li { display: flex; gap: 8px; }
+body:has(.voxel-canvas) dialog.odialog ul.ochecks > li::before { content: "+" / ""; flex: none; }
+
+body:has(.voxel-canvas) dialog.odialog .oactions {
+  position: sticky;
+  bottom: 0;
+  padding-top: 8px;
+  border-top: 1px solid var(--line-strong);
+  background: var(--surface);
+}

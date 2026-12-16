@@ -64,6 +64,7 @@ function run(dialog: HTMLDialogElement, escValue: string, initial: HTMLButtonEle
     document.body.append(dialog);
     dialog.showModal();
     initial.focus();
+    dialog.scrollTop = 0;
   });
 }
 
