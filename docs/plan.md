@@ -1,249 +1,676 @@
 <!-- software-team plan -->
-# Agent Office: implementation plan (v1)
+# Agent Office · Fase 1 (v2): mundo voxel de islas flotantes + datos confiables
+
+> **Resumen para leer primero**
+> 1. La pantalla es solo el **mundo voxel**. Main es la isla central, con una torre-observatorio. Cada subagente real tiene su isla: aparece cuando lo lanzan y se apaga cuando termina. Todo está hecho de cubos con texturas propias de 16x16 píxeles, sin suavizado, con sol cálido, sombras duras, niebla y agua que brilla.
+> 2. **Sin GUI arriba:** no hay barra, navegación, marca ni paneles. El mundo ocupa toda la ventana y la estrella es **la expansión**: cada agente que se lanza hace aparecer su isla bloque por bloque, y el puente se construye desde su padre. Solo hay un **bloque fijo en una esquina**, en letra Minecraft, con los timers (sesión y agente activo) y el uso (tokens y ventana de 5 h si se conoce). Hay además un engranaje chico para Opciones y un botón chico de historial.
+> 3. **Selector de sesiones mínimo**, en una esquina y con el mismo estilo cuadriculado. Aparece solo si hay más de una sesión trabajando, o si hay alguna en **«pausa»**, cada una con **«Dar por terminada»**.
+> 4. **Chat Story Mode dentro del mundo:** son cajas pasajeras que aparecen cuando un agente reporta y después se desvanecen. Muestran la cara voxel, el nombre y el texto que se escribe solo, y la cámara va a su isla. Los mensajes se arman con plantillas y números reales. Las preguntas y los permisos son diálogos con [Aprobar]/[Rechazar], que se quedan hasta que se decide. No hay panel de chat fijo.
+> 5. Siguen todos los arreglos de datos de la versión anterior:
+>    - las sesiones terminadas que parecían activas;
+>    - «Dar por terminada», que se guarda entre reinicios;
+>    - los subagentes en segundo plano, que se daban por terminados al arrancar;
+>    - las etapas, que se cierran con el turno;
+>    - el «Inicio» real.
+> 6. Hay dos carriles. **Claude** hace los datos, el contrato de eventos, el simulador y el fixture. **Codex** hace la escena voxel, la barra, el chat y las capturas. Codex empieza enseguida contra un fixture, sin esperar al core. No se hace merge a `main`.
+
+Los IDs de AC son `F1-AC<n>` (carril Claude), `V-AC<n>` (carril Codex) y `J-AC<n>` (conjuntos). La UI va en español rioplatense. El handoff para Codex está en el **Anexo A**, al final.
 
 ## Handoff
 
 ### Goal
-Build a Windows 11 desktop app that shows every open Claude Code session as a floor of a low-poly 3D office, seen from an isometric camera. Each floor shows the main agent and its subagents at desks, with live activity states. The app only reads local files, never calls a model, and treats RAM and CPU use as top requirements.
+Reemplazar el centro de control por un único visor voxel de islas flotantes a pantalla completa, sin GUI arriba. Lo protagoniza la expansión del archipiélago a medida que se lanzan agentes. Lleva un bloque en una esquina con timers y uso, un selector de sesiones mínimo y cajas de chat Story Mode pasajeras. Todo se alimenta solo por datos reales y confiables. Se conservan las aprobaciones (control S13/S14), el historial (como chat), el detalle de consumo y Opciones.
 
 ### Context
-- The repo `C:\dev\agent-office` is empty. Stack (see `docs/decisions/0001-tauri-threejs-stack.md`): a Cargo workspace with a pure Rust core crate `office-core` (discovery, tail reader, parser, state model), a Tauri 2 host `src-tauri` (file watcher, IPC), and a Vite + TypeScript + Three.js frontend `ui/` with no UI framework.
-- Data source (verified on this machine 2026-11-18, `docs/decisions/0002-transcripts-only-data-source.md`):
-  - Transcripts: `<claudeDir>/projects/<slug>/<sessionId>.jsonl`. The slug is cwd with every char not in `[A-Za-z0-9]` replaced by `-` (`C:\Users\ASUS\OneDrive\Desktop\Content creator` -> `C--Users-ASUS-OneDrive-Desktop-Content-creator`).
-  - Subagents: `<slug>/<sessionId>/subagents/agent-<agentId>.jsonl` plus `.meta.json` with keys `agentType`, `description`, `toolUseId`, `spawnDepth`. Ignore other subfolders such as `tool-results/`.
-  - Parent spawn: an assistant `tool_use` with `name:"Agent"` and `input.subagent_type`, `input.description`, `input.run_in_background`. Its `id` equals the meta `toolUseId`. For foreground agents, the parent later receives a `tool_result` with that `tool_use_id`.
-  - One assistant API message is split over several lines with the same `message.id`, and each line repeats `message.usage`. Count tokens once per `message.id`.
-  - `message.stop_reason` is `"tool_use"`, `"end_turn"`, or null. A turn ends with `end_turn` and then a `system` line with `subtype:"stop_hook_summary"`. `system` with `subtype:"api_error"` also occurs.
-  - `agentType` has both legacy (`architect`, `coder`, `tester`) and prefixed (`gaisser-agents:software-architect`) forms.
-  - Undocumented session registry: `<claudeDir>/sessions/<pid>.json` with `pid`, `sessionId`, `cwd`, `name`, `status` (`busy`/`idle`/`waiting`), `startedAt`, `updatedAt`, `procStart` (a Windows FILETIME). The same folder holds `<pid>.<hash>.key` files, which are secrets and must never be opened.
-- Tool names seen: Read, Write, Edit, Bash, Grep, Glob, WebFetch, WebSearch, Agent, SendMessage, ListAgents, ReadNotifications, ToolSearch, TodoWrite, SubagentHandback, `mcp__*`.
+**Lo que se conserva de la versión anterior.** La evidencia se leyó en solo lectura el 2026-12-16.
+- **Sesiones falsamente activas.**
+  - La app de escritorio mantiene vivo un proceso por cada sesión reciente: hay 5 entradas `claude-desktop` en `~/.claude/sessions/`, con `startedAt` dentro de 11 min. Por eso el cierre por proceso de `lifecycle` (`office.rs:1401-1411`) nunca se dispara.
+  - Al reabrir una sesión, la app agrega 7 líneas sin `timestamp` después del último `end_turn` (`b02e05e5…jsonl:403-409`). Eso sube el mtime, y el mtime se toma como actividad: `reg_in_use` (`office.rs:1018`), `last_seen` (`687-693`) y `next_deadline_ms` (`1521`).
+  - «Terminó» mantiene la sesión hasta 240 min y la redescubre en cada escaneo (`557-569`, `1073`, `1097`).
+  - «Inicio» usa el arranque en caliente (`744-747`).
+- **Etapas que nunca terminan.** `mcp__ccd_turn__update_plan` vive dentro de un turno y nada reacciona cuando el turno termina (`tasks.rs:145-184`). En `b02e05e5`, el `end_turn` (línea 400) llega con la etapa 7 todavía en curso.
+- **Subagente en segundo plano que figura «terminado» al nacer.**
+  - Claude Code puede pasar un agente a segundo plano sin poner `run_in_background`. Hay evidencia en la sesión `4980a1b9`, agente `ac9c3096…`: el meta dice `"requestShape":"background"` y el resultado dice «Async agent launched successfully…».
+  - El core solo mira el input (`line.rs:743`). Mete el resultado en `results` (`office.rs:371-374`) y `resolve` lo marca Done. Done es pegajoso (`393-394`, `reducer.rs:145-162`).
+  - Además, `timeline_event` toma ese resultado como un informe (`office.rs:226-245`). En el mundo nuevo, eso sería un paquete de vuelta falso.
+
+**Qué eventos reales mueven cada tramo.** Ya existen en `Delta` (`model.rs:253-319`).
+- **Delegar (padre → isla):**
+  - `Delta.handoffs[kind="spawn"]` (`office.rs:887-896`), que se emite cuando aparece el transcript del sub;
+  - `Delta.spawned`.
+  - El padre es `parent_id`: o `main`, o un subagente si fue él quien lanzó al otro. Eso se ve en `rec.owner` en `resolve` (`office.rs:386-389`) y en `spawnDepth` del meta. **El tramo sub→sub es real cuando un subagente usa `Agent`.**
+- **Devolver (isla → padre):**
+  - `Delta.reports` (`ReportEvent`, `office.rs:910-919`) cuando llega el informe: el resultado en primer plano (`226-245`) o el `SubagentHandback` en segundo plano (`246-270`);
+  - `Delta.handoffs[kind="return"]` (`847-859`) cuando el agente pasa a Done.
+- **Segundo plano:** el «Async agent launched» **no** es una devolución. Lo corrige el paso A8.
+- **No existe en los datos reales:** los relevos entre hermanos (como el Builder→Review del lab) ni los «mensajes» entre agentes. Solo están en el fixture, con `fixtureOnly`.
+
+**UI de hoy.**
+- `dashboard.ts`, `topbar.ts`, `cards/*`, `sidebar.ts` y `timeline.ts` (UI) arman el tablero de tarjetas y salen.
+- `panel.ts`, `control.ts` y `perm-card.ts` tienen la lógica de esperas y aprobaciones (S13/S14), que se conserva.
+- `usage-panel.ts` (5 h, ranking) usa `renderCostSummary` de `flow-panel.ts`.
+- `scene/**` es la oficina wireframe, que Codex reemplaza.
+
+**Coordinación.**
+- Se coordina por la nota de Obsidian `C:\Users\ASUS\OneDrive\Desktop\Alejo Gaisser\Proyectos\Agent Office\Coordinación Claude-Codex.md`: entradas fechadas, sin borrar nada, reglas 9-11.
+- Codex trabaja en `C:\dev\agent-office-graphics`.
+- Los merges locales están autorizados. Push y `main`, no.
+
+**Memoria.**
+- ADR 0002/0003: el core calcula a partir de transcripts.
+- ADR 0004/0008: presupuestos y render a demanda.
+- ADR 0005: sin red.
+- ADR 0007/0010: la espera vive en el core.
+- ADR 0015-0017: control.
+- ADR 0019: fuentes de etapas.
+- ADR 0020 y la regla «sin texturas» quedan **reemplazadas en lo visual** por decisión del usuario (texturas pixel propias). Lo registra el ADR de Codex.
+- Lecciones: foco por `data-fid`, contadores de debug acumulativos, `--hold`, la clase «Tauri Window».
 
 ### Constraints
-- Zero LLM tokens and no network: no HTTP client crates, no `fetch`/`WebSocket` in the UI, strict CSP, and no Tauri plugins.
-- Read-only access to `<claudeDir>`. Never open files that match `*.key`. Never write anywhere except `%APPDATA%\agent-office\` (config) and `%LOCALAPPDATA%\agent-office\` (optional log).
-- Render on demand only. No continuous `setAnimationLoop`. Render nothing while the document is hidden.
-- File reads are incremental: offset-based tail reads, 64 KiB chunks. Skip lines longer than 16 MiB. The first read of a file covers at most its last `maxInitialReadBytes`.
-- Per-agent memory is bounded: `recent` ring of at most 20 entries, pending tool map of at most 256 entries, strings truncated to 200 chars.
-- `office-core` must not depend on Tauri, notify, or any GUI code, and must be testable with `cargo test` only. All time-dependent functions take `now_ms: i64`.
-- Fixtures are synthetic. Never copy real transcript content into the repo.
-- Frontend: vanilla TypeScript and `three` only (no React/Vue). Cap the pixel ratio at 1.5. No shadows, antialias off, flat shading, shared geometries and materials.
-- Windows 11 is the target. Cross-platform code paths may compile but are not tested.
+- Solo lectura sobre `~/.claude`. Sin red, sin `*.key`. Solo se escribe `dismissed.json`, en la carpeta del usage log, con ids y números.
+- El chat **nunca** muestra texto copiado de transcripts. La única excepción es lo que ya se muestra hoy para decidir una espera (`waitDetail`: la pregunta, las opciones, el comando). Los mensajes son plantillas con números reales. Nada de eso va a logs, avisos ni `usage.log`.
+- ADR 0001: sin frameworks ni dependencias npm o cargo nuevas. Three.js ya está. La fuente y las texturas van guardadas en el repo, sin CDN.
+- Los campos nuevos del core son aditivos (`serde(default)`, `skip_serializing_if`). Los tests existentes no se modifican.
+- Presupuestos:
+  - CPU ≤3,0 % visible con el ambient por defecto, ≤1,0 % trabajando y ≤0,3 % en reposo con `ambientFps:0`, ≤0,3 % minimizada;
+  - ≤500 MB privados y ≤40 MB de host;
+  - **≤150 draw calls por frame, contando la pasada de sombras**;
+  - armar el mundo en ≤150 ms con 12 islas;
+  - render a demanda (método S17, `scripts/measure-resources.ps1`).
+- Accesibilidad: todo se usa con teclado, con foco visible, ARIA en la barra y el chat, restauración de foco por `data-fid`, y con movimiento reducido no hay animaciones ni texto que se escribe solo. `check-tokens` sigue en verde, actualizado para la fuente pixel y la paleta del mundo.
 
 ### Files to touch
-- `Cargo.toml` (workspace: members `crates/office-core`, `src-tauri`; release profile `opt-level="s"`, `lto=true`, `codegen-units=1`, `strip=true`)
-- `.gitignore`
-- `README.md`: what the app is, how to run it, config keys, and a `## Data access and privacy` section (see AC23)
-- `crates/office-core/Cargo.toml` (deps: serde, serde_json, `windows-sys` under cfg(windows); dev-deps: tempfile, filetime)
-- `crates/office-core/src/{lib.rs,model.rs,line.rs,reducer.rs,tail.rs,discovery.rs,office.rs,roles.rs,config.rs,probe.rs}`
-- `crates/office-core/src/bin/office-dump.rs`
-- `crates/office-core/tests/{parser.rs,tail.rs,discovery.rs,office.rs,roles.rs}`, plus `crates/office-core/tests/fixtures/**` (synthetic)
-- `src-tauri/{Cargo.toml,build.rs,tauri.conf.json,capabilities/default.json,icons/*}`
-- `src-tauri/src/{main.rs,lib.rs,worker.rs,watcher.rs,commands.rs,logging.rs}`
-- `ui/{package.json,tsconfig.json,vite.config.ts,index.html}`
-- `ui/src/{main.ts,ipc.ts,store.ts,types.ts,sidebar.ts,tooltip.ts,debug.ts,styles.css}`
-- `ui/src/scene/{renderer.ts,office.ts,desk.ts,avatar.ts,tweens.ts,palette.ts}`
-- `scripts/simulate.mjs`, `scripts/measure-resources.ps1`
+**Carril Claude** (rama `fase1-ui-limpia`, `C:\dev\agent-office`):
+- **Core (9):**
+  - modificar `crates/office-core/src/{model,tasks,office,lib}.rs`;
+  - crear `src/dismiss.rs` y `src/story.rs`;
+  - modificar `src/bin/office-dump.rs`: agregar `--story`, y que `--usage-dir` lea `dismissed.json`;
+  - crear `tests/fase1.rs` y `tests/story.rs`.
+- **Host (3):** `src-tauri/src/{worker,commands,lib}.rs`, con `dismiss_session` y `get_story`.
+- **UI (10):**
+  - modificar `ui/src/{types,ipc,store,view-models,main,panel}.ts`;
+  - crear `ui/src/world-api.ts`, la interfaz que implementa Codex;
+  - crear `ui/src/story-feed.ts`;
+  - crear `ui/src/dev/fixture.ts` y `ui/src/dev/islas.ndjson`.
+- **UI que se borra (12):** `ui/src/{dashboard,topbar,sidebar,stale,timeline}.ts` y `ui/src/cards/*.ts` (7).
+- **Otros (2):** `scripts/simulate.mjs` (escenario `islas`) y `README.md`.
+
+**Carril Codex** (rama nueva `voxel-islas`, sacada de `fase1-ui-limpia` en el hash del paso C0, en `C:\dev\agent-office-graphics`):
+- `ui/index.html`, `ui/src/styles.css`, `ui/src/tokens.json`, `ui/src/theme.ts`;
+- `ui/src/scene/**`: se reemplaza y se borra lo que no se use;
+- crear `ui/src/{hud,chat,portraits}.ts`;
+- `ui/src/fonts/`: la fuente y `OFL.txt`;
+- `ui/src/debug.ts`, y `ui/src/usage-panel.ts` y `ui/src/options.ts` solo en DOM y clases;
+- `scripts/check-tokens.mjs` y, si hace falta, `scripts/capture-window.ps1`;
+- crear `docs/decisions/0026-voxel-islands-visual.md`, y cambiar la línea Status de 0020.
+
+**No se comparte ningún archivo.** `main.ts`, `view-models.ts`, `world-api.ts`, `types.ts`, `ipc.ts`, `panel.ts`, `control.ts` y `perm-card.ts` son de Claude. Si un carril necesita un cambio en un archivo del otro, lo pide en la nota.
 
 ### Out of scope
-Hooks integration, system tray, auto-update, installers for macOS/Linux, a settings UI (v1 uses a config file), camera rotation, sound, history replay, editing or controlling sessions, and a Bevy/Unity renderer. See "Nice-to-haves".
+- Merge a `main` o push.
+- Tramos entre hermanos en sesiones reales.
+- Texto libre en el chat (resúmenes de informes, prompts).
+- Cambiar `finishedMaxMinutes`.
+- Borrar `get_session_flow` y `flow-panel.ts`, que se siguen usando para los costos del consumo.
+- Assets de Minecraft o con licencia dudosa.
+- Postproceso pixelado.
+- Sonido.
+- Inicio por turno de Main.
+- Lo que se haya construido del diseño de tarjetas anterior se descarta.
 
 ### Acceptance criteria
-Unless stated otherwise, commands run from `C:\dev\agent-office`. "Measure" means `pwsh scripts/measure-resources.ps1 -Name agent-office -Seconds 60`, which prints JSON `{cpuPercent, privateMB, hostPrivateMB, processCount}`. The script sums the host process and all descendants (WebView2) found through `Win32_Process.ParentProcessId`. CPU% is total processor-time delta / (wall seconds x logical cores) x 100.
-- AC1: `npm ci --prefix ui` and `npx --prefix ui tauri build` exit 0. The NSIS installer in `target/release/bundle/nsis/` is at most 15 MB.
-- AC2: `cargo test -p office-core` exits 0 with 0 failures and includes every test named in AC3 to AC11 and AC20 to AC22.
-- AC3 `tail_partial_line`: two lines are appended to a temp file in 3 writes, splitting line 2 mid-JSON. After each write `TailReader::read_new` returns 1, 0, then 1 complete lines, and returns no error.
-- AC4 `tolerates_unknown_and_malformed`: `fixtures/unknown_and_malformed.jsonl` holds 6 lines: 1 unknown type, 1 invalid JSON, 1 missing `message`, and 3 valid lines. Parsing yields events for the 3 valid lines, `stats.malformed == 1`, and no panic.
-- AC5 `activity_transitions`: after applying `fixtures/main_basic.jsonl` line by line, the main agent's activity is `writing` with target `src/app.ts` after the Edit tool_use, `thinking` after its tool_result, `running` with target starting `npm test` after the Bash tool_use, and `waiting` after `end_turn` plus `stop_hook_summary`.
-- AC6 `tokens_dedup_by_message_id`: in `fixtures/tokens_dup.jsonl`, 3 lines share one `message.id` with `output_tokens:7`, plus 1 line with a different id and `output_tokens:5`. The result is `tokens.output == 12`, and `tokens.context` equals the last message's input + cache_read + cache_creation.
-- AC7 `subagent_spawn_and_done`: in `fixtures/root/`, a session spawns foreground agent `a1` (meta `agentType:"gaisser-agents:software-test-engineer"`). The snapshot has agent `a1` with `role.label=="Tester"`, `parentId=="main"`, and the meta description. One `agentSpawned` delta fires. After the parent tool_result for its `toolUseId` is appended, `a1.activity=="done"`. Background agent `a2` (`run_in_background:true`) stays non-done after its tool_result and becomes `done` only after its own `SubagentHandback` tool_use.
-- AC8 `role_mapping`: each pair in the table of Step 6 maps as listed (including the legacy `coder` -> `Coder`). `"gaisser-agents:foo-bar"` -> label `"Foo Bar"`, with a palette color that is identical across 2 calls.
-- AC9 `discovery_active_window`: a temp root holds 3 transcripts with mtimes now-2 min, now-10 min, and now-2 h, and `activeWindowMinutes=30`. `initial_scan` returns 2 sessions. `is_registry_file("123.json")` is true, and `is_registry_file("123.abc.key")` and `is_registry_file("x.json")` are false.
-- AC10 `long_transcript_bounded`: 200,000 synthetic lines (tool_use/tool_result pairs, 10% never resolved) are applied. Afterwards `recent.len() <= 20`, `pending.len() <= 256`, and every stored string is at most 200 chars.
-- AC11: `cargo run -p office-core --bin office-dump -- --claude-dir crates/office-core/tests/fixtures/root --once --now-ms 1795000000000` prints one JSON object. `(… | ConvertFrom-Json).sessions.Count` equals 2, and `title` values are `"Fixture A"` (from custom-title) and `"fake-b"` (project fallback).
-- AC12 (live latency): run `AGENT_OFFICE_CLAUDE_DIR=<tmp> AGENT_OFFICE_LOG=debug` with `cargo run -p agent-office`, then `node scripts/simulate.mjs --root <tmp> --scenario spawn`. For each simulator `WRITE <ts>` line, the log has an `emit delta` line at most 1000 ms later, and a new avatar with a drop-in animation appears on the floor.
-- AC13 (floors): with `--scenario multi` (3 sessions), the sidebar lists 3 floors labeled with the registry `name`. Clicking each floor shows only that session's agents (desk count = 1 + its subagents). The selected floor stays selected across deltas.
-- AC14 (tooltip): hovering an avatar shows within 100 ms the role label, the activity, the target (basename for paths, first 60 chars for commands), active time as `mm:ss`, and tokens (`out / ctx`). It hides on pointer leave.
-- AC15 (idle CPU): use the `--scenario static` root (5 sessions, no writes), with the window visible and unfocused. Measure gives `cpuPercent <= 1.0` with `ambientFps=2` and at least one working agent. With all agents in waiting, sleeping, or done it gives `cpuPercent <= 0.3`. Minimized, it gives `cpuPercent <= 0.3`.
-- AC16 (idle RAM): use the static root with 5 sessions x 4 subagents, after 5 min. Measure gives `privateMB <= 200` and `hostPrivateMB <= 40`.
-- AC17 (soak): run `--scenario soak --minutes 10 --rate 20`, which writes 20 lines/s, 5% of them 50 KB tool_results. `hostPrivateMB` at minute 10 minus minute 1 is at most 15, average `cpuPercent` over the soak is at most 5.0, and the app does not crash.
-- AC18 (on-demand render): the F3 debug overlay shows `frames`. Over 30 s with no deltas and `ambientFps=0`, `frames` does not change. With `ambientFps=2` and 1 working agent it grows by at most 70. With the window minimized for 30 s it grows by 0.
-- AC19 (no network, no tokens): `cargo tree -i reqwest`, `-i hyper`, and `-i ureq` each report the package is not in the graph. `rg -n "fetch\(|XMLHttpRequest|WebSocket|EventSource" ui/src` returns no matches. During AC15, `Get-NetTCPConnection -OwningProcess <host pid>` lists no non-loopback remote address.
-- AC20 `tail_truncation_resets`: after truncating a tracked file below its offset, `read_new` resets to offset 0 and re-reads without error. Deleting the file returns `Ok(vec![])`, and the office drops that agent or session on the next scan.
-- AC21 `config_defaults_and_invalid`: missing or invalid JSON config -> `Config::default()` plus one warning. `{"activeWindowMinutes":5}` overrides only that field.
-- AC22 `session_lifecycle`: with an injected `ProcessProbe`, a registry session whose pid becomes dead -> status `closed`, then it is removed when `now` passes `closedGraceSeconds` (30). A non-registry session is removed once its newest mtime is older than the window. Error path: a missing `<claudeDir>` gives an empty snapshot plus `error:"claude dir not found: <path>"`, which the UI shows as an empty-state message.
-- AC23 (data-access disclosure): `README.md` has a heading `## Data access and privacy` placed before any build or run instructions. The section states each of these facts in plain words:
-  - (a) The app is granted read access to the user's local Claude Code data: `~/.claude/projects/**` (transcripts, subagent `.jsonl` and `.meta.json`, `custom-title.json`) and `~/.claude/sessions/<pid>.json` (session registry).
-  - (b) This access is what it needs to build the agent office.
-  - (c) It is read-only.
-  - (d) It never sends anything over the network and uses no LLM tokens.
-  - (e) It never opens `*.key` files.
-  - (f) The only files it writes are its own config in `%APPDATA%\agent-office\` and the optional debug log in `%LOCALAPPDATA%\agent-office\`.
+**Preparación:**
+- **R** = `node scripts/simulate.mjs --root $tmp --scenario islas --hold`. Imprime `PHASE n` y `EXPECT …`.
+- La app corre con `AGENT_OFFICE_CLAUDE_DIR=$tmp` y `AGENT_OFFICE_USAGE_DIR=$u`.
+- **D** = `cargo run -p office-core --bin office-dump -- --once --claude-dir $tmp --usage-dir $u`.
+- **F** = `npm --prefix ui run dev`, y abrir `http://localhost:5173/?fixture=islas` en Edge.
+- Nunca se usa el `~/.claude` real.
 
-  Check: `rg -n "^## Data access and privacy" README.md` returns 1 match. Within that section, `rg -i` finds each of `read-only`, `\.claude[\\/]projects`, `\.claude[\\/]sessions`, `network`, and `\.key`. A manual read confirms (a) to (f).
+**Carril Claude**
+- **F1-AC1 Build y tests**
+  - Comprobar: `cargo test -p office-core`; `cargo test -p agent-office --lib`; `npm --prefix ui run build`; `node scripts/check-tokens.mjs`; `git diff --name-only --diff-filter=MD main -- crates/office-core/tests`.
+  - Pasa: todos salen con código 0 y el diff no imprime nada.
+- **F1-AC2 Tests nuevos**
+  - Comprobar: `cargo test -p office-core --test fase1 --test story -- --list`, y después correrlos.
+  - Pasa: están todos los de A7 y A10 (≥34) y todos pasan.
+- **F1-AC3 Reabrir no revive**
+  - Comprobar: R con `--with-resume`, y D.
+  - Pasa: «Sim Reanudada» tiene `lastActivityAt` = `EXPECT resume-end` (±1 s) y `stale:"quiet"`, y `startedAt` ≤ su primer evento (distinto del `startedAt` del registro).
+- **F1-AC4 «Dar por terminada» persiste**
+  - Comprobar, en orden: en la app, «Dar por terminada» sobre «Sim Pausa»; D; leer `$u/dismissed.json`; reiniciar la app; después correr `--revive 60` y `--revive-meta 60`.
+  - Pasa:
+    - desaparece de la barra y del mundo en ≤1 s;
+    - D no la lista;
+    - el JSON tiene solo `v`, `sessions`, `<id>`, `at` y `mark`, y todos son números;
+    - después del reinicio sigue oculta;
+    - con `CHECK revive` vuelve en ≤5 s y su entrada se borra;
+    - con `--revive-meta` (solo líneas sin hora) sigue oculta.
+- **F1-AC5 Camino de error**
+  - Comprobar: los tests `dismiss_refuses_working_question_permission` y `dismiss_unknown_id_not_found`; en la UI, «Dar por terminada» mientras `--revive` escribe.
+  - Pasa: devuelve `Busy` o `NotFound` sin escribir el archivo; la sesión vuelve a la barra; el chat dice «No se pudo dar por terminada: volvió a trabajar.».
+- **F1-AC6 Segundo plano automático**
+  - Comprobar: R; D a los 5 s de `EXPECT bg-start` y a los 5 s de `EXPECT bg-end`; `office-dump --story <sid>`.
+  - Pasa:
+    - el Coder trabaja en el primer D (nunca `done`) y está `done` en el segundo;
+    - la sesión no muestra «Terminó» mientras el Coder trabaja;
+    - no hay `handback` ni `report` en `bg-start`;
+    - hay exactamente 1 `handback` del Coder en `bg-end`.
+- **F1-AC7 Etapas cerradas por el turno**
+  - Comprobar: R y D en `PHASE 6`.
+  - Pasa:
+    - `tasks.closedAt` = `EXPECT turn-end`;
+    - la etapa 4 sigue `in_progress` (sin inventar);
+    - los ítems 1-3 tienen `startedAt` y `completedAt` = `EXPECT step<i>` (±1 s);
+    - `worldModel(...).stage` = «Sin cerrar · 3 de 4».
+- **F1-AC8 Historia de eventos**
+  - Comprobar: R hasta `PHASE 6`; `office-dump --story <sid>` dos veces, en procesos distintos; reiniciar la app y abrir Historial.
+  - Pasa:
+    - aparecen en este orden: `delegated` Main→architect; `handback` architect con `workedMs` = `EXPECT arch-worked` (±1 s); `delegated` Main→coder; `delegated` coder→tester; `milestone` coder con `countedTokens` 100000; `handback` tester→coder; `handback` coder→main; `question`; `turnEnded` con `sessionElapsedMs` = `EXPECT session-elapsed` (±1 s);
+    - los `seq` son crecientes;
+    - las dos salidas son idénticas;
+    - después del reinicio, el Historial muestra las mismas líneas;
+    - `rg "SUBJ-|Plan the change|simulated"` sobre la salida da 0 resultados.
+- **F1-AC9 Eventos en vivo**
+  - Comprobar: `office-dump --follow` durante R.
+  - Pasa: cada evento de AC8 aparece una sola vez en `Delta.story`, a ≤3 s de su `EXPECT`. El primer vistazo de una sesión (snapshot) no emite historia.
+- **F1-AC10 Fixture reproducible**
+  - Comprobar: F.
+  - Pasa:
+    - reproduce el mismo guion que R, incluidos el segundo plano, sub→sub y los tramos hermanos `fixtureOnly`, en ≤120 s;
+    - con `&loop=1` se repite en bucle;
+    - en el build de producción no queda: `rg -c "islas.ndjson|fixtureOnly" ui/dist` da 0.
+- **F1-AC11 Contrato estable**
+  - Comprobar: `npm --prefix ui run build` con el stub `ui/src/scene/index.ts` del paso C0.
+  - Pasa: `world-api.ts` y `view-models.ts` exportan exactamente las firmas de la sección «Contrato» y `tsc` pasa. Cualquier cambio posterior lleva hash nuevo y una entrada en la nota.
+- **F1-AC12 Privacidad**
+  - Comprobar: R, 3 min de uso y una «Dar por terminada»; `Get-FileHash` recursivo de `$tmp` antes y después; `rg "SUBJ-|Sim " $u`.
+  - Pasa: los hashes no cambian, no hay archivos nuevos en `$tmp` y hay 0 resultados en `$u`.
+- **F1-AC13 Docs**
+  - Comprobar: `rg -n "Dar por terminada|dismissed.json|islas|chat" README.md`.
+  - Pasa: hay ≥4 resultados, y las secciones Interface, Data access y Config están al día.
+
+**Carril Codex:** V-AC1 a V-AC16, en el Anexo A.
+
+**Conjuntos** (después del merge local de `voxel-islas` en `fase1-ui-limpia`):
+- **J-AC1 Aprobaciones desde el chat**
+  - Comprobar: control activado con un `AGENT_OFFICE_SETTINGS_PATH` temporal; `perm --tool bash` (Aprobar y Rechazar), `perm --tool bash --sub`, `control --step a`, `perm --tool huge`.
+  - Pasa:
+    - `MATCH allow|deny`, `HOOK-END exit=0` y `MATCH answers-a true`;
+    - `huge` queda en solo lectura con «Ir a Claude»;
+    - «Decidir en Claude» y la cuenta regresiva funcionan;
+    - el diálogo de la pregunta se abre solo.
+- **J-AC2 Presupuestos y build:** V-AC12 y F1-AC1 se repiten sobre la rama unida.
+- **J-AC3 Capturas:** el usuario aprueba las 4 capturas de V-AC13.
 
 ## Design decisions and trade-offs
-Stack comparison. These are estimates for a tiny 3D scene on Windows, checked against public benchmarks that disagree with each other.
+**Arquitectura.**
+- El core produce `SessionView`, los agentes y `Delta`, como hoy.
+- Además, el core lleva un registro de **eventos de historia** por sesión (`StoryLog`, un anillo de 200).
+  - Se arma desde `on_event`, así que después de un reinicio se reconstruye igual desde los transcripts, como la timeline.
+  - Va en vivo en `Delta.story` y como historia en `get_story`.
+- Claude convierte eso en modelos (`view-models.ts`) y en textos de chat con plantillas.
+- Codex dibuja `WorldModel`, los relevos, la barra y el chat. La escena no parsea nada.
+- Rechazado: armar la historia en la UI (no hay tests de TS y se pierde al reiniciar) y reusar la timeline (trae texto de transcripts y comandos).
 
-| Option | Idle RAM | Idle CPU with on-demand | Installer | Dev effort | Watching + UI fit |
-|---|---|---|---|---|---|
-| Tauri 2 + Three.js | 80-150 MB tree (WebView2 is the floor) | ~0; Chromium pauses hidden pages | 3-10 MB (system WebView2) | Medium | Rust watcher; HTML/CSS sidebar and tooltips are trivial |
-| Electron + Three.js | 120-300 MB | ~0 | 80-120 MB | Lowest | Good, but ships a whole Chromium and Node |
-| Unity 6 | 150-300 MB | Player loop always ticks; OnDemandRendering only skips rendering | 60-120 MB | Medium-high, heavy editor | Works; overkill |
-| Godot 4 | 60-120 MB | low-processor mode is good | 40-90 MB | Medium; not installed | OK |
-| Bevy / wgpu+egui | 40-100 MB | `WinitSettings::desktop_app()` reactive is good | 10-40 MB | High: weak UI and text, long compiles, API churn | Same Rust core |
+**Hitos de consumo.** Se miden por agente sobre los tokens contados (`countedTenths/10`): 50 k, 100 k, 250 k, 500 k, 1 M y después cada 1 M. Se detectan en `ingest` comparando antes y después de cada `AssistantMsg`, con el ts de ese mensaje.
 
-- Choice: Tauri 2 + Three.js. It has the best UI fit and a small installer, and its idle CPU is effectively zero with on-demand rendering. The RAM cost over native is moderate and bounded by WebView2. Unity works but is too heavy for this. Electron loses on size and RAM for no benefit. The user accepted the 150-200 MB budget on 2026-11-18 (Q1), so Bevy is only a fallback if AC16 fails materially.
-- Renderer swap: all semantics (activity classification, roles, colors, lifecycle) live in `office-core` and are exposed as a serde JSON `Snapshot`/`Delta` contract. `office-dump --follow` streams the same contract as NDJSON on stdout, so a Bevy, Godot, or Unity renderer could consume it without touching the parser (`docs/decisions/0003-renderer-agnostic-core.md`).
-- Open-session detection: the registry (`useSessionRegistry`, default ON, user-approved 2026-11-18) is a hint layered on the mtime rule. A session is open if its registry pid is alive (OpenProcess + creation time = `procStart`), or if it has no registry entry and its newest file mtime is within `activeWindowMinutes` (default 30). The registry `status:"waiting"` maps to the main agent `waiting` (for example, a permission prompt). Agent activity always comes from transcripts, because the registry can get stuck on `busy`.
-- Hooks are not needed. Transcripts cover everything. Hooks would also edit the user's Claude settings and spawn a process per tool call inside their sessions.
-- Watcher: `notify` 8 (ReadDirectoryChangesW) watches `projects/` recursively and `sessions/` non-recursively, with a 100 ms debounce. A fallback poll opens tracked active files and compares their length to the offset, every `pollFallbackMs` (3000) while any agent is working and every 15 s otherwise. This guards against NTFS delaying change notifications for files the writer holds open.
-- Worker: one thread owns `Office`. It blocks on `recv_timeout(min(next_deadline, poll))`, so there is no fixed tick. It emits `office://delta` coalesced to at most one emit per 100 ms. While hidden (`set_visible(false)`) it only marks itself dirty, and on show the UI re-fetches the snapshot.
-- Initial read is bounded: for files larger than `maxInitialReadBytes` (8 MiB) it seeks to size-8 MiB, skips to the next newline, and marks tokens `partial:true` (the UI shows `>=`). Done subagents whose files are older than the window are not parsed. Their done state comes from the parent tool_result or meta, and their tokens are unknown.
+**Permisos.** No tienen línea en el transcript: vienen del registro. El diálogo sale de `SessionView.wait` + `ControlUi` (`control.ts:204`), como hoy. La línea «Claude pidió permiso» la agrega la UI en vivo y no se guarda.
+
+**Lo que sobrevive de la versión anterior (core):**
+- `content_at` como última señal de vida;
+- el rechazo después de leer, con la nota en `rejected`;
+- `startedAt` = el menor entre el registro y el primer evento;
+- `Dismissals` (oculta mientras `last_seen ≤ mark`, fuera de snapshot, deltas, `current_waits`, `waiting_for_user`, `pending_questions` y `any_working`);
+- las épocas de la lista de etapas y su cierre con el turno;
+- el segundo plano detectado por el input, el texto del resultado o `requestShape`.
+
+**Límite de la escena.**
+- Codex implementa `createWorld(canvas, overlay): WorldApi` en `ui/src/scene/index.ts`, `createHud` en `hud.ts` y `createChat` en `chat.ts`. `main.ts` solo usa esas interfaces.
+- `panel.ts` (de Claude) deja de dibujar tarjetas. Pasa a dibujar **solo las opciones** de una espera dentro del host que le da el chat (`renderChoices(host, sessionId)`), reutilizando `control.ts` y `perm-card.ts` sin tocar su lógica.
+- Rechazado: portar el control a `chat.ts`, porque pone en riesgo S13/S14.
+
+**Fixture antes del core.**
+- En C0, Claude escribe a mano `islas.ndjson`, siguiendo el contrato: una línea por mensaje (`{"t":ms_relativo,"snapshot"|"delta":…}`).
+- `ipc.ts` usa un backend falso con import dinámico solo cuando están `import.meta.env.DEV` y `?fixture=`.
+- Cuando el core está listo, se regraba desde `office-dump --follow` sobre R, y los tramos `fixtureOnly` se agregan a mano.
+
+**Fuente.**
+- Monocraft (OFL 1.1, © 2022 Idrees Hassan) es la recomendada. Press Start 2P (OFL 1.1, nombre reservado «Press Start 2P») queda de alternativa.
+- Se guarda el woff2 junto con `OFL.txt`, y hay que comprobar que tenga `áéíóúñ¿¡«»·`.
+- Fuentes: [OFL de Monocraft](https://www.gameserverkings.com/fonts/monocraft/OFL.txt), [itch.io de Monocraft](https://idreesinc.itch.io/monocraft), [Press Start 2P en Fontsource](https://fontsource.org/fonts/press-start-2p/about), [Google Fonts](https://fonts.google.com/specimen/Press+Start+2P/about), [OFL](https://openfontlicense.org/why-use-the-ofl/).
+- La versión y el nombre reservado se verifican en el `OFL.txt` que se descargue: las fuentes de terceros no coinciden.
+
+**Texturas.** Las dibuja Codex, en 16x16, como datos (`DataTexture`) o como un atlas PNG propio, con la nota «original, sin derivar de Minecraft».
+
+**Sesión por defecto.** Primero la que trabaja, después la que espera, y si no, la de `lastActivityAt` más reciente. No cambia sola: el casillero late.
+
+### Contrato (los dos carriles programan contra esto)
+```ts
+// types.ts (espejo de crates/office-core/src/story.rs)
+export type StoryKind =
+  | { kind: "delegated"; fromAgentId: string; toAgentId: string | null; toRole: string }   // ts del tool_use Agent/Task
+  | { kind: "handback"; fromAgentId: string; toAgentId: string; workedMs: number | null }  // informe recibido (resultado 1er plano o SubagentHandback)
+  | { kind: "milestone"; agentId: string; countedTokens: number; elapsedMs: number }
+  | { kind: "turnEnded"; sessionElapsedMs: number }                                        // fin de turno de Main
+  | { kind: "question"; agentId: string }                                                  // tool_use AskUserQuestion
+  | { kind: "limit"; agentId: string; resetsAt: number | null }
+  | { kind: "error"; agentId: string }
+  | { kind: "compact"; agentId: string };
+export type StoryEvent = { sessionId: string; seq: number; atMs: number; fixtureOnly?: boolean } & StoryKind;
+export interface StoryView { entries: StoryEvent[]; partial: boolean }
+// Delta suma story?: StoryEvent[] (solo en vivo; nunca en el primer vistazo). SessionView suma storyRev?: number.
+// Sin cambios: Delta.handoffs (spawn|return), Delta.reports, Delta.spawned, AgentView.parentId/spawnDepth/role.key.
+
+// view-models.ts
+export type Mark = "work" | "wait" | "done";
+export interface IslandModel { agentId: string; parentId: string | null; roleKey: string; name: string; mark: Mark;
+  statusText: string; timeText: string; tokensText: string; startedAt: number }
+export interface WorldModel { sessionId: string; title: string; elapsedText: string; stage: string | null;
+  main: IslandModel; islands: IslandModel[]; archived: number; activeAgentId: string | null }
+export interface HotbarSlot { sessionId: string; title: string; working: boolean; waiting: boolean; elapsedText: string; selected: boolean }
+export interface HotbarModel { visible: boolean; active: HotbarSlot[]; paused: { sessionId: string; title: string; meta: string }[] } // visible = active.length > 1 || paused.length > 0
+export interface CornerModel { sessionText: string; activeText: string | null; tokensText: string; windowText: string | null } // «Sesión 1 h 12 m» · «Coder 17 m» · «412k tokens» · «5 h: 38 % · se libera 18:40» (null si la cuota no se conoce)
+export interface ChatLine { key: string; sessionId: string; speakerAgentId: string; roleKey: string; speaker: string; text: string; time: string; live: boolean }
+export interface WaitDialog { sessionId: string; speakerAgentId: string; roleKey: string; speaker: string; kind: "question" | "permission"; text: string }
+export function worldModel(s: SessionView, now: number): WorldModel
+export function hotbarModel(all: SessionView[], selectedId: string | null, now: number): HotbarModel
+export function chatLine(ev: StoryEvent, s: SessionView): ChatLine
+export function cornerModel(s: SessionView | null, quota: QuotaSnapshot | null, now: number): CornerModel
+export function waitDialog(s: SessionView, control: ControlUi): WaitDialog | null
+
+// world-api.ts (lo implementa Codex en scene/index.ts, hud.ts y chat.ts)
+export interface WorldApi {
+  setWorld(m: WorldModel | null): void;
+  relay(ev: { kind: "spawn" | "return" | "report"; fromAgentId: string; toAgentId: string; atMs: number; fixtureOnly?: boolean }): void;
+  focus(agentId: string | null): void;
+  setAmbient(fps: number, on: boolean): void; setMinimized(m: boolean): void; requestRender(): void; resize(): void;
+  debug(): { calls: number; voxels: number; islands: number; packets: number; pulses: number; expansions: number; frames: number; fit: string; buildMs: number };
+}
+// relay("spawn") hacia una isla recién llegada en setWorld dispara la expansión: la isla se arma bloque por bloque y el puente crece desde el padre.
+export interface HudApi { render(corner: CornerModel, bar: HotbarModel, h: { onSelect(id: string): void; onDismiss(id: string): void; onConsumo(): void; onOptions(): void; onHistory(): void }): void } // bloque de esquina + selector mínimo + engranaje + botón de historial
+export interface ChatApi { say(line: ChatLine): void; setHistory(lines: ChatLine[]): void; toggleHistory(open?: boolean): void; setWait(d: WaitDialog | null, choices: (host: HTMLElement) => void): void; onSpeaker(cb: (agentId: string) => void): void } // say = caja pasajera (se desvanece); la espera se queda; historial oculto por defecto
+```
+**Plantillas de `chatLine`.** El nombre de Main se muestra como «Claude». El de cualquier otro agente es su `role.label`.
+
+| Evento | Texto |
+|---|---|
+| `delegated` | «{from}: {to}, te toca.» |
+| `handback` | «{from}: Listo, lo entregué. Trabajé {dur}.» |
+| `milestone` | «{agent}: Llevo {k} tokens y {dur}.» |
+| `turnEnded` | «Claude: Terminé mi turno. La sesión lleva {dur}.» |
+| `question` | «Claude: Tengo una pregunta.» |
+| `limit` | «{agent}: Choqué con el límite de 5 h. Se libera {hh:mm}.» |
+| `error` | «{agent}: Tuve un error de API.» |
+| `compact` | «{agent}: Compacté el contexto.» |
 
 ## Risks and edge cases
-- The registry and the transcript schema are undocumented and can change. The parser ignores unknown fields and types, and the registry is optional. Both are covered by AC4 and AC22.
-- PID reuse is handled by comparing creation time to `procStart`. If `procStart` is missing, pid liveness alone is used.
-- Huge lines (MB-sized tool_results) are parsed as typed structs with only the needed fields, and `content` text is skipped via `serde::de::IgnoredAny` where possible. Lines over 16 MiB are skipped and counted.
-- Sessions with 60+ subagents: the floor shows active agents plus the last `maxDoneShown` (8) done agents. The rest appear as `+N archived` on the floor sign.
-- Nested subagents (spawnDepth 2) find their parent by looking up `toolUseId` in every agent's Agent tool_uses. If the parent is unknown, the subagent attaches to main.
-- A meta file can be missing or arrive late. The role then falls back to the `attributionAgent` of the first assistant line, then to `"Subagent"`, and is updated when the meta appears.
-- Truncation, deletion, and rotation are handled by AC20. A missing claude dir is handled by AC22.
-- WebView2 RAM is outside our control. If AC16 fails by more than 25%, stop and escalate rather than tune endlessly.
-- Clock: the app uses line timestamps for `activitySince` and the system clock for sleep thresholds. Timestamps that are wrong or skewed are clamped to `<= now`.
+- **Draw calls con sombras.**
+  - Usar un `InstancedMesh` por material de atlas (1 o 2 en total, no por isla).
+  - Usar sombra direccional con `shadowMap.autoUpdate=false` y `needsUpdate` solo al rearmar.
+  - Si se pasa de 150, fusionar todo en una sola malla instanciada.
+- **CPU.** El agua y los paquetes se mueven solo en los frames de ambient. Con `ambientFps:0` o movimiento reducido, todo queda quieto y los paquetes saltan al destino con un solo render.
+- **Licencias.**
+  - La OFL obliga a distribuir la licencia junto a la fuente. Un derivado no puede usar el nombre reservado.
+  - Las texturas tienen que ser propias. Riesgo: que se parezcan píxel a píxel a las de Minecraft; no hay que copiar.
+  - `check-tokens` hoy no contempla `@font-face`. Codex agrega una regla que lo permite solo con una `url()` a `ui/src/fonts/`.
+- **Paleta.** El pasto verde y los faroles cálidos no pueden confundirse con los estados. El rojo de acento queda solo para estados: el latido y el «!» de espera.
+- **Etiquetas.** Son DOM encima del canvas, en px enteros. Se reposicionan al mover la cámara y con cada delta, nunca por frame.
+- **Rol desconocido.** Un sub sin `.meta.json` todavía (`role.key` desconocido) muestra una isla genérica, que se rearma cuando llega su rol.
+- **Muchos terminados.** Los que pasan `max_done_shown` (`config.rs:103`) quedan como `archived` en el cartel de Main.
+- **Fixture desactualizado.** Si el contrato cambia, F1-AC10 y F1-AC11 lo detectan y Claude lo regraba.
+- **Segundo plano.** El arreglo también tiene que saltear el falso informe en `timeline_event` (`office.rs:226-245`); si no, aparece un `handback` al nacer. Lo cubre F1-AC6.
+- **`last_seen` nuevo.** Puede sacar antes una sesión callada, por ejemplo durante un Bash largo; el registro `busy` la protege. Si falla un test viejo, hay que avisar, no editarlo.
 
 ## Ordered steps
-1. **Workspace scaffold.** Create root `Cargo.toml` and `.gitignore` (target, node_modules, ui/dist). Create `README.md` in this order: a one-paragraph description, `## Data access and privacy` (all of AC23 a-f, as a short bullet list), build and run, config keys with defaults (including `useSessionRegistry: true`), and the env vars `AGENT_OFFICE_CLAUDE_DIR` and `AGENT_OFFICE_LOG`. Create `ui/` with Vite + TS and the `three` and `@tauri-apps/api` dependencies, plus `@tauri-apps/cli` as a dev dependency. Create `src-tauri/` from the Tauri 2 minimal template with `frontendDist: "../ui/dist"` and `devUrl: "http://localhost:5173"`.
-2. **`model.rs`** (serde `rename_all="camelCase"`):
-   - `Activity` enum (lowercase strings): thinking, writing, reading, running, browsing, delegating, planning, tool, waiting, sleeping, done, error.
-   - `Tokens { input, output, cache_read, cache_write, context: u64, partial: bool }`.
-   - `RoleInfo { key, label, color, team }`.
-   - `AgentView { id, parent_id: Option<String>, role, description: Option<String>, activity, tool_name: Option<String>, target: Option<String>, activity_since, started_at, last_activity_at: i64, tokens, model: Option<String>, spawn_depth: u8 }`.
-   - `SessionView { id, title, project, cwd, git_branch: Option<String>, status: SessionStatus /*working|waiting|idle|closed*/, source: "registry"|"mtime", started_at, last_activity_at, agents: Vec<AgentView>, archived_done: u32 }`.
-   - `Snapshot { generated_at, sessions, error: Option<String> }`.
-   - `Delta { sessions_upserted: Vec<SessionView /* agents empty */>, sessions_removed: Vec<String>, agents_upserted: Vec<(String, AgentView)>, agents_removed: Vec<(String, String)>, spawned: Vec<Spawn { session_id, agent_id, from_agent_id }> }`.
-3. **`line.rs`**: `pub fn parse_line(bytes: &[u8]) -> Result<Vec<LineEvent>, ParseError>`. The `LineEvent` variants are:
-   - `ToolUse { id, name, target, msg_id, ts }`
-   - `AssistantMsg { msg_id, usage: Option<Usage>, stop_reason: Option<String>, model, attribution_agent, ts }`
-   - `ToolResult { tool_use_id, is_error, ts }`
-   - `UserPrompt { ts }` (user line with string or text content)
-   - `TurnEnd { ts }` (`stop_hook_summary`)
-   - `ApiError { ts }`
-   - `Title(String)` (custom-title), `AgentName(String)`, `LastPrompt(String)`
-   - `Context { cwd, git_branch }`
-   - An unknown type yields `Ok(vec![])`.
+**C0 (Claude, va primero y desbloquea a Codex).**
+- Agregar a `types.ts` `StoryEvent`, `storyRev` y los campos de tareas.
+- En `view-models.ts`, el contrato implementado sobre los campos que ya existen. Agregar `world-api.ts`.
+- Un stub de `scene/index.ts` cuyo `createWorld` no hace nada, para que el contrato compile.
+- `dev/fixture.ts` y `dev/islas.ndjson` escritos a mano con el guion de D1, más el cambio en `ipc.ts`.
+- `view-models.ts` deja de importar de `scene/`.
+- Hacer commit y publicar «C0 contrato <hash>» en la nota.
 
-   Target extraction for `ToolUse`, truncated to 200 chars:
-   - `file_path` / `notebook_path` for Read/Write/Edit/MultiEdit/NotebookEdit
-   - `pattern` (+ ` in <path>`) for Grep/Glob
-   - `command` for Bash/PowerShell
-   - `url` / `query` for Web tools
-   - `"<subagent_type>: <description>"` for Agent/Task, plus a `spawn: Option<SpawnInfo{subagent_type, description, background}>` field.
-4. **`tail.rs`**: `pub struct TailReader { path, offset: u64, partial: Vec<u8> }`.
-   - `new(path, start: StartAt::{Beginning, LastBytes(u64)})`.
-   - `read_new(&mut self) -> io::Result<Vec<Vec<u8>>>`: opens with shared read/write/delete access (on Windows use `OpenOptionsExt::share_mode(7)`), reads from `offset` to EOF in 64 KiB chunks, returns complete lines, and keeps the remainder in `partial`. The `partial` buffer is capped at 16 MiB: when it overflows, enter skip mode until the next `\n` and increment `stats.oversized`. If len < offset, reset. A missing file returns `Ok(vec![])` and sets `gone=true`.
-5. **`reducer.rs`**: `pub struct AgentTracker` holds the view fields, `pending: VecDeque<(id,name,target,ts)>` (cap 256, evict oldest), `recent` ring (cap 20), and `seen_msg_ids` (last 64). It has `apply(&mut self, ev: &LineEvent, now_ms) -> bool` (changed) and `tick(&mut self, now_ms, cfg) -> bool`.
-   - Classification by tool name: Write/Edit/MultiEdit/NotebookEdit -> writing; Read/Grep/Glob/LS -> reading; Bash/PowerShell/BashOutput/KillShell -> running; WebFetch/WebSearch -> browsing; Agent/Task/SendMessage/ListAgents/ReadNotifications -> delegating; TodoWrite -> planning; anything else, including `mcp__*` -> tool.
-   - Transitions:
-     - A ToolUse sets the activity from the newest pending entry.
-     - A ToolResult removes the entry from pending and falls back to the previous pending entry or `thinking`.
-     - UserPrompt and AssistantMsg without tools -> thinking.
-     - TurnEnd, or `end_turn` with an empty pending list -> waiting (main) or done (subagent).
-     - A `SubagentHandback` tool_use -> done.
-     - ApiError -> error for 10 s, then the previous state.
-     - From `tick`: no line for `sleepAfterSeconds` (300) while waiting or thinking -> sleeping.
-   - Tokens are summed once per new `msg_id`. `context` = the last usage's input + cache_read + cache_creation.
-6. **`roles.rs`**: `pub fn role_for(agent_type: Option<&str>, is_main: bool) -> RoleInfo`. It strips everything up to the last `:`, then looks up the exact key:
+**A. Core (Claude, en paralelo con Codex)**
+- A1. `model.rs`:
+  - `TaskItemView.started_at/completed_at` y `TaskListView.started_at/closed_at` (`Option<i64>`);
+  - `SessionView.story_rev: u64`;
+  - `Delta.story: Vec<StoryEvent>` (`serde(default, skip_serializing_if = "Vec::is_empty")`).
+- A2. `tasks.rs`:
+  - `turn_ended(ts)`, épocas, tiempos por transición, copia de tiempos por `subject` al reemplazar la lista, y `closed_at` en `view()`;
+  - `SubStep` suma `started_at` y `done_at`;
+  - la firma de `view(&[SubStep])` no cambia.
+- A3. `office.rs`, actividad:
+  - `content_at` e `ingest(…, file_mtime)`: si la última línea tiene hora, se usa el mtime; si no, el ts del último evento;
+  - `last_seen()` = el mtime si no hubo ningún evento con hora; si no, el máximo entre `content_at` y el `last_activity_at` de los agentes;
+  - `last_seen()` se usa en `lifecycle` y en `next_deadline_ms`;
+  - `keep_after_read` + `rejected` en `scan()` y en `add_registry_candidates`;
+  - `started` = el mínimo de los dos.
+- A4. `office.rs`:
+  - después de leer el transcript de Main, llamar `tasks.turn_ended(te)`;
+  - calcular `closed_at` también para los subagentes;
+  - mientras `subs_blocking()`, `closed_at` es `None`.
+- A5. `dismiss.rs`:
+  - `Dismissals::load(path, now, writable)`, con `get`, `insert` y `remove`;
+  - formato `{"v":1,"sessions":{"<id>":{"at":ms,"mark":ms}}}`;
+  - escritura atómica, tope de 500 entradas y poda a los 30 días;
+  - un archivo corrupto se lee como vacío.
+- A6. `office.rs`:
+  - `set_dismissals` y `dismiss(id, now) -> (DismissResult{Dismissed, Busy, NotFound}, Option<Delta>)`;
+  - `hidden()` se aplica en `diff` (baja o alta completa), `snapshot_at`, `current_waits`, `waiting_for_user`, `pending_questions` y `any_working`;
+  - las entradas de sesiones que volvieron se borran en `finish`;
+  - `office-dump` carga con `writable=false`.
+- A7. `tests/fase1.rs` (26 tests):
 
-   | Key | Label | Color |
-   |---|---|---|
-   | main | Main | #F2C14E |
-   | software-architect / architect | Architect | #4F7CAC |
-   | software-engineer / coder / engineer | Coder | #5FA35F |
-   | software-test-engineer / tester | Tester | #D9A441 |
-   | software-debugger | Debugger | #C8553D |
-   | software-code-reviewer | Code reviewer | #8E6BBF |
-   | software-security-reviewer | Security | #B23A48 |
-   | software-performance-reviewer | Performance | #E07A2E |
-   | software-db-engineer | DB engineer | #3A8F8F |
-   | software-devops | DevOps | #6C7A89 |
-   | software-diagrammer | Diagrammer | #C76FA8 |
-   | software-docs-writer | Docs | #9AA36B |
-   | Explore | Explorer | #7FB3D5 |
-   | general-purpose | General | #A0A0A0 |
-   | Plan | Planner | #6A8EAE |
+| Tema | Tests |
+|---|---|
+| Reabrir | `resume_metadata_lines_do_not_refresh_activity`, `resume_old_finished_is_stale_quiet`, `resume_old_without_wait_dropped_after_read`, `rejected_resume_not_reread_on_rescan`, `last_line_timestamped_keeps_mtime`, `started_at_earliest_of_registry_and_first_event` |
+| Dar por terminada | `dismiss_hides_session_and_waits`, `dismiss_refuses_working_question_permission`, `dismiss_unknown_id_not_found`, `dismissed_returns_on_new_activity_entry_removed`, `dismissed_stays_hidden_after_metadata_only_growth`, `dismissals_persist_and_reload`, `dismissed_hidden_after_new_office`, `dismissals_prune_and_cap`, `dismissals_corrupt_file_empty` |
+| Etapas | `plan_closes_at_turn_end`, `plan_reopens_on_new_update`, `plan_closed_stays_closed_next_turn`, `plan_new_list_after_close_new_epoch`, `plan_step_times_advance_and_mark`, `plan_replace_carries_times_by_subject`, `todo_closes_at_turn_end`, `subagents_times_and_closure` |
+| Segundo plano | `auto_background_ack_keeps_sub_working`, `meta_request_shape_background_keeps_sub_working`, `foreground_result_still_completes` |
 
-   Prefix families, with the label from the suffix title-cased:
-   - `product-*`: team product, base #2A9D8F
-   - `content-*`: team content, base #E76F9A
-   - `game-*`: team game, base #7B5EA7
+- A8. Segundo plano:
+  - `Meta.request_shape` pasa a `Sub.bg_shape`, y `resolve` no da por terminado a un sub con `bg_shape`;
+  - en `on_event`, si el `ResultText` empieza con «Async agent launched», poner `rec.info.background = true` y sacarlo de `results`;
+  - ni `timeline_event` ni `StoryLog` lo cuentan como informe;
+  - el test cubre `content` como arreglo de bloques `text`.
+- A9. `story.rs`:
+  - `StoryLog { entries: VecDeque<StoryEvent>, seq, emitted }`, con `push(kind, at)` y `view() -> StoryView`.
+  - Lo alimenta `on_event`:
+    - un `ToolUse` de spawn genera `delegated`, con `toRole` = `role_for(subagent_type).key`. `toAgentId` se resuelve cuando el sub se asocia a ese `tool_use_id`; si no, queda `null`;
+    - `queue_report` genera `handback`, con `workedMs` = at − el `started_at` del sub;
+    - el fin de turno de Main genera `turnEnded`;
+    - `ASK_TOOL` genera `question`;
+    - `ApiError`, `QuotaRejected` y `Compact` generan `error`, `limit` y `compact`.
+  - Los hitos se detectan en `ingest`.
+  - `diff` copia a `Delta.story` las entradas con `seq` mayor que `emitted`, salvo en el primer vistazo, y sube `story_rev`.
+  - `Office::story(id) -> Option<StoryView>` y `office-dump --story <sid>`.
+- A10. `tests/story.rs` (≥8): `story_order_and_seq`, `story_rebuilt_after_restart`, `story_no_text_fields`, `story_first_look_not_live`, `story_bg_ack_not_handback`, `story_sub_spawns_sub`, `story_milestones_thresholds`, `story_turn_ended_elapsed`.
 
-   Unknown types get a title-cased label and a color from an 8-color palette indexed by FNV-1a hash.
-7. **`config.rs`**: `Config { claude_dir: PathBuf, active_window_minutes: u32 = 30, sleep_after_seconds: u32 = 300, closed_grace_seconds: u32 = 30, max_done_shown: u32 = 8, ambient_fps: u32 = 2, poll_fallback_ms: u32 = 3000, max_initial_read_bytes: u64 = 8_388_608, use_session_registry: bool = true }` with serde defaults.
-   - `Config::load(path) -> (Config, Option<String /*warning*/>)`.
-   - `claude_dir` precedence: env `AGENT_OFFICE_CLAUDE_DIR` > config > `%USERPROFILE%\.claude`.
-8. **`probe.rs` and `discovery.rs`**: `trait ProcessProbe { fn is_alive(&self, pid: u32, proc_start: Option<u64>) -> bool }`. The Windows impl uses `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)`, `GetExitCodeProcess == STILL_ACTIVE`, and `GetProcessTimes` creation time compared to `procStart`.
-   - `is_registry_file(name)` matches `^\d+\.json$`.
-   - `read_registry(dir) -> Vec<RegistryEntry>` skips bad files.
-   - `slug_for(cwd)`.
-   - `scan_recent(projects_dir, cutoff_ms) -> Vec<SessionFiles>` stats `*.jsonl` one level deep and lists `subagents/` only for sessions that pass.
-   - Locate a registry session's transcript by slug first, then by `projects/*/<sessionId>.jsonl`.
-9. **`office.rs`**: `pub struct Office` with:
-   - `new(cfg, probe: Box<dyn ProcessProbe>)`
-   - `initial_scan(now_ms) -> Snapshot`
-   - `on_paths_changed(&[PathBuf], now_ms) -> Option<Delta>`: classifies paths as main jsonl, subagent jsonl, meta, `custom-title.json`, or registry. It ignores everything else and never opens `*.key`.
-   - `poll(now_ms) -> Option<Delta>`, `tick(now_ms) -> Option<Delta>`, `next_deadline_ms() -> Option<i64>`, `snapshot() -> Snapshot`, `tracked_paths() -> Vec<PathBuf>`.
-   - Title priority: registry `name` > latest custom-title (line or json) > agentName > lastPrompt (first 40 chars) > project basename.
-   - Session status: waiting if main is waiting or the registry says waiting; working if any agent is in a working activity; idle otherwise; closed per AC22.
-   - It emits `spawned` when a subagent first appears and sets `from_agent_id` to the agent that owns the matching Agent tool_use.
-10. **`office-dump`**: flags `--claude-dir`, `--once` (prints the snapshot), `--follow` (polls every 500 ms and prints each `Delta` as NDJSON), `--now-ms` (fixed clock, for tests). It uses std only.
-11. **Fixtures and tests**: write the fixtures named in the ACs, with synthetic ids and the made-up paths `C:\fake\a` and `C:\fake\b`. `fixtures/root/` contains:
-    - `projects/C--fake-a/`: a session with custom-title, subagents a1 (foreground) and a2 (background), and their metas
-    - `projects/C--fake-b/`: one session
-    - `sessions/`: one registry json with a pid that the test probe reports as dead, and one `.key` file with dummy content
-   
-   Discovery tests copy the root to a tempdir and set mtimes with `filetime`.
-12. **`src-tauri`**:
-    - `lib.rs` builds the app, loads the config from `app_config_dir()/config.json`, spawns the worker, and registers the commands `get_snapshot() -> Snapshot` and `set_visible(visible: bool)`.
-    - `watcher.rs` wraps `notify::RecommendedWatcher` and forwards paths into an `mpsc::Sender<WorkerMsg>`.
-    - `worker.rs` runs the loop described in the design decisions and emits with `app.emit("office://delta", &delta)`.
-    - `logging.rs` is active only when `AGENT_OFFICE_LOG=debug`. It writes timestamped lines (`emit delta n=<k>`) to stderr and `%LOCALAPPDATA%\agent-office\agent-office.log`.
-    - `tauri.conf.json`: one window, 1200x760, title "Agent Office". `bundle.targets: ["nsis"]`. `app.security.csp`: `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src ipc: http://ipc.localhost`.
-    - `capabilities/default.json` grants only `core:event:default`.
-13. **UI data**: `types.ts` mirrors `model.rs`. `ipc.ts` provides `getSnapshot()`, `onDelta(cb)`, and `setVisible(v)`. `store.ts` holds `Map<sessionId, SessionView>` and `selectedId`, and `apply(delta)` returns the changed ids. On `visibilitychange` the UI calls `setVisible`, and on show it re-fetches the snapshot.
-14. **UI scene**:
-    - `renderer.ts`: `requestRender()` coalesces into one rAF and increments `frames`. `runTween(ms)` keeps rAF only while tweens are active. An ambient `setInterval(1000/ambientFps)` runs only while visible and at least one agent on the selected floor is in a working activity. Everything stops when hidden.
-    - The camera is an `OrthographicCamera` at (10,12,10) looking at the floor center. The mouse wheel zooms (0.5-2x) and re-renders.
-    - Lights: one hemisphere and one directional light, using `MeshLambertMaterial({flatShading:true})`.
-    - `office.ts`: `buildFloor(session)` builds a floor plane, 2 low walls, and a floor sign (DOM). `deskSlot(i)` places main front-center and subagents in a 4-column grid. It rebuilds only the agent groups whose ids changed and reuses shared geometries.
-    - `desk.ts`: box desk, box monitor, box chair.
-    - `avatar.ts`: a cylinder body and an icosahedron head (detail 0) in the role color. `setActivity(a)` sets the monitor color from `palette.ts`, the pose (seated, standing for delegating, head down for sleeping, greyed out for done), and a DOM bubble (`...`, `?`, `zZ`, `!`, a check mark).
-    - `tweens.ts`: spawn drop-in (scale 0 to 1, 600 ms) and an envelope cube flying on a bezier from the parent desk to the new desk (800 ms).
-15. **UI chrome**:
-    - `sidebar.ts`: elevator panel with floors sorted by `startedAt` (newest on top), each showing number, title, project, a status dot, and a working-agent count.
-    - `tooltip.ts`: pointermove throttled to 30 Hz, raycasting only against avatar meshes (AC14). The active time is computed client-side, and a 1 s update timer runs only while the tooltip is visible.
-    - `debug.ts`: F3 overlay with frames, last delta time, and the number of sessions and agents.
-16. **Scripts**:
-    - `simulate.mjs` (node, no deps) supports the scenarios static, basic, spawn, multi, and soak. It writes registry files with its own pid, which it deletes on exit, and prints `WRITE <iso> <what>`.
-    - `measure-resources.ps1` behaves as described above the ACs.
+**B. Host (Claude)**
+- B1. `worker.rs`: agregar `WorkerMsg::Dismiss` y `WorkerMsg::Story`, y llamar `Dismissals::load(usage_dir/dismissed.json, …)` antes de `initial_scan`.
+- B2. `commands.rs`:
+  - `dismiss_session(session_id) -> bool`;
+  - `get_story(session_id) -> Option<StoryView>`;
+  - los dos validan con `safe_id`, esperan como máximo 5 s y se registran en `lib.rs`.
+
+**C. UI (Claude)**
+- C1. `ipc.ts` y `story-feed.ts`:
+  - en `ipc.ts`, agregar `dismissSession` y `getStory`;
+  - `story-feed.ts` junta `Delta.story` y `getStory` por sesión, sin duplicar por `seq`;
+  - las líneas en vivo se dicen; la historia va al historial;
+  - suma la línea local de permiso.
+- C2. `store.ts`: agregar `waitingForUser()`, `pausedOrDone()`, `listed()` y el nuevo `defaultId`. Se va `showStale`.
+- C3. `main.ts`:
+  - arma `createWorld`, `createHud` y `createChat`;
+  - en cada delta:
+    - `world.setWorld(worldModel(sel))`;
+    - `world.relay` por cada `handoffs` y `reports` de la sesión elegida;
+    - `hud.render(cornerModel(sel, quota), hotbarModel)`, también cuando llega un `QuotaUpdate` y una vez por minuto para los timers;
+    - `chat.say` por cada línea en vivo;
+    - `chat.setWait(waitDialog, host => panel.renderChoices(host, id))`;
+  - `chat.onSpeaker(id => world.focus(id))`;
+  - ambient y minimizado, como hoy;
+  - Consumo y Opciones son capas `#view`, con «Volver» y Escape;
+  - el click en un aviso de Windows selecciona su sesión;
+  - en DEV, `window.__ao = { fixture, story, corner }`, donde `corner()` devuelve el último `CornerModel`.
+- C4. `panel.ts`:
+  - se quedan `cards()`, pinned, announce, banner y note;
+  - se agrega `renderChoices(host, sessionId)`;
+  - se borran el contenedor de tarjetas y las ramas de «finished».
+- C5. Borrar los 12 archivos listados y correr `npm --prefix ui run build`.
+
+**D. Simulador y docs (Claude)**
+- D1. `simulate.mjs`: escenario `islas [--hold] [--speed n] [--with-resume] [--revive s] [--revive-meta s] [--answer]`. Arma «Sim Islas» (`busy`), con un plan de 4 etapas, en 6 fases:
+  - P1: Main lanza al architect en primer plano;
+  - P2: el architect vuelve con su resultado;
+  - P3 (`bg-start`): Main lanza al coder **sin** `run_in_background`; el resultado es «Async agent launched» y el meta tiene `requestShape:"background"`;
+  - P4: el coder lanza al tester (`spawnDepth:2`), y el coder pasa los 100 k contados;
+  - P5 (`bg-end`): el tester vuelve al coder y el coder hace `SubagentHandback`;
+  - P6 (`turn-end`): `AskUserQuestion`; con `--answer`, el resultado y después `end_turn`.
+  - Además: «Sim Pausa», terminada hace 20 min.
+  - Con `--with-resume`: «Sim Reanudada», terminada hace 3 h y con 7 líneas sin hora.
+  - Imprime cada `EXPECT` que usan los AC.
+- D2. Regrabar `ui/src/dev/islas.ndjson` desde `office-dump --follow` sobre R, y volver a agregar a mano los tramos `fixtureOnly`.
+- D3. `README.md`:
+  - Interface: mundo, barra, chat y capas;
+  - Data access: `dismissed.json`, y que el chat solo usa plantillas;
+  - Config: `finishedMaxMinutes` pasa a «pausa»;
+  - la timeline pasa al historial del chat y a `office-dump --story`.
+
+**E. Unión y verificación.**
+- Codex publica «V listo <hash>».
+- Claude une `voxel-islas` en `fase1-ui-limpia` (merge local) y corre F1-AC*, J-AC* y la segunda pasada de V-AC12.
+- El tester escribe `## Verification`.
+- El usuario aprueba las capturas.
+- Sin push ni `main`.
 
 ## Open questions and assumptions
-- Q1 (resolved 2026-11-18): the user accepts 150-200 MB total RAM. The stack stays Tauri 2 + Three.js, and the AC16 budget is unchanged.
-- Q2 (resolved 2026-11-18): the user allows the `~/.claude/sessions` registry and any other local Claude Code data the app needs. `useSessionRegistry` defaults to true. `*.key` files are still never opened.
-- A1: one floor per session. Sessions whose transcripts are newer than the window but whose registry pid is dead are hidden. Claude Desktop scratch-workspace projects are treated like any other project.
-- A2: ambient animation defaults to 2 fps (stop-motion style). Setting it to 0 gives zero frames when nothing changes.
-- A3: prompts and paths are shown locally only, and nothing is persisted except the config.
-
-## Nice-to-haves (not v1)
-System tray with a badge, in-app settings, camera rotate in 90-degree steps, a timeline or replay, sound cues, hooks as an optional lower-latency source, WebView2 `MemoryUsageTargetLevel=Low` when minimized, and a Bevy renderer that consumes `office-dump --follow`.
+1. Supuesto: los timers (bloque de esquina y casillero) cuentan desde el `startedAt` corregido de la sesión.
+2. Aceptado por el usuario: no hay campana. Las esperas se ven como un «!» y como diálogo. Los avisos de Windows siguen. Un engranaje chico en una esquina lleva a Opciones.
+3. Aceptado por el usuario: las islas de los subagentes terminados se apagan y las que pasan `max_done_shown` se archivan.
+4. Aceptado por el usuario: el cartel de Main muestra la etapa («Etapa 3 de 4» / «Sin cerrar · 3 de 4»).
+5. Aceptado por el usuario: la fuente es Monocraft (falta confirmar su `OFL.txt` al descargarla).
+6. Supuesto: Consumo se abre tocando el bloque de esquina (no tiene botón propio), como una capa con «Volver».
+7. Límite de mis permisos: no puedo crear `docs/handoff-codex-voxel.md`. El Anexo A es el archivo completo; el coordinador lo copia tal cual.
 
 ## Memory
-- Decisions recorded and accepted (user-approved 2026-11-18): `docs/decisions/0001-tauri-threejs-stack.md`, `0002-transcripts-only-data-source.md`, `0003-renderer-agnostic-core.md`.
-- Lesson: Claude Code splits one API message across several JSONL lines that repeat `usage`. Always dedupe tokens by `message.id`.
-
-Sources: https://betterstack.com/community/guides/scaling-nodejs/tauri-vs-electron-vs-deno-vs-electrobun/ , https://dev.to/gethopp/tauri-vs-electron-performance-bundle-size-and-the-real-trade-offs-1el4 , https://docs.rs/crate/bevy_winit/0.18.1/source/src/winit_config.rs , https://docs.unity3d.com/ScriptReference/Rendering.OnDemandRendering-renderFrameInterval.html , https://docs.rs/crate/notify/latest/source/src/windows.rs , https://pypi.org/project/claude-busy-monitor/ , https://claudeissues.com/issue/87131-bug-parking-a-mid-flight-turn-leaves-the-interactive-sessions-probe-stuck-at-sta
+- Records para cuando termine el run:
+  - **0021**: «Dar por terminada» vive en el core (`dismissed.json`).
+  - **0022**: la última señal de vida es el contenido con hora.
+  - **0023**: las etapas se cierran con el turno y tienen tiempos.
+  - **0024**: el segundo plano se detecta por el input, el resultado o `requestShape`.
+  - **0025**: los eventos de historia van en el core (`StoryEvent`, sin texto).
+  - **0026** (Codex): el mundo voxel de islas reemplaza a 0020 en lo visual.
+- Lecciones:
+  - (1) La app de escritorio mantiene vivos los procesos y escribe líneas sin hora al reabrir: ni el pid ni el mtime prueban que haya actividad.
+  - (2) `update_plan` dura un solo turno.
+  - (3) El segundo plano se ve en el meta y en el resultado, no en el input.
 
 ## Revisions
-- 2026-11-18: The user approved the plan.
-  - Q1 and Q2 are resolved: the 150-200 MB RAM budget is accepted, and use of the registry and other local Claude Code data is allowed. `useSessionRegistry` is stated as default ON, and `*.key` files are still never opened.
-  - New requirement: the README discloses read-only access to local Claude Code data. `README.md` now has its own entry in Files to touch, Step 1 specifies the README structure, and AC23 was added.
-  - ADRs 0001-0003 changed from proposed to accepted.
+- 2026-12-16 (1): efecto en vivo del agente que trabaja (segundo plano, latido, seguir el trabajo).
+- 2026-12-16 (2), **nuevo plan**: el usuario cambió la dirección visual a un mundo voxel de islas flotantes (estilo Minecraft, no low-poly) con barra de sesiones y chat Story Mode.
+  - Salen: las tarjetas, las columnas, la tira de pisos y la oficina 3D.
+  - Queda: todo el core (A1-A8).
+  - Se agregan: `StoryEvent` (A9-A10), el contrato, el carril Codex, el fixture y el Anexo A.
+  - El set nuevo de F1-AC reemplaza a los F1-AC1-25 anteriores, contra los que no se construyó nada.
+- 2026-12-16 (3): el usuario aprobó el plan con una aclaración: sin GUI arriba. Cambios:
+  - mundo a pantalla completa, con la expansión como protagonista;
+  - bloque de esquina con timers y uso (`CornerModel`, `cornerModel`, nuevo parámetro de `HudApi.render`);
+  - el selector de sesiones es mínimo y solo aparece si hay más de una sesión trabajando o alguna en pausa (`HotbarModel.visible`);
+  - el chat son cajas pasajeras, y el historial queda oculto detrás de un botón (`ChatApi.toggleHistory`);
+  - engranaje en una esquina, sin campana;
+  - se agrega `debug().expansions`;
+  - V-AC8 y V-AC9 se reescriben y se agregan V-AC15 (expansión) y V-AC16 (bloque de esquina);
+  - los supuestos 2 a 5 pasan a aceptados.
+
+---
+
+## Anexo A · Handoff para Codex (copiar tal cual a `docs/handoff-codex-voxel.md`)
+
+# Agent Office · Mundo voxel de islas flotantes · Handoff para Codex
+
+**Qué es.** El usuario eligió «Islas flotantes» (y descartó «Onda neural»), pero **no en low-poly**: tiene que ser voxel o pixel, estilo Minecraft. La pantalla nueva es **una sola visualización grande de las islas, a pantalla completa y con shaders**. **No hay GUI arriba**: ni barra superior, ni navegación, ni fila de marca, ni paneles, ni pestañas, ni tarjetas, ni slides. La protagonista es **la expansión**: a medida que se lanzan agentes, el archipiélago crece hacia afuera y se ven las uniones entre las islas. Lo único fijo es:
+- un bloque chico en una esquina, con letra Minecraft, que muestra los timers y el uso;
+- un engranaje chico;
+- un botón chico de historial;
+- un selector de sesiones mínimo, que solo aparece cuando hace falta.
+
+El chat Story Mode son cajas pasajeras dentro del mundo. No es otro lab ni una reescritura de la app: es la app actual con otra capa visual.
+
+**Rama.**
+- Trabajás en `C:\dev\agent-office-graphics`, en la rama nueva `voxel-islas`. La sacás de `fase1-ui-limpia` en el hash que Claude publique como «C0 contrato <hash>».
+- La nota de coordinación es `C:\Users\ASUS\OneDrive\Desktop\Alejo Gaisser\Proyectos\Agent Office\Coordinación Claude-Codex.md`: entradas fechadas, sin borrar nada, reglas 9-11.
+- No hagas merge a `main` ni push. Claude une tu rama de forma local.
+
+**Tus archivos** (Claude no los toca):
+- `ui/index.html`, `ui/src/styles.css`, `ui/src/tokens.json`, `ui/src/theme.ts`;
+- `ui/src/scene/**`: lo reemplazás; la entrada es `ui/src/scene/index.ts` con `createWorld(canvas, overlay): WorldApi`;
+- `ui/src/hud.ts` (`createHud(root): HudApi`), `ui/src/chat.ts` (`createChat(root): ChatApi`) y `ui/src/portraits.ts`;
+- `ui/src/fonts/*`: la fuente y `OFL.txt`;
+- `ui/src/debug.ts`, y el DOM y las clases de `usage-panel.ts` y `options.ts`;
+- `scripts/check-tokens.mjs` y `scripts/capture-window.ps1`;
+- `docs/decisions/0026-voxel-islands-visual.md`, que reemplaza a 0020 en lo visual y a la regla «sin texturas», y la línea Status de 0020.
+
+**No toques** `main.ts`, `view-models.ts`, `world-api.ts`, `types.ts`, `ipc.ts`, `panel.ts`, `control.ts`, `perm-card.ts`, `crates/` ni `src-tauri/`. Si necesitás un cambio ahí, pedilo en la nota con la firma.
+
+**Contrato.** Está en `ui/src/world-api.ts` y `ui/src/view-models.ts` (los tipos `WorldModel`, `IslandModel`, `HotbarModel`, `ChatLine` y `WaitDialog`, y las interfaces `WorldApi`, `HudApi` y `ChatApi`). El detalle está en la sección «Contrato» de `docs/plan.md`.
+- `relay("spawn")`: el paquete va del padre a la isla.
+- `relay("report")` o `relay("return")`: el paquete va de la isla al padre, y el destino late al recibirlo.
+- `fixtureOnly:true`: un tramo entre hermanos que solo existe en el fixture. Dibujalo, pero nunca lo inventes para datos reales.
+- Las opciones de una espera las dibuja Claude. Llamá a `choices(host)` dentro de la caja del diálogo y no reimplementes Aprobar ni Rechazar.
+
+**Caso reproducible.**
+- Sin el core: `npm --prefix ui run dev`, y abrir `http://localhost:5173/?fixture=islas&loop=1`. En ≤120 s pasa todo esto:
+  - Main lanza al Architect y el Architect vuelve;
+  - Main lanza al Coder en segundo plano;
+  - el Coder lanza al Tester y pasa los 100 k tokens;
+  - el Tester vuelve al Coder y el Coder vuelve a Main;
+  - hay un tramo `fixtureOnly` entre hermanos;
+  - hay una pregunta y el fin del turno.
+- Con el core: `node scripts/simulate.mjs --root $tmp --scenario islas --hold`, y la app con `AGENT_OFFICE_CLAUDE_DIR=$tmp`.
+- Para medir presupuestos: los escenarios `static`, `multi-team` y `overflow` del mismo simulador.
+
+**Lo que tiene que verse.**
+1. **Islas.**
+   - Main es la isla central y la más grande, con una torre u observatorio que se reconozca de un vistazo. Su cartel muestra el título y cuánto lleva (`title` y `elapsedText`).
+   - Cada subagente real tiene su isla, según `roleKey` (architect, engineer, tester, debugger, docs, explore…). Aparece al lanzarlo, con una animación corta de bloques, y se apaga cuando termina.
+   - Las islas se distinguen sin leer: terrazas, árboles cúbicos, una construcción propia de cada rol, faroles y cascadas de bloques.
+2. **Reglas voxel.**
+   - El cubo es la unidad del mundo: nada de curvas, superficies suaves ni biseles. Los bordes son escalonados.
+   - Las texturas son **propias**, de 16x16 por cara (pasto, tierra, piedra, madera, agua, farol, ventana…). Nada de assets de Minecraft.
+   - `NearestFilter` en mag y min, y `generateMipmaps=false`.
+   - **Sin** postproceso pixelado sobre geometría lisa.
+   - Las rutas son puentes o rieles de bloques. El paquete es un cubo que brilla.
+3. **Luz tipo shaders.**
+   - Sol cálido, bajo y lateral (≤30°), sombras duras entre los bloques, niebla por profundidad, un brillo tenue en las ventanas y agua que se mueve y brilla.
+   - La paleta del paisaje no se confunde con los estados: el rojo de acento es solo para «trabaja», el gris para «espera» y la tilde blanca para «terminado».
+   - Las etiquetas y los números son **nítidos**: van en DOM encima del canvas, no en el pixel art.
+4. **Expansión y relevos.**
+   - Cuando Main delega (con `relay("spawn")` hacia una isla nueva), la isla nueva aparece de forma visible: sube o se arma bloque por bloque. Al mismo tiempo, su puente o ruta se construye desde la isla padre. Después viaja el paquete.
+   - Las islas nuevas se ubican hacia afuera, en anillos alrededor de su padre: un sub de un sub queda más lejos.
+   - En el handback, el paquete vuelve por el puente y el destino late.
+   - Las islas terminadas se apagan. Las demás rutas quedan tenues.
+   - Con movimiento reducido, la isla y el puente aparecen completos en un solo render.
+5. **HUD mínimo** (nada arriba, nada que tape el centro).
+   - **Bloque de esquina**, fijo, cuadriculado y con la fuente pixel. Lo arma `CornerModel`:
+     - el timer de la sesión;
+     - el agente activo y cuánto lleva;
+     - los tokens;
+     - la ventana de 5 h, solo si se conoce.
+     - Tocarlo abre la capa de Consumo.
+   - **Selector de sesiones**: casilleros chicos tipo inventario, en otra esquina, que aparecen solo si `HotbarModel.visible`. Cada casillero late si trabaja, muestra cuánto lleva y un «!» si espera algo. Un click cambia de mundo. Tiene un casillero «pausa» con las sesiones terminadas, cada una con «Dar por terminada».
+   - Un **engranaje** chico (Opciones) y un **botón de historial** chico. Sin campana.
+   - La fuente pixel tiene que ser libre y estar guardada en el repo. El usuario aceptó **Monocraft** (OFL 1.1). Press Start 2P (OFL 1.1) queda solo si a Monocraft le faltan glifos. Comprobá que tenga `áéíóúñ¿¡«»·` y guardá su `OFL.txt` original.
+6. **Chat estilo Story Mode, dentro del mundo.**
+   - `say()` muestra una caja **pasajera**: el diálogo cuadriculado, el retrato voxel de la cara (según `roleKey`), la etiqueta con el nombre y el texto que se escribe solo (instantáneo con movimiento reducido).
+   - La caja se desvanece sola unos 6 s después de terminar de escribirse. Si llegan varias, se encolan.
+   - La cámara va suavemente a la isla de quien habla.
+   - **No hay panel de chat fijo.** El historial va detrás del botón chico, oculto por defecto (`toggleHistory`), y reemplaza a la timeline.
+   - Las esperas son diálogos que **no** se desvanecen hasta que se decide. Muestran las opciones que dibuja Claude.
+7. **Ventana baja.** Con tamaños chicos, Main, el agente activo y su ruta siguen siendo legibles.
+
+**Criterios (V-AC).**
+- **V-AC1 Solo voxels.**
+  - Comprobar: `rg -n "SphereGeometry|CylinderGeometry|ConeGeometry|TorusGeometry|CapsuleGeometry|ExtrudeGeometry|bevel|EffectComposer|RenderPixelatedPass" ui/src/scene`, y abrir F3.
+  - Pasa: 0 resultados, y F3 muestra `voxels <n> islands <m>`. Toda la geometría del mundo sale de `BoxGeometry(1,1,1)` instanciada.
+- **V-AC2 Texturas propias.**
+  - Comprobar: el código y DevTools.
+  - Pasa:
+    - cada textura es de 16x16, con `NearestFilter` y `generateMipmaps` false;
+    - existe `ui/src/scene/TEXTURES.md` con la autoría;
+    - no hay archivos de Minecraft.
+- **V-AC3 Identidad de las islas.**
+  - Comprobar: una captura por rol (≥6), con las etiquetas ocultas (F4).
+  - Pasa: F3 muestra un `recipeId` distinto por rol, y el usuario las distingue sin leer.
+- **V-AC4 Main.**
+  - Pasa:
+    - Main mide ≥2× la altura de cualquier otra isla;
+    - el título y el tiempo de su cartel son iguales a los de `WorldModel`.
+- **V-AC5 Luz y paleta.**
+  - Comprobar: `capture-window.ps1` sin trabajo y con trabajo.
+  - Pasa:
+    - hay sol con sombras y niebla;
+    - `accentPct` ≤0,3 sin trabajo y >0 con trabajo (el latido).
+- **V-AC6 Relevos.**
+  - Comprobar: F con F3 (`packets` y `pulses` son acumulativos).
+  - Pasa:
+    - cada `relay` crea 1 paquete en el sentido correcto, que llega en ≤1,5 s, y 1 latido en el destino;
+    - las otras rutas quedan tenues;
+    - el tramo entre hermanos aparece solo con `fixtureOnly`.
+- **V-AC7 Etiquetas.**
+  - Pasa:
+    - las etiquetas son DOM, con la fuente pixel y en px enteros;
+    - F3 muestra `labels overlap=0`.
+- **V-AC8 Sin GUI arriba y selector mínimo.**
+  - Comprobar: F con una sesión, después con 2 sesiones trabajando, después con una en pausa; usarlo con teclado y con click.
+  - Pasa:
+    - no hay ningún elemento fijo en la franja superior central, ni barra, ni nav, ni marca; el canvas ocupa el 100 % de la ventana;
+    - con una sola sesión trabajando y ninguna en pausa, el selector no está en el DOM;
+    - con ≥2 sesiones trabajando o alguna en pausa, aparece en una esquina y ocupa ≤12 % del área de la ventana;
+    - tiene `role="toolbar"` con flechas, y cada casillero un `aria-label` como «<título>: trabajando, lleva 12 min»;
+    - el click cambia de mundo en ≤1 s;
+    - «Dar por terminada» llama a `onDismiss`;
+    - el foco se restaura por `data-fid`;
+    - el engranaje abre Opciones y no hay campana.
+- **V-AC9 Chat pasajero.**
+  - Comprobar: F.
+  - Pasa:
+    - cada `say()` muestra una caja que se escribe sola, llama a `focus` y desaparece del DOM ≤8 s después de terminar de escribirse;
+    - si no hay cajas, no queda ningún panel de chat visible;
+    - el historial está oculto al arrancar, se abre con el botón (`aria-expanded`) y tiene todas las líneas;
+    - la espera muestra las opciones de `choices(host)` y no se va hasta que se decide;
+    - con movimiento reducido, el texto aparece entero y no hay animaciones.
+- **V-AC10 Fuente local.**
+  - Comprobar: que exista `ui/src/fonts/OFL.txt`; `rg -n "https?://" ui/src --glob "!**/OFL.txt"` (salvo el namespace SVG); `node scripts/check-tokens.mjs`.
+  - Pasa:
+    - `@font-face` aparece solo para ese archivo;
+    - no hay URLs externas;
+    - salen 3 líneas `ok`.
+- **V-AC11 Ventana baja.**
+  - Comprobar: tamaños 1200x600, 900x600 y 1670x940.
+  - Pasa:
+    - F3 muestra `fit main=ok active=ok route=ok`;
+    - el bloque de esquina, el selector y las cajas de chat no tapan a Main ni al agente activo.
+- **V-AC12 Presupuestos.**
+  - Comprobar: build release y `measure-resources.ps1 -ProcessId <pid> -Seconds 60`.
+  - Pasa:
+    - CPU ≤3,0 % con el ambient por defecto, ≤1,0 % trabajando con `ambientFps:0`, ≤0,3 % en reposo con `ambientFps:0` y ≤0,3 % minimizada;
+    - `privateMB` ≤500;
+    - F3 `calls` ≤150, sombra incluida;
+    - `buildMs` ≤150 con 12 islas;
+    - `frames` quieto durante 30 s de reposo.
+- **V-AC13 Capturas**, en `target/qa-voxel/`:
+  1. vista general, a 1670x940;
+  2. un acercamiento donde se vean los bloques y los píxeles;
+  3. una secuencia de 5 frames de un relevo: lanzar, paquete, latido, informe, vuelta;
+  4. la ventana baja, a 900x600.
+- **V-AC14 Accesibilidad.**
+  - Pasa:
+    - `CONTRAST ok` para el HUD y el chat;
+    - el texto siempre va sobre una placa, nunca directo sobre una textura;
+    - el anillo de foco es de 2 px y se ve.
+- **V-AC15 Expansión.**
+  - Comprobar: F con F3 (`expansions` es acumulativo) y una captura de 5 frames del lanzamiento del Tester desde el Coder.
+  - Pasa:
+    - cada isla nueva suma 1 a `expansions`;
+    - se ve armarse o subir bloque por bloque en 0,6 a 2 s, mientras el puente crece desde su padre (en los frames se ve un puente parcial);
+    - el paquete sale cuando el puente está completo;
+    - el sub de un sub queda más lejos de Main que su padre;
+    - al terminar, la isla se apaga y no desaparece;
+    - las islas que pasan `max_done_shown` se archivan;
+    - con movimiento reducido, la isla y el puente aparecen completos en 1 render.
+- **V-AC16 Bloque de esquina.**
+  - Comprobar: F, y comparar con `cornerModel` (DevTools: `window.__ao`).
+  - Pasa:
+    - usa la fuente pixel, en una esquina y con un tamaño ≤8 % del área de la ventana;
+    - el texto coincide con `CornerModel` (sesión, activo, tokens y 5 h; esta última línea falta si `windowText` es `null`);
+    - los timers se actualizan al menos una vez por minuto sin forzar frames de la escena;
+    - tocarlo abre la capa de Consumo, que tiene «Volver» y responde a Escape.
+
+**Conservar:**
+- las aprobaciones, por `choices(host)`;
+- el historial, en el chat;
+- el detalle de consumo, con `usagePanel` en la capa de Consumo y sin anillos;
+- Opciones.
+
+**Cierre.** Tu carril termina cuando V-AC1 a V-AC16 pasan en tu rama, con el fixture y con el simulador, y publicás «V listo <hash>» en la nota.
