@@ -4,7 +4,8 @@ use crate::logging::log;
 use crate::toast;
 use crate::watcher::OfficeWatcher;
 use office_core::notify::{Flush, Notifier};
-use office_core::{Config, Delta, Office, Snapshot, SystemProbe, TimelineView};
+use office_core::story::StoryView;
+use office_core::{Config, DismissResult, Dismissals, Delta, Office, Snapshot, SystemProbe, TimelineView};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
@@ -21,6 +22,10 @@ pub enum WorkerMsg {
     QuotaAlert(office_core::quota_alert::QuotaNotice),
     Snapshot(Sender<Snapshot>),
     Timeline { session_id: String, new_since: Option<i64>, reply: Sender<Option<TimelineView>> },
+    /// Fase 1: «Dar por terminada». Replies true only when the session was hidden.
+    Dismiss { session_id: String, reply: Sender<bool> },
+    /// Fase 1: the story of one session (ids and numbers), for the history.
+    Story { session_id: String, reply: Sender<Option<StoryView>> },
 }
 
 fn now_ms() -> i64 {
@@ -37,7 +42,12 @@ fn count(d: &Delta) -> usize {
 
 pub fn run(app: AppHandle, cfg: Config, rx: Receiver<WorkerMsg>, mut watcher: Option<OfficeWatcher>) {
     let poll_working = cfg.poll_fallback_ms.max(250) as i64;
+    // Fase 1: the sessions dismissed by hand live in the usage folder (ids and numbers only); loaded before the scan.
+    let dismissed_path = crate::usage::usage_dir(&cfg.claude_dir).map(|d| d.join(office_core::dismiss::FILE_NAME));
     let mut office = Office::new(cfg, Box::new(SystemProbe));
+    if let Some(p) = dismissed_path {
+        office.set_dismissals(Dismissals::load(&p, now_ms(), true));
+    }
     let snap = office.initial_scan(now_ms());
     log(&format!("initial scan sessions={}", snap.sessions.len()));
     let mut notifier = Notifier::new(office.config().notify);
@@ -115,6 +125,16 @@ pub fn run(app: AppHandle, cfg: Config, rx: Receiver<WorkerMsg>, mut watcher: Op
             }
             Ok(WorkerMsg::Timeline { session_id, new_since, reply }) => {
                 let _ = reply.send(office.timeline(&session_id, new_since));
+            }
+            Ok(WorkerMsg::Dismiss { session_id, reply }) => {
+                let (result, delta) = office.dismiss(&session_id, now_ms());
+                log(&format!("dismiss {result:?}"));
+                emit(delta, visible, &mut dirty);
+                notifier.observe(&office.current_waits(), now_ms());
+                let _ = reply.send(result == DismissResult::Dismissed);
+            }
+            Ok(WorkerMsg::Story { session_id, reply }) => {
+                let _ = reply.send(office.story(&session_id));
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
