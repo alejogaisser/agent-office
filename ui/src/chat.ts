@@ -194,8 +194,12 @@ export const createChat: CreateChat = (root) => {
         choices(waitingChoices);
         const question = waiting?.querySelector<HTMLElement>(".voxel-dialog__question");
         if (question) {
+          const prompt = dialog.text.trim();
           question.hidden = dialog.kind === "question"
-            && [...waitingChoices.querySelectorAll("p, legend")].some((label) => label.textContent?.trim() === dialog.text.trim());
+            && [...waitingChoices.querySelectorAll("p, legend")].some((label) => {
+              const text = label.textContent?.trim();
+              return text === prompt || text?.endsWith(` · ${prompt}`);
+            });
         }
         if (fid) waitingChoices.querySelector<HTMLElement>(`[data-fid="${CSS.escape(fid)}"]`)?.focus({ preventScroll: true });
         if (waiting) waiting.scrollTop = scroll;
