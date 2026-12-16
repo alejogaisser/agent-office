@@ -151,7 +151,13 @@ export const createChat: CreateChat = (root) => {
     say(line) {
       lines.set(line.key, line);
       if (!history.hidden) drawHistory();
-      queue.push(line);
+      if (line.urgent) {
+        // a reply to something the user just did: show it now, ahead of the queue, cutting the box on screen
+        queue.unshift(line);
+        if (current) removeCurrent();
+      } else {
+        queue.push(line);
+      }
       nextSpeech();
     },
     setHistory(entries) {
