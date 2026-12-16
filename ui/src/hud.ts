@@ -34,8 +34,47 @@ function slotButton(slot: HotbarSlot): HTMLButtonElement {
   return button;
 }
 
+function keepLayerTabFocus(event: KeyboardEvent): void {
+  if (event.key !== "Tab" || event.defaultPrevented || event.ctrlKey || event.altKey || event.metaKey) return;
+  const view = document.querySelector<HTMLElement>('#view:is([data-view="opciones"], [data-view="consumo"]):not([hidden])');
+  if (!view || document.querySelector("dialog:modal")) return;
+
+  const controls = [...view.querySelectorAll<HTMLElement>("button, summary, a[href], input, select, textarea, [tabindex]")]
+    .filter((element) => {
+      const implicitSummary = element.matches("details > summary:first-of-type:not([tabindex])");
+      return (element.tabIndex >= 0 || implicitSummary)
+        && !element.matches(":disabled")
+        && !element.closest("[inert]")
+        && element.getClientRects().length > 0
+        && getComputedStyle(element).visibility === "visible";
+    })
+    .sort((a, b) => {
+      const order = (element: HTMLElement): number => element.tabIndex > 0 ? element.tabIndex : Number.MAX_SAFE_INTEGER;
+      return order(a) - order(b);
+    });
+  const first = controls[0];
+  const last = controls.at(-1);
+  if (!first || !last) return;
+
+  const active = document.activeElement;
+  if (active && view.contains(active)) {
+    const index = controls.findIndex((element) => element === active);
+    if (index >= 0) {
+      if (event.shiftKey ? index > 0 : index < controls.length - 1) return;
+    } else {
+      // Consumo can focus its rankings section for reading without adding it to the tab order.
+      const direction = event.shiftKey ? Node.DOCUMENT_POSITION_PRECEDING : Node.DOCUMENT_POSITION_FOLLOWING;
+      if (controls.some((element) => active.compareDocumentPosition(element) & direction)) return;
+    }
+  }
+
+  event.preventDefault();
+  (event.shiftKey ? last : first).focus();
+}
+
 export const createHud: CreateHud = (root) => {
   root.classList.add("voxel-hud");
+  document.addEventListener("keydown", keepLayerTabFocus);
   let handlers: HudHandlers;
   let pauseOpen = false;
   let sessionsSignature = "";
