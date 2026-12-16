@@ -1,0 +1,397 @@
+/* Flight controls sit on opaque pixel-font plates, above the scene and below app layers. */
+.voxel-hud,
+.voxel-chat {
+  --voxel-inset: 16px;
+  color: var(--text);
+  font: 13px/1.4 var(--mono);
+}
+
+.voxel-hud :focus-visible,
+.voxel-chat :focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.voxel-corner,
+.voxel-tool,
+.voxel-slot,
+.voxel-paused,
+.voxel-paused button,
+.voxel-dialog,
+.voxel-history {
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: 0;
+  font: inherit;
+  pointer-events: auto;
+}
+
+.voxel-corner,
+.voxel-tool,
+.voxel-slot,
+.voxel-paused button {
+  cursor: pointer;
+}
+
+.voxel-corner:hover,
+.voxel-tool:hover,
+.voxel-slot:hover,
+.voxel-paused button:hover {
+  background: var(--surface-2);
+  border-color: var(--text-2);
+}
+
+.voxel-corner {
+  position: fixed;
+  z-index: 5;
+  left: var(--voxel-inset);
+  bottom: var(--voxel-inset);
+  display: grid;
+  gap: 3px;
+  width: max-content;
+  max-width: min(244px, 37vw);
+  padding: 9px 12px;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.voxel-corner__session {
+  color: var(--text);
+  font-weight: 700;
+}
+
+.voxel-corner__active,
+.voxel-corner__window {
+  color: var(--text-2);
+}
+
+.voxel-corner__window {
+  border-top: 1px solid var(--line-strong);
+  padding-top: 3px;
+  margin-top: 2px;
+  font-size: 11px;
+}
+
+.voxel-tools {
+  display: flex;
+  gap: 5px;
+  position: fixed;
+  z-index: 6;
+  right: var(--voxel-inset);
+  bottom: var(--voxel-inset);
+}
+
+.voxel-tool {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+}
+
+.voxel-tool svg {
+  width: 17px;
+  height: 17px;
+}
+
+.voxel-tool[aria-expanded="true"] {
+  background: var(--surface-2);
+  border-color: var(--text-2);
+}
+
+.voxel-sessions {
+  position: fixed;
+  z-index: 6;
+  right: var(--voxel-inset);
+  bottom: calc(42px + var(--voxel-inset));
+  display: grid;
+  justify-items: end;
+  gap: 6px;
+  max-width: min(380px, 30vw);
+  pointer-events: none;
+}
+
+.voxel-toolbar {
+  display: flex;
+  gap: 5px;
+  max-width: 100%;
+  padding: 4px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  pointer-events: auto;
+}
+
+.voxel-slot {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-content: center;
+  row-gap: 2px;
+  flex: 0 0 69px;
+  height: 50px;
+  padding: 4px 5px;
+  text-align: left;
+}
+
+.voxel-slot[aria-pressed="true"] {
+  border-color: var(--text);
+  background: var(--surface-2);
+}
+
+.voxel-slot__title {
+  grid-column: 1 / -1;
+  grid-row: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.voxel-slot__time {
+  grid-column: 1;
+  grid-row: 2;
+  color: var(--text-2);
+  font-size: 11px;
+}
+
+.voxel-slot__mark {
+  grid-column: 2;
+  grid-row: 2;
+  align-self: center;
+}
+
+.voxel-slot[data-working="true"][data-waiting="false"] .voxel-slot__mark {
+  width: 5px;
+  height: 5px;
+  background: var(--accent-strong);
+  animation: voxel-slot-pulse 1.6s ease-in-out;
+  animation-iteration-count: infinite;
+}
+
+.voxel-slot[data-waiting="true"] .voxel-slot__mark {
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1;
+}
+
+@keyframes voxel-slot-pulse {
+  0%, 100% { opacity: .45; }
+  50% { opacity: 1; }
+}
+
+.voxel-paused {
+  display: grid;
+  width: 100%;
+  max-height: min(95px, 18vh);
+  padding: 4px;
+  overflow: auto;
+}
+
+.voxel-paused__entry {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 3px;
+  padding: 3px;
+}
+
+.voxel-paused__select {
+  display: grid;
+  min-width: 0;
+  text-align: left;
+}
+
+.voxel-paused__select span,
+.voxel-paused__select small {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.voxel-paused__select small,
+.voxel-paused__dismiss {
+  font-size: 11px;
+}
+
+.voxel-dialog,
+.voxel-history {
+  position: fixed;
+  z-index: 7;
+  padding: 12px;
+  overflow: auto;
+  border-color: var(--muted);
+}
+
+.voxel-dialog {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: 12px;
+  left: 50%;
+  bottom: var(--voxel-inset);
+  width: min(460px, 45vw);
+  max-height: min(180px, 27vh);
+  transform: translateX(-50%);
+}
+
+.voxel-dialog--live {
+  pointer-events: none;
+  transition: opacity 180ms linear;
+}
+
+.voxel-dialog--fading {
+  opacity: 0;
+}
+
+.voxel-dialog--wait {
+  z-index: 8;
+  max-height: min(390px, 50vh);
+  width: min(520px, 52vw);
+  overscroll-behavior: contain;
+}
+
+.voxel-portrait {
+  display: block;
+  width: 48px;
+  height: 48px;
+  image-rendering: pixelated;
+}
+
+.voxel-dialog__body {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.voxel-dialog__name {
+  margin: 0 0 4px;
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.voxel-dialog__copy {
+  display: grid;
+}
+
+.voxel-dialog__measure,
+.voxel-dialog__output {
+  grid-area: 1 / 1;
+  margin: 0;
+}
+
+.voxel-dialog__measure {
+  visibility: hidden;
+}
+
+.voxel-dialog__question {
+  margin: 0;
+}
+
+.voxel-dialog__choices {
+  margin-top: 8px;
+}
+
+.voxel-dialog__choices .wrow {
+  flex-wrap: wrap;
+}
+
+.voxel-dialog__choices button {
+  border-radius: 0;
+}
+
+.voxel-chat__status {
+  position: fixed;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.voxel-history {
+  right: var(--voxel-inset);
+  bottom: calc(45px + var(--voxel-inset));
+  width: min(360px, calc(100vw - 2 * var(--voxel-inset)));
+  max-height: min(420px, 58vh);
+  overscroll-behavior: contain;
+}
+
+.voxel-history__head,
+.voxel-history__line {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.voxel-history__head {
+  min-height: 36px;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.voxel-history__head h2,
+.voxel-history__line p {
+  margin: 0;
+}
+
+.voxel-history__list {
+  display: grid;
+  gap: 7px;
+  padding: 0;
+  margin: 9px 0 0;
+  list-style: none;
+}
+
+.voxel-history__line time,
+.voxel-history__empty {
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+@media (max-width: 1100px) {
+  .voxel-corner {
+    max-width: min(198px, 25vw);
+  }
+
+  .voxel-sessions {
+    max-width: 25vw;
+  }
+
+  .voxel-dialog {
+    width: min(460px, 42vw);
+  }
+
+  .voxel-dialog--wait {
+    width: min(520px, 44vw);
+  }
+}
+
+@media (max-width: 660px) {
+  .voxel-hud,
+  .voxel-chat {
+    --voxel-inset: 8px;
+  }
+
+  .voxel-dialog,
+  .voxel-dialog--wait {
+    bottom: calc(118px + var(--voxel-inset));
+    width: min(420px, calc(100vw - 2 * var(--voxel-inset)));
+  }
+
+  .voxel-corner {
+    max-width: 44vw;
+    font-size: 12px;
+  }
+
+  .voxel-sessions {
+    max-width: 42vw;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .voxel-slot[data-working="true"][data-waiting="false"] .voxel-slot__mark {
+    animation: none;
+  }
+
+  .voxel-dialog--live {
+    transition: none;
+  }
+}
