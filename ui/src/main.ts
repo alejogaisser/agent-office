@@ -189,6 +189,7 @@ function localLine(sessionId: string, text: string): ChatLine {
     text: `Claude: ${text}`,
     time: hhmm(Date.now()),
     live: true,
+    urgent: true,
   };
 }
 

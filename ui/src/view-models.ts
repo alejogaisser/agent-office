@@ -116,6 +116,8 @@ export interface ChatLine {
   text: string;
   time: string;
   live: boolean;
+  /** A reply to something the user just did (e.g. a refused «Dar por terminada»): `say` shows it now, ahead of the queue, cutting the box on screen. Absent on story lines. */
+  urgent?: boolean;
 }
 
 export interface WaitDialog {

@@ -583,6 +583,9 @@ export interface ChatApi { say(line: ChatLine): void; setHistory(lines: ChatLine
 ## Revisions (6)
 - 2026-12-16: a pedido del usuario, `clock()` ya no devuelve «<1 m» sino «recién» (carteles de islas, casillero y esquina). Casos especiales: «en pausa recién» y «Sesión recién iniciada». Solo cambia el texto que produce Claude; la escena no se toca.
 
+## Revisions (7)
+- 2026-12-16: `ChatLine.urgent?: boolean` (opcional, compatible). Lo pone solo la línea local de main.ts (por ejemplo, «No se pudo dar por terminada»). `ChatApi.say` la muestra enseguida, adelante de la cola, y corta la caja que está en pantalla. Las líneas de historia nunca lo llevan. La implementación del lado de `chat.ts` le toca a Codex.
+
 ## Anexo A · Handoff para Codex (copiar tal cual a `docs/handoff-codex-voxel.md`)
 
 # Agent Office · Mundo voxel de islas flotantes · Handoff para Codex
