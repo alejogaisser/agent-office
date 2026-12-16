@@ -455,9 +455,15 @@ export function chatLine(ev: StoryEvent, s: SessionView): ChatLine {
   switch (ev.kind) {
     case "delegated": {
       speakerAgentId = ev.fromAgentId;
-      const dest = ev.toAgentId ? agentOf(s, ev.toAgentId)?.role.key : undefined;
-      const ask = VOICES[voiceOf(dest ?? ev.toRole)].ask;
-      body = fill(pick(DELEGATED, ev), { To: name(ev.toAgentId, roleKeyLabel(ev.toRole)), ask });
+      // The core may emit the spawn before the subagent's file exists (toAgentId null): match it by role,
+      // taking the first agent of that role that started from the spawn on.
+      const dest =
+        (ev.toAgentId ? agentOf(s, ev.toAgentId) : undefined) ??
+        s.agents
+          .filter((a) => a.id !== "main" && a.role.key === ev.toRole && a.startedAt >= ev.atMs - 5_000)
+          .sort((a, b) => a.startedAt - b.startedAt || a.id.localeCompare(b.id))[0];
+      const ask = VOICES[voiceOf(dest?.role.key ?? ev.toRole)].ask;
+      body = fill(pick(DELEGATED, ev), { To: dest ? agentName(dest) : roleKeyLabel(ev.toRole), ask });
       break;
     }
     case "handback": {
