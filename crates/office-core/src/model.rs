@@ -187,6 +187,21 @@ pub struct SessionView {
     /// Fase 1: bumps with every story event, so the history knows when to ask again (0: none yet).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub story_rev: u64,
+    /// Fase 1.1: totals per role over every subagent (archived ones included), ordered by key.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub role_totals: Vec<RoleTotal>,
+}
+
+/// Fase 1.1: what one role did in a session, summed over all its instances.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoleTotal {
+    pub key: String,
+    pub calls: u32,
+    /// Sum of (last activity - start) over the finished instances.
+    pub done_worked_ms: i64,
+    pub counted_tenths: u64,
+    pub tokens_partial: bool,
 }
 
 fn is_zero(n: &u64) -> bool {

@@ -71,6 +71,39 @@ pub fn mtime_ms(path: &Path) -> Option<i64> {
     Some(d.as_millis() as i64)
 }
 
+/// Creation time of a file (ms), when the platform gives it.
+pub fn created_ms(path: &Path) -> Option<i64> {
+    let m = std::fs::metadata(path).ok()?.created().ok()?;
+    let d = m.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some(d.as_millis() as i64)
+}
+
+#[derive(Deserialize)]
+struct HeadLine {
+    timestamp: Option<String>,
+}
+
+/// First `timestamp` found in the first `max_bytes` of a transcript (at most 8 complete lines).
+pub fn first_ts(path: &Path, max_bytes: usize) -> Option<i64> {
+    use std::io::Read;
+    let mut buf = Vec::new();
+    std::fs::File::open(path).ok()?.take(max_bytes as u64).read_to_end(&mut buf).ok()?;
+    // only complete lines: the last piece has no newline when the read was cut
+    let end = if buf.len() < max_bytes {
+        buf.len()
+    } else {
+        buf.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1)
+    };
+    buf[..end]
+        .split(|b| *b == b'\n')
+        .filter(|l| !l.is_empty())
+        .take(8)
+        .filter_map(|l| serde_json::from_slice::<HeadLine>(l).ok())
+        .filter_map(|h| h.timestamp)
+        .map(|t| crate::line::parse_ts(&t))
+        .find(|t| *t > 0)
+}
+
 fn num(v: &Option<Value>) -> Option<i64> {
     match v {
         Some(Value::Number(n)) => n.as_i64(),

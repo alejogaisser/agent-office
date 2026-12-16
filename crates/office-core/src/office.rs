@@ -2,7 +2,7 @@
 use crate::config::Config;
 use crate::dismiss::{DismissResult, Dismissals};
 use crate::discovery::{
-    self, find_transcript, list_subagents, mtime_ms, project_name, read_registry, scan_recent,
+    self, created_ms, find_transcript, first_ts, list_subagents, mtime_ms, project_name, read_registry, scan_recent,
     RegistryEntry, SessionFiles, SubFiles,
 };
 use crate::line::{parse_into, truncate, LineEvent, ParseStats, SpawnInfo, ToolDetail, MAX_STR};
@@ -26,6 +26,10 @@ const BG_SETTLE_MS: i64 = 15_000;
 const BG_EPS_MS: i64 = 1_000;
 /// Tail read for stale sessions probed for a wait.
 const STALE_PROBE_BYTES: u64 = 1 << 20;
+/// Fase 1.1: finished subagents read at startup may add up to this many `max_initial_read_bytes` per session.
+const DONE_PARSE_BUDGET_FACTOR: u64 = 4;
+/// Fase 1.1: head of a transcript read to find its first timestamp when the file is not parsed.
+const HEAD_TS_BYTES: usize = 16 * 1024;
 const MAX_DETAILS: usize = 16;
 const MAX_PENDING_REPORTS: usize = 256;
 /// S14: a registry «waiting» with no pending call is not a wait until this long after `updatedAt`.
@@ -50,6 +54,19 @@ struct Sub {
     tl_truncated: bool,
     /// The meta file says `requestShape: "background"`: Claude Code moved it to the background by itself.
     bg_shape: bool,
+    /// Not read (old and finished): times come from the file, tokens are unknown until hydrated.
+    skipped: bool,
+}
+
+/// How a subagent file is read when it is added.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SubRead {
+    /// Recent: parsed, its state follows the transcript.
+    Live,
+    /// Old but shown: parsed, then ended at its last event.
+    Finished,
+    /// Old: not read, ended at its file time.
+    Skip,
 }
 
 struct Emitted {
@@ -527,10 +544,11 @@ impl Session {
         }
     }
 
-    fn add_sub(&mut self, sf: SubFiles, cutoff: i64, now: i64, max_initial: u64, announced: bool) {
+    fn add_sub(&mut self, sf: SubFiles, mode: SubRead, now: i64, max_initial: u64, announced: bool) {
         let id = sf.agent_id.clone();
         let mut tracker = AgentTracker::new(&id, false, now);
-        let parse = sf.mtime_ms >= cutoff;
+        let live = mode == SubRead::Live;
+        let parse = mode != SubRead::Skip;
         let tail = TailReader::new(
             &sf.path,
             if parse { StartAt::LastBytes(max_initial) } else { StartAt::End },
@@ -541,9 +559,11 @@ impl Session {
             self.tasks.set_partial();
             self.story.set_partial();
         }
-        if !parse {
-            // not read: its last activity is when its file last changed, not «now»
+        if !live {
+            // old: its times are the file's, never «now»
+            tracker.started_at = sf.mtime_ms;
             tracker.last_activity_at = sf.mtime_ms;
+            tracker.activity_since = sf.mtime_ms;
         }
         let mut sub = Sub {
             tracker,
@@ -554,18 +574,72 @@ impl Session {
             mtime: sf.mtime_ms,
             tl_truncated,
             bg_shape: false,
+            skipped: mode == SubRead::Skip,
         };
         if let Some(mp) = &sf.meta_path {
             apply_meta(&mut sub, mp);
         }
-        if !parse {
-            sub.tracker.mark_done(now);
+        if mode == SubRead::Skip {
+            sub.tracker.finish_at(sf.mtime_ms);
         }
         self.subs.insert(id.clone(), sub);
         if parse {
             self.read_agent(&id, now);
+            if mode == SubRead::Finished {
+                if let Some(s) = self.subs.get_mut(&id) {
+                    let at = s.tracker.last_activity_at;
+                    s.tracker.finish_at(at);
+                }
+            }
         } else {
             self.resolve(now);
+        }
+    }
+
+    /// Start of a file that was not parsed: its first timestamp, else its creation time, else its mtime.
+    /// Never later than the mtime, never «now».
+    fn cheap_start(&mut self, id: &str) {
+        let Some(s) = self.subs.get_mut(id) else { return };
+        let m = s.mtime;
+        let start = first_ts(&s.tail.path, HEAD_TS_BYTES)
+            .or_else(|| created_ms(&s.tail.path))
+            .filter(|t| *t > 0 && *t <= m)
+            .unwrap_or(m);
+        s.tracker.started_at = start;
+    }
+
+    /// Parses the newest finished subagents that were skipped (as many as are shown, within a byte budget),
+    /// and gives the rest a cheap start. Called only once the session is kept.
+    fn hydrate_finished(&mut self, keep: usize, max_initial: u64, now: i64) {
+        let mut skipped: Vec<(i64, String)> = self
+            .subs
+            .iter()
+            .filter(|(_, s)| s.skipped)
+            .map(|(id, s)| (s.mtime, id.clone()))
+            .collect();
+        skipped.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        let mut budget = max_initial.saturating_mul(DONE_PARSE_BUDGET_FACTOR);
+        for (_, id) in skipped.iter().take(keep) {
+            let Some(sub) = self.subs.get(id) else { continue };
+            let len = std::fs::metadata(&sub.tail.path).map(|m| m.len()).unwrap_or(0);
+            let cost = len.min(max_initial);
+            if cost > budget {
+                continue;
+            }
+            budget -= cost;
+            let sf = SubFiles {
+                agent_id: id.clone(),
+                path: sub.tail.path.clone(),
+                meta_path: sub.meta_path.clone(),
+                mtime_ms: sub.mtime,
+            };
+            let announced = sub.announced;
+            self.subs.remove(id);
+            self.add_sub(sf, SubRead::Finished, now, max_initial, announced);
+        }
+        let rest: Vec<String> = self.subs.iter().filter(|(_, s)| s.skipped).map(|(id, _)| id.clone()).collect();
+        for id in rest {
+            self.cheap_start(&id);
         }
     }
 
@@ -943,6 +1017,23 @@ impl Session {
                 t.closed_at = None;
             }
         }
+        let mut totals: BTreeMap<String, RoleTotal> = BTreeMap::new();
+        for s in self.subs.values() {
+            let key = s.tracker.role.key.clone();
+            let t = totals.entry(key.clone()).or_insert_with(|| RoleTotal {
+                key,
+                calls: 0,
+                done_worked_ms: 0,
+                counted_tenths: 0,
+                tokens_partial: false,
+            });
+            t.calls += 1;
+            t.counted_tenths = t.counted_tenths.saturating_add(s.tracker.tokens.counted_tenths());
+            t.tokens_partial |= s.tracker.tokens.partial;
+            if s.tracker.activity == Activity::Done {
+                t.done_worked_ms += (s.tracker.last_activity_at - s.tracker.started_at).max(0);
+            }
+        }
         let counted_tenths = self
             .subs
             .values()
@@ -971,6 +1062,7 @@ impl Session {
             tokens_partial,
             tasks,
             story_rev: self.story.rev(),
+            role_totals: totals.into_values().collect(),
         };
         (header, agents)
     }
@@ -1312,7 +1404,9 @@ impl Office {
         }
         let (window, fm) = (self.window_ms(), self.cfg.finished_max_ms());
         let keep = self.sessions.get(&id).map_or(false, |s| s.keep_after_read(now, window, fm));
-        if !keep {
+        if keep {
+            self.hydrate(&id, now);
+        } else {
             self.sessions.remove(&id);
             if self.rejected.len() >= MAX_REJECTED {
                 self.rejected.clear();
@@ -1320,6 +1414,14 @@ impl Office {
             self.rejected.insert(id, newest_m);
         }
         keep
+    }
+
+    /// A session that stays: its newest finished subagents get real times and tokens.
+    fn hydrate(&mut self, id: &str, now: i64) {
+        let (keep, max_initial) = (self.cfg.max_done_shown as usize, self.cfg.max_initial_read_bytes);
+        if let Some(s) = self.sessions.get_mut(id) {
+            s.hydrate_finished(keep, max_initial, now);
+        }
     }
 
     /// Reads a stale session once (1 MiB tail) and keeps it only if it waits on the user.
@@ -1334,7 +1436,9 @@ impl Office {
         }
         let fm = self.cfg.finished_max_ms();
         let keep = self.sessions.get(&id).map_or(false, |s| s.wait(now, fm).is_some());
-        if !keep {
+        if keep {
+            self.hydrate(&id, now);
+        } else {
             self.sessions.remove(&id);
             if self.rejected.len() >= MAX_REJECTED {
                 self.rejected.clear();
@@ -1396,7 +1500,8 @@ impl Office {
         s.read_agent("main", now);
         for sf in files.subagents {
             s.newest_mtime = s.newest_mtime.max(sf.mtime_ms);
-            s.add_sub(sf, cutoff, now, self.cfg.max_initial_read_bytes, true);
+            let mode = if sf.mtime_ms >= cutoff { SubRead::Live } else { SubRead::Skip };
+            s.add_sub(sf, mode, now, self.cfg.max_initial_read_bytes, true);
         }
         self.sessions.insert(files.session_id, s);
         true
@@ -1549,7 +1654,7 @@ impl Office {
                                     meta_path: if meta.is_file() { Some(meta) } else { None },
                                     path: path.clone(),
                                 },
-                                i64::MIN,
+                                SubRead::Live,
                                 now_ms,
                                 max_initial,
                                 false,
@@ -1696,7 +1801,13 @@ impl Office {
             if now_ms - self.last_scan_ms >= RESCAN_MS {
                 for sf in list_subagents(&s.session_dir) {
                     if !s.subs.contains_key(&sf.agent_id) {
-                        s.add_sub(sf, window_cutoff, now_ms, max_initial, false);
+                        let skip = sf.mtime_ms < window_cutoff;
+                        let id = sf.agent_id.clone();
+                        let mode = if skip { SubRead::Skip } else { SubRead::Live };
+                        s.add_sub(sf, mode, now_ms, max_initial, false);
+                        if skip {
+                            s.cheap_start(&id);
+                        }
                     }
                 }
             }
