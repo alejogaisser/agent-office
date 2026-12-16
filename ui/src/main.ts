@@ -67,6 +67,7 @@ const control = new ControlUi(() => {
   syncWaitClock(panel.cards().length > 0 && !isHidden()); // S14: a hold arrives without a core delta
   syncDialog();
   renderHud();
+  drawLayer(); // Opciones shows the control state: redraw it when the control changes
 });
 const panel = new Panel(
   mount("notices"),

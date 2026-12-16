@@ -173,14 +173,14 @@ Reemplazar el centro de control por un único visor voxel de islas flotantes a p
     - después del reinicio, el Historial muestra las mismas líneas;
     - `rg "SUBJ-|Plan the change|simulated"` sobre la salida da 0 resultados.
 - **F1-AC9 Eventos en vivo**
-  - Comprobar: `office-dump --follow` durante R.
-  - Pasa: cada evento de AC8 aparece una sola vez en `Delta.story`, a ≤3 s de su `EXPECT`. El primer vistazo de una sesión (snapshot) no emite historia.
+  - Comprobar: la app durante R (el historial del chat); `office-dump --follow` solo para unicidad, porque no tiene watcher y un subagente nuevo puede tardar hasta `RESCAN_MS` (15 s) en aparecer ahí.
+  - Pasa: cada evento de AC8 aparece una sola vez en `Delta.story` y llega a la app a ≤3 s de su `EXPECT`. El primer vistazo de una sesión (snapshot) no emite historia.
 - **F1-AC10 Fixture reproducible**
   - Comprobar: F.
   - Pasa:
     - reproduce el mismo guion que R, incluidos el segundo plano, sub→sub y los tramos hermanos `fixtureOnly`, en ≤120 s;
     - con `&loop=1` se repite en bucle;
-    - en el build de producción no queda: `rg -c "islas.ndjson|fixtureOnly" ui/dist` da 0.
+    - en el build de producción no queda: `rg -c "islas.ndjson|fx-islas|Sim Islas" ui/dist` da 0. La propiedad `fixtureOnly` sí puede aparecer, porque es parte del contrato que lee la escena (revisión 5).
 - **F1-AC11 Contrato estable**
   - Comprobar: `npm --prefix ui run build` con el stub `ui/src/scene/index.ts` del paso C0.
   - Pasa: `world-api.ts` y `view-models.ts` exportan exactamente las firmas de la sección «Contrato» y `tsc` pasa. Cualquier cambio posterior lleva hash nuevo y una entrada en la nota.
@@ -576,6 +576,9 @@ export interface ChatApi { say(line: ChatLine): void; setHistory(lines: ChatLine
   - el respaldo de la pregunta y el texto del permiso cambian; «No se pudo dar por terminada: volvió a trabajar.» se mantiene por F1-AC5.
 
 ---
+
+## Revisions (5)
+- 2026-12-16 · QA conjunta sobre 459560a: F1-AC9 se mide en la app (no en `office-dump --follow`, que redescubre subagentes cada 15 s) y F1-AC10 busca los datos del fixture, no la propiedad `fixtureOnly` del contrato. Arreglos: Opciones se redibuja cuando cambia el control, y un `delegated` sin agente resuelto muestra la clave del rol legible.
 
 ## Anexo A · Handoff para Codex (copiar tal cual a `docs/handoff-codex-voxel.md`)
 

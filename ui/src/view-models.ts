@@ -282,6 +282,13 @@ const VOICE_KEYS: Record<string, VoiceKey> = {
 };
 
 /** The voice of a role key: lowercase, without the `software-` prefix; anything unknown is `general`. */
+/** A readable name from a raw role key, for a destination not yet resolved to an agent: `software-test-engineer` → `Test Engineer`. */
+export function roleKeyLabel(roleKey: string): string {
+  const k = (roleKey.split(":").pop() ?? roleKey).replace(/^software-/, "");
+  const label = k.split(/[-_\s]+/).filter(Boolean).map((w) => w[0]!.toUpperCase() + w.slice(1)).join(" ");
+  return label || "Agente";
+}
+
 export function voiceOf(roleKey: string): VoiceKey {
   const k = roleKey.toLowerCase().replace(/^software-/, "");
   return Object.hasOwn(VOICE_KEYS, k) ? VOICE_KEYS[k]! : "general";
@@ -448,7 +455,7 @@ export function chatLine(ev: StoryEvent, s: SessionView): ChatLine {
       speakerAgentId = ev.fromAgentId;
       const dest = ev.toAgentId ? agentOf(s, ev.toAgentId)?.role.key : undefined;
       const ask = VOICES[voiceOf(dest ?? ev.toRole)].ask;
-      body = fill(pick(DELEGATED, ev), { To: name(ev.toAgentId, ev.toRole), ask });
+      body = fill(pick(DELEGATED, ev), { To: name(ev.toAgentId, roleKeyLabel(ev.toRole)), ask });
       break;
     }
     case "handback": {
