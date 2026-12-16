@@ -35,9 +35,9 @@ import { StoryFeed } from "./story-feed";
 import type { Delta, QuotaSnapshot, QuotaUpdate, SessionView } from "./types";
 import { el } from "./ui-kit";
 import { usagePanel } from "./usage-panel";
-import { cornerModel, hhmm, hotbarModel, waitDialog, worldModel, type ChatLine, type CornerModel } from "./view-models";
+import { cornerModel, hhmm, hotbarModel, islandIdOf, islandRelay, waitDialog, worldModel, type ChatLine, type CornerModel, type WorldModel } from "./view-models";
 import { isHidden, setMinimized as setWaitsMinimized, syncWaitClock } from "./waits";
-import type { HudHandlers } from "./world-api";
+import type { HudHandlers, RelayEvent } from "./world-api";
 
 /** The element with this id, or a new one at the end of `<body>` (the page markup belongs to the scene lane). */
 function mount<T extends HTMLElement>(id: string, tag: keyof HTMLElementTagNameMap = "div"): T {
@@ -89,9 +89,11 @@ const options = new OptionsTab(() => drawLayer(), control);
 // ---- what the world, the corner block, the selector and the chat show ----
 
 let worldSig = "";
+let lastWorld: WorldModel | null = null;
 function syncWorld(): void {
   const s = store.selected();
   const model = s ? worldModel(s, Date.now()) : null;
+  lastWorld = model;
   const sig = JSON.stringify(model);
   if (sig === worldSig) return;
   worldSig = sig;
@@ -199,7 +201,7 @@ async function dismiss(id: string): Promise<void> {
   if (!done) chat.say(feed.addLocal(id, localLine(id, "No se pudo dar por terminada: volvió a trabajar.")));
 }
 
-chat.onSpeaker((agentId) => world.focus(agentId));
+chat.onSpeaker((agentId) => world.focus(islandIdOf(store.selected(), agentId)));
 
 /** Permissions have no line in the transcript: the UI says «pedí permiso» once per wait, and does not keep it. */
 const permSeen = new Set<string>();
@@ -221,20 +223,25 @@ const reported = new Map<string, number>();
 const REPORT_DEDUPE_MS = 5000;
 function relays(sel: SessionView, d: Delta): void {
   const now = Date.now();
+  // the scene draws islands (one per role): the relay between two instances goes between their islands
+  const out = (x: RelayEvent): void => {
+    const r = islandRelay(sel, x);
+    if (r) world.relay(r);
+  };
   for (const [k, at] of reported) if (now - at > REPORT_DEDUPE_MS * 2) reported.delete(k);
   for (const h of d.handoffs ?? []) {
     if (h.sessionId !== sel.id || h.kind !== "spawn") continue;
-    world.relay({ kind: "spawn", fromAgentId: h.fromAgentId, toAgentId: h.toAgentId, atMs: h.atMs, fixtureOnly: h.fixtureOnly });
+    out({ kind: "spawn", fromAgentId: h.fromAgentId, toAgentId: h.toAgentId, atMs: h.atMs, fixtureOnly: h.fixtureOnly });
   }
   for (const r of d.reports ?? []) {
     if (r.sessionId !== sel.id) continue;
     reported.set(`${sel.id}:${r.fromAgentId}`, now);
-    world.relay({ kind: "report", fromAgentId: r.fromAgentId, toAgentId: r.toAgentId, atMs: r.atMs });
+    out({ kind: "report", fromAgentId: r.fromAgentId, toAgentId: r.toAgentId, atMs: r.atMs });
   }
   for (const h of d.handoffs ?? []) {
     if (h.sessionId !== sel.id || h.kind !== "return") continue;
     if (!h.fixtureOnly && now - (reported.get(`${sel.id}:${h.fromAgentId}`) ?? 0) < REPORT_DEDUPE_MS) continue;
-    world.relay({ kind: "return", fromAgentId: h.fromAgentId, toAgentId: h.toAgentId, atMs: h.atMs, fixtureOnly: h.fixtureOnly });
+    out({ kind: "return", fromAgentId: h.fromAgentId, toAgentId: h.toAgentId, atMs: h.atMs, fixtureOnly: h.fixtureOnly });
   }
 }
 
@@ -452,5 +459,6 @@ if (import.meta.env.DEV) {
     fixture: new URLSearchParams(location.search).get("fixture"),
     story: () => historyLines(),
     corner: () => lastCorner,
+    world: () => lastWorld,
   };
 }

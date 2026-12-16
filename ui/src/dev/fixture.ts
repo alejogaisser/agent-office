@@ -6,9 +6,12 @@
 // resetsAt, generatedAt) is an offset in ms from the script start (the same basis as `t`); it becomes epoch ms here.
 // Durations (workedMs, elapsedMs, sessionElapsedMs) are not shifted.
 //
-// Query: `fixture=islas`, `loop=1` (repeat), `speed=2` (play faster). The script is the one `simulate.mjs
-// --scenario islas` plays (phases 1-6), plus `fixtureOnly` sibling legs the real data never has.
+// Query: `fixture=islas`, `loop=1` (repeat), `speed=2` (play faster), `roles=1` (Fase 1.1: after the first run, each role
+// is called a second time: `islas-roles.ndjson`, offsets from the same script start; 6 relays). The script is the one
+// `simulate.mjs --scenario islas` plays (phases 1-6; `--repeat` plays the roles tail), plus `fixtureOnly` sibling legs
+// the real data never has.
 import raw from "./islas.ndjson?raw";
+import rolesRaw from "./islas-roles.ndjson?raw";
 import { Store } from "../store";
 import type { Catalog, Delta, QuotaUpdate, Snapshot, StoryEvent, StoryView } from "../types";
 
@@ -25,13 +28,15 @@ const TIME_KEYS = new Set([
 const LOOP_GAP_MS = 6000;
 const SESSION_IDS = ["fx-islas", "fx-pausa"];
 
-const script: Msg[] = raw
+const query = new URLSearchParams(location.search);
+const withRoles = query.get("roles") === "1";
+
+const script: Msg[] = (withRoles ? `${raw}\n${rolesRaw}` : raw)
   .split("\n")
   .filter((l) => l.trim() !== "")
   .map((l) => JSON.parse(l) as Msg)
   .sort((a, b) => a.t - b.t);
 
-const query = new URLSearchParams(location.search);
 const loop = query.get("loop") === "1";
 const speed = Math.min(20, Math.max(0.1, Number(query.get("speed")) || 1));
 

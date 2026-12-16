@@ -4,11 +4,13 @@
 // no parsing. (The card models of the old dashboard went away with the cards.)
 import type { ControlUi } from "./control";
 import { sessionName } from "./session-name";
+import type { RelayEvent } from "./world-api";
 import {
   WORKING,
   type Activity,
   type AgentView,
   type QuotaSnapshot,
+  type RoleTotal,
   type SessionView,
   type StoryEvent,
   type TaskListView,
@@ -185,6 +187,56 @@ function activeAgent(s: SessionView): AgentView | undefined {
   return subs[0] ?? working.find((a) => a.id === "main");
 }
 
+/** The island an agent lives on: Main on «main»; a known subagent on `role:<key>`; anything else on its own id. */
+export function islandIdOf(s: SessionView | null, agentId: string): string {
+  if (agentId === "main") return "main";
+  const a = s ? agentOf(s, agentId) : undefined;
+  return a ? `role:${a.role.key}` : agentId;
+}
+
+/** A relay between agents as a relay between islands; null when both ends are the same island. */
+export function islandRelay(s: SessionView, ev: RelayEvent): RelayEvent | null {
+  const fromAgentId = islandIdOf(s, ev.fromAgentId);
+  const toAgentId = islandIdOf(s, ev.toAgentId);
+  if (fromAgentId === toAgentId) return null;
+  return { ...ev, fromAgentId, toAgentId };
+}
+
+/** The instance that speaks for its role: the one working (newest), else the newest unfinished, else the newest. */
+function representative(group: AgentView[]): AgentView {
+  const byId = (a: AgentView, b: AgentView) => a.id.localeCompare(b.id);
+  const working = group.filter((a) => WORKING.has(a.activity)).sort((a, b) => b.activitySince - a.activitySince || byId(a, b));
+  if (working[0]) return working[0];
+  const open = group.filter((a) => a.activity !== "done").sort((a, b) => b.startedAt - a.startedAt || byId(a, b));
+  if (open[0]) return open[0];
+  return [...group].sort((a, b) => b.startedAt - a.startedAt || byId(a, b))[0];
+}
+
+/** One island per role: the state of its representative, a «x4» counter, and the time and tokens of every call. */
+function roleIsland(s: SessionView, key: string, group: AgentView[], rt: RoleTotal | undefined, now: number): IslandModel {
+  const rep = representative(group);
+  const n = group.length;
+  const calls = rt ? Math.max(rt.calls, n) : n;
+  const visibleTenths = group.reduce((acc, a) => acc + (a.countedTenths ?? 0), 0);
+  const tenths = rt ? Math.max(rt.countedTenths, visibleTenths) : visibleTenths;
+  const open = group.filter((a) => a.activity !== "done").reduce((acc, a) => acc + Math.max(0, now - a.startedAt), 0);
+  const doneWorked = rt
+    ? rt.doneWorkedMs
+    : group.filter((a) => a.activity === "done").reduce((acc, a) => acc + Math.max(0, a.lastActivityAt - a.startedAt), 0);
+  const mark: Mark = group.some((a) => WORKING.has(a.activity)) ? "work" : group.some((a) => a.activity !== "done") ? "wait" : "done";
+  return {
+    agentId: `role:${key}`,
+    parentId: islandIdOf(s, rep.parentId ?? "main"),
+    roleKey: key,
+    name: calls > 1 ? `${agentName(rep)} x${calls}` : agentName(rep),
+    mark,
+    statusText: agentStatus(rep.activity),
+    timeText: clock(doneWorked + open),
+    tokensText: `${tokensShort(tenths / 10)} tokens`,
+    startedAt: Math.min(...group.map((a) => a.startedAt)),
+  };
+}
+
 export function worldModel(s: SessionView, now: number): WorldModel {
   const mainAgent = agentOf(s, "main");
   const main: IslandModel = mainAgent
@@ -193,10 +245,33 @@ export function worldModel(s: SessionView, now: number): WorldModel {
         agentId: "main", parentId: null, roleKey: "main", name: "Claude", mark: "wait", statusText: agentStatus("sleeping"),
         timeText: clock(now - s.startedAt), tokensText: "0 tokens", startedAt: s.startedAt,
       };
-  const islands = s.agents
-    .filter((a) => a.id !== "main")
-    .sort((a, b) => a.startedAt - b.startedAt || a.id.localeCompare(b.id))
-    .map((a) => islandOf(a, now));
+  const groups = new Map<string, AgentView[]>();
+  for (const a of s.agents) {
+    if (a.id === "main") continue;
+    const g = groups.get(a.role.key);
+    if (g) g.push(a);
+    else groups.set(a.role.key, [a]);
+  }
+  const islands = [...groups.entries()]
+    .map(([key, group]) => roleIsland(s, key, group, s.roleTotals?.find((r) => r.key === key), now))
+    .sort((a, b) => a.startedAt - b.startedAt || a.agentId.localeCompare(b.agentId));
+  const ids = new Set(islands.map((i) => i.agentId));
+  for (const i of islands) if (i.parentId && i.parentId !== "main" && !ids.has(i.parentId)) i.parentId = "main";
+  // a parent chain that comes back to its island is cut: the island hangs from Main
+  const byId = new Map(islands.map((i) => [i.agentId, i]));
+  for (const i of islands) {
+    const seen = new Set<string>();
+    let cur = i.parentId;
+    while (cur && cur !== "main" && !seen.has(cur)) {
+      if (cur === i.agentId) {
+        i.parentId = "main";
+        break;
+      }
+      seen.add(cur);
+      cur = byId.get(cur)?.parentId ?? null;
+    }
+  }
+  const active = activeAgent(s);
   return {
     sessionId: s.id,
     title: sessionName(s).title,
@@ -204,8 +279,8 @@ export function worldModel(s: SessionView, now: number): WorldModel {
     stage: stageText(s.tasks),
     main,
     islands,
-    archived: s.archivedDone,
-    activeAgentId: activeAgent(s)?.id ?? null,
+    archived: s.roleTotals ? s.roleTotals.filter((r) => !ids.has(`role:${r.key}`)).length : s.archivedDone,
+    activeAgentId: active ? islandIdOf(s, active.id) : null,
   };
 }
 

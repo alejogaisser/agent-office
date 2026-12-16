@@ -109,6 +109,15 @@ export type WaitDetail =
 
 export type StaleReason = "quiet" | "noProcess";
 
+/** Fase 1.1: what one role did in a session, summed over every instance (archived ones included). */
+export interface RoleTotal {
+  key: string;
+  calls: number;
+  doneWorkedMs: number;
+  countedTenths: number;
+  tokensPartial: boolean;
+}
+
 export interface SessionView {
   id: string;
   title: string;
@@ -132,6 +141,8 @@ export interface SessionView {
   timelineRev?: number;
   /** Fase 1: bumps with every story event; the history asks again when it changes. */
   storyRev?: number;
+  /** Fase 1.1: totals per role over all subagents, ordered by key; absent without subagents. */
+  roleTotals?: RoleTotal[];
   /** «Vieja» (S4b): hidden from the building list by default. */
   stale?: StaleReason | null;
   /** Counted tokens of Main and every subagent, archived ones included (tenths). */
