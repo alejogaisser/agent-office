@@ -719,7 +719,6 @@ body:has(.voxel-canvas) .layer-head {
   top: calc(-1 * var(--space-5));
   z-index: 1;
   margin-block-start: calc(-1 * var(--space-5));
-  margin-block-end: 12px;
   padding-block-end: 8px;
   background: var(--bg);
 }
@@ -778,8 +777,11 @@ body:has(.voxel-canvas) .view {
 }
 
 body:has(.voxel-canvas) .layer-head {
-  padding-block: calc(var(--space-5) + var(--space-3)) var(--space-3);
-  border-bottom: 1px solid var(--line-strong);
+  padding-block: calc(var(--space-5) + var(--space-3)) calc(var(--space-3) + 13px);
+  background-image: linear-gradient(var(--line-strong), var(--line-strong));
+  background-position: left bottom 12px;
+  background-repeat: no-repeat;
+  background-size: 100% 1px;
 }
 
 /* modules */
@@ -963,7 +965,15 @@ body:has(.voxel-canvas) dialog.odialog .oactions {
   position: sticky;
   bottom: calc(-1 * var(--space-5));
   margin-bottom: calc(-1 * var(--space-5));
+  margin-inline: calc(-1 * var(--space-5));
   padding-block: var(--space-3) var(--space-5);
-  border-top: 1px solid var(--line-strong);
+  padding-inline: var(--space-5);
   background: var(--surface);
+}
+
+body:has(.voxel-canvas) dialog.odialog .oactions::before {
+  content: "";
+  position: absolute;
+  inset: 0 var(--space-5) auto;
+  border-top: 1px solid var(--line-strong);
 }
