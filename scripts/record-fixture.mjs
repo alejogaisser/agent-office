@@ -9,7 +9,7 @@
 //   - ids: the session ids become fx-islas / fx-pausa, agent ids main/arch1/coder1/tester1, temp paths C:/sim/<x>;
 //   - t: the message's own latest time field (atMs, lastActivityAt, activitySince...) minus the snapshot's generatedAt,
 //     NOT the arrival time, because the core finds subagent files with a 15 s rescan (RESCAN_MS) and arrives late;
-//   - time fields become offsets from the message's own t (what fixture.ts expects); durations are left alone;
+//   - time fields become offsets from the script start (the same basis as t, what fixture.ts expects); durations are left alone;
 //   - consecutive deltas with the same t are kept in arrival order.
 // Then it re-adds the hand-made `fixtureOnly` sibling leg (architect -> coder), which the real data never has.
 // Requires target/debug/office-dump(.exe): `cargo build -p office-core --bin office-dump`.
@@ -120,7 +120,7 @@ function normalize({ root, lines }) {
     let t = Number.isFinite(mx) ? Math.max(0, mx - t0) : prev;
     t = Math.max(t, prev);
     prev = t;
-    res.push({ t, base: t0 + t, delta: d });
+    res.push({ t, base: t0, delta: d });
   }
   return res.map(({ t, base, snapshot, delta }) => (snapshot ? { t, snapshot: shift(snapshot, base) } : { t, delta: shift(delta, base) }));
 }
@@ -134,7 +134,7 @@ const msgs = normalize(recorded);
 const coderIdx = msgs.findIndex((m) => m.delta?.story?.some((e) => e.kind === "delegated" && e.toRole === "software-engineer"));
 if (coderIdx < 0) throw new Error("no encontre el delegado al coder");
 const tLeg = msgs[coderIdx].t + 3000;
-const leg = { t: tLeg, delta: { sessionsUpserted: [], sessionsRemoved: [], agentsUpserted: [], agentsRemoved: [], spawned: [], handoffs: [{ sessionId: "fx-islas", kind: "spawn", fromAgentId: "arch1", toAgentId: "coder1", fromTeam: null, toTeam: null, relayFromAgentId: null, atMs: 0, fixtureOnly: true }] } };
+const leg = { t: tLeg, delta: { sessionsUpserted: [], sessionsRemoved: [], agentsUpserted: [], agentsRemoved: [], spawned: [], handoffs: [{ sessionId: "fx-islas", kind: "spawn", fromAgentId: "arch1", toAgentId: "coder1", fromTeam: null, toTeam: null, relayFromAgentId: null, atMs: tLeg, fixtureOnly: true }] } };
 msgs.push(leg);
 msgs.sort((a, b) => a.t - b.t);
 fs.writeFileSync(out, msgs.map((m) => JSON.stringify(m)).join("\n") + "\n");

@@ -320,7 +320,7 @@ export class OptionsTab {
     const on = s.usage.enabled;
     const head = el("p");
     const state = el("span", "otag chip", on ? "Prendido" : "Apagado"); // codex: state keeps its text label.
-    state.dataset.tone = on ? "working" : "quiet";
+    state.dataset.tone = on ? "done" : "quiet";
     m.meta.replaceChildren(state);
     head.append(
       on

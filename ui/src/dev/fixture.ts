@@ -3,7 +3,7 @@
 //
 // `islas.ndjson` has one message per line: `{"t": ms, "snapshot": ...}` or `{"t": ms, "delta": ...}`.
 // Every time field (startedAt, lastActivityAt, activitySince, atMs, since, updatedAt, closedAt, completedAt,
-// resetsAt, generatedAt) is an offset in ms from the moment the message plays; it becomes epoch ms here.
+// resetsAt, generatedAt) is an offset in ms from the script start (the same basis as `t`); it becomes epoch ms here.
 // Durations (workedMs, elapsedMs, sessionElapsedMs) are not shifted.
 //
 // Query: `fixture=islas`, `loop=1` (repeat), `speed=2` (play faster). The script is the one `simulate.mjs

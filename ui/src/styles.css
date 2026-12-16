@@ -716,8 +716,9 @@ body:has(.voxel-canvas) .view:not([hidden]) {
 
 body:has(.voxel-canvas) .layer-head {
   position: sticky;
-  top: 0;
+  top: calc(-1 * var(--space-5));
   z-index: 1;
+  margin-block-start: calc(-1 * var(--space-5));
   margin-block-end: 12px;
   padding-block-end: 8px;
   background: var(--bg);
@@ -777,7 +778,7 @@ body:has(.voxel-canvas) .view {
 }
 
 body:has(.voxel-canvas) .layer-head {
-  padding-block: 8px;
+  padding-block: calc(var(--space-5) + var(--space-3)) var(--space-3);
   border-bottom: 1px solid var(--line-strong);
 }
 
@@ -942,6 +943,7 @@ body:has(.voxel-canvas) dialog.odialog {
   overflow: auto;
   padding: 16px;
   border: 1px solid var(--muted);
+  border-radius: 0;
   background: var(--surface);
 }
 
@@ -959,8 +961,9 @@ body:has(.voxel-canvas) dialog.odialog ul.ochecks > li::before { content: "+" / 
 
 body:has(.voxel-canvas) dialog.odialog .oactions {
   position: sticky;
-  bottom: 0;
-  padding-top: 8px;
+  bottom: calc(-1 * var(--space-5));
+  margin-bottom: calc(-1 * var(--space-5));
+  padding-block: var(--space-3) var(--space-5);
   border-top: 1px solid var(--line-strong);
   background: var(--surface);
 }
