@@ -536,8 +536,10 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       measureBuild = true;
     }
     if (marksChanged) worldDirty = true;
-    if (geometryChanged || previousFocus !== next?.activeAgentId) aim(!same);
-    if (geometryChanged || marksChanged || labelsDirty) schedule();
+    const cameraChanged = geometryChanged || previousFocus !== next?.activeAgentId;
+    if (cameraChanged) aim(!same);
+    if (cameraChanged || marksChanged) schedule();
+    else if (labelsDirty && !raf && !minimized && !document.hidden) placeLabels();
   }
 
   function relay(event: RelayEvent): void {
