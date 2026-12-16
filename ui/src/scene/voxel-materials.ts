@@ -1,5 +1,5 @@
 import {
-  DataTexture, MeshBasicMaterial, MeshStandardMaterial, NearestFilter, RGBAFormat, SRGBColorSpace,
+  DataTexture, MeshBasicMaterial, MeshStandardMaterial, NearestFilter, NoColorSpace, RGBAFormat, SRGBColorSpace,
 } from "three";
 
 const palette = {
@@ -19,6 +19,9 @@ const palette = {
   water: ["#4a8ea7", "#83c9d1", "#2f6d89", "#b3e0e3"],
   moss: ["#556743", "#758345", "#3b5139", "#a2a064"],
   foam: ["#7fbac5", "#b3dbe0", "#5291a7", "#dcece5"],
+  mistWater: ["#4a8ea7", "#83c9d1", "#2f6d89", "#b3e0e3"],
+  mistBlend: ["#4a8ea7", "#83c9d1", "#2f6d89", "#b3e0e3"],
+  mistTail: ["#4a8ea7", "#83c9d1", "#2f6d89", "#b3e0e3"],
   wire: ["#5f848d", "#84adb2", "#415968", "#c0d2c5"],
   packet: ["#ffe285", "#fff7b1", "#eab85b", "#fff4cf"],
   work: ["#b32b38", "#e54855", "#831c29", "#ff6972"],
@@ -27,6 +30,7 @@ const palette = {
 
 export const voxelKinds = Object.keys(palette) as (keyof typeof palette)[];
 export type VoxelKind = (typeof voxelKinds)[number];
+const mistStarts = new Map<VoxelKind, number>([["mistWater", 2 / 3], ["mistBlend", 1 / 3], ["mistTail", 0]]);
 
 function grain(x: number, y: number, seed: number): number {
   const n = Math.imul(x + 1, 374761393) + Math.imul(y + 1, 668265263) + Math.imul(seed, 1274126177);
@@ -76,6 +80,24 @@ function voxelTexture(name: string, data: Uint8Array<ArrayBuffer>): DataTexture 
   return map;
 }
 
+function stoneRelief(kind: VoxelKind, indices: Uint8Array): DataTexture {
+  const data = new Uint8Array(16 * 16 * 4);
+  // Recess seams and lift only the alternating chips and raised faces.
+  const heights = [0.52, 0.68, 0.18, 0.83];
+  const at = (x: number, y: number): number => heights[indices[(y & 15) * 16 + (x & 15)]];
+  for (let y = 0; y < 16; y++) {
+    for (let x = 0; x < 16; x++) {
+      const dx = (at(x + 1, y) - at(x - 1, y)) * 0.55;
+      const dy = (at(x, y + 1) - at(x, y - 1)) * 0.55;
+      const inv = 127.5 / Math.hypot(dx, dy, 1);
+      data.set([127.5 - dx * inv, 127.5 - dy * inv, 127.5 + inv, 255], (y * 16 + x) * 4);
+    }
+  }
+  const map = voxelTexture(`${kind}-relief`, data);
+  map.colorSpace = NoColorSpace;
+  return map;
+}
+
 export function voxelTraceMaterial(): MeshBasicMaterial {
   const data = new Uint8Array(16 * 16 * 4);
   for (let y = 0; y < 16; y++) {
@@ -92,12 +114,18 @@ export function voxelTraceMaterial(): MeshBasicMaterial {
 }
 
 export function voxelMaterial(kind: VoxelKind, phase: { value: number }): MeshStandardMaterial {
-  const flowing = kind === "water" || kind === "foam";
+  const mistStart = mistStarts.get(kind);
+  const flowing = kind === "water" || kind === "foam" || mistStart !== undefined;
+  const textureKind = mistStart === undefined ? kind : "water";
   const colors = palette[kind].map((value) => Number.parseInt(value.slice(1), 16));
+  const stone = kind === "limestone" || kind === "shale" || kind === "slate";
   const data = new Uint8Array(16 * 16 * 4);
+  const indices = new Uint8Array(16 * 16);
   for (let y = 0; y < 16; y++) {
     for (let x = 0; x < 16; x++) {
-      const rgb = colors[texel(kind, x, y, voxelKinds.indexOf(kind) + 1)];
+      const index = texel(textureKind, x, y, voxelKinds.indexOf(textureKind) + 1);
+      indices[y * 16 + x] = index;
+      const rgb = colors[index];
       data.set([(rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255, 255], (y * 16 + x) * 4);
     }
   }
@@ -105,19 +133,22 @@ export function voxelMaterial(kind: VoxelKind, phase: { value: number }): MeshSt
   const intensity = kind === "packet" ? 2 : kind === "lantern" ? 0.55 : kind === "window" ? 0.26 : kind === "work" ? 0.65 : 0;
   const material = new MeshStandardMaterial({
     map,
-    roughness: flowing ? 0.28 : 0.89,
+    normalMap: stone ? stoneRelief(kind, indices) : null,
+    roughness: flowing ? 0.24 : stone ? 0.82 : 0.89,
     emissiveMap: intensity ? map : null,
     emissive: 0xffffff,
     emissiveIntensity: intensity,
     fog: true,
   });
   if (flowing) {
-    material.customProgramCacheKey = () => "ao-voxel-water-surface";
+    material.customProgramCacheKey = () => mistStart === undefined ? "ao-voxel-water-surface" : "ao-voxel-water-mist";
     material.onBeforeCompile = (shader) => {
       shader.uniforms.voxelTime = phase;
+      if (mistStart !== undefined) shader.uniforms.voxelMistStart = { value: mistStart };
+      const mistVarying = mistStart === undefined ? "" : "varying float voxelMistHeight;\n";
       shader.vertexShader = `varying vec3 voxelWorld;
 varying vec3 voxelFace;
-` + shader.vertexShader.replace(
+${mistVarying}` + shader.vertexShader.replace(
         "#include <worldpos_vertex>",
         `#include <worldpos_vertex>
         vec4 voxelPosition = vec4(transformed, 1.0);
@@ -125,12 +156,20 @@ varying vec3 voxelFace;
           voxelPosition = instanceMatrix * voxelPosition;
         #endif
         voxelWorld = (modelMatrix * voxelPosition).xyz;
-        voxelFace = abs(normal);`,
+        voxelFace = abs(normal);
+        ${mistStart === undefined ? "" : "voxelMistHeight = transformed.y + 0.5;"}`,
       );
+      const mistFragment = mistStart === undefined ? "" : `
+        float voxelWaterCoverage = voxelMistStart + clamp(voxelMistHeight, 0.0, 1.0) / 3.0;
+        vec3 mistCell = floor((voxelWorld + vec3(0.007)) * 32.0);
+        float mistGrain = fract(sin(dot(mistCell, vec3(12.9898, 78.233, 37.719))) * 43758.5453);
+        if (mistGrain > voxelWaterCoverage) discard;
+        waterTexel = mix(vec3(0.47, 0.61, 0.66), waterTexel, smoothstep(0.04, 0.92, voxelWaterCoverage));
+      `;
       shader.fragmentShader = `uniform float voxelTime;
 varying vec3 voxelWorld;
 varying vec3 voxelFace;
-` + shader.fragmentShader.replace(
+${mistVarying}${mistStart === undefined ? "" : "uniform float voxelMistStart;\n"}` + shader.fragmentShader.replace(
         "#include <map_fragment>",
         `float waterStep = floor(voxelTime * 10.0) / 16.0;
          float waterTop = step(0.5, voxelFace.y);
@@ -139,15 +178,19 @@ varying vec3 voxelFace;
          vec2 waterPool = voxelWorld.xz * 0.75 + vec2(waterStep * 0.25, -waterStep * 0.5);
          vec2 waterUv = fract((floor(mix(waterFall, waterPool, waterTop) * 16.0) + 0.5) / 16.0);
          vec3 waterTexel = texture2D(map, waterUv).rgb;
+         ${mistFragment}
          diffuseColor.rgb *= waterTexel;`,
       ).replace(
         "#include <emissivemap_fragment>",
         `#include <emissivemap_fragment>
         vec3 waterView = isOrthographic ? vec3(0.0, 0.0, 1.0) : normalize(vViewPosition);
         float waterEdge = pow(1.0 - clamp(dot(normal, waterView), 0.0, 1.0), 2.0);
-        float waterCrest = smoothstep(0.21, 0.62, waterTexel.g);
-        totalEmissiveRadiance += waterTexel * (0.11 + 0.20 * waterEdge)
-          + vec3(0.50, 0.76, 0.78) * (0.13 * waterCrest * (1.0 - 0.4 * waterTop));`,
+        float waterCrest = smoothstep(0.25, 0.68, waterTexel.g);
+        float waterRill = sin(floor(waterSpan * 16.0) * 0.44 + floor(waterFall.y * 16.0) * 0.32);
+        float waterGlint = smoothstep(0.62, 1.0, waterRill) * waterCrest;
+        totalEmissiveRadiance += (waterTexel * (0.08 + 0.20 * waterEdge)
+          + vec3(0.56, 0.82, 0.92) * (0.20 * waterGlint * (1.0 - 0.45 * waterTop)))
+          ${mistStart === undefined ? "" : "* mix(0.24, 1.0, voxelWaterCoverage)"};`,
       );
     };
   } else if (kind === "work") {
