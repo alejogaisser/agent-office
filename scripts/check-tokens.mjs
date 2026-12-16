@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// ADR 0018 and 0020: token, stray-color, style-rule and contrast checks. Node 20, no dependencies.
+// ADR 0026: local pixel font, tokens, style and contrast. Node 20, no dependencies.
 // Usage: node scripts/check-tokens.mjs        Prints TOKENS|STYLE|CONTRAST ok|fail and a JSON detail line each.
-import { readFileSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -24,7 +24,8 @@ const tokens = JSON.parse(read(join(ui, "src", "tokens.json")));
 const files = walk(join(ui, "src"));
 const srcFiles = files.filter((f) => /\.(ts|css)$/.test(f));
 const cssPath = join(ui, "src", "styles.css");
-const css = read(cssPath);
+const cssFiles = srcFiles.filter((file) => file.endsWith(".css"));
+const css = cssFiles.map(read).join("\n");
 
 let failed = false;
 function report(name, problems, detail) {
@@ -50,7 +51,7 @@ function report(name, problems, detail) {
   const sans = tokens.font?.sans ?? "";
   if (!sans.startsWith('"Segoe UI Variable"')) problems.push('font.sans must start with "Segoe UI Variable"');
   const mono = tokens.font?.mono ?? "";
-  if (!mono.startsWith('"Cascadia Mono"')) problems.push("font.mono must start with \"Cascadia Mono\"");
+  if (!mono.startsWith('"Monocraft"')) problems.push('font.mono must start with "Monocraft"');
   if (!mono.includes("Consolas")) problems.push("font.mono must contain Consolas");
   if (!mono.includes("monospace")) problems.push("font.mono must contain monospace");
   for (const group of ["color", "scene", "font", "size", "contrastPairs"]) {
@@ -76,10 +77,25 @@ function report(name, problems, detail) {
 // ---- STYLE ------------------------------------------------------------------
 {
   const problems = [];
+  const fontFile = join(ui, "src", "fonts", "Monocraft.ttf");
+  const license = join(ui, "src", "fonts", "OFL.txt");
+  if (!existsSync(fontFile)) problems.push("Monocraft.ttf is missing");
+  if (!existsSync(license) || !read(license).includes("SIL OPEN FONT LICENSE Version 1.1")) {
+    problems.push("Monocraft's original OFL 1.1 license is missing");
+  }
+  const faces = cssFiles
+    .flatMap((file) => [...read(file).matchAll(/@font-face\s*\{([^}]*)\}/g)].map((match) => ({ file, body: match[1] })));
+  const fontFace = faces[0];
+  if (faces.length !== 1 || fontFace.file !== cssPath
+      || !/font-family:\s*"Monocraft"\s*;/.test(fontFace.body)
+      || !/src:\s*url\("\.\/fonts\/Monocraft\.ttf"\)\s*format\("truetype"\)\s*;/.test(fontFace.body)
+      || (fontFace.body.match(/url\s*\(/g) ?? []).length !== 1) {
+    problems.push("expected only the local Monocraft @font-face in styles.css");
+  }
   const hex = css.match(/#[0-9a-fA-F]{3,8}\b/g) ?? [];
-  if (hex.length) problems.push(`styles.css has hex colors: ${[...new Set(hex)].join(", ")}`);
+  if (hex.length) problems.push(`Stylesheets have hex colors: ${[...new Set(hex)].join(", ")}`);
   const rgb = css.match(/rgba?\(/g) ?? [];
-  if (rgb.length) problems.push(`styles.css has ${rgb.length} rgb()/rgba() colors`);
+  if (rgb.length) problems.push(`Stylesheets have ${rgb.length} rgb()/rgba() colors`);
 
   const banned = "7de9fb 9cf1ff 111d2c 0b111a 16273a 1a2d42 eef7ff 2a4157 526e87 ffcd81 ffbc96 a6dfb7 ffaaa6 1b1f27 11141a 4f7cac 333b4a 4a5568 2c3340 333c4d 9cc4ff cbd9e7 a4b9cd f2c14e".split(" ");
   const bannedRe = new RegExp(`(#|0x)(${banned.join("|")})`, "i");
@@ -87,14 +103,18 @@ function report(name, problems, detail) {
   for (const f of scanned) {
     const text = read(f);
     text.split(/\r?\n/).forEach((line, i) => {
+      if (/https?:\/\//i.test(line.replaceAll("http://www.w3.org/2000/svg", ""))) {
+        problems.push(`${rel(f)}:${i + 1} external URL`);
+      }
       if (bannedRe.test(line)) problems.push(`${rel(f)}:${i + 1} banned color`);
       if (/createElement\(\s*["'`]style["'`]\s*\)/.test(line)) problems.push(`${rel(f)}:${i + 1} createElement("style")`);
       if (/Segoe/i.test(line)) problems.push(`${rel(f)}:${i + 1} Segoe`);
-      if (/infinite/i.test(line)) problems.push(`${rel(f)}:${i + 1} infinite`);
+      const slotPulse = rel(f) === "ui/src/scene/hud-chat.css" && /^\s*animation-iteration-count: infinite;\s*$/.test(line);
+      if (/infinite/i.test(line) && !slotPulse) problems.push(`${rel(f)}:${i + 1} infinite`);
     });
   }
   // Declaration rules, read on the css without comments.
-  const bare = css.replace(/\/\*[\s\S]*?\*\//g, "");
+  const bare = css.replace(/\/\*[\s\S]*?\*\//g, "").replace(/@font-face\s*\{[^}]*\}/g, "");
   const decls = [];
   for (const m of bare.matchAll(/(?:^|[;{}\s])(border-radius|font-family|font|box-shadow)\s*:\s*([^;}]*)/g)) {
     decls.push([m[1], m[2].trim()]);

@@ -1,53 +1,173 @@
-// STUB (Fase 1, Claude lane): just enough HUD for main.ts to compile and for the data lane to be exercised by hand.
-// The voxel lane (Codex) replaces this whole file with the real corner block, selector, gear and history button.
-import type { CreateHud } from "./world-api";
+import { icon, type IconName } from "./icons";
+import { el } from "./ui-kit";
+import type { HotbarSlot } from "./view-models";
+import type { CreateHud, HudHandlers } from "./world-api";
+import "./scene/hud-chat.css";
+
+function control(className: string, fid: string, text?: string): HTMLButtonElement {
+  const button = el("button", className, text);
+  button.type = "button";
+  button.dataset.fid = fid;
+  return button;
+}
+
+function tool(name: IconName, label: string, fid: string): HTMLButtonElement {
+  const button = control("voxel-tool", fid);
+  button.append(icon(name));
+  button.title = label;
+  button.setAttribute("aria-label", label);
+  return button;
+}
+
+function slotButton(slot: HotbarSlot): HTMLButtonElement {
+  const button = control("voxel-slot", `voxel-select:${slot.sessionId}`);
+  button.dataset.working = String(slot.working);
+  button.dataset.waiting = String(slot.waiting);
+  button.setAttribute("aria-pressed", String(slot.selected));
+  const state = slot.waiting ? "en espera" : slot.working ? "trabajando" : "inactiva";
+  const elapsed = slot.elapsedText.replace(/\bm\b/g, "min");
+  button.setAttribute("aria-label", `${slot.title}: ${state}, lleva ${elapsed}`);
+  button.title = slot.title;
+  const mark = el("span", "voxel-slot__mark", slot.waiting ? "!" : "");
+  mark.setAttribute("aria-hidden", "true");
+  button.append(mark, el("span", "voxel-slot__title", slot.title), el("span", "voxel-slot__time", slot.elapsedText));
+  return button;
+}
 
 export const createHud: CreateHud = (root) => {
-  root.classList.add("hud-stub");
+  root.classList.add("voxel-hud");
+  let handlers: HudHandlers;
+  let pauseOpen = false;
+  let sessionsSignature = "";
+  const corner = control("voxel-corner", "voxel-consumo");
+  corner.title = "Ver Consumo";
+  corner.addEventListener("click", () => handlers.onConsumo());
+  const cornerLabels = ["session", "active", "tokens", "window"]
+    .map((name) => el("span", `voxel-corner__${name}`));
+  corner.append(...cornerLabels);
+  const history = tool("file-text", "Historial", "voxel-history-toggle");
+  history.id = "voxel-history-toggle";
+  history.setAttribute("aria-expanded", "false");
+  history.setAttribute("aria-controls", "voxel-history");
+  history.addEventListener("click", () => handlers.onHistory());
+  const gear = tool("settings", "Opciones", "voxel-options");
+  gear.addEventListener("click", () => handlers.onOptions());
+  const tools = el("div", "voxel-tools");
+  tools.append(history, gear);
+  const sessions = el("div", "voxel-sessions");
+  const rail = el("div", "voxel-toolbar");
+  rail.setAttribute("role", "toolbar");
+  rail.setAttribute("aria-label", "Sesiones");
+  const paused = el("div", "voxel-paused");
+  paused.id = "voxel-paused";
+  paused.setAttribute("role", "group");
+  paused.setAttribute("aria-label", "Sesiones en pausa");
+  paused.hidden = true;
+  sessions.append(paused, rail);
+  root.append(corner, tools);
+
+  const slots = (): HTMLButtonElement[] => Array.from(rail.querySelectorAll("button"));
+  const prefer = (button: HTMLButtonElement): void => {
+    for (const item of slots()) item.tabIndex = item === button ? 0 : -1;
+  };
+  rail.addEventListener("focusin", (event) => {
+    if (event.target instanceof HTMLButtonElement) prefer(event.target);
+  });
+  rail.addEventListener("keydown", (event) => {
+    const buttons = slots();
+    const index = buttons.findIndex((button) => button === event.target);
+    if (index < 0) return;
+    let next: number;
+    switch (event.key) {
+      case "ArrowRight":
+      case "ArrowDown": next = (index + 1) % buttons.length; break;
+      case "ArrowLeft":
+      case "ArrowUp": next = (index + buttons.length - 1) % buttons.length; break;
+      case "Home": next = 0; break;
+      case "End": next = buttons.length - 1; break;
+      default: return;
+    }
+    event.preventDefault();
+    buttons[next].focus();
+  });
+  sessions.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || !pauseOpen) return;
+    event.stopPropagation();
+    rail.querySelector<HTMLButtonElement>('[data-fid="voxel-pause"]')?.click();
+  });
+
   return {
-    render(corner, bar, h) {
-      const lines = [corner.sessionText, corner.activeText, corner.tokensText, corner.windowText].filter((x): x is string => !!x);
-      const block = document.createElement("button");
-      block.type = "button";
-      block.dataset.fid = "hud:corner";
-      block.textContent = lines.join(" · ");
-      block.addEventListener("click", () => h.onConsumo());
-      const tools = document.createElement("span");
-      for (const [label, fid, fn] of [["Opciones", "hud:gear", h.onOptions], ["Historial", "hud:history", h.onHistory]] as const) {
-        const b = document.createElement("button");
-        b.type = "button";
-        b.dataset.fid = fid;
-        b.textContent = label;
-        b.addEventListener("click", () => fn());
-        tools.append(b);
+    render(model, bar, nextHandlers) {
+      handlers = nextHandlers;
+      const lines = [model.sessionText, model.activeText, model.tokensText, model.windowText];
+      lines.forEach((line, index) => {
+        const label = cornerLabels[index];
+        if (label.textContent !== (line ?? "")) label.textContent = line;
+        label.hidden = line === null;
+      });
+
+      const signature = JSON.stringify(bar);
+      if (signature === sessionsSignature) return;
+      sessionsSignature = signature;
+      const focused = document.activeElement;
+      const hadFocus = focused instanceof HTMLElement && sessions.contains(focused);
+      const fid = hadFocus ? focused.dataset.fid : null;
+      const scrolled = rail.scrollLeft;
+      if (!bar.visible) {
+        pauseOpen = false;
+        sessions.remove();
+        if (hadFocus) corner.focus();
+        return;
       }
-      const nodes: Node[] = [block, tools];
-      if (bar.visible) {
-        const row = document.createElement("div");
-        row.setAttribute("role", "toolbar");
-        for (const s of bar.active) {
-          const b = document.createElement("button");
-          b.type = "button";
-          b.dataset.fid = `slot:${s.sessionId}`;
-          b.setAttribute("aria-pressed", String(s.selected));
-          b.textContent = `${s.title}${s.waiting ? " !" : ""} · ${s.elapsedText}`;
-          b.addEventListener("click", () => h.onSelect(s.sessionId));
-          row.append(b);
-        }
-        for (const p of bar.paused) {
-          const b = document.createElement("button");
-          b.type = "button";
-          b.dataset.fid = `paused:${p.sessionId}`;
-          b.textContent = `${p.title} (${p.meta}) · Dar por terminada`;
-          b.addEventListener("click", () => h.onDismiss(p.sessionId));
-          row.append(b);
-        }
-        nodes.push(row);
+      const toggleable = bar.paused.length > 0;
+      pauseOpen = toggleable && pauseOpen;
+      for (const child of [rail, paused]) child.replaceChildren();
+      let selected: HTMLButtonElement | undefined;
+      for (const slot of bar.active) {
+        const button = slotButton(slot);
+        if (slot.selected) selected = button;
+        button.addEventListener("click", () => handlers.onSelect(slot.sessionId));
+        rail.append(button);
       }
-      const active = document.activeElement as HTMLElement | null;
-      const fid = active && root.contains(active) ? active.closest("[data-fid]")?.getAttribute("data-fid") : null;
-      root.replaceChildren(...nodes);
-      if (fid) root.querySelector<HTMLElement>(`[data-fid="${CSS.escape(fid)}"]`)?.focus();
+      if (toggleable) {
+        const pause = control("voxel-slot voxel-slot--pause", "voxel-pause");
+        pause.setAttribute("aria-label", `Sesiones en pausa (${bar.paused.length})`);
+        pause.setAttribute("aria-controls", paused.id);
+        pause.append(el("span", "voxel-slot__title", "Pausa"), el("span", "voxel-slot__time", String(bar.paused.length)));
+        const reveal = (): void => {
+          paused.hidden = !pauseOpen;
+          pause.setAttribute("aria-expanded", String(pauseOpen));
+        };
+        pause.addEventListener("click", () => {
+          pauseOpen = !pauseOpen;
+          reveal();
+          if (pauseOpen) paused.querySelector<HTMLButtonElement>("button")?.focus();
+          else pause.focus();
+        });
+        reveal();
+        rail.append(pause);
+        for (const item of bar.paused) {
+          const entry = el("div", "voxel-paused__entry");
+          const select = control("voxel-paused__select", `voxel-paused-select:${item.sessionId}`);
+          select.append(el("span", undefined, item.title), el("small", undefined, item.meta));
+          select.addEventListener("click", () => handlers.onSelect(item.sessionId));
+          const dismiss = control("voxel-paused__dismiss", `voxel-dismiss:${item.sessionId}`, "Dar por terminada");
+          dismiss.setAttribute("aria-label", `Dar por terminada: ${item.title}`);
+          dismiss.addEventListener("click", () => handlers.onDismiss(item.sessionId));
+          entry.append(select, dismiss);
+          paused.append(entry);
+        }
+      } else {
+        paused.hidden = true;
+      }
+      const fallback = selected ?? slots()[0];
+      if (fallback) prefer(fallback);
+      if (!sessions.isConnected) root.append(sessions);
+      rail.scrollLeft = scrolled;
+      if (hadFocus) {
+        const match = fid ? sessions.querySelector<HTMLElement>(`[data-fid="${CSS.escape(fid)}"]`) : null;
+        (match ?? fallback ?? corner).focus();
+      }
     },
   };
 };

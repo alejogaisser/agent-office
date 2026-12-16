@@ -1,0 +1,41 @@
+import type { WorldApi } from "../world-api";
+
+interface LabelDiagnostics {
+  overlap: number;
+  accentPct: number;
+  recipes: { agentId: string; recipeId: string; height: number }[];
+}
+
+const mounted = new WeakSet<HTMLElement>();
+
+export function initVoxelDebug(el: HTMLElement, world: WorldApi, diagnostics: () => LabelDiagnostics | undefined): void {
+  if (mounted.has(el)) return;
+  mounted.add(el);
+  let timer: number | undefined;
+  const draw = (): void => {
+    if (document.hidden) return;
+    const d = world.debug();
+    const extra = diagnostics();
+    el.textContent = [
+      `voxels ${d.voxels} islands ${d.islands}`,
+      `calls ${d.calls} · buildMs ${d.buildMs.toFixed(1)} · frames ${d.frames}`,
+      `packets ${d.packets} · pulses ${d.pulses} · expansions ${d.expansions}`,
+      `fit ${d.fit}`,
+      `labels overlap=${extra?.overlap ?? 0}`,
+      `accentPct ${extra?.accentPct.toFixed(2) ?? "0.00"}`,
+      ...(extra?.recipes ?? []).map((r) => `${r.agentId} recipeId=${r.recipeId} height=${r.height}`),
+    ].join("\n");
+  };
+  window.addEventListener("keydown", (event) => {
+    if (event.key !== "F3" || event.altKey || event.repeat) return;
+    event.preventDefault();
+    el.hidden = !el.hidden;
+    if (el.hidden) {
+      window.clearInterval(timer);
+      timer = undefined;
+    } else {
+      draw();
+      timer = window.setInterval(draw, 400);
+    }
+  });
+}

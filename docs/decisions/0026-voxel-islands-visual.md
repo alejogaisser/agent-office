@@ -1,0 +1,7 @@
+# 0026. Dirección visual: archipiélago voxel
+- Date: 2026-12-16
+- Status: accepted
+- Decision: Agent Office muestra un único archipiélago voxel a pantalla completa. Main ocupa la isla central con el observatorio. Las islas crecen bloque a bloque hacia afuera, con construcciones propias de cada rol y puentes que siguen la delegación. Los paquetes siguen los relevos y el destino late al recibirlos. El rojo marca trabajo, el gris indica espera y la tilde blanca indica que el agente terminó.
+- Render: bloques instanciados con texturas procedurales originales de 16 × 16 por cara, muestreo `NearestFilter` y mipmaps desactivados. Sol lateral cálido, sombras direccionales en caché, niebla por distancia, ventanas tenues y agua animada. Render a demanda y expansión instantánea con movimiento reducido.
+- Interface: `createWorld(canvas, overlay)`, `createHud(root)` y `createChat(root)` mantienen el contrato C0. Las etiquetas DOM y las placas del HUD y del chat usan la fuente local de la publicación Monocraft v4.2.1. La distribución incluye la [licencia SIL OFL 1.1](../../ui/src/fonts/OFL.txt). La fuente incluye `áéíóúñ¿¡«»·`. Las preguntas y permisos conservan las opciones de `choices(host)`.
+- Reason: la expansión visible conecta cada isla con su delegación. Las placas de esquina y los diálogos pasajeros mantienen el mundo visible y el texto legible. Esta decisión reemplaza la dirección visual de 0020 y la regla sin texturas de 0018. [Handoff de Fase 1 v2](../handoff-codex-voxel.md)
