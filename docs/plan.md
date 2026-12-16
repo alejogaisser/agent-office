@@ -586,6 +586,80 @@ export interface ChatApi { say(line: ChatLine): void; setHistory(lines: ChatLine
 ## Revisions (7)
 - 2026-12-16: `ChatLine.urgent?: boolean` (opcional, compatible). Lo pone solo la línea local de main.ts (por ejemplo, «No se pudo dar por terminada»). `ChatApi.say` la muestra enseguida, adelante de la cola, y corta la caja que está en pantalla. Las líneas de historia nunca lo llevan. La implementación del lado de `chat.ts` le toca a Codex.
 
+## Revisions (8)
+- 2026-12-16 · **Paso C7: Opciones y Consumo en estilo voxel.** El usuario ve las capas de Opciones (`options.ts`, panel del control) y Consumo (`usage-panel.ts`) y el diálogo de activar el control (`optin-dialog.ts`) con el estilo de tablero viejo y «la tipografía vieja horrible». Codex se quedó sin cupo y el usuario autorizó a Claude a tomar este paso (los archivos visuales eran de Codex; se avisa en la nota). Rama `fase1-ui-limpia`, sobre 5eb2e1b. No cambia el contrato ni la lógica.
+- **Causa (leída en el código).**
+  - `body` fija `font-family: var(--sans)` (`styles.css:9`). `#view` y `dialog.odialog` (que se agrega al `body`) la heredan. Solo los overlays `.voxel-*` y `.layer-back` ponen `var(--mono)` (Monocraft).
+  - Los módulos (`.mod`), botones (`.btn`, `.wbtn`, `.obtn`), chips (`.chip`, `.otag`), la lista (`.olist`) y los números (`.bignum`) siguen con el estilo anterior: radio 8 px o 999 px, `text-transform: uppercase` con `letter-spacing: .08em`, texto de 11 px y módulos pegados con solo una línea abajo.
+  - Ya existe y se conserva: capa `main#view` a pantalla completa (`styles.css:708`), con columna de 710 px, `overflow:auto` y encabezado pegajoso.
+- **Decisión.** Solo CSS, acotado con `body:has(.voxel-canvas)`, en `ui/src/styles.css`, al final del bloque voxel (después de la línea ~760). Sin clases nuevas: se usan `#view[data-view="consumo"|"opciones"]` y las clases que ya dibujan los tres archivos TS. Rechazado: (a) usar las clases `.voxel-dialog`/`.voxel-slot` en el DOM de las capas (obliga a tocar `options.ts` y `usage-panel.ts`, y esas clases son cajas fijas de la escena); (b) cambiar `--sans` o los tokens (rompe `check-tokens` y la vista sin mundo); (c) un archivo CSS nuevo (no hace falta).
+- **Files to touch (1 + 1 opcional).**
+  - `ui/src/styles.css`: reglas nuevas y ajuste de las de las líneas 708-760.
+  - `ui/src/optin-dialog.ts`: una línea en `run()`, `dialog.scrollTop = 0` después de `initial.focus()`, para que el diálogo largo abra mostrando el título y no el final. Sin cambios de lógica.
+  - No se tocan `main.ts`, `chat.ts`, `hud.ts`, `scene/**`, `view-models.ts`, `options.ts`, `usage-panel.ts`, `tokens.json`, `scripts/check-tokens.mjs`. No hay inputs ni toggles en estas capas: solo botones, chips, `details/summary`, listas y barras.
+- **Reglas visuales (todo con tokens existentes; sin hex, sin `rgb()`, sin `box-shadow`, sin `filter`, sin `text-shadow`, sin animaciones).** Prefijo `S` = `body:has(.voxel-canvas)`.
+  1. **Fuente.** `S { font-family: var(--mono); }` (arregla capas, diálogo y avisos de una vez). `S .view, S dialog.odialog { font: 13px/1.4 var(--mono); }`, igual que `.voxel-hud`. Texto secundario 12 px, nunca menos. Peso 400 en todo (Monocraft no tiene otro). `letter-spacing: normal` y `text-transform: none` en todo lo de la capa y el diálogo: no hay mayúsculas con tilde verificadas en Monocraft (C6.7), y «Límite» o «Sesión» en mayúsculas las usarían. Tamaños en px enteros; el número grande (`.bignum__v`) pasa de `--fs-hero` a `32px` fijo (múltiplo de 8). Sin filtros ni suavizado: el texto sale nítido del renderizado normal.
+  2. **Cajas duras.** Todo con `border-radius: 0`. Módulo `S .view .mod`: `border: 1px solid var(--line-strong)`, `background: var(--surface)`, `margin: 0 0 var(--gap)`. Encabezado `.mod__head`: `min-height: 32px`, padding 0 12px, `border-bottom: 1px solid var(--line-strong)`, título 13 px `--text`, meta 12 px `--text-2`. Cuerpo `.mod__body`: padding 12 px. La tarjeta del control (`.ocard[data-optin="control"]`) lleva `border-color: var(--muted)`, como el diálogo del chat. `.mod--alert` y `.quota-panel.quota-warning` pasan el borde entero a `--accent` (rojo solo de estado).
+  3. **Botones como bloques** (`.btn`, `.wbtn`, `.obtn`, `.layer-back`, también dentro del diálogo). Alto mínimo 32 px, padding 0 12 px, `border: 1px solid var(--line-strong)` con `border-bottom-width: 3px` (grosor de bloque, sin sombra), fondo `--surface`, texto `--text`. Hover: fondo `--surface-2`, borde `--text-2`. `:active`: borde inferior 1 px y `padding-top: 2px` (se hunde sin cambiar el alto). Primario: fondo `--text`, texto `--bg`. Peligro: texto `--accent-strong`, borde `--accent`. `:disabled`: `opacity: .5` como hoy. Las variantes hover/primario/peligro se escriben a mano: `S .view .btn` tiene mayor especificidad que `.btn--primary:hover:not(:disabled)`, así que hay que revisar que ninguna regla vieja gane.
+  4. **Chips** (`.chip`, `.otag`): caja de 1 px, radio 0, padding 0 8 px, 12 px, sin mayúsculas. `data-tone="working|alert"` mantienen el rojo (es estado).
+  5. **Texto.** `.ointro` pasa a una nota con caja: `background: var(--surface)`, borde 1 px `--line-strong`, padding 8 px 12 px, color `--text-2` (así usa pares ya medidos). `.onote` pasa su fondo a `--surface-2`. `.ohelp`, `.oref`, `.ofrom`, `.phelp`, `.quota-threshold`: 12 px, `--muted` sobre `--surface` (dentro de un módulo). `code.opath`: borde 1 px `--line-strong`, fondo `--bg`, padding 0 4 px. `pre` (`.omarks pre`, el del diálogo): fondo `--bg`, borde 1 px `--line-strong`, 12 px.
+  6. **Listas y secciones (Opciones).** `.olist`: sin viñeta, `padding: 0`; cada `li` con `padding: 4px 0` y `border-bottom: 1px solid var(--line-strong)` (el último sin borde), para que las filas «Permiso: prendido» se lean como tabla. `.ostate` en `--text`. `details`/`summary`: `summary` de 32 px de alto, sin triángulo nativo (`list-style: none`), con `::before { content: "+" / ""; }` y `"-"` cuando está abierto (el texto alternativo vacío evita que el lector de pantalla lo lea).
+  7. **Consumo.** `.quota-hero` y `.bignum`: `.bignum__v` 32 px, 400; `.bignum__l` 12 px `--muted`, sin mayúsculas. `.seg`: celdas cuadradas de 16 px de alto, `gap: 2px`, con marco `border: 1px solid var(--line-strong)`, `padding: 2px` y fondo `--bg`; rellenas en `--text-2`, y en `--accent` solo si hay alerta (ya lo hace `data-tone`). `.rank`: `grid-template-columns: 24px minmax(0,1fr) 56px max-content`, `padding: 6px 0`, `border-bottom: 1px solid var(--line-strong)`; el nombre sigue con puntos suspensivos y `title`. `.minibar`: 8 px de alto, fondo `--line`, relleno `--text-2`. `.quota-rank-title`: 13 px, `--text`, `border-bottom: 1px solid var(--line-strong)`, sin mayúsculas. `.quota-alert`: se mantiene (caja roja de estado).
+  8. **Capa y scroll.** `S .view` conserva `position: fixed; inset: 0`, y suma `overscroll-behavior: contain`. El que hace scroll es `#view`, nunca el `body` ni el canvas. `.layer-head`: pegajoso arriba, fondo `--bg`, `border-bottom: 1px solid var(--line-strong)`, `padding-block: 8px`. La columna sigue en 710 px y, abajo de eso, ocupa todo el ancho menos 16 px por lado.
+  9. **Foco.** Sin cambios: el anillo global de 2 px `--focus` con `outline-offset: 2px`; en `.mod` y `.quota-ranks-wrap` se mantiene `-2px` (ya está en la línea 18). Ninguna regla nueva puede poner `outline: none`.
+  10. **Diálogo del control** (`S dialog.odialog`). Ancho `min(600px, calc(100vw - 32px))`, `max-height: calc(100vh - 32px)`, `overflow: auto`, padding 16 px, `border: 1px solid var(--muted)`, fondo `--surface`, radio 0 (igual que `.voxel-dialog`). `h2`: 14 px, `border-bottom: 1px solid var(--line-strong)`, `padding-bottom: 8px`, sin mayúsculas. `dt` 12 px `--muted` sin mayúsculas; `dd` `--text-2`. `.ochecks`: sin viñeta nativa, cada ítem con `+` generado como en `summary`. `.oactions`: `position: sticky; bottom: 0`, fondo `--surface`, `border-top: 1px solid var(--line-strong)`, `padding-top: 8px`; si queda pisando el padding, usar `bottom: calc(-1 * var(--space-5))`. `::backdrop` queda como está (`--bg-plate`).
+- **Con 900x600.**
+  - La columna es de 710 px con 95 px por lado; el alto de 600 px da unas 18 filas por pantalla, y el resto se desplaza dentro de `#view` con el encabezado pegado.
+  - El diálogo de activar el control tiene mucho texto: por eso lleva el tope de alto, el scroll propio y las acciones pegajosas, y abre en `scrollTop = 0`.
+  - Monocraft es ancho (unos 8 px por carácter a 13 px): las filas de `.rank` (`NN · nombre · barra · «1,2 k tokens · 12 %»`) se apoyan en el nombre con puntos suspensivos, y `.quota-hero` y `.orow` ya hacen wrap.
+- **Riesgos.**
+  - Monocraft puede verse borroso en tamaños que no sean múltiplos de su grilla: se decide mirando las capturas (13 px y 12 px ya se usan en el HUD; 32 px es el único tamaño nuevo y se baja a 24 px si sale borroso).
+  - Se cambia el padding de módulos y filas: el alto del contenido sube. El scroll lo absorbe.
+  - Si Codex vuelve y toca `styles.css`, hay conflicto: se anota el paso C7 en la nota de coordinación antes de empezar.
+- **Pasos.**
+  - C7.1 Anotar en la nota de Obsidian que Claude toma C7 y que se toca `styles.css`.
+  - C7.2 Escribir las reglas 1-10 en `styles.css` y revisar con `node scripts/check-tokens.mjs` después de cada bloque.
+  - C7.3 Agregar el `dialog.scrollTop = 0` en `optin-dialog.ts`.
+  - C7.4 Pasar F1-AC21 a F1-AC28 y sacar las capturas.
+- **Criterios.** Se usa **F** (fixture) para las capas y la app real (con `AGENT_OFFICE_SETTINGS_PATH` temporal, como J-AC1) para el flujo del control. Las abreviaturas son `S` = `body:has(.voxel-canvas)`.
+  - **F1-AC21 Todo en Monocraft.**
+    - Comprobar: abrir Consumo (tocar el bloque de esquina) y Opciones (engranaje), y abrir el diálogo «Activar control…». En DevTools, para cada uno: `[...document.querySelectorAll('#view *, dialog[open] *')].filter(e => [...e.childNodes].some(n => n.nodeType === 3 && n.textContent.trim()) && !/^"?Monocraft/.test(getComputedStyle(e).fontFamily))`, y `document.fonts.check('13px Monocraft')`.
+    - Pasa: la lista sale vacía en las tres vistas y `check` da `true` (la fuente cargó de verdad, no es el respaldo `Consolas`).
+  - **F1-AC22 Cajas duras y sin estilo viejo.**
+    - Comprobar: sobre los mismos elementos, buscar los que tengan `borderTopLeftRadius !== '0px'`, `textTransform !== 'none'`, `letterSpacing` distinto de `normal` y `0px`, `boxShadow !== 'none'`, `fontSize < 12`, `fontWeight !== '400'`, o `filter`/`textShadow` distinto de `none`. Además `git diff 5eb2e1b -- ui/src/styles.css | rg "^\+.*(filter|text-shadow|box-shadow|outline: none|infinite)"`.
+    - Pasa: 0 elementos y 0 líneas en las dos capas y en el diálogo.
+  - **F1-AC23 Tokens, estilo y contraste.**
+    - Comprobar: `node scripts/check-tokens.mjs`; `npm --prefix ui run build`; `git diff --name-only 5eb2e1b`.
+    - Pasa: salen `TOKENS ok`, `STYLE ok` y `CONTRAST ok`, con código 0; el build termina bien; el diff lista solo `ui/src/styles.css`, `ui/src/optin-dialog.ts` y `docs/plan.md` (y `docs/` de la nota si se actualiza). Los pares nuevos de texto sobre fondo (por ejemplo `--text` sobre `--surface-2` en el hover) dan ≥4,5 en la cuenta del reporte.
+  - **F1-AC24 Rojo solo de estado.**
+    - Comprobar: con el control «Apagado» y el consumo bajo el umbral, recorrer `#view *` y contar los que tengan `color`, `backgroundColor` o `borderTopColor` iguales a los valores de `--accent`, `--accent-strong`, `--accent-dim` o `--accent-fill`; después con el control «Activo» y con el consumo sobre el umbral.
+    - Pasa: 0 elementos rojos en el primer caso. En el segundo, rojos solo `.chip[data-tone]`, `.btn--danger`, `.mod--alert`, `.quota-warning`, `.quota-alert` y las celdas llenas de `.seg[data-tone="accent"]`.
+  - **F1-AC25 Teclado, Volver y Escape (camino feliz y borde).**
+    - Comprobar: abrir cada capa con teclado (Enter en el engranaje y en el bloque de esquina). Mirar `document.activeElement.dataset.fid`, recorrer con Tab y Shift+Tab, y apretar Escape. Después, con el diálogo del control abierto, apretar Escape una vez y otra vez. Con el foco en `quota-rank-link` o en `optin:enable`, esperar un redibujo (un delta del fixture o un cambio del control) y volver a mirar `data-fid`.
+    - Pasa:
+      - al abrir, el foco está en `layer:back`;
+      - Tab pasa por todos los botones y `summary` en el orden del DOM y ninguno queda con `outlineWidth` distinto de `2px` ni con `outlineStyle: none` al enfocarse con teclado;
+      - Escape cierra la capa y el foco vuelve al engranaje o al bloque de esquina;
+      - con el diálogo abierto, el primer Escape cierra solo el diálogo y la capa sigue abierta;
+      - tras el redibujo, `data-fid` es el mismo y el `scrollTop` de `#view` no cambia.
+  - **F1-AC26 El flujo del control sigue andando.**
+    - Comprobar: app real con `AGENT_OFFICE_SETTINGS_PATH` temporal y un `settings.json` de prueba. Opciones, «Activar control…», «Cancelar»; otra vez, «Escribir en settings.json y activar»; «Deshacer control…», «Deshacer». Después, con un `settings.json` de JSON roto, «Activar control…» y «Escribir…». `Get-FileHash` del archivo en cada paso.
+    - Pasa:
+      - con «Cancelar», el hash no cambia y la tarjeta dice «Apagado»;
+      - con «Escribir…», la tarjeta dice «Activo», el archivo contiene `--ao-control-hook` y existe el backup propio;
+      - con «Deshacer», la tarjeta vuelve a «Apagado» y el hash es el del original;
+      - con el JSON roto, aparece «No escribí nada» con `role="alert"` y los botones «Cerrar» y «Reintentar», y el hash no cambia.
+  - **F1-AC27 Se sostiene a 900x600.**
+    - Comprobar: ventana de 900x600 (y otra de 1670x940). Abrir Consumo, Opciones y el diálogo; en DevTools, `v.scrollWidth <= v.clientWidth` para `#view`, el `getBoundingClientRect()` del diálogo, `dialog.scrollTop` al abrir, el rectángulo de `.oactions` y `document.documentElement.scrollTop`. Desplazar `#view` hasta el final con el fixture del ranking.
+    - Pasa:
+      - no hay scroll horizontal en ninguna capa ni en el diálogo;
+      - el diálogo cabe en la ventana (`top >= 0`, `bottom <= innerHeight`), abre con `scrollTop === 0` y sus botones se ven sin desplazarlo;
+      - al desplazar, `.layer-head` queda pegado con `top <= 0`, el `body` no se desplaza (`scrollTop === 0`) y no se ve el mundo por detrás.
+  - **F1-AC28 Capturas para el usuario.**
+    - Comprobar: guardar en `target/qa-voxel/capas/`: `consumo-1670x940.png`, `consumo-900x600.png`, `opciones-1670x940.png`, `opciones-900x600.png`, `activar-control-900x600.png`; con `scripts/capture-window.ps1` o desde Edge a ese tamaño.
+    - Pasa: están los 5 archivos, en cada uno el texto se ve nítido y en Monocraft, sin recortes, y el usuario las aprueba (como J-AC3).
+- **Memoria (para cuando termine el run).** Lección: la fuente pixel y el `text-transform: uppercase` no se llevan en español, porque las mayúsculas con tilde no están verificadas en Monocraft; las capas voxel van en minúsculas y mayúsculas normales. Sin ADR nuevo: no cambia la arquitectura (0026 ya cubre lo visual).
+
 ## Anexo A · Handoff para Codex (copiar tal cual a `docs/handoff-codex-voxel.md`)
 
 # Agent Office · Mundo voxel de islas flotantes · Handoff para Codex
