@@ -30,8 +30,8 @@ function position(islands: Map<string, Island>, model: IslandModel, radius: numb
   const siblingCount = placed.filter((island) => island.model.parentId === model.parentId).length;
   const offset = isDirect ? 0 : Math.atan2(origin.z, origin.x);
   const angle = isDirect ? mainAngles[siblingCount % mainAngles.length] : offset + (siblingCount % 2 ? 0.77 : -1.05);
-  const initialGap = isDirect ? 16 : 12;
-  const baseDistance = Math.max(isDirect ? 38 : 27, (parent?.recipe.radius ?? 10) + radius + initialGap);
+  const initialGap = isDirect ? 23 : 17;
+  const baseDistance = (parent?.recipe.radius ?? 10) + radius + initialGap;
   const distance = baseDistance + (isDirect ? 17 * Math.floor(siblingCount / mainAngles.length) : 12 * Math.floor(siblingCount / 2));
   for (let attempt = 0; ; attempt++) {
     const heading = angle + (attempt % 7 === 0 ? 0 : (attempt % 2 ? 1 : -1) * Math.ceil((attempt % 7) / 2) * 0.19);
@@ -39,7 +39,7 @@ function position(islands: Map<string, Island>, model: IslandModel, radius: numb
     const point = new Vector3(
       Math.round(origin.x + Math.cos(heading) * spacing), 0, Math.round(origin.z + Math.sin(heading) * spacing),
     );
-    if (point.length() > origin.length() + 8 && placed.every((island) => island.center.distanceTo(point) >= island.recipe.radius + radius + 8)) {
+    if (point.length() > origin.length() + 10 && placed.every((island) => island.center.distanceTo(point) >= island.recipe.radius + radius + 11)) {
       return point;
     }
   }

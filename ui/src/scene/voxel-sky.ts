@@ -53,45 +53,47 @@ const fragmentShader = /* glsl */ `
     float body = cloudShape(p);
     float upstream = cloudShape(p + sunward);
     float depth = smoothstep(threshold, threshold + 0.22, body);
-    float facing = smoothstep(-0.11, 0.13, body - upstream);
-    float rim = facing * (1.0 - smoothstep(0.18, 0.64, depth));
-    vec3 coldShade = palette(vec3(0.48, 0.53, 0.65));
-    vec3 coolLight = palette(vec3(0.93, 0.94, 0.97));
-    vec3 goldLight = palette(vec3(1.0, 0.86, 0.66));
+    float facing = smoothstep(-0.11, 0.12, body - upstream);
+    float rim = facing * (1.0 - smoothstep(0.12, 0.56, depth));
+    vec3 coldShade = mix(palette(vec3(0.27, 0.31, 0.49)),
+                         palette(vec3(0.43, 0.34, 0.48)), warmth);
+    vec3 coolLight = palette(vec3(0.72, 0.66, 0.79));
+    vec3 goldLight = palette(vec3(1.0, 0.81, 0.59));
     vec3 light = mix(coolLight, goldLight, warmth);
-    vec3 color = mix(coldShade, light, clamp(0.23 + facing * 0.56 + rim * 0.54, 0.0, 1.0));
+    vec3 color = mix(coldShade, light, clamp(0.12 + facing * 0.48 + rim * 0.56, 0.0, 1.0));
     return vec4(color, smoothstep(threshold - 0.025, threshold + 0.10, body));
   }
 
   void main() {
     vec2 p = vec2((skyUv.x - 0.5) * aspect, skyUv.y);
-    vec2 sun = vec2(-0.27 * aspect, 0.64);
+    vec2 sun = vec2(-0.29 * aspect, 0.59);
     float distanceToSun = length(p - sun);
-    float sunHalo = exp(-5.0 * distanceToSun);
-    float heightBlue = smoothstep(0.48, 1.0, p.y);
-    float horizon = exp(-7.0 * abs(p.y - 0.56));
-    vec3 zenith = palette(vec3(0.30, 0.51, 0.76));
-    vec3 skyBlue = palette(vec3(0.56, 0.71, 0.86));
-    vec3 lowerAir = palette(vec3(0.49, 0.59, 0.73));
-    vec3 warmHorizon = palette(vec3(1.0, 0.77, 0.50));
-    vec3 sky = mix(lowerAir, mix(skyBlue, zenith, heightBlue), smoothstep(0.17, 0.66, p.y));
-    sky = mix(sky, warmHorizon, horizon * (0.23 + sunHalo * 0.67));
+    float sunHalo = exp(-3.8 * distanceToSun);
+    vec3 zenith = palette(vec3(0.18, 0.24, 0.44));
+    vec3 twilight = palette(vec3(0.55, 0.43, 0.62));
+    vec3 lowerAir = palette(vec3(0.33, 0.39, 0.57));
+    vec3 warmHorizon = palette(vec3(1.0, 0.67, 0.37));
+    vec3 roseHorizon = palette(vec3(0.91, 0.46, 0.45));
+    vec3 horizon = mix(roseHorizon, warmHorizon, 0.22 + sunHalo * 0.78);
+    vec3 sky = mix(lowerAir, horizon, smoothstep(0.04, 0.58, p.y));
+    sky = mix(sky, twilight, smoothstep(0.57, 0.80, p.y));
+    sky = mix(sky, zenith, smoothstep(0.71, 1.03, p.y));
 
     // Perspective-compressed high wisps and broader foreground cumulus banks.
     float wispEnvelope = max(0.0, 1.0 - abs(p.y - 0.77) * 6.1);
     vec2 wispUv = p * vec2(7.5, 22.0) + vec2(0.3, 6.6 + p.x * 1.8);
-    vec4 wisps = cloudBand(wispUv, vec2(-0.20, -0.28), 0.48, 0.30 + sunHalo * 0.58);
+    vec4 wisps = cloudBand(wispUv, vec2(-0.20, -0.28), 0.49, 0.25 + sunHalo * 0.64);
     sky = mix(sky, wisps.rgb, wisps.a * wispEnvelope * 0.72);
 
-    float sunDisc = 1.0 - smoothstep(0.022, 0.026, distanceToSun);
-    vec3 whiteGold = palette(vec3(1.0, 0.97, 0.80));
-    sky = mix(sky, whiteGold, sunHalo * 0.24 + exp(-34.0 * distanceToSun) * 0.47);
+    float sunDisc = 1.0 - smoothstep(0.026, 0.029, distanceToSun);
+    vec3 whiteGold = palette(vec3(1.0, 0.95, 0.75));
+    sky = mix(sky, whiteGold, sunHalo * 0.18 + exp(-17.0 * distanceToSun) * 0.51);
     sky = mix(sky, whiteGold, sunDisc);
 
-    float horizonBank = pow(max(0.0, 1.0 - abs(p.y - 0.48) * 8.8), 1.6);
+    float horizonBank = pow(max(0.0, 1.0 - abs(p.y - 0.49) * 7.3), 1.6);
     vec2 bankUv = p * vec2(8.8, 18.0) + vec2(17.0, 3.2 + p.x * 0.8);
     vec4 bank = cloudBand(bankUv, vec2(-0.25, 0.25), 0.43, 0.42 + sunHalo * 0.48);
-    sky = mix(sky, mix(bank.rgb, warmHorizon, sunHalo * 0.18), bank.a * horizonBank * 0.70);
+    sky = mix(sky, mix(bank.rgb, horizon, 0.26 + sunHalo * 0.25), bank.a * horizonBank * 0.82);
 
     // Shape broad lobes, with separate sunlit cloud crests and shaded hollows.
     vec2 billowUv = p * vec2(4.8, 8.7) + vec2(20.0, 1.4 - p.x * 0.65);
@@ -99,7 +101,7 @@ const fragmentShader = /* glsl */ `
                      noise(billowUv * 0.69 + 3.4) - 0.5) * 0.75;
     float bankTop = 0.31 + noise(vec2(p.x * 3.0 + 9.1, 6.3)) * 0.15;
     float bankDepth = 1.0 - smoothstep(bankTop - 0.12, bankTop, p.y);
-    vec4 billows = cloudBand(billowUv, vec2(-0.30, 0.33), 0.40, 0.26 + sunHalo * 0.59);
+    vec4 billows = cloudBand(billowUv, vec2(-0.30, 0.33), 0.40, 0.20 + sunHalo * 0.62);
     sky = mix(sky, billows.rgb, billows.a * bankDepth * 0.94);
 
     gl_FragColor = vec4(sky, 1.0);

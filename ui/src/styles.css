@@ -654,24 +654,18 @@ body:has(.voxel-canvas) #dash {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
   gap: 0 6px;
+  width: max-content;
   max-width: min(240px, 33vw);
   padding: 5px 8px;
   border: 1px solid var(--line-strong);
   background: var(--surface);
   color: var(--text);
   font: 400 12px/16px var(--mono);
-  white-space: nowrap;
-}
-
-.voxel-label-title {
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
 }
 
 .voxel-label-meta {
   grid-column: 2;
-  overflow: hidden;
-  text-overflow: ellipsis;
   color: var(--text-2);
   font-size: 11px;
 }
@@ -684,7 +678,10 @@ body:has(.voxel-canvas) #dash {
 
 .voxel-label[data-mark="work"] .voxel-label-mark { color: var(--accent-strong); }
 .voxel-label[data-mark="done"] .voxel-label-mark { color: var(--text); }
-.voxel-label[data-main="true"] { font-size: 14px; }
+.voxel-label[data-main="true"] {
+  max-width: min(336px, 43vw);
+  font-size: 14px;
+}
 
 #stage:has(.voxel-canvas) :is(#empty, .voxel-empty) {
   position: absolute;
