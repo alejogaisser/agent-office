@@ -12,9 +12,9 @@ import type { Block } from "./voxel-recipes";
 import { createVoxelSky } from "./voxel-sky";
 
 const BUILD = 860;
-const TRAVEL = 540;
-const PULSE = 530;
-const LANTERN_SPACING = 2.8;
+const TRAVEL = 630;
+const PULSE = 610;
+const LANTERN_SPACING = 1.95;
 const LANTERN_HEIGHT = 0.95;
 const clamp = (n: number) => Math.min(1, Math.max(0, n));
 const direction = new Vector3(0.78, 0.67, 1).normalize();
@@ -34,6 +34,7 @@ interface Relay {
 interface Diagnostics {
   recipes: { agentId: string; recipeId: string; height: number; x: number; z: number; radius: number }[];
   overlap: number;
+  hiddenLabels: number;
   accentPct: number;
   skyBuilds: number;
   terraceGapPx: number | null;
@@ -48,8 +49,9 @@ interface Diagnostics {
     tone: "gold" | "violet" | null;
     firstLight: "from" | "to" | null;
   }[];
-  relay: { from: string; to: string; progress: number } | null;
+  relay: { from: string; to: string; progress: number; tone: "gold" | "violet" } | null;
   pulse: string | null;
+  pulseTone: "gold" | "violet" | null;
 }
 
 const controls = new WeakMap<WorldApi, { diagnostics(): Diagnostics; zoom(value: number): void }>();
@@ -102,7 +104,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   renderer.setClearColor(0x192c3d, 0);
   renderer.outputColorSpace = SRGBColorSpace;
   renderer.toneMapping = ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.14;
+  renderer.toneMappingExposure = 1.12;
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.autoUpdate = false;
   renderer.info.autoReset = false;
@@ -110,10 +112,10 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   const scene = new Scene();
   const sky = createVoxelSky(renderer);
   let skyDirty = true;
-  scene.fog = new FogExp2(0xa1b1c9, 0.0047);
-  scene.add(new HemisphereLight(0xbad6ff, 0x4d5367, 1.14));
-  const sunDirection = new Vector3(-74, 32, 46);
-  const sunlight = new DirectionalLight(0xffca8e, 3.35);
+  scene.fog = new FogExp2(0xa69ab7, 0.0041);
+  scene.add(new HemisphereLight(0xb4c9ff, 0x5b526e, 0.89));
+  const sunDirection = new Vector3(-78, 21, 49);
+  const sunlight = new DirectionalLight(0xffad6f, 4);
   sunlight.position.copy(sunDirection);
   sunlight.castShadow = true;
   sunlight.shadow.camera.left = sunlight.shadow.camera.bottom = -56;
@@ -128,17 +130,17 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   const camera = new OrthographicCamera(-1, 1, 1, -1, 1, 300);
   const geometry = new BoxGeometry(1, 1, 1);
   const phase = { value: 0 };
-  const materials = new Map(voxelKinds.map((kind) => [kind, voxelMaterial(kind, phase)]));
+  const traceMaterial = voxelTraceMaterial();
+  const materials = new Map(voxelKinds.map((kind) => [kind, kind === "packet" ? traceMaterial : voxelMaterial(kind, phase)]));
   const batch = new Map<VoxelKind, InstancedMesh>();
   const bucket = new Map<VoxelKind, { block: Block; x: number; y: number; z: number; color: Color }[]>();
   const working = new Color(1, 1, 1);
-  const dormant = new Color(0.36, 0.41, 0.46);
+  const dormant = new Color(0.43, 0.46, 0.53);
   const idleLantern = new Color(0x76868c);
   const fixtureLantern = new Color(0x667b8b);
   const outboundLantern = new Color(0xffce61);
   const inboundLantern = new Color(0xbb91ff);
-  const traceMaterial = voxelTraceMaterial();
-  const tracePlate = new MeshBasicMaterial({ color: 0x9d7b54, map: materials.get("oak")?.map, toneMapped: false });
+  const tracePlate = new MeshBasicMaterial({ color: 0xaf8d6b, map: materials.get("oak")?.map, toneMapped: false });
   const traceLeaf = new MeshBasicMaterial({ color: 0x95be7e, map: materials.get("leaves")?.map, toneMapped: false });
   const tracePoints = new WeakMap<Route, Vector3[]>();
   const traceColor = new Color();
@@ -151,7 +153,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   const routes = new Map<string, Route>();
   const labels = new Map<string, Label>();
   const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
-  const pulsesUntil = new Map<string, number>();
+  const pulsesUntil = new Map<string, { end: number; outbound: boolean }>();
   const queued: Relay[] = [];
 
   let model: WorldModel | null = null;
@@ -160,12 +162,13 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   let fps = 12, ambient = true, minimized = false, labelsVisible = true;
   let worldDirty = true, treeDirty = true, labelsDirty = true;
   let zoom = 1, packets = 0, pulses = 0, expansions = 0, calls = 0, voxels = 0, frames = 0, buildMs = 0, overlap = 0;
-  let layoutMs = 0;
+  let layoutMs = 0, hiddenLabels = 0;
   let measureBuild = false;
   let fit = { x: 0, y: 6, scale: 21 };
   let goal: Fit = fit;
   let activeRelay: Diagnostics["relay"] = null;
   let activePulse: string | null = null;
+  let activePulseTone: Diagnostics["pulseTone"] = null;
   let diagnosticRoutes: Diagnostics["routes"] = [];
   let visibleWork = 0;
 
@@ -294,7 +297,13 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
 
   function placeLabels(): void {
     const boxes: DOMRect[] = [];
+    const offset = canvas.getBoundingClientRect();
+    const reserved = Array.from(overlay.parentElement?.querySelectorAll(".voxel-corner, .voxel-tools, .voxel-sessions") ?? [])
+      .map((box) => box.getBoundingClientRect())
+      .filter(({ width, height }) => width > 0 && height > 0)
+      .map(({ left, top, width, height }) => new DOMRect(left - offset.left, top - offset.top, width, height));
     overlap = 0;
+    hiddenLabels = 0;
     const ordered = [...islands.values()].sort((a, b) => labelPriority(a) - labelPriority(b));
     function labelPriority(island: Island): number {
       const id = island.model.agentId;
@@ -313,21 +322,33 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
         label.width = root.offsetWidth;
         label.height = root.offsetHeight;
       }
-      const above = -label.height - 5;
-      for (const [dx, dy] of [[0, above], [45, above], [-45, above], [0, 5], [0, above - 20]]) {
-        const left = Math.round(x - label.width / 2 + dx);
-        const top = Math.round(y + dy);
-        if (left < 6 || top < 6 || left + label.width > width - 6 || top + label.height > height - 6) continue;
+      const above = -label.height - 6;
+      const stagger = Math.max(32, Math.round(label.width * 0.42));
+      const row = label.height + 8;
+      const candidates = [[0, above], [stagger, above], [-stagger, above], [0, 6],
+        [stagger, 6], [-stagger, 6], [0, above - row], [0, 6 + row]];
+      let placed = false;
+      for (const [dx, dy] of candidates) {
+        const left = Math.round(Math.min(width - label.width - 6, Math.max(6, x - label.width / 2 + dx)));
+        const top = Math.round(Math.min(height - label.height - 6, Math.max(6, y + dy)));
+        if (left < 6 || top < 6) continue;
         const box = new DOMRect(left - 3, top - 3, label.width + 6, label.height + 6);
-        if (boxes.some((b) => box.left < b.right && box.right > b.left && box.top < b.bottom && box.bottom > b.top)) continue;
+        if ([...boxes, ...reserved].some((b) => intersects(box, b))) continue;
         root.style.left = `${left}px`;
         root.style.top = `${top}px`;
         root.style.visibility = "";
         boxes.push(box);
+        placed = true;
         break;
       }
+      if (!placed) hiddenLabels++;
     }
+    overlap = boxes.reduce((pairs, a, i) => pairs + boxes.slice(i + 1).filter((b) => intersects(a, b)).length, 0);
     labelsDirty = false;
+  }
+
+  function intersects(a: DOMRect, b: DOMRect): boolean {
+    return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
   }
 
   function push(block: Block, x = 0, y = 0, z = 0, color = working): void {
@@ -408,8 +429,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       const capacity = Math.max(16, 2 ** Math.ceil(Math.log2(needed)));
       trace = {
         core: traceGroup(traceMaterial, capacity, "voxel-route-lamps"),
-        plate: traceGroup(tracePlate, capacity * 2, "voxel-route-caps"),
-        leaf: traceGroup(traceLeaf, capacity, "voxel-route-leaves"),
+        plate: traceGroup(tracePlate, capacity * 3, "voxel-route-caps"),
+        leaf: traceGroup(traceLeaf, capacity * 2, "voxel-route-leaves"),
       };
       rebuild = true;
     }
@@ -426,57 +447,69 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       const building = route.building;
       const progress = building === null ? 1 : clamp((now - building) / BUILD);
       const count = Math.ceil(points.length * progress);
-      const transfer = queued.find((item) => item.path === route);
-      const reverse = transfer !== undefined && transfer.from !== route.from;
-      const accent = transfer?.outbound ? outboundLantern : inboundLantern;
+      const transfers = queued.filter((item) => item.path === route).map((item) => ({
+        outbound: item.outbound,
+        reverse: item.from !== route.from,
+        travel: clamp((now - item.start) / TRAVEL),
+      }));
+      const first = transfers[0];
       const idle = route.fixtureOnly ? fixtureLantern : idleLantern;
-      const travel = transfer ? clamp((now - transfer.start) / TRAVEL) : 0;
-      const lead = clamp(travel * 1.19);
-      const nearest = Math.round(travel * Math.max(0, points.length - 1));
       let lit = 0, pulsing = 0;
       for (let i = 0; i < count; i++) {
         const point = points[i];
-        const order = reverse ? points.length - 1 - i : i;
-        const fraction = order / Math.max(1, points.length - 1);
-        const illuminated = transfer !== undefined && (building !== null || lead >= fraction || order === nearest);
-        // A trailing tint keeps the direction readable. A moving high-contrast crest
-        // rides with the parcel and always includes the nearest lantern.
-        const crest = building !== null ? (i === count - 1 ? 1 : 0) : Math.max(
-          order === nearest ? 0.70 : 0,
-          clamp(1 - Math.abs(travel + 0.055 - fraction) * 4.5),
-        );
-        const intensity = illuminated ? 0.27 + 0.73 * crest : 0;
-        if (illuminated) lit++;
+        let intensity = 0;
+        let accent = idle;
+        for (const { travel, reverse, outbound } of transfers) {
+          const order = reverse ? points.length - 1 - i : i;
+          const fraction = order / Math.max(1, points.length - 1);
+          const nearest = Math.round(travel * (points.length - 1));
+          if (building === null && fraction > travel * 1.19 && order !== nearest) continue;
+          // Keep a bright crest on the nearest lamp. If two packets cross,
+          // the stronger crest supplies its color without blending the tones.
+          const crest = building !== null ? Number(i === count - 1) : Math.max(
+            order === nearest ? 0.70 : 0,
+            clamp(1 - Math.abs(travel + 0.055 - fraction) * 4.5),
+          );
+          const light = 0.48 + 0.52 * crest;
+          if (light <= intensity) continue;
+          intensity = light;
+          accent = outbound ? outboundLantern : inboundLantern;
+        }
+        if (intensity > 0) lit++;
         if (intensity >= 0.66) pulsing++;
         traceColor.copy(idle).lerp(accent, intensity);
         core.setColorAt(instance, traceColor);
-        const leafy = i % 5 === 1;
+        const leafy = i % 3 === 1;
         if (rebuild) {
-          matrix.makeScale(0.31, 0.31, 0.31).setPosition(point);
+          matrix.makeScale(0.49, 0.55, 0.49).setPosition(point);
           core.setMatrixAt(instance, matrix);
-          cap(instance * 2, point.x, point.y - 0.19, point.z, 0.45);
-          cap(instance * 2 + 1, point.x, point.y + 0.19, point.z, 0.41);
+          cap(instance * 3, point.x, point.y - 0.31, point.z, 0.72);
+          cap(instance * 3 + 1, point.x, point.y + 0.30, point.z, 0.68);
+          cap(instance * 3 + 2, point.x, point.y + 0.41, point.z, 0.39);
           if (leafy) {
-            matrix.makeScale(0.24, 0.10, 0.17).setPosition(point.x + 0.11, point.y + 0.245, point.z + 0.08);
+            matrix.makeScale(0.32, 0.13, 0.26).setPosition(point.x + 0.26, point.y + 0.37, point.z + 0.10);
             leaf.setMatrixAt(leafCount, matrix);
+            matrix.makeScale(0.18, 0.13, 0.19).setPosition(point.x - 0.24, point.y + 0.34, point.z - 0.16);
+            leaf.setMatrixAt(leafCount + 1, matrix);
           }
         }
-        if (leafy) leafCount++;
+        if (leafy) leafCount += 2;
         instance++;
       }
       if (progress === 1) route.building = null;
       diagnosticRoutes.push({
         from: route.from, to: route.to, fixtureOnly: route.fixtureOnly,
         shown: count, total: points.length, lit, pulse: pulsing,
-        tone: !transfer ? null : transfer.outbound ? "gold" : "violet",
-        firstLight: !transfer ? null : reverse ? "to" : "from",
+        tone: !first ? null : first.outbound ? "gold" : "violet",
+        firstLight: !first ? null : first.reverse ? "to" : "from",
       });
     }
-    let plateCount = instance * 2;
+    let plateCount = instance * 3;
     for (const { x, y, z } of movingLamps) {
-      cap(plateCount++, x, y - 0.39, z, 0.57);
-      cap(plateCount++, x, y + 0.39, z, 0.50);
-      matrix.makeScale(0.27, 0.11, 0.19).setPosition(x + 0.14, y + 0.46, z + 0.10);
+      cap(plateCount++, x, y - 0.43, z, 0.91);
+      cap(plateCount++, x, y + 0.43, z, 0.83);
+      cap(plateCount++, x, y + 0.58, z, 0.46);
+      matrix.makeScale(0.37, 0.13, 0.25).setPosition(x + 0.25, y + 0.51, z + 0.12);
       leaf.setMatrixAt(leafCount++, matrix);
     }
     core.count = instance;
@@ -526,6 +559,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     movingLamps.length = 0;
     activeRelay = null;
     activePulse = null;
+    activePulseTone = null;
     for (const item of queued) {
       if (now < item.start) continue;
       const { from, to, path } = item;
@@ -533,7 +567,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       const origin = islands.get(from)?.center;
       const destination = islands.get(to)?.center;
       if (!origin || !destination) continue;
-      if (!item.arrived) activeRelay = { from, to, progress: travel };
+      const tone = item.outbound ? "gold" : "violet";
+      if (!item.arrived) activeRelay = { from, to, progress: travel, tone };
       if (travel < 1) {
         const cells = path.points;
         if (cells.length > 1) {
@@ -544,28 +579,31 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
         }
         const offset = queued.indexOf(item) % 3 * 0.45;
         const y = project.y + LANTERN_HEIGHT + 0.22 + offset;
-        push({ x: project.x, y, z: project.z, kind: "packet", size: 0.68 });
+        const color = item.outbound ? outboundLantern : inboundLantern;
+        push({ x: project.x, y, z: project.z, kind: "packet", size: 0.82 }, 0, 0, 0, color);
         movingLamps.push({ x: project.x, y, z: project.z });
       } else if (!item.arrived) {
         item.arrived = true;
         pulses++;
-        pulsesUntil.set(to, now + PULSE);
+        pulsesUntil.set(to, { end: now + PULSE, outbound: item.outbound });
         worldDirty = true;
       }
     }
-    for (const [id, end] of pulsesUntil) {
+    for (const [id, { end, outbound }] of pulsesUntil) {
       const island = islands.get(id);
       if (!island || (now >= end && end !== now)) {
         pulsesUntil.delete(id);
         continue;
       }
       activePulse = id;
+      activePulseTone = outbound ? "gold" : "violet";
       const r = island.recipe.radius - 2;
       const size = 0.24 + 0.36 * clamp((end - now) / PULSE);
+      const color = outbound ? outboundLantern : inboundLantern;
       for (let side = -r; side <= r; side += 2) {
         for (const [x, z] of [[side, r], [side, -r], [r, side], [-r, side]]) {
           if (Math.abs(x) + Math.abs(z) > r * 1.55) continue;
-          push({ x, y: 1.15, z, kind: "packet", size }, island.center.x, 0, island.center.z);
+          push({ x, y: 1.15, z, kind: "packet", size }, island.center.x, 0, island.center.z, color);
         }
       }
     }
@@ -621,7 +659,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     lastDraw = now;
     const cadence = shouldAnimate || moving ? Math.max(12, fps) : fps;
     if (animated && (model || moving || shouldAnimate)) schedule(Math.max(4, 1000 / cadence - 3));
-    else if (pulsesUntil.size) schedule(Math.max(4, Math.min(...pulsesUntil.values()) - now + 1));
+    else if (pulsesUntil.size) schedule(Math.max(4, Math.min(...Array.from(pulsesUntil.values(), ({ end }) => end)) - now + 1));
   }
 
   function rebuildRoutes(): void {
@@ -717,7 +755,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       });
     } else {
       pulses++;
-      pulsesUntil.set(event.toAgentId, now + PULSE);
+      pulsesUntil.set(event.toAgentId, { end: now + PULSE, outbound: spawn });
     }
     worldDirty = true;
     schedule();
@@ -730,6 +768,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     if (w === width && h === height) return;
     width = w;
     height = h;
+    for (const label of labels.values()) label.width = 0;
     skyDirty = true;
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.25));
     renderer.setSize(width, height, false);
@@ -808,12 +847,14 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
         x: center.x, z: center.z, radius: recipe.radius,
       })),
       overlap,
+      hiddenLabels,
       accentPct: voxels ? visibleWork / voxels * 100 : 0,
       skyBuilds: sky.builds(),
       terraceGapPx: terraceGap(),
       routes: diagnosticRoutes,
       relay: activeRelay,
       pulse: activePulse,
+      pulseTone: activePulseTone,
     }),
     zoom(value) {
       if (!Number.isFinite(value)) return;

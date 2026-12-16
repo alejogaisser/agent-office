@@ -8,6 +8,9 @@ const palette = {
   shale: ["#5e646a", "#737980", "#454b58", "#969295"],
   slate: ["#3e4a5a", "#566471", "#303945", "#73818b"],
   limestone: ["#bcab85", "#e1cea4", "#8e8065", "#a99771"],
+  sandstone: ["#c59464", "#e0b682", "#a87953", "#e7c096"],
+  terracotta: ["#a05c45", "#ba7355", "#7b483b", "#d68c68"],
+  snow: ["#bccdd4", "#e0e8e6", "#94acbb", "#f2f0dc"],
   copper: ["#598c7d", "#75ac90", "#396f6e", "#9db492"],
   oak: ["#8d6e46", "#b0905a", "#644b39", "#c1a66b"],
   pine: ["#39554a", "#476954", "#304739", "#64805a"],
@@ -15,6 +18,7 @@ const palette = {
   goldleaf: ["#9e9054", "#b7a35e", "#807742", "#c2af6c"],
   window: ["#b08545", "#f8ce75", "#5a4836", "#ebaf58"],
   darkwindow: ["#40505b", "#576b74", "#313d49", "#67818b"],
+  glazed: ["#366d6b", "#78b8a6", "#273c4b", "#b09d60"],
   lantern: ["#dbad62", "#ffdf96", "#846440", "#ffd076"],
   water: ["#4a8ea7", "#83c9d1", "#2f6d89", "#b3e0e3"],
   moss: ["#556743", "#758345", "#3b5139", "#a2a064"],
@@ -41,6 +45,11 @@ function texel(kind: VoxelKind, x: number, y: number, seed: number): number {
   const random = grain(x, y, seed);
   const cluster = grain(Math.floor(x / 3), Math.floor((y + Math.floor(x / 4) % 2) / 3), seed);
   const fleck = grain(Math.floor(x / 2), Math.floor(y / 2), seed + 11);
+  if (kind === "glazed") {
+    const arch = Math.abs(x - 7.5) + Math.abs(y - 7.5);
+    if (arch > 9 || x === 7 || x === 8 || y === 8) return 2;
+    return (x + Math.floor(y / 4)) % 5 < 2 ? 1 : arch < 4 ? 3 : 0;
+  }
   if (kind === "window" || kind === "darkwindow" || kind === "lantern") {
     if (x < 2 || x > 13 || y < 2 || y > 13 || x === 8 || (kind !== "lantern" && y === 8)) return 2;
     return y < 5 || fleck > 90 ? 1 : 3;
@@ -50,7 +59,7 @@ function texel(kind: VoxelKind, x: number, y: number, seed: number): number {
     return y === 1 || y === 8 ? 3 : cluster > 77 ? 1 : 0;
   }
   if (kind === "limestone" && (y === 0 || y === 8 || x === (y < 8 ? 5 : 12))) return 2;
-  if (kind === "shale" || kind === "slate" || kind === "earth") {
+  if (kind === "shale" || kind === "slate" || kind === "earth" || kind === "sandstone" || kind === "terracotta") {
     const seam = (y + Math.floor(x / 5)) % (kind === "earth" ? 6 : 5);
     if (seam === 0 && cluster > 35) return 2;
     if (seam === 1 && cluster > 72) return 1;
@@ -118,7 +127,7 @@ export function voxelMaterial(kind: VoxelKind, phase: { value: number }): MeshSt
   const flowing = kind === "water" || kind === "foam" || mistStart !== undefined;
   const textureKind = mistStart === undefined ? kind : "water";
   const colors = palette[kind].map((value) => Number.parseInt(value.slice(1), 16));
-  const stone = kind === "limestone" || kind === "shale" || kind === "slate";
+  const stone = kind === "limestone" || kind === "shale" || kind === "slate" || kind === "sandstone" || kind === "terracotta";
   const data = new Uint8Array(16 * 16 * 4);
   const indices = new Uint8Array(16 * 16);
   for (let y = 0; y < 16; y++) {
@@ -130,7 +139,7 @@ export function voxelMaterial(kind: VoxelKind, phase: { value: number }): MeshSt
     }
   }
   const map = voxelTexture(kind, data);
-  const intensity = kind === "packet" ? 2 : kind === "lantern" ? 0.55 : kind === "window" ? 0.26 : kind === "work" ? 0.65 : 0;
+  const intensity = kind === "packet" ? 2 : kind === "lantern" ? 0.55 : kind === "glazed" ? 0.32 : kind === "window" ? 0.26 : kind === "work" ? 0.65 : 0;
   const material = new MeshStandardMaterial({
     map,
     normalMap: stone ? stoneRelief(kind, indices) : null,
