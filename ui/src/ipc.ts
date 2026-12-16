@@ -3,7 +3,7 @@ import type { QuotaUpdate } from "./types";
 import type { OptionsStatus } from "./types"; // S8
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { listen as tauriListen, type UnlistenFn } from "@tauri-apps/api/event";
-import type { Catalog, Delta, Snapshot, TimelineView, UsageStatus } from "./types";
+import type { Catalog, Delta, Snapshot, StoryView, TimelineView, UsageStatus } from "./types";
 
 // Fase 1: in DEV only, `?fixture=islas` swaps the host for a scripted fake (dev/fixture.ts). In production the
 // condition is a constant false, so the dynamic import and the script are dropped from the bundle.
@@ -79,6 +79,16 @@ export function getGraphicsTestHour(): Promise<string | null> {
 /** «Qué pasó» of one session, built by the core from memory (null when unknown). */
 export function getTimeline(sessionId: string): Promise<TimelineView | null> {
   return invoke<TimelineView | null>("get_timeline", { sessionId });
+}
+
+/** Fase 1: «Dar por terminada». False when the core refused (it works or waits on a question or permission) or the id is unknown. */
+export function dismissSession(sessionId: string): Promise<boolean> {
+  return invoke<boolean>("dismiss_session", { sessionId });
+}
+
+/** Fase 1: the story of one session (ids and numbers; the chat lines are templates). Null when unknown. */
+export function getStory(sessionId: string): Promise<StoryView | null> {
+  return invoke<StoryView | null>("get_story", { sessionId });
 }
 
 export type UsageAction = "card" | "pill" | "marker" | "tab" | "goto-claude";

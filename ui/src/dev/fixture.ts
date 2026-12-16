@@ -152,7 +152,7 @@ export async function fixtureInvoke(cmd: string, args?: Record<string, unknown>)
     case "dismiss_session": {
       const id = String(args?.sessionId ?? "");
       emit({ sessionsUpserted: [], sessionsRemoved: [id], agentsUpserted: [], agentsRemoved: [], spawned: [], handoffs: [] });
-      return undefined;
+      return true;
     }
     case "focus_claude": return "refused";
     case "usage_mark":

@@ -1,5 +1,16 @@
-import { isHidden } from "./scene/renderer";
 import type { WaitReason } from "./types";
+
+let minimized = false;
+
+/** Fase 1: the window is minimized (the host says so; WebView2 never flips `document.hidden` on minimize). */
+export function setMinimized(v: boolean): void {
+  minimized = v;
+}
+
+/** Hidden = page not visible OR window minimized. */
+export function isHidden(): boolean {
+  return document.hidden || minimized;
+}
 
 export const REASON_LABEL: Record<WaitReason, string> = {
   question: "Pregunta",
