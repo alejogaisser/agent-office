@@ -47,4 +47,4 @@ Lista viva de lo que falta cambiar o revisar. Actualizada el 2026-12-16, sobre l
 14. ~~**Hacer QA conjunta final** con todo unido y aprobar las capturas.~~ HECHO: QA final PASS y capturas aprobadas por el usuario el 2026-12-16 (J-AC3 y F1-AC28).
 15. **Escribir los registros de decisión** propuestos (0021–0025 y 0027) y las lecciones del plan.
 16. ~~**Reinstalar la app y verificar que el exe instalado cambió.**~~ HECHO el 2026-12-16 desde 5dac9ec. El exe instalado tiene el bundle nuevo (`index-B8G466Z5.js`).
-17. **Push y PR a `main`**, solo con aprobación del usuario.
+17. ~~**Push y PR a `main`**~~ HECHO: PR #7 abierto el 2026-12-16 con aprobación del usuario. Logo nuevo de islas (`scripts/make-logo.py`) sumado al PR.
