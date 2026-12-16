@@ -271,6 +271,39 @@ fn unparsed_start_is_first_timestamp() {
 }
 
 #[test]
+fn unparsed_start_ignores_stale_head_timestamp() {
+    let env = Env::new();
+    let real = now_ms();
+    live_main(&env, real);
+    env.registry(4242, "busy", real - HOUR);
+    // three just-created subagents whose first line carries a timestamp hours old; with a zero window
+    // all are outside it, and only the newest is parsed (the other two are archived, unparsed)
+    for i in 0..3i64 {
+        let old = real - 5 * HOUR;
+        env.sub(
+            &format!("a{i}"),
+            ARCH,
+            &format!("tu{i}"),
+            1,
+            json!({}),
+            &[prompt(old), usage_msg(old + MIN, &format!("m{i}"), 1_000, 500), end_turn(old + 3 * MIN)],
+        );
+    }
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let (o, _) = scan(&env, |c| {
+        c.max_done_shown = 1;
+        c.active_window_minutes = 0;
+    });
+    let s = session(&o);
+    let rt = s.role_totals.iter().find(|r| r.key == ARCH).expect("role total");
+    assert_eq!(rt.calls, 3);
+    assert_eq!(s.archived_done, 2);
+    // the parsed one counts its 3 minutes; each unparsed one starts at its file birth (about now, <= mtime),
+    // not at the hours-old head timestamp: a few ms, not 5 hours
+    assert!(rt.done_worked_ms >= 3 * MIN && rt.done_worked_ms < 4 * MIN, "done_worked_ms = {}", rt.done_worked_ms);
+}
+
+#[test]
 fn done_parse_respects_byte_budget() {
     let env = Env::new();
     let real = now_ms();

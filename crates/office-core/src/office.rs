@@ -596,14 +596,18 @@ impl Session {
         }
     }
 
-    /// Start of a file that was not parsed: its first timestamp, else its creation time, else its mtime.
-    /// Never later than the mtime, never «now».
+    /// Start of a file that was not parsed: the later of its first timestamp and its creation time
+    /// (the head can carry context hours older than the real start), each only if in `(0, mtime]`;
+    /// else its mtime. Never later than the mtime, never «now».
     fn cheap_start(&mut self, id: &str) {
         let Some(s) = self.subs.get_mut(id) else { return };
         let m = s.mtime;
+        let ok = |t: &i64| *t > 0 && *t <= m;
         let start = first_ts(&s.tail.path, HEAD_TS_BYTES)
-            .or_else(|| created_ms(&s.tail.path))
-            .filter(|t| *t > 0 && *t <= m)
+            .filter(ok)
+            .into_iter()
+            .chain(created_ms(&s.tail.path).filter(ok))
+            .max()
             .unwrap_or(m);
         s.tracker.started_at = start;
     }
