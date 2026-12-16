@@ -198,7 +198,7 @@ pub struct SessionView {
 pub struct RoleTotal {
     pub key: String,
     pub calls: u32,
-    /// Sum of (last activity - start) over the finished instances.
+    /// Sum of (last activity - start) over the finished instances that were read; archived unread ones add none.
     pub done_worked_ms: i64,
     pub counted_tenths: u64,
     pub tokens_partial: bool,

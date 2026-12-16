@@ -968,6 +968,9 @@ export function islandRelay(s: SessionView, ev: RelayEvent): RelayEvent | null  
 ## Revisions (13)
 - 2026-12-16 · QA Fase 1.1: en transcripts reales, la primera hora de los primeros 16 KiB puede ser horas anterior al inicio real del subagente, porque el archivo arrastra contexto previo. Con eso las islas por rol inflaban el tiempo de los archivados («Coder x7 · 15 h 45 m»). Decisión del orquestador: el inicio barato es el **más tardío** entre la primera hora y la creación del archivo, nunca después del mtime. Si la creación no está disponible, vale la primera hora. Test nuevo en `tests/fase11.rs` con una primera hora antigua en un archivo recién creado.
 
+## Revisions (14)
+- 2026-12-16 · Con la revisión 13, los testers de la sesión real seguían en 732 min. Hay un archivado que fue retomado horas después: entre la creación del archivo y su última escritura pasaron 521 min, casi todos en espera. Las horas de archivo de una instancia sin leer no dicen cuánto trabajó. Decisión del orquestador: una instancia archivada sin leer suma una llamada pero **no suma tiempo**, igual que ya pasaba con los tokens, y el total queda parcial. El tiempo de la isla es la suma de las instancias leídas. Resultado en la sesión real: architect 10,7 min, engineer 19,8 min y tester 130,3 min. `unparsed_start_is_first_timestamp` ahora espera 3 min (solo la instancia leída).
+
 ## Anexo A · Handoff para Codex (copiar tal cual a `docs/handoff-codex-voxel.md`)
 
 # Agent Office · Mundo voxel de islas flotantes · Handoff para Codex

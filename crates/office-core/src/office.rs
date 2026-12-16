@@ -1034,7 +1034,9 @@ impl Session {
             t.calls += 1;
             t.counted_tenths = t.counted_tenths.saturating_add(s.tracker.tokens.counted_tenths());
             t.tokens_partial |= s.tracker.tokens.partial;
-            if s.tracker.activity == Activity::Done {
+            // An unread (archived) instance only has file times, which span any idle gap
+            // (a resumed agent can show hours): it counts as a call but adds no time.
+            if s.tracker.activity == Activity::Done && !s.skipped {
                 t.done_worked_ms += (s.tracker.last_activity_at - s.tracker.started_at).max(0);
             }
         }

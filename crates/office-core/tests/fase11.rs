@@ -265,8 +265,8 @@ fn unparsed_start_is_first_timestamp() {
     let s = session(&o);
     let rt = s.role_totals.iter().find(|r| r.key == ARCH).expect("role total");
     assert_eq!(rt.calls, 3);
-    // 3 minutes each: the two not parsed count mtime - first timestamp, not zero
-    assert_eq!(rt.done_worked_ms, 9 * MIN);
+    // Only the parsed one adds its 3 minutes: unread archived instances count as calls, not time (plan rev. 14)
+    assert_eq!(rt.done_worked_ms, 3 * MIN);
     assert_eq!(s.archived_done, 2);
 }
 
