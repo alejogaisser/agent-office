@@ -5,7 +5,7 @@
 // a permission, so the UI adds it while it runs and does not keep it.
 import { getStory } from "./ipc";
 import type { SessionView, StoryEvent, StoryView } from "./types";
-import { chatLine, hhmm, type ChatLine } from "./view-models";
+import { chatLine, hhmm, permissionText, type ChatLine } from "./view-models";
 
 const MAX_LOCAL = 50;
 
@@ -75,7 +75,7 @@ export class StoryFeed {
   /** «Claude pidió permiso»: the local line for a permission wait (key is stable per wait). */
   permissionLine(s: SessionView, speakerAgentId: string, speaker: string, roleKey: string): ChatLine {
     const tool = s.waitDetail?.kind === "tool" ? s.waitDetail.tool : null;
-    const text = `${speaker}: Pedí permiso${tool ? ` para usar ${tool}` : ""}.`;
+    const text = `${speaker}: ${permissionText(`${s.id}:${s.wait?.since ?? 0}`, tool)}`;
     return {
       key: `local:perm:${s.id}:${s.wait?.since ?? 0}`,
       sessionId: s.id,

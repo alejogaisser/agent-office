@@ -229,9 +229,210 @@ export function hotbarModel(all: SessionView[], selectedId: string | null, now: 
   return { visible: active.length > 1 || paused.length > 0, active, paused };
 }
 
-function dur(ms: number | null): string {
-  return ms == null ? "un rato" : clock(ms);
+// ---------------------------------------------------------------------------------------------
+// Fase 1 (C6): the game voice of the chat. Fixed texts per role, filled with real numbers; nothing the agents
+// said is ever copied. The variant is picked from the session id and `seq`, so the same story gives the same lines.
+// ---------------------------------------------------------------------------------------------
+
+/** Readable span without a preposition: «menos de un minuto», «17 minutos», «1 h 12 min», «1 d 1 h». Apart from `clock`. */
+export function humanDur(ms: number | null): string {
+  if (ms == null || !Number.isFinite(ms) || ms < 60_000) return "menos de un minuto";
+  const minutes = Math.floor(ms / 60_000);
+  if (minutes === 1) return "1 minuto";
+  if (minutes < 60) return `${minutes} minutos`;
+  const hours = Math.floor(minutes / 60);
+  if (hours >= 24) {
+    const d = Math.floor(hours / 24);
+    return hours % 24 === 0 ? `${d} d` : `${d} d ${hours % 24} h`;
+  }
+  return minutes % 60 === 0 ? `${hours} h` : `${hours} h ${minutes % 60} min`;
 }
+
+/** The same hash as `roles.rs` (FNV-1a, 32 bit). */
+function fnv1a(s: string): number {
+  let h = 0x811c9dc5;
+  for (const b of new TextEncoder().encode(s)) {
+    h ^= b;
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h >>> 0;
+}
+
+/** Deterministic variant: no random, no clock. Two events in a row of one session never repeat a variant. */
+export function pick<T>(variants: readonly T[], ev: { sessionId: string; seq: number }): T {
+  return variants[(fnv1a(ev.sessionId) + ev.seq) % variants.length]!;
+}
+
+export type VoiceKey =
+  | "main" | "architect" | "forge" | "lab" | "debugger" | "review"
+  | "docs" | "explore" | "devops" | "db" | "diagrammer" | "general";
+
+const VOICE_KEYS: Record<string, VoiceKey> = {
+  main: "main",
+  architect: "architect", plan: "architect", "product-spec": "architect",
+  coder: "forge", engineer: "forge", "game-programmer": "forge", "game-network-engineer": "forge", "game-technical-artist": "forge",
+  tester: "lab", "test-engineer": "lab", qa: "lab", "content-qa": "lab", "game-qa": "lab",
+  debugger: "debugger",
+  "code-reviewer": "review", "security-reviewer": "review", "performance-reviewer": "review", "product-reviewer": "review",
+  "docs-writer": "docs", "content-writer": "docs", "content-brand": "docs",
+  explore: "explore", "product-discovery": "explore", "content-scout": "explore",
+  devops: "devops",
+  "db-engineer": "db",
+  diagrammer: "diagrammer",
+};
+
+/** The voice of a role key: lowercase, without the `software-` prefix; anything unknown is `general`. */
+export function voiceOf(roleKey: string): VoiceKey {
+  const k = roleKey.toLowerCase().replace(/^software-/, "");
+  return Object.hasOwn(VOICE_KEYS, k) ? VOICE_KEYS[k]! : "general";
+}
+
+/** `ask` is what the one who receives is asked; `inst` the plural, with article, of what lights up for the speaker. */
+const VOICES: Record<VoiceKey, { ask: string; inst: string }> = {
+  main: { ask: "te toca", inst: "los lentes del observatorio" },
+  architect: { ask: "traeme los planos", inst: "las lámparas de dibujo" },
+  forge: { ask: "la forja es tuya", inst: "las brasas de la forja" },
+  lab: { ask: "encendé los faroles", inst: "los faroles del laboratorio" },
+  debugger: { ask: "rastreá el bicho", inst: "las lupas" },
+  review: { ask: "la mesa de revisión te espera", inst: "las velas del escritorio" },
+  docs: { ask: "ponelo por escrito", inst: "las velas de la biblioteca" },
+  explore: { ask: "salí a explorar", inst: "las antorchas de la expedición" },
+  devops: { ask: "preparame el puerto", inst: "las luces del puerto" },
+  db: { ask: "abrí el archivo", inst: "las luces del archivo" },
+  diagrammer: { ask: "trazame el diagrama", inst: "las lámparas del mapa" },
+  general: { ask: "te toca", inst: "las antorchas" },
+};
+
+/** `[head, tail]`: the tail carries `{d}` and is left out when the time is unknown. Heads never claim the work went well. */
+const HANDBACK: Record<VoiceKey, readonly (readonly [string, string])[]> = {
+  main: [],
+  architect: [
+    ["Planos sellados.", "Los tracé en {d}."],
+    ["El plano quedó firmado.", "Me llevó {d}."],
+    ["Dejo el mapa trazado sobre la mesa.", "Fueron {d} de dibujo."],
+  ],
+  forge: [
+    ["Pieza forjada y enfriada.", "La batí en {d}."],
+    ["Salió del yunque.", "Fueron {d} de forja."],
+    ["El horno quedó apagado y la pieza lista.", "Tardé {d}."],
+  ],
+  lab: [
+    ["Ronda de pruebas cerrada.", "Recorrí los faroles en {d}."],
+    ["Faroles encendidos, informe listo.", "Tomó {d}."],
+    ["Muestra analizada y archivada.", "Fueron {d} de laboratorio."],
+  ],
+  debugger: [
+    ["Vuelvo de la cacería con mi informe.", "Fueron {d} de rastreo."],
+    ["Dejo el rastro anotado en la bitácora.", "Seguí la pista durante {d}."],
+    ["Informe del bicho entregado.", "Cacería de {d}."],
+  ],
+  review: [
+    ["Revisión sellada.", "La mesa me llevó {d}."],
+    ["Dejé mis notas en el tablero.", "Revisé durante {d}."],
+    ["Mi ronda de revisión terminó.", "Fueron {d} de mesa."],
+  ],
+  docs: [
+    ["Capítulo cerrado en el libro.", "Escribí durante {d}."],
+    ["Tinta seca y página entregada.", "Fueron {d} de pluma."],
+    ["Dejé todo anotado en la biblioteca.", "Me llevó {d}."],
+  ],
+  explore: [
+    ["Vuelvo de la expedición con el mapa.", "La expedición duró {d}."],
+    ["Regreso con el cuaderno de campo.", "Exploré durante {d}."],
+    ["Terreno recorrido y brújula guardada.", "Fueron {d} de camino."],
+  ],
+  devops: [
+    ["Muelle despejado y carga entregada.", "Fueron {d} de puerto."],
+    ["Terminé mi guardia en el puerto.", "Duró {d}."],
+    ["Dejo el reporte en la baliza.", "Tardé {d}."],
+  ],
+  db: [
+    ["Cofre del archivo cerrado.", "Fueron {d} entre estantes."],
+    ["Dejo mi informe en el archivo.", "Tardé {d}."],
+    ["Terminé de recorrer los estantes.", "Duró {d}."],
+  ],
+  diagrammer: [
+    ["Diagrama trazado, bloque por bloque.", "Tardé {d}."],
+    ["Dejo el mapa colgado en la pared.", "Fueron {d} de trazo."],
+    ["Líneas tendidas y mapa entregado.", "Me llevó {d}."],
+  ],
+  general: [
+    ["Listo, entregado.", "Me llevó {d}."],
+    ["Dejo el paquete en el puente.", "Fueron {d} de viaje."],
+    ["Misión entregada, vuelvo a la isla.", "Tardé {d}."],
+  ],
+};
+
+const MILESTONE: Record<VoiceKey, readonly string[]> = {
+  main: ["La torre registra {t} tokens y {d} de guardia.", "Desde el observatorio: {t} tokens, {d} de sesión."],
+  architect: ["Ya gasté {t} tokens en estos planos; {d} sobre la mesa.", "{t} tokens de tinta y {d} de trazo."],
+  forge: ["Ya fundí {t} tokens en esta pieza; {d} de forja.", "El horno marca {t} tokens y {d} de fuego."],
+  lab: ["{t} tokens de reactivo y {d} de ensayo.", "El laboratorio lleva {t} tokens y {d} de pruebas."],
+  debugger: ["{t} tokens de rastreo y {d} siguiendo la pista.", "Sigo la cacería: {t} tokens, {d}."],
+  review: ["Revisión en marcha: {t} tokens y {d} de ronda.", "Llevo {t} tokens leyendo con atención; {d} de mesa."],
+  docs: ["El libro lleva {t} tokens y {d} de escritura.", "Pluma en mano: {t} tokens, {d}."],
+  explore: ["{t} tokens de camino y {d} de expedición.", "Sigo explorando: {t} tokens, {d} a pie."],
+  devops: ["{t} tokens de carga y {d} de guardia.", "El puerto lleva {t} tokens y {d} de turno."],
+  db: ["{t} tokens entre estantes y {d} de archivo.", "El archivo lleva {t} tokens y {d} de consulta."],
+  diagrammer: ["El diagrama lleva {t} tokens y {d} de dibujo.", "Tendiendo líneas: {t} tokens, {d}."],
+  general: ["Llevo {t} tokens y {d} en esta isla.", "{t} tokens gastados; {d} de camino."],
+};
+
+const DELEGATED = [
+  "{To}, te paso el mapa: {ask}.",
+  "{To}, cruzá el puente: {ask}.",
+  "Va un paquete para {To}: {ask}.",
+] as const;
+const TURN_ENDED = [
+  "Cierro la torre por ahora: {d} de sesión.",
+  "Fin del turno. El observatorio acumula {d} de sesión.",
+  "Apago los lentes por ahora: {d} de guardia.",
+] as const;
+const QUESTION = [
+  "Antes de seguir necesito tu palabra.",
+  "Subí a la torre: te dejé una pregunta.",
+  "Hay una decisión que es tuya.",
+] as const;
+const LIMIT_AT = [
+  "Se apagaron {inst}: límite de 5 h. Vuelven a las {hh}.",
+  "Sin luz: llegué al límite de 5 h. Reanudo a las {hh}.",
+  "Límite de 5 h alcanzado. Descanso hasta las {hh}.",
+] as const;
+const LIMIT_NO_AT = [
+  "Se apagaron {inst}: límite de 5 h. Espero que se libere.",
+  "Sin luz: llegué al límite de 5 h.",
+  "Límite de 5 h alcanzado. Descanso un rato.",
+] as const;
+const ERROR_BODY = [
+  "Parpadearon {inst}: error de API.",
+  "Se cortó el puente un instante: error de API.",
+  "Tropecé con un bloque suelto: error de API.",
+] as const;
+const COMPACT = [
+  "Ordené la mochila: compacté el contexto.",
+  "Guardé lo que pesa en el cofre: contexto compactado.",
+  "Limpié el inventario: contexto compactado.",
+] as const;
+const PERM_TOOL = [
+  "Necesito tu sello para usar {tool}.",
+  "{tool} está tras la puerta: ¿me das la llave?",
+  "Pido paso para usar {tool}.",
+] as const;
+const PERM_NONE = ["Necesito tu sello para continuar.", "¿Me das la llave para seguir?", "Pido paso para continuar."] as const;
+
+/** Fills `{name}` slots; an unknown slot stays as it is (the test looks for leftovers). */
+function fill(tpl: string, v: Record<string, string>): string {
+  return tpl.replace(/\{(\w+)\}/g, (m, k: string) => v[k] ?? m);
+}
+
+/** The permission request, in the voice of the game. `key` is stable per wait (`${sessionId}:${since}`). */
+export function permissionText(key: string, tool: string | null): string {
+  const list = tool ? PERM_TOOL : PERM_NONE;
+  const tpl = pick(list, { sessionId: key, seq: 0 });
+  return tool ? fill(tpl, { tool }) : tpl;
+}
+
+const QUESTION_FALLBACK = "Antes de seguir necesito tu palabra.";
 
 /** The template of each story event (see the table in docs/plan.md). `live` is true: the caller clears it for replayed history. */
 export function chatLine(ev: StoryEvent, s: SessionView): ChatLine {
@@ -239,40 +440,50 @@ export function chatLine(ev: StoryEvent, s: SessionView): ChatLine {
     const a = agentOf(s, id);
     return a ? agentName(a) : fallback;
   };
+  const voiceFor = (id: string): VoiceKey => voiceOf(agentOf(s, id)?.role.key ?? (id === "main" ? "main" : "subagent"));
   let speakerAgentId: string;
-  let text: string;
+  let body: string;
   switch (ev.kind) {
-    case "delegated":
+    case "delegated": {
       speakerAgentId = ev.fromAgentId;
-      text = `${name(ev.fromAgentId)}: ${name(ev.toAgentId, ev.toRole)}, te toca.`;
+      const dest = ev.toAgentId ? agentOf(s, ev.toAgentId)?.role.key : undefined;
+      const ask = VOICES[voiceOf(dest ?? ev.toRole)].ask;
+      body = fill(pick(DELEGATED, ev), { To: name(ev.toAgentId, ev.toRole), ask });
       break;
-    case "handback":
+    }
+    case "handback": {
       speakerAgentId = ev.fromAgentId;
-      text = `${name(ev.fromAgentId)}: Listo, lo entregué. Trabajé ${dur(ev.workedMs)}.`;
+      const v = voiceFor(speakerAgentId);
+      const [head, tail] = pick(HANDBACK[v === "main" ? "general" : v], ev);
+      body = ev.workedMs != null ? `${head} ${fill(tail, { d: humanDur(ev.workedMs) })}` : head;
       break;
+    }
     case "milestone":
       speakerAgentId = ev.agentId;
-      text = `${name(ev.agentId)}: Llevo ${tokensShort(ev.countedTokens)} tokens y ${clock(ev.elapsedMs)}.`;
+      body = fill(pick(MILESTONE[voiceFor(ev.agentId)], ev), { t: tokensShort(ev.countedTokens), d: humanDur(ev.elapsedMs) });
       break;
     case "turnEnded":
       speakerAgentId = "main";
-      text = `Claude: Terminé mi turno. La sesión lleva ${clock(ev.sessionElapsedMs)}.`;
+      body = fill(pick(TURN_ENDED, ev), { d: humanDur(ev.sessionElapsedMs) });
       break;
     case "question":
       speakerAgentId = ev.agentId;
-      text = "Claude: Tengo una pregunta.";
+      body = pick(QUESTION, ev);
       break;
     case "limit":
       speakerAgentId = ev.agentId;
-      text = `${name(ev.agentId)}: Choqué con el límite de 5 h.${ev.resetsAt != null ? ` Se libera ${hhmm(ev.resetsAt)}.` : ""}`;
+      body = fill(pick(ev.resetsAt != null ? LIMIT_AT : LIMIT_NO_AT, ev), {
+        inst: VOICES[voiceFor(ev.agentId)].inst,
+        hh: ev.resetsAt != null ? hhmm(ev.resetsAt) : "",
+      });
       break;
     case "error":
       speakerAgentId = ev.agentId;
-      text = `${name(ev.agentId)}: Tuve un error de API.`;
+      body = fill(pick(ERROR_BODY, ev), { inst: VOICES[voiceFor(ev.agentId)].inst });
       break;
     case "compact":
       speakerAgentId = ev.agentId;
-      text = `${name(ev.agentId)}: Compacté el contexto.`;
+      body = pick(COMPACT, ev);
       break;
   }
   return {
@@ -281,7 +492,7 @@ export function chatLine(ev: StoryEvent, s: SessionView): ChatLine {
     speakerAgentId,
     roleKey: agentOf(s, speakerAgentId)?.role.key ?? (speakerAgentId === "main" ? "main" : "subagent"),
     speaker: name(speakerAgentId),
-    text,
+    text: `${name(speakerAgentId)}: ${body}`,
     time: hhmm(ev.atMs),
     live: true,
   };
@@ -311,12 +522,12 @@ export function waitDialog(s: SessionView, control: ControlUi): WaitDialog | nul
   let text: string;
   if (reason === "question") {
     const d = s.waitDetail;
-    text = d?.kind === "questions" ? (d.questions[0]?.question ?? "Tengo una pregunta.") : "Tengo una pregunta.";
+    text = d?.kind === "questions" ? (d.questions[0]?.question ?? QUESTION_FALLBACK) : QUESTION_FALLBACK;
   } else {
     const m = control.permModeFor(s);
     if (m.kind === "interactive" && m.hold.agentId) speakerAgentId = m.hold.agentId;
     const d = s.waitDetail;
-    text = d?.kind === "tool" ? `Necesito permiso para usar ${d.tool}.` : "Necesito permiso para continuar.";
+    text = permissionText(`${s.id}:${s.wait?.since ?? 0}`, d?.kind === "tool" ? d.tool : null);
   }
   const a = agentOf(s, speakerAgentId);
   return {
