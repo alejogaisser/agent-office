@@ -670,6 +670,9 @@ export interface ChatApi { say(line: ChatLine): void; setHistory(lines: ChatLine
 ## Revisions (10)
 - 2026-12-16: el usuario aprobó las capturas de la escena (castillo y cielo), de Opciones, de Consumo y del diálogo de activación en `target/qa-final/captures/`. Con esto pasan J-AC3 y F1-AC28.
 
+## Revisions (11)
+- 2026-12-16: se escribieron los ADR propuestos en `docs/decisions/`: 0021 (dar por terminada en el core), 0022 (última señal de vida con hora), 0023 (etapas cierran con el turno), 0024 (segundo plano), 0025 (eventos de historia) y 0027 (voz de juego del chat, con `ChatLine.urgent` de la revisión 7). El 0026 es el de Codex y no se tocó. Las 5 lecciones del run están en `docs/lessons-learned.md`. Solo documentación.
+
 ## Anexo A · Handoff para Codex (copiar tal cual a `docs/handoff-codex-voxel.md`)
 
 # Agent Office · Mundo voxel de islas flotantes · Handoff para Codex

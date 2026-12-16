@@ -15,7 +15,7 @@ There is no bar, navigation or panel over the world. Only these stay:
 
 **Etapas.** The steps (etapas) of a session come from its transcript, in this order: the desktop app's step list (Main only), then the `TodoWrite` and Task tools, then, when neither exists, the subagents launched, shown as «Etapas (subagentes)». A session with none of these shows no stepper and no percentage. Step text is shown on screen and in `office-dump` only, never in logs, notifications, `usage.log` or `--metrics`.
 
-**Look.** Near-black greys and one red accent that marks only state (working, waiting, the selection, a finished step); there is no green, and every coloured mark has its text next to it. Icons are a vendored subset of [Lucide](https://lucide.dev) under the ISC license (with Feather's MIT notice), kept verbatim in `ui/src/icons/LICENSE-lucide.txt`. The visual direction is ADR 0020, which supersedes ADR 0018 in part.
+**Look.** Near-black greys and one red accent that marks only state (working, waiting, the selection, a finished step); there is no green, and every coloured mark has its text next to it. Icons are a vendored subset of [Lucide](https://lucide.dev) under the ISC license (with Feather's MIT notice), kept verbatim in `ui/src/icons/LICENSE-lucide.txt`. The visual direction is ADR 0026 (voxel islands), which replaces ADR 0020 and the no-textures rule of ADR 0018. Decisions behind the data and the chat are ADR 0021 to 0025 and 0027.
 
 ## Data access and privacy
 
