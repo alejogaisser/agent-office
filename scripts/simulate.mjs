@@ -57,7 +57,7 @@
 //                            PreToolUse hooks (as perm --sub and control --step a), so both cards stay interactive until the hook timeout.
 //                            --long: a 12-step list, 5 completed and the 6th in progress. --partial: Task tools with one update to the unseen id 7.
 //                            Prints PHASE <n> <what> (n from 0) and EXPECT tasks <c>/<t> <percent> in_progress=<id|none>.)
-//        islas:              [--hold [<s>]] [--speed 1] [--phase-seconds 6] [--with-resume] [--revive <s>] [--revive-meta <s>] [--answer] [--seconds 600]
+//        islas:              [--hold [<s>]] [--speed 1] [--phase-seconds 6] [--with-resume] [--revive <s>] [--revive-meta <s>] [--answer] [--with-history [--history-mb <n>]] [--repeat] [--seconds 600]
 //                            (Fase 1: «Sim Islas» (busy, a 4-step list) in 6 phases, one every phase-seconds/speed: P1 Main launches the architect
 //                            (foreground); P2 it returns; P3 Main launches the coder WITHOUT run_in_background and the result is «Async agent
 //                            launched», the meta says requestShape background; P4 the coder launches the tester (depth 2) and passes 100k counted
@@ -66,7 +66,14 @@
 //                            finished 20 min ago. --with-resume adds «Sim Reanudada» (finished 3 h ago, 7 lines without a time). --revive <s>
 //                            writes new timed activity to «Sim Pausa» after s seconds; --revive-meta <s> writes 7 lines without a time.
 //                            Prints PHASE n and EXPECT arch-worked, step1..step3, bg-start, milestone, bg-end, question, turn-end, session-elapsed,
-//                            resume-first, resume-end, and CHECK revive / CHECK revive-meta.)
+//                            resume-first, resume-end, and CHECK revive / CHECK revive-meta.
+//                            Fase 1.1: --with-history adds «Sim Historia», with a recent Main and 10 finished subagents (roles alternate architect /
+//                            engineer / test-engineer): subagent i starts 2 h ago + i x 5 min, reports (i+1)x1000 in and 500 out, ends 3 min later, and its
+//                            file time is its end; --history-mb n pads each file to about n MB with lines without usage. Prints
+//                            EXPECT hist <agentId> start=<ms> end=<ms> tokens=<counted> for the 8 newest and EXPECT hist-archived 2.
+//                            --repeat (implies --answer) calls each role a second time: P7 a new prompt and Main launches the architect #2; P8 it
+//                            returns and Main launches the coder #2 in the foreground, which launches the tester #2; P9 the tester #2 returns to the
+//                            coder #2, the coder #2 returns to Main and the turn ends. Prints EXPECT repeat arch2|coder2|tester2 <agentId>.)
 //        settings-diff:      --orig <file> --new <file>   (S13: needs no --root; prints SETTINGS-DIFF added= userHooksIntact= outsideIdentical= types=)
 //
 // Run the app with AGENT_OFFICE_CLAUDE_DIR=<dir>. Prints `WRITE <iso> <what>` per write.
@@ -1802,6 +1809,35 @@ async function islasScenario() {
     }, Number(args["revive-meta"]) * 1000);
   }
 
+  // «Sim Historia» (Fase 1.1): 10 old finished subagents, each file time = its end
+  if (args["with-history"]) {
+    const h = makeSession(3, "historia", { display: "Sim Historia", registry: "busy", startedAgo: 3 * 3600000 });
+    const types = ["gaisser-agents:software-architect", "gaisser-agents:software-engineer", "gaisser-agents:software-test-engineer"];
+    const padMb = Number(args["history-mb"] ?? 0);
+    const base = now() - 2 * 3600000;
+    const endLine = (at) =>
+      JSON.stringify({ type: "assistant", timestamp: iso(at), message: { id: uid("msg"), model: "sim-model", stop_reason: "end_turn", content: [{ type: "text", text: "done" }] } });
+    const padLine = (at) => JSON.stringify({ type: "user", timestamp: iso(at), message: { role: "user", content: "p".repeat(4000) } });
+    for (let i = 0; i < 10; i++) {
+      const start = base + i * 5 * 60000;
+      const end = start + 3 * 60000;
+      const type = types[i % 3];
+      const tu = uid("toolu");
+      const agentId = `h${String(i).padStart(3, "0")}${Math.random().toString(16).slice(2, 8)}`;
+      fs.writeFileSync(path.join(h.subDir, `agent-${agentId}.meta.json`), JSON.stringify({ agentType: type, description: `SUBJ-hist-${i}`, toolUseId: tu, spawnDepth: 1 }));
+      const file = path.join(h.subDir, `agent-${agentId}.jsonl`);
+      const lines = [userPrompt(h.cwd, "simulated sub prompt", start)];
+      for (let k = 0; k < Math.floor((padMb * 1024 * 1024) / 4100); k++) lines.push(padLine(start + 1000));
+      lines.push(usageLine(start + 60000, (i + 1) * 1000, 500), endLine(end));
+      fs.writeFileSync(file, lines.join("\n") + "\n");
+      fs.utimesSync(file, new Date(end), new Date(end));
+      fs.appendFileSync(h.main, [toolUse(tu, "Agent", { subagent_type: type, description: `SUBJ-hist-${i}`, prompt: "simulated" }, "tool_use", start), toolResult(tu, "ok", end)].join("\n") + "\n");
+      if (i >= 2) console.log(`EXPECT hist ${agentId} start=${start} end=${end} tokens=${(i + 1) * 1000 + 500}`);
+    }
+    console.log("EXPECT hist-archived 2");
+    log("historia: 10 finished subagents");
+  }
+
   console.log("READY islas");
   const plan = (input) => {
     const id = uid("toolu");
@@ -1883,7 +1919,7 @@ async function islasScenario() {
   const q = uid("toolu");
   append(s.main, [askQuestion(q)], "main asks");
   console.log(`EXPECT question ${now()}`);
-  if (args.answer) {
+  if (args.answer || args.repeat) {
     await sleep(gapMs);
     append(s.main, [answer(q)], "the user answers");
     const end = now();
@@ -1893,6 +1929,39 @@ async function islasScenario() {
     console.log(`EXPECT session-elapsed ${end - Math.min(regStart, first)}`);
   } else {
     console.log("NOTE turn-end needs --answer (without it the question stays pending)");
+  }
+  if (args.repeat) {
+    // P7: a new prompt; Main launches the architect a second time
+    await next("repeat: new prompt, main launches the architect #2");
+    append(s.main, [userPrompt(s.cwd, "second request")], "new prompt");
+    const tA2 = uid("toolu");
+    append(s.main, [toolUse(tA2, "Agent", { subagent_type: "gaisser-agents:software-architect", description: "SUBJ-architect-2", prompt: "simulated" })], "main launches architect #2");
+    const arch2 = launch("gaisser-agents:software-architect", "SUBJ-architect-2", "main", 1, tA2);
+    append(arch2.file, [userPrompt(s.cwd, "simulated sub prompt"), toolUse(uid("toolu"), "Read", { file_path: "src/a2.ts" })], "architect #2 works");
+    console.log(`EXPECT repeat arch2 ${arch2.agentId}`);
+
+    // P8: the architect #2 returns; Main launches the coder #2 (foreground), which launches the tester #2
+    await next("repeat: the architect #2 returns; main launches the coder #2, which launches the tester #2");
+    append(arch2.file, [endTurn()], "architect #2 ends");
+    append(s.main, [toolResult(tA2, "Plan ready again.")], "result of the architect #2");
+    const tC2 = uid("toolu");
+    append(s.main, [toolUse(tC2, "Agent", { subagent_type: "gaisser-agents:software-engineer", description: "SUBJ-coder-2", prompt: "simulated" })], "main launches coder #2");
+    const coder2 = launch("gaisser-agents:software-engineer", "SUBJ-coder-2", "main", 1, tC2);
+    append(coder2.file, [userPrompt(s.cwd, "simulated sub prompt"), toolUse(uid("toolu"), "Read", { file_path: "src/b2.ts" })], "coder #2 works");
+    console.log(`EXPECT repeat coder2 ${coder2.agentId}`);
+    const tT2 = uid("toolu");
+    append(coder2.file, [toolUse(tT2, "Agent", { subagent_type: "gaisser-agents:software-test-engineer", description: "SUBJ-tester-2", prompt: "simulated" })], "coder #2 launches tester #2");
+    const tester2 = launch("gaisser-agents:software-test-engineer", "SUBJ-tester-2", coder2.agentId, 2, tT2);
+    append(tester2.file, [userPrompt(s.cwd, "simulated sub prompt"), toolUse(uid("toolu"), "Read", { file_path: "src/c2.ts" })], "tester #2 works");
+    console.log(`EXPECT repeat tester2 ${tester2.agentId}`);
+
+    // P9: the tester #2 returns to the coder #2, the coder #2 returns to Main, the turn ends
+    await next("repeat: the tester #2 returns; the coder #2 returns; the turn ends");
+    append(tester2.file, [endTurn()], "tester #2 ends");
+    append(coder2.file, [toolResult(tT2, "Tests pass again."), endTurn()], "result of the tester #2; coder #2 ends");
+    append(s.main, [toolResult(tC2, "Done again.")], "result of the coder #2");
+    const end2 = now();
+    append(s.main, [endTurn(end2), stopHook(end2)], "main ends the second turn");
   }
   console.log("DONE islas");
   await hold(args.hold === true || args.hold === undefined ? Number(args.seconds ?? 600) : Number(args.hold));

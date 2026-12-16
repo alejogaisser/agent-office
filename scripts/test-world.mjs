@@ -1,0 +1,204 @@
+// Fase 1.1: checks of the island per role (F11-AC6). Bundles ui/src/view-models.ts with the esbuild that Vite brings
+// (nothing is added to package.json) into a temp .mjs and imports it. Synthetic sessions only.
+import { createRequire } from "node:module";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, dirname } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+let esbuild;
+try {
+  esbuild = createRequire(join(root, "ui", "package.json"))("esbuild");
+} catch (e) {
+  console.error("FAIL esbuild not found in ui/node_modules (Vite no longer brings it?).", e.message);
+  process.exit(1);
+}
+const dir = mkdtempSync(join(tmpdir(), "test-world-"));
+const out = join(dir, "view-models.mjs");
+let failed = false;
+const check = (name, fn) => {
+  try {
+    fn();
+    console.log(`CHECK ${name} ok`);
+  } catch (e) {
+    failed = true;
+    console.log(`FAIL ${name}: ${e.message}`);
+  }
+};
+const eq = (a, b, m) => {
+  if (a !== b) throw new Error(`${m ?? "expected"}: got ${JSON.stringify(a)}, want ${JSON.stringify(b)}`);
+};
+const ok = (c, m) => {
+  if (!c) throw new Error(m);
+};
+
+const MIN = 60_000;
+const NOW = 1_800_000_000_000;
+const ROLES = {
+  main: { key: "main", label: "Main", color: "#fff", team: null, room: "boss" },
+  coder: { key: "software-engineer", label: "Coder", color: "#0f0", team: "software", room: "software-engineer" },
+  tester: { key: "software-test-engineer", label: "Tester", color: "#ff0", team: "software", room: "software-test-engineer" },
+  arch: { key: "software-architect", label: "Architect", color: "#00f", team: "software", room: "software-architect" },
+};
+const agent = (id, role, o = {}) => ({
+  id,
+  parentId: id === "main" ? null : "main",
+  role: ROLES[role],
+  description: null,
+  activity: "done",
+  toolName: null,
+  target: null,
+  activitySince: NOW - 10 * MIN,
+  startedAt: NOW - 20 * MIN,
+  lastActivityAt: NOW - 10 * MIN,
+  tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, partial: false },
+  model: null,
+  spawnDepth: 1,
+  countedTenths: 10_000,
+  ...o,
+});
+const session = (agents, o = {}) => ({
+  id: "s1",
+  title: "Sesion",
+  displayName: "Sesion",
+  project: "p",
+  cwd: "C:\\p",
+  gitBranch: null,
+  status: "working",
+  wait: null,
+  waitDetail: null,
+  source: "mtime",
+  startedAt: NOW - 60 * MIN,
+  lastActivityAt: NOW,
+  agents: [agent("main", "main", { activity: "thinking", startedAt: NOW - 60 * MIN, countedTenths: 0 }), ...agents],
+  archivedDone: 0,
+  activeTeams: ["software"],
+  ...o,
+});
+const rt = (key, calls, doneWorkedMs, countedTenths) => ({ key, calls, doneWorkedMs, countedTenths, tokensPartial: false });
+const sub = (w, key) => w.islands.find((i) => i.agentId === `role:${ROLES[key].key}`);
+
+try {
+  await esbuild.build({ entryPoints: [join(root, "ui/src/view-models.ts")], bundle: true, format: "esm", platform: "node", outfile: out, logLevel: "silent" });
+  const { worldModel, islandIdOf, islandRelay } = await import(pathToFileURL(out).href);
+
+  check("merge", () => {
+    const one = session([agent("t1", "tester")]);
+    const two = session([agent("t1", "tester"), agent("t2", "tester", { startedAt: NOW - 5 * MIN })]);
+    const w1 = worldModel(one, NOW);
+    const w2 = worldModel(two, NOW);
+    eq(w1.islands.length, 1);
+    eq(w2.islands.length, 1, "two testers, one island");
+    eq(w1.islands[0].agentId, w2.islands[0].agentId, "stable id");
+    eq(w2.islands[0].agentId, "role:software-test-engineer");
+    eq(w2.islands[0].roleKey, "software-test-engineer");
+  });
+
+  check("id", () => {
+    const s = session([agent("t1", "tester")]);
+    eq(islandIdOf(s, "main"), "main");
+    eq(islandIdOf(s, "t1"), "role:software-test-engineer");
+    eq(islandIdOf(s, "zzz"), "zzz");
+    eq(islandIdOf(null, "t1"), "t1");
+  });
+
+  check("mark", () => {
+    const working = session([agent("t1", "tester", { activity: "done" }), agent("t2", "tester", { activity: "running", activitySince: NOW - MIN })]);
+    eq(sub(worldModel(working, NOW), "tester").mark, "work");
+    eq(sub(worldModel(working, NOW), "tester").statusText, "En ejecución");
+    const waiting = session([agent("t1", "tester", { activity: "waiting" }), agent("t2", "tester", { activity: "done" })]);
+    eq(sub(worldModel(waiting, NOW), "tester").mark, "wait");
+    const done = session([agent("t1", "tester"), agent("t2", "tester")]);
+    eq(sub(worldModel(done, NOW), "tester").mark, "done");
+    eq(sub(worldModel(done, NOW), "tester").statusText, "Terminó");
+  });
+
+  check("totals", () => {
+    const base = [agent("t1", "tester", { startedAt: NOW - 40 * MIN, lastActivityAt: NOW - 30 * MIN }), agent("t2", "tester", { startedAt: NOW - 20 * MIN, lastActivityAt: NOW - 10 * MIN })];
+    const noRt = sub(worldModel(session(base), NOW), "tester");
+    eq(noRt.name, "Tester x2");
+    eq(noRt.timeText, "20 m");
+    eq(noRt.tokensText, "2k tokens");
+    const withRt = sub(worldModel(session(base, { roleTotals: [rt("software-test-engineer", 12, 90 * MIN, 120_000)] }), NOW), "tester");
+    eq(withRt.name, "Tester x12");
+    eq(withRt.timeText, "1 h 30 m");
+    eq(withRt.tokensText, "12k tokens");
+    const live = [agent("t1", "tester", { startedAt: NOW - 40 * MIN, lastActivityAt: NOW - 30 * MIN }), agent("t2", "tester", { activity: "running", startedAt: NOW - 5 * MIN, lastActivityAt: NOW })];
+    eq(sub(worldModel(session(live), NOW), "tester").timeText, "15 m", "done 10 m + live 5 m");
+    eq(sub(worldModel(session([agent("t1", "tester")]), NOW), "tester").name, "Tester", "no counter with one call");
+    eq(sub(worldModel(session([agent("t1", "tester")], { roleTotals: [rt("software-test-engineer", 1, 10 * MIN, 10_000)] }), NOW), "tester").name, "Tester");
+  });
+
+  check("parent", () => {
+    const s = session([
+      agent("c1", "coder", { startedAt: NOW - 30 * MIN }),
+      agent("t1", "tester", { parentId: "c1", startedAt: NOW - 20 * MIN }),
+    ]);
+    const w = worldModel(s, NOW);
+    eq(sub(w, "coder").parentId, "main");
+    eq(sub(w, "tester").parentId, "role:software-engineer");
+    const orphan = session([agent("t1", "tester", { parentId: "gone" })]);
+    eq(sub(worldModel(orphan, NOW), "tester").parentId, "main", "archived parent");
+  });
+
+  check("cycle", () => {
+    const swap = session([
+      agent("c1", "coder", { parentId: "t1", startedAt: NOW - 30 * MIN }),
+      agent("t1", "tester", { parentId: "c1", startedAt: NOW - 20 * MIN }),
+    ]);
+    const w = worldModel(swap, NOW);
+    ok(w.islands.some((i) => i.parentId === "main"), "one island hangs from main");
+    for (const i of w.islands) {
+      const seen = new Set();
+      let cur = i.parentId;
+      while (cur && cur !== "main") {
+        ok(!seen.has(cur) && cur !== i.agentId, `loop at ${i.agentId}`);
+        seen.add(cur);
+        cur = w.islands.find((x) => x.agentId === cur)?.parentId ?? null;
+      }
+    }
+    const self = session([agent("c1", "coder", { startedAt: NOW - 30 * MIN }), agent("c2", "coder", { parentId: "c1", startedAt: NOW - 20 * MIN })]);
+    eq(sub(worldModel(self, NOW), "coder").parentId, "main", "coder under coder");
+  });
+
+  check("archived", () => {
+    const s = session([agent("t1", "tester"), agent("c1", "coder")], {
+      archivedDone: 5,
+      roleTotals: [rt("software-architect", 2, 0, 0), rt("software-engineer", 1, 0, 0), rt("software-test-engineer", 1, 0, 0)],
+    });
+    eq(worldModel(s, NOW).archived, 1, "3 keys, 2 islands");
+    eq(worldModel(session([agent("t1", "tester")], { archivedDone: 4 }), NOW).archived, 4, "without roleTotals");
+  });
+
+  check("relay", () => {
+    const s = session([
+      agent("c1", "coder", { startedAt: NOW - 30 * MIN }),
+      agent("c2", "coder", { startedAt: NOW - 10 * MIN }),
+      agent("t2", "tester", { parentId: "c2", startedAt: NOW - 9 * MIN }),
+    ]);
+    const spawn = islandRelay(s, { kind: "spawn", fromAgentId: "c2", toAgentId: "t2", atMs: 5 });
+    eq(spawn.fromAgentId, "role:software-engineer");
+    eq(spawn.toAgentId, "role:software-test-engineer");
+    eq(spawn.kind, "spawn");
+    eq(spawn.atMs, 5);
+    const back = islandRelay(s, { kind: "return", fromAgentId: "t2", toAgentId: "c2", atMs: 6 });
+    eq(back.fromAgentId, "role:software-test-engineer");
+    eq(back.toAgentId, "role:software-engineer");
+    eq(islandRelay(s, { kind: "spawn", fromAgentId: "c1", toAgentId: "c2", atMs: 7 }), null, "same role");
+    eq(islandRelay(s, { kind: "report", fromAgentId: "c2", toAgentId: "main", atMs: 8 }).toAgentId, "main");
+  });
+
+  check("shape", () => {
+    const w = worldModel(session([agent("t1", "tester")]), NOW);
+    eq(Object.keys(w.islands[0]).sort().join(","), "agentId,mark,name,parentId,roleKey,startedAt,statusText,timeText,tokensText");
+    eq(Object.keys(w).sort().join(","), "activeAgentId,archived,elapsedText,islands,main,sessionId,stage,title");
+    eq(Object.keys(w.main).length, 9);
+    eq(w.activeAgentId, "main", "main works, no subagent does");
+    const w2 = worldModel(session([agent("t1", "tester", { activity: "running" })]), NOW);
+    eq(w2.activeAgentId, "role:software-test-engineer");
+  });
+} finally {
+  rmSync(dir, { recursive: true, force: true });
+}
+process.exit(failed ? 1 : 0);

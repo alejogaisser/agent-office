@@ -8,6 +8,7 @@
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
     "test:chat": "node ../scripts/test-chat.mjs",
+    "test:world": "node ../scripts/test-world.mjs",
     "tauri": "tauri"
   },
   "dependencies": {

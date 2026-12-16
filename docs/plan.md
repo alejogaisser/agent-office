@@ -673,6 +673,298 @@ export interface ChatApi { say(line: ChatLine): void; setHistory(lines: ChatLine
 ## Revisions (11)
 - 2026-12-16: se escribieron los ADR propuestos en `docs/decisions/`: 0021 (dar por terminada en el core), 0022 (última señal de vida con hora), 0023 (etapas cierran con el turno), 0024 (segundo plano), 0025 (eventos de historia) y 0027 (voz de juego del chat, con `ChatLine.urgent` de la revisión 7). El 0026 es el de Codex y no se tocó. Las 5 lecciones del run están en `docs/lessons-learned.md`. Solo documentación.
 
+## Revisions (12)
+- 2026-12-16: se agrega la sección **Fase 1.1** (abajo), con dos arreglos que salieron con datos reales sobre 664369c: los subagentes terminados con «recién · 0 tokens» y una isla por rol. Los IDs son `F11-AC<n>`. No cambia ningún AC anterior.
+
+## Fase 1.1 · Subagentes terminados con datos reales + una isla por rol
+
+> Rama `fase1-ui-limpia` (PR #7), sobre 664369c. Carril Claude. **La escena no cambia** (`ui/src/scene/**`, `hud.ts`, `chat.ts`, `styles.css` y `world-api.ts` quedan como están).
+
+### Handoff (Fase 1.1)
+
+#### Goal
+1. Los subagentes terminados que se muestran tienen inicio, fin y tokens reales, nunca «recién · 0 tokens».
+2. El mundo muestra **una isla por rol**. Cada isla tiene el estado de su instancia más relevante, un contador de llamadas («Tester x4») y el tiempo y los tokens sumados de todas las llamadas.
+
+#### Context
+- **Causa del bug 1** (`office.rs`, `add_sub`, ~530):
+  - el transcript solo se parsea si `sf.mtime_ms >= cutoff` (`now − active_window_minutes`, 30 min por defecto);
+  - si no, el tracker nace con `started_at = now` (`AgentTracker::new`, `reducer.rs:80-93`), se llama a `mark_done(now)` (`activity_since = now`) y los tokens quedan en 0 con `partial = true`;
+  - la isla muestra `clock(lastActivityAt − startedAt)` (`view-models.ts:160-168`), donde `lastActivityAt = mtime` es menor que `startedAt = now`. El resultado negativo da «recién».
+- **Evidencia** (`office-dump` sobre una sesión real): 7 de los 8 subagentes mostrados tienen `startedAt` igual a la hora del dump y los tokens en 0. Los archivos pesan de 0,35 a 7,4 MB, y `max_initial_read_bytes` es de 8 MiB.
+- **Archivado hoy, en el core** (`views`, `office.rs:872-889`): los Done se ordenan por `last_activity_at` y quedan los `max_done_shown` (8) más recientes. El resto se cuenta en `archived_done`, a nivel de instancia. Tres tests existentes lo fijan (`qa_extra.rs:301`, `tasks.rs:475`, `tasks.rs:696`).
+- **Por qué no alcanza con agregar solo en la vista:** la UI recibe como mucho 8 instancias terminadas por sesión. Con eso no puede contar «x12» ni sumar el tiempo y los tokens de las instancias archivadas. Por eso el core suma **totales por rol** (un campo aditivo) y sigue siendo por agente. La vista arma las islas por rol.
+- **Escena** (`scene/index.ts`):
+  - usa `IslandModel.agentId` como clave opaca (islas, etiquetas, rutas);
+  - valida `relay` con `to.parentId === from.agentId` para `spawn` y `from.parentId === to.agentId` para la vuelta (697-698);
+  - no vuelve a expandir una isla que ya existe (704);
+  - conserva el centro de una isla que ya existe (`voxel-layout.ts:55`);
+  - la etiqueta es `name` más `timeText · tokensText` (192-195).
+  
+  Con ids de rol estables y relevos traducidos, no hace falta tocarla.
+- **Lecciones aplicadas:**
+  - un fixture regrabado usa offsets desde el inicio del guion;
+  - el core emite `delegated` antes de que exista el archivo del sub;
+  - no se usan mayúsculas con tilde ni glifos sin verificar en Monocraft.
+
+#### Constraints
+- Solo lectura sobre `~/.claude`. No se agregan dependencias (ADR 0001). Los campos nuevos del core son aditivos y los tests existentes no se modifican.
+- ADR 0004/0008: ≤500 MB privados y ≤40 MB de host, render a demanda. Las sesiones que se descartan (`add_if_alive` rechazada o `try_add_waiting` sin espera) **no leen ningún subagente de más**.
+- Lectura al arrancar, por sesión que se queda:
+  - se parsean como mucho `max_done_shown` subagentes viejos;
+  - cada uno lee como mucho `max_initial_read_bytes`;
+  - entre todos suman como mucho `4 × max_initial_read_bytes` (32 MiB con los valores por defecto);
+  - se leen de a uno.
+- Ningún subagente sin parsear tiene `started_at = now`.
+- El contrato `WorldModel` / `IslandModel` / `RelayEvent` / `WorldApi` no cambia de forma. `ChatLine` sigue siendo por instancia.
+- La escena, `hud.ts`, `chat.ts` y `styles.css` no se tocan (carril Codex).
+
+#### Files to touch
+- **Core (5):**
+  - `crates/office-core/src/office.rs`
+  - `crates/office-core/src/reducer.rs`
+  - `crates/office-core/src/discovery.rs`
+  - `crates/office-core/src/model.rs`
+  - crear `crates/office-core/tests/fase11.rs`
+- **UI (5):**
+  - `ui/src/types.ts`
+  - `ui/src/view-models.ts`
+  - `ui/src/main.ts`
+  - `ui/src/dev/fixture.ts`
+  - crear `ui/src/dev/islas-roles.ndjson`
+- **Otros (4):**
+  - `scripts/simulate.mjs`
+  - crear `scripts/test-world.mjs`
+  - `ui/package.json` (solo el script `test:world`)
+  - `README.md` (un párrafo)
+- **Carril Codex:** nada obligatorio. Queda un pedido opcional en «Open questions» (el glifo «×»).
+
+#### Out of scope
+- Cambiar `archived_done` del core o los defaults de `max_done_shown` y `active_window_minutes`.
+- Parsear las instancias archivadas para sumar sus tokens (ver «Open questions» 1).
+- Cambiar la escena o el contrato.
+- Agrupar por rol en el chat o en la historia.
+- Merge a `main` o push.
+
+#### Acceptance criteria
+**Preparación:**
+- **R2** = `node scripts/simulate.mjs --root $tmp --scenario islas --with-history --hold`.
+- **R3** = `node scripts/simulate.mjs --root $tmp --scenario islas --answer --repeat --hold`.
+- **D** y **F**, como en Fase 1. **FR** = F con `&roles=1`.
+- Nunca se usa el `~/.claude` real.
+
+- **F11-AC1 Build y regresión**
+  - Comprobar: `cargo test -p office-core`; `cargo test -p agent-office --lib`; `npm --prefix ui run build`; `node scripts/check-tokens.mjs`; `npm --prefix ui run test:chat`; `git diff --name-only --diff-filter=MD 664369c -- crates/office-core/tests`.
+  - Pasa: todos salen con código 0 y el diff no imprime nada.
+- **F11-AC2 Tests nuevos**
+  - Comprobar: `cargo test -p office-core --test fase11 -- --list`, y después correrlos.
+  - Pasa: están los 7 tests de K5 y todos pasan.
+- **F11-AC3 Terminados con datos reales**
+  - Comprobar: R2 y D.
+  - Pasa, en «Sim Historia»:
+    - hay exactamente 8 agentes `done`, y su `archivedDone` es 2;
+    - cada uno tiene `startedAt` y `lastActivityAt` iguales a `EXPECT hist <id> start=… end=…` (±1 s) y `countedTenths` igual a `tokens × 10`;
+    - ningún agente de la salida tiene `startedAt` a menos de 60 s de la hora del dump ni `startedAt > lastActivityAt`;
+    - `roleTotals` suma `calls` = 10.
+- **F11-AC4 Tope de bytes y respaldo**
+  - Comprobar: los tests `done_parse_respects_byte_budget` y `unparsed_start_falls_back_never_now`.
+  - Pasa:
+    - con `max_initial_read_bytes = 4096` se parsean solo los subagentes que entran en 16 KiB;
+    - los demás que se muestran tienen tokens en 0, `tokensPartial` y `startedAt` igual a su primera marca de tiempo;
+    - un archivo sin una línea completa en los primeros 16 KiB nunca da `startedAt > mtime` ni `now`.
+- **F11-AC5 Costo de arranque**
+  - Comprobar:
+    - R2 con `--history-mb 3` (10 archivos de unos 3 MB);
+    - `cargo build --release -p office-core --bin office-dump`;
+    - tres veces `Measure-Command { target\release\office-dump --once --claude-dir $tmp --usage-dir $u }`;
+    - la app release apuntando a `$tmp` y `scripts/measure-resources.ps1 -Seconds 60`.
+  - Pasa: la mediana es ≤2,0 s, `privateMB` ≤500 y el host ≤40 MB.
+- **F11-AC6 Isla por rol (lógica)**
+  - Comprobar: `node scripts/test-world.mjs` (o `npm --prefix ui run test:world`).
+  - Pasa: imprime `CHECK merge ok`, `CHECK id ok`, `CHECK mark ok`, `CHECK totals ok`, `CHECK parent ok`, `CHECK cycle ok`, `CHECK archived ok`, `CHECK relay ok` y `CHECK shape ok`, ninguna línea `FAIL`, y sale con código 0. Los casos están en U4.
+- **F11-AC7 Core sigue por agente**
+  - Comprobar: R3 hasta `DONE islas`; D; `office-dump --story <sid>`.
+  - Pasa:
+    - `agents` tiene 2 instancias de cada rol (architect, engineer, test-engineer), con ids distintos;
+    - `roleTotals` tiene `calls: 2` para esos 3 roles;
+    - la historia tiene 2 `delegated` hacia cada rol, y el segundo coder→tester va de `EXPECT repeat coder2` a `EXPECT repeat tester2`.
+- **F11-AC8 Se ve una isla por rol**
+  - Comprobar: la app durante R3, y después FR (una vuelta). En DevTools: `__ao.world()` y `world.debug()` (F3) antes y después del tramo repetido.
+  - Pasa:
+    - al final hay exactamente 3 islas de subagente, con `agentId` `role:<key>` y `name` terminado en ` x2`;
+    - la isla del tester tiene `parentId` = la isla del coder;
+    - `islands` = 4 en F3;
+    - durante el tramo repetido, `expansions` no sube y `packets` sube exactamente en la cantidad de relevos del tramo (FR: 6).
+- **F11-AC9 Estado activo y totales**
+  - Comprobar: FR, en el paso donde el tester #2 trabaja y el #1 ya terminó; después, al final.
+  - Pasa:
+    - en el primero, la isla del tester tiene `mark: "work"` y su `timeText` es igual a `clock(trabajado #1 + (now − startedAt #2))`;
+    - al final tiene `mark: "done"` y `tokensText` igual a la suma de las dos instancias.
+- **F11-AC10 Chat por instancia**
+  - Comprobar: FR; `__ao.story()` al final.
+  - Pasa:
+    - las líneas del tramo tienen `speakerAgentId` = el id de la instancia (`fx-arch-2`, …), no `role:…`;
+    - al tocar una caja, la cámara va a la isla del rol (`islandIdOf`, cubierto en `CHECK relay`).
+- **F11-AC11 La escena no se tocó**
+  - Comprobar: `git diff --name-only 664369c -- ui/src/scene ui/src/hud.ts ui/src/chat.ts ui/src/styles.css ui/src/world-api.ts`.
+  - Pasa: no imprime nada.
+- **F11-AC12 Sin regresión de Fase 1**
+  - Comprobar: F sin `roles`, y R sin `--repeat` ni `--with-history`.
+  - Pasa:
+    - F1-AC8, F1-AC10 y F1-AC20 siguen pasando;
+    - los nombres de las islas no llevan contador, porque cada rol se llama una vez;
+    - `rg -c "islas-roles|fx-arch-2" ui/dist` da 0.
+- **F11-AC13 Docs**
+  - Comprobar: `rg -n "isla por rol|x2|roleTotals" README.md`.
+  - Pasa: hay ≥2 resultados.
+
+### Design decisions and trade-offs (Fase 1.1)
+- **Hidratar después de decidir, no al leer.** `add_session` crea los subagentes viejos sin parsear (`Skip`), con tiempos provisorios iguales al `mtime`. Solo cuando la sesión se queda (`add_if_alive` o `try_add_waiting` con `keep == true`), `hydrate_finished` parsea los `max_done_shown` más recientes por `mtime`. Así una sesión que se descarta no lee nada de más.
+  - Rechazado: parsear dentro de `add_sub`. Leería hasta 64 MiB por cada sesión sondeada y descartada en el escaneo de 240 min.
+- **Modo explícito** `enum SubRead { Live, Finished, Skip }` en lugar del `cutoff`:
+  - `Live` es lo de hoy cuando `parse = true`;
+  - `Finished` parsea y después termina el sub en su último evento (`finish_at(last_activity_at)`), aunque el resultado del spawn haya quedado antes de la cola de Main;
+  - `Skip` no lee, y deja el sub terminado en su `mtime`.
+- **Inicio barato para los no parseados:** se usa la primera marca `timestamp` de los primeros 16 KiB; si no hay, la fecha de creación del archivo; si no, el `mtime`. Siempre es `≤ mtime` y nunca `now`. Se calcula en la hidratación (sesiones que se quedan) y en el reescaneo de `poll`.
+  - Rechazado: usar siempre la fecha de creación. Copiar el archivo la cambia.
+- **Totales por rol en el core, islas en la vista.** `SessionView.role_totals` cubre **todos** los subs, incluidos los archivados. La vista usa `s.agents` para el estado y `roleTotals` para el contador y las sumas. Se mantiene el core por agente, porque la historia, las esperas y los permisos usan ids de agente, y no cambia `archived_done`.
+  - Rechazado: que el core mande todas las instancias. Rompe 3 tests y agranda cada snapshot.
+  - Rechazado: agrupar solo con lo visible. El contador mentiría con más de 8 terminados.
+- **Id de isla** = `role:<role.key>`. `main` sigue siendo `main`. Un sub sin meta todavía (`subagent`) va a la isla `role:subagent` hasta que llega su rol.
+- **Relevos y foco** se traducen en `main.ts` con funciones puras de `view-models.ts`. La escena sigue recibiendo ids opacos.
+- **Contador en ASCII:** `"<label> x<n>"`, solo si `n > 1`. «×» no está verificado en Monocraft (ver «Open questions» 2).
+
+**Contrato nuevo** (aditivo; `world-api.ts` no cambia):
+```rust
+// model.rs
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoleTotal { pub key: String, pub calls: u32, pub done_worked_ms: i64, pub counted_tenths: u64, pub tokens_partial: bool }
+// SessionView: #[serde(default, skip_serializing_if = "Vec::is_empty")] pub role_totals: Vec<RoleTotal>,  // ordenado por key
+```
+```ts
+// types.ts
+export interface RoleTotal { key: string; calls: number; doneWorkedMs: number; countedTenths: number; tokensPartial: boolean }
+// SessionView: roleTotals?: RoleTotal[]
+// view-models.ts
+export function islandIdOf(s: SessionView | null, agentId: string): string          // "main" → "main"; instancia conocida → `role:${role.key}`; si no, agentId
+export function islandRelay(s: SessionView, ev: RelayEvent): RelayEvent | null      // traduce from/to; null si caen en la misma isla
+```
+
+### Risks and edge cases (Fase 1.1)
+- **Tokens de instancias archivadas sin parsear.** Si al arrancar hay más de 8 terminados viejos, la suma de tokens del rol no los incluye. `tokensPartial` lo marca. El contador y el tiempo sí son completos, porque el tiempo usa el inicio barato y el `mtime`. Mientras la app corre, todo sub nuevo se parsea (`Live`).
+- **Costo:** como mucho 32 MiB por sesión que se queda, de a un archivo por vez. El pico transitorio es de unos 8 MiB más el parseo. Lo mide F11-AC5. Si se pasa, se baja el factor de 4 a 2.
+- **El padre de una isla cambia entre llamadas** (tester lanzado por Main y después por el coder). La ruta se rearma y el centro queda donde estaba. Una vuelta de una instancia vieja cuyo padre ya no es el de la isla se descarta en la escena, así que no sale ese paquete. Se acepta.
+- **Ciclos:** coder→tester→coder entre representantes, o coder→coder. La vista rompe el ciclo (U2) y un relevo que cae en la misma isla se descarta (`null`).
+- **Padre archivado:** si la instancia padre no está en `s.agents`, la isla cuelga de `main`.
+- **Isla `role:subagent` pasajera:** si el meta llega tarde, aparece y se va. Ya pasaba algo parecido por agente.
+- **`WorldModel.archived` pasa a contar islas**, no instancias. El cartel «+N archivadas» de Main cuenta islas. Sin `roleTotals` (fixture viejo), se usa `archivedDone` como hoy.
+- **Tests existentes:** si alguno asume subs viejos sin parsear o con inicio `now`, hay que avisar y no editarlo.
+- **Fixture:** el tramo nuevo va en un archivo aparte, detrás de `roles=1`, para no mover F1-AC10 (≤120 s) ni F1-AC20 (9 líneas).
+
+### Ordered steps (Fase 1.1)
+**K. Core**
+- K1. `reducer.rs`: agregar `pub fn finish_at(&mut self, t: i64)`. Limpia `pending`, pone `activity = Done` y `activity_since = t`, aunque ya esté Done. `mark_done` no cambia.
+- K2. `discovery.rs`:
+  - `pub fn first_ts(path: &Path, max_bytes: usize) -> Option<i64>`: lee como mucho `max_bytes` desde el inicio; para cada línea completa (como mucho 8), hace `serde_json::from_slice` a una struct local `{ timestamp: Option<String> }` y llama `line::parse_ts`; devuelve la primera mayor que 0;
+  - `pub fn created_ms(path: &Path) -> Option<i64>` (`metadata().created()`).
+- K3. `office.rs`:
+  - `enum SubRead { Live, Finished, Skip }`; `const DONE_PARSE_BUDGET_FACTOR: u64 = 4;` y `const HEAD_TS_BYTES: usize = 16 * 1024;`; `Sub` suma `skipped: bool`.
+  - `add_sub(&mut self, sf: SubFiles, mode: SubRead, now: i64, max_initial: u64, announced: bool)`:
+    - `Live`: igual que hoy con `parse = true`.
+    - `Finished` y `Skip`: antes de leer, `started_at`, `last_activity_at` y `activity_since` = `sf.mtime_ms`.
+    - `Finished`: `LastBytes(max_initial)`, `read_agent` y después `finish_at(last_activity_at)`. `tokens.partial` = `truncated_start`.
+    - `Skip`: `StartAt::End`, `finish_at(sf.mtime_ms)`, `partial = true`, `skipped = true` y `resolve(now)`.
+  - `fn cheap_start(&mut self, id: &str)`: `started_at = first_ts(path, HEAD_TS_BYTES).or_else(|| created_ms(path)).filter(|t| *t > 0 && *t <= mtime).unwrap_or(mtime)`.
+  - `fn hydrate_finished(&mut self, keep: usize, max_initial: u64, now: i64)`:
+    - toma los subs con `skipped`, ordenados por `mtime` descendente y después por id;
+    - para los primeros `keep`, el costo es `min(len del archivo, max_initial)`. Si cabe en el presupuesto (`max_initial × DONE_PARSE_BUDGET_FACTOR`), saca el `Sub`, arma su `SubFiles` (`agent_id`, `tail.path`, `meta_path`, `mtime`) y llama `add_sub(…, Finished, …, announced: true)`. Si no cabe, sigue con el próximo;
+    - a todos los que quedan con `skipped`, les aplica `cheap_start`.
+  - Llamadas:
+    - `add_session`: `Live` si `mtime >= cutoff` y `Skip` si no;
+    - `add_if_alive` y `try_add_waiting`: después de `keep == true`, `hydrate_finished(cfg.max_done_shown, cfg.max_initial_read_bytes, now)`;
+    - reescaneo de `poll` (~1699): `Live` o `Skip` con el mismo criterio, y a `Skip` le aplica `cheap_start` enseguida;
+    - `Class::Sub`: `Live`.
+- K4. `model.rs` y `office.rs`:
+  - `RoleTotal` y `SessionView.role_totals` (contrato de arriba);
+  - en `views()`, se arma un `BTreeMap<key, RoleTotal>` sobre **todos** los `self.subs`: `calls += 1`, `counted_tenths += tokens.counted_tenths()` y `tokens_partial |= tokens.partial`; si es Done, `done_worked_ms += max(0, last_activity_at − started_at)`.
+- K5. `tests/fase11.rs` (con los helpers de `fase1.rs` copiados; `filetime` ya es dev-dependency):
+  - `finished_sub_shown_gets_real_times_and_tokens`
+  - `finished_sub_done_at_last_event` (`activity_since == last_activity_at`)
+  - `finished_subs_parse_capped_by_max_done_shown` (10 viejos: 8 con tokens, `archived_done == 2`, `calls == 10`)
+  - `unparsed_start_is_first_timestamp` (con `max_done_shown = 1`, el `done_worked_ms` del rol incluye `mtime − primer ts` del no parseado)
+  - `done_parse_respects_byte_budget`
+  - `unparsed_start_falls_back_never_now` (primera línea de 20 KiB)
+  - `role_totals_count_all_instances` (3 testers, 2 viejos y 1 vivo, más 1 coder; ordenado por key; serializa `roleTotals` y no aparece sin subs)
+
+**U. UI (Claude)**
+- U1. `types.ts`: agregar `RoleTotal` y `roleTotals?`.
+- U2. `view-models.ts`:
+  - `islandIdOf` e `islandRelay` (firmas de arriba; `import type { RelayEvent } from "./world-api"`).
+  - `worldModel` agrupa `s.agents` sin Main por `role.key`. Por grupo:
+    - **rep** = el que trabaja con `activitySince` más reciente; si no hay, el no terminado con `startedAt` más reciente; si no, el de `startedAt` más reciente (empate por id);
+    - **mark** = `work` si alguno trabaja, `wait` si alguno no terminó, y si no `done`; `statusText = agentStatus(rep.activity)`;
+    - **calls** = `max(rt.calls, n)`, donde `rt` es el `roleTotals` de esa clave, o `n` si no hay;
+    - **tenths** = `max(rt.countedTenths, Σ visibles)`, o `Σ visibles` si no hay `rt`;
+    - **trabajado** = `rt.doneWorkedMs` (o `Σ` de los terminados visibles de `lastActivityAt − startedAt`) más `Σ` de los no terminados de `now − startedAt` (pisos en 0);
+    - **IslandModel**: `agentId: role:<key>`, `roleKey: key`, `name: calls > 1 ? \`${agentName(rep)} x${calls}\` : agentName(rep)`, `timeText: clock(trabajado)`, `tokensText: \`${tokensShort(tenths / 10)} tokens\``, `startedAt: min(startedAt)`;
+    - **parentId** = `islandIdOf(s, rep.parentId ?? "main")`, o `main` si el padre no es una isla del modelo.
+  - Ciclos: en orden de `startedAt`, se sigue la cadena de padres de cada isla con un `Set`; si vuelve a ella misma, su `parentId` pasa a `main`.
+  - Las islas se ordenan por `startedAt` y después por `agentId`.
+  - `activeAgentId` = `islandIdOf(s, activeAgent(s)?.id)`, o `null`.
+  - `archived` = cuántas claves de `roleTotals` no tienen isla; sin `roleTotals`, `s.archivedDone`.
+  - `islandOf`, `cornerModel` y `chatLine` no cambian.
+- U3. `main.ts`:
+  - en `relays()`, cada `world.relay(x)` pasa a `const r = islandRelay(sel, x); if (r) world.relay(r);`;
+  - `chat.onSpeaker((id) => world.focus(islandIdOf(store.selected(), id)))`;
+  - en `syncWorld`, se guarda el último modelo, y en DEV `__ao.world = () => lastWorld`.
+- U4. `scripts/test-world.mjs`: mismo armado que `test-chat.mjs` (esbuild de `ui/node_modules`). Arma `SessionView` sintéticas. Checks:
+  - `merge`: 2 testers dan 1 isla con id estable antes y después del segundo;
+  - `id`: `islandIdOf` para main, una instancia y un id desconocido;
+  - `mark`: work si uno trabaja, wait si uno espera y el otro terminó, done si todos terminaron;
+  - `totals`: con y sin `roleTotals`, `calls` 12 con 2 visibles, el tiempo con uno vivo y `x` solo si `n > 1`;
+  - `parent`: un tester anidado cuelga de `role:<coder>`, y con el padre archivado cuelga de `main`;
+  - `cycle`: coder↔tester y coder→coder terminan en `main`, sin bucle;
+  - `archived`: 3 claves y 2 islas dan 1; sin `roleTotals`, da `archivedDone`;
+  - `relay`: spawn coder#2→tester#2 da `role:coder→role:tester`, handback al revés, y mismo rol da `null`;
+  - `shape`: las claves de `IslandModel` son exactamente las 9 de hoy y las de `WorldModel` las 8.
+  
+  En `ui/package.json` se agrega solo `"test:world": "node ../scripts/test-world.mjs"`.
+
+**S. Simulador, fixture y docs**
+- S1. `simulate.mjs`, escenario `islas`:
+  - `--with-history [--history-mb n]`: sesión «Sim Historia» con un Main reciente (una línea con hora `now`) y 10 subagentes (roles alternados entre architect, engineer y test-engineer):
+    - cada uno tiene `start_i = now − 2 h + i·5 min`, un `usageLine` de `(i+1)·1000` de entrada y 500 de salida, y `endTurn` en `start_i + 3 min`;
+    - el `toolUse` y el `toolResult` correspondientes van en Main;
+    - `fs.utimesSync` pone el `mtime` = el fin;
+    - `--history-mb` rellena con líneas `user` sin `usage` hasta n MB;
+    - imprime `EXPECT hist <agentId> start=<ms> end=<ms> tokens=<contados>` para los 8 más nuevos y `EXPECT hist-archived 2`.
+  - `--repeat` (implica `--answer`): P7, prompt nuevo y Main lanza al architect #2; P8, el #2 vuelve y Main lanza al coder #2 en primer plano, que lanza al tester #2; P9, el tester #2 vuelve al coder #2, el coder #2 vuelve a Main y `end_turn`. Imprime `EXPECT repeat arch2|coder2|tester2 <agentId>`.
+  - Actualizar el comentario de uso (línea 60).
+- S2. `ui/src/dev/islas-roles.ndjson`:
+  - se escribe a mano con la misma forma de mensaje que `islas.ndjson`, con `t` posteriores a su último `t` (cada 2-3 s) y offsets relativos al guion;
+  - agentes `fx-arch-2`, `fx-coder-2` y `fx-tester-2`, con el mismo `role` que sus pares;
+  - lleva 6 relevos (spawn Main→arch2, report arch2→Main, spawn Main→coder2, spawn coder2→tester2, report tester2→coder2, report coder2→Main), con su `story` (`seq` siguiendo el último) y `turnEnded`;
+  - un paso donde el tester #2 trabaja mientras el #1 está `done`.
+  
+  En `fixture.ts`, se agrega `import rolesRaw from "./islas-roles.ndjson?raw"`, y se concatena al guion solo si `query.get("roles") === "1"`. Se documenta en la cabecera.
+- S3. `README.md` (Interface): un párrafo sobre la isla por rol, el contador «x2», los totales sumados y `roleTotals`.
+- V. Correr F11-AC1 a F11-AC13 y anotar en la nota de coordinación «Fase 1.1 <hash>»: la escena no se tocó y el contrato no cambió.
+
+### Open questions and assumptions (Fase 1.1)
+1. **Supuesto, para confirmar:** los tokens de las instancias archivadas sin parsear no se suman a la isla de su rol (`tokensPartial`). Si el usuario quiere sumas exactas desde el arranque, `hydrate_finished` puede parsear todos los terminados de los roles visibles dentro del mismo tope de 32 MiB.
+2. El contador usa «x2» en ASCII. Si Codex (o una captura) confirma que Monocraft tiene «×» (U+00D7), se cambia solo la cadena en `worldModel`.
+3. **Supuesto:** el estado y el padre de la isla salen del representante (el que trabaja, si no el último). El tiempo es la suma de duraciones, no el tiempo de reloj desde la primera llamada.
+4. Control opcional del usuario, solo lectura: `office-dump --once` sobre su sesión real, para confirmar que ya no aparece «recién · 0 tokens». No es un AC, por la regla de no usar el `~/.claude` real.
+
+### Memory (Fase 1.1)
+- Records para cuando termine el run:
+  - **0028**: una isla por rol. El core suma `role_totals` sobre todos los subs y sigue por agente; la vista arma las islas (`role:<key>`) y traduce relevos y foco.
+  - **0029**: los subagentes terminados se hidratan después de decidir que la sesión se queda: los `max_done_shown` más nuevos, con un tope de `4 × max_initial_read_bytes`. Un sub sin leer nunca tiene inicio `now`.
+- Lecciones:
+  - (1) Un valor por defecto `now` para datos que no se leyeron se ve como «recién»: el respaldo tiene que ser un dato del archivo (`mtime` o primera marca).
+  - (2) Si el core recorta una lista, la UI no puede agregar sobre ella: los totales van en el core.
+
 ## Anexo A · Handoff para Codex (copiar tal cual a `docs/handoff-codex-voxel.md`)
 
 # Agent Office · Mundo voxel de islas flotantes · Handoff para Codex
