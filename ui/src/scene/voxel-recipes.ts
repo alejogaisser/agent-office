@@ -16,7 +16,21 @@ interface Recipe {
   radius: number;
   top: number;
   bottom: number;
+  halfX: number;
+  halfZ: number;
 }
+
+// Each district has a different footprint, taper, and direction of its cliff face.
+const terrainProfiles = {
+  observatorio: { x: 14, z: 12, depth: 16, taperX: 0.67, taperZ: 0.59, lean: -1 },
+  estudio: { x: 7, z: 6, depth: 7, taperX: 0.65, taperZ: 0.55, lean: -1 },
+  taller: { x: 9, z: 5, depth: 6, taperX: 1, taperZ: 0.44, lean: 1 },
+  banco: { x: 7, z: 8, depth: 6, taperX: 0.63, taperZ: 0.64, lean: 0 },
+  radar: { x: 5, z: 6, depth: 12, taperX: 0.3, taperZ: 0.42, lean: -1 },
+  archivo: { x: 9, z: 7, depth: 8, taperX: 0.81, taperZ: 0.61, lean: 1 },
+  puesto: { x: 6, z: 9, depth: 10, taperX: 0.42, taperZ: 0.64, lean: 0 },
+  refugio: { x: 6, z: 6, depth: 7, taperX: 0.54, taperZ: 0.6, lean: 1 },
+} as const;
 
 export function recipeId(role: string, main: boolean): RecipeId {
   if (main) return "observatorio";
@@ -36,7 +50,8 @@ function noise(x: number, z: number): number {
 
 export function makeIsland(id: RecipeId): Recipe {
   const main = id === "observatorio";
-  const radius = main ? 10 : 6;
+  const profile = terrainProfiles[id];
+  const radius = Math.max(profile.x, profile.z);
   const blocks = new Map<string, Block>();
   const put = (x: number, y: number, z: number, kind: VoxelKind, shade?: number) => {
     blocks.set(`${x},${y},${z}`, shade === undefined ? { x, y, z, kind } : { x, y, z, kind, shade });
@@ -101,117 +116,149 @@ export function makeIsland(id: RecipeId): Recipe {
     }
   };
 
-  // Main's overlapping rock shelves need a solid core. The smaller islands keep their shells.
-  const bottomDepth = main ? 12 : 5;
-  for (let d = 0; d <= bottomDepth; d++) {
-    const layer = radius - Math.floor(d * (main ? 0.65 : 0.79));
-    const next = radius - Math.floor((d + 1) * (main ? 0.65 : 0.79));
-    for (let x = -layer; x <= layer; x++) for (let z = -layer; z <= layer; z++) {
-      const edge = Math.max(Math.abs(x), Math.abs(z));
-      if (Math.abs(x) + Math.abs(z) > layer * 1.55 + (noise(x, z) % 3) - 1) continue;
-      if (!main && d > 0 && d < bottomDepth && edge < next - 1 && Math.abs(x) + Math.abs(z) < next * 1.44 - 2) continue;
-      const band = noise(x, z + d);
-      if (main && d > 2) {
-        const shiftX = d >= 8 ? -2 : d >= 5 ? -1 : 0;
-        const shiftZ = d >= 9 ? -2 : d >= 5 ? -1 : 0;
-        const exposed = edge >= next - 1 || Math.abs(x) + Math.abs(z) >= next * 1.44 - 2;
-        const seam = d + (noise(Math.floor(x / 3), Math.floor(z / 3)) % 3);
-        const kind = seam <= 5 ? "shale" : seam <= 8 ? "limestone" : seam <= 10 || band < 4 ? "slate" : "shale";
-        put(x + shiftX, -d, z + shiftZ, kind, exposed && band < 6 && d > 3 ? 0.79 : undefined);
-      } else {
-        const kind = d === 0 ? "grass" : d <= 2 ? "earth" : band < 3 ? "slate" : "shale";
-        put(x, -d, z, kind);
-      }
-    }
+  function rockFootprint(x: number, z: number, depth: number): boolean {
+    const rx = profile.x - Math.floor(depth * profile.taperX);
+    const rz = profile.z - Math.floor(depth * profile.taperZ);
+    const lean = Math.floor(depth / 5) * profile.lean;
+    const ax = Math.abs(x - lean), az = Math.abs(z + Math.floor(depth / 8));
+    const edge = ax / rx + az / rz;
+    return ax <= rx && az <= rz && edge <= 1.52 + (noise(x, z) % 3 - 1) * 0.045;
   }
-  // A natural spring crossing two edges. The fall breaks into discrete blue blocks.
-  const fallX = main ? 5 : 3;
-  if (main) {
-    slab(4, 7, 0, 6, 8, "water");
-    slab(5, 6, 0, 9, 9, "water");
-    put(4, 0, 9, "limestone"); put(7, 0, 9, "limestone");
-    put(3, 1, 7, "shale"); put(3, 1, 8, "grass");
-    put(8, 1, 6, "shale"); put(8, 1, 8, "grass");
-  } else {
-    slab(fallX, fallX + 1, 0, radius - 4, radius - 1, "water");
-  }
-  for (let d = 0; d <= (main ? 12 : 5); d++) {
-    const z = radius - (d === 0 ? 0 : d > 3 ? 1 : 0);
-    put(fallX, -d, z, "water");
-    if (d < 4 || (main && d < 9)) put(fallX + 1, -d, z, "water");
-  }
-  put(fallX - 1, main ? -12 : -6, radius - 1, "water");
-  put(fallX, main ? -14 : -7, radius - 1, "water");
-  if (main) {
-    for (const [x, y, z, size] of [[4.7, 0.48, 9.9, 0.26], [5.1, 0.49, 10, 0.32],
-      [5.48, 0.47, 9.96, 0.28], [6.08, 0.48, 10.04, 0.33], [6.33, 0.47, 9.83, 0.22],
-      [4.73, -8.9, 9.38, 0.23], [5.28, -10.22, 9.46, 0.28], [4.11, -12.03, 9.52, 0.22]]) {
-      detail(x, y, z, "foam", size);
+
+  for (let d = 0; d <= profile.depth; d++) {
+    for (let x = -profile.x; x <= profile.x; x++) for (let z = -profile.z; z <= profile.z; z++) {
+      if (!rockFootprint(x, z, d)) continue;
+      const inside = rockFootprint(x - 1, z, d) && rockFootprint(x + 1, z, d)
+        && rockFootprint(x, z - 1, d) && rockFootprint(x, z + 1, d);
+      if (d > 2 && d < profile.depth && inside && rockFootprint(x, z, d - 1) && rockFootprint(x, z, d + 1)) continue;
+      const seam = (d + noise(Math.floor(x / 3), Math.floor(z / 3)) % 3) % 10;
+      const kind = d === 0 ? "grass" : d <= 2 ? "earth" : seam < 3 ? "slate" : seam < 7 ? "shale" : "limestone";
+      put(x, -d, z, kind, d > 2 && noise(x, z + d) < 5 ? 0.78 : undefined);
     }
   }
 
-  for (let x = -1; x <= 1; x++) for (let z = 2; z <= radius; z++) put(x, 0, z, z % 2 ? "limestone" : "shale");
-  lamp(-3, radius - 2, 1); lamp(2, radius - 3, 1);
+  // Only the castle and the woodland watchpost have exposed springs.
+  if (main) spring(6, 12, 2, 13);
+  else if (id === "puesto") spring(0, 9, 1, 8);
+
+  function spring(x: number, edge: number, width: number, depth: number): void {
+    slab(x - 1, x + width, 0, edge - 3, edge - 1, "water");
+    slab(x, x + width - 1, 0, edge, edge, "water");
+    for (let w = 0; w < width; w++) {
+      for (let d = 1; d <= depth; d++) {
+        const kind = d === depth ? "mistTail" : d === depth - 1 ? "mistBlend" : d === depth - 2 ? "mistWater" : "water";
+        put(x + w, -d, edge, kind);
+      }
+      detail(x + w, 0.47, edge - 0.1, "foam", 0.32);
+    }
+    for (const bank of [x - 2, x + width + 1]) {
+      put(bank, 0, edge - 2, "shale");
+      put(bank, 1, edge - 3, "moss");
+    }
+  }
+
+  for (let x = -1; x <= 1; x++) for (let z = 2; z <= profile.z; z++) put(x, 0, z, z % 2 ? "limestone" : "shale");
+  lamp(-3, profile.z - 2, 1); lamp(2, profile.z - 3, 1);
   if (main) {
-    for (let step = 0; step < 3; step++) {
-      slab(-6 + step, 6 - step, 1 + step, -6 + step, 5 - step, step === 2 ? "limestone" : "shale");
+    // The gate and east curtain face the fixed camera. Interior roofs stay below the keep.
+    slab(-9, 9, 1, -8, 7, "shale");
+    slab(-8, 8, 2, -7, 6, "limestone");
+    slab(-6, 6, 2, -3, 6, "grass");
+    slab(-1, 1, 2, -6, 7, "shale");
+    slab(-1, 1, 1, 8, 9, "shale");
+    slab(-1, 1, 0, 10, 11, "limestone");
+
+    for (let y = 2; y <= 6; y++) {
+      for (let x = -9; x <= 9; x++) {
+        const gate = Math.abs(x) <= 1 && y <= 5 || x === 0 && y === 6;
+        if (!gate) put(x, y, 7, y === 2 || y === 6 ? "shale" : "limestone");
+      }
+      for (let z = -7; z <= 6; z++) {
+        put(9, y, z, y === 3 || y === 6 ? "shale" : "limestone", z % 4 === 0 && y === 5 ? 0.78 : undefined);
+        put(-9, y, z, y === 2 ? "shale" : "limestone");
+      }
+      for (let x = -9; x <= 9; x++) put(x, y, -8, y === 6 ? "shale" : "limestone");
     }
-    for (let y = 4; y <= 10; y++) wall(-3, 3, -4, 2, y, "limestone", y === 6 || y === 9);
-    slab(-4, 4, 11, -5, 3, "slate");
-    for (let y = 12; y <= 14; y++) wall(-3, 3, -4, 2, y, "copper", y !== 13);
-    peak(15, 4, "copper", -1);
-    beam(0, -1, 19, 22, "oak"); put(0, 23, -1, "lantern");
-    // Sloped profile of the rooftop instrument, stepped in whole blocks.
-    for (let x = 1; x <= 5; x++) {
-      slab(x, x, 16 + x, -4, -3, "slate");
-      slab(x, x, 17 + x, -4, -3, "wire");
+    for (let x = -8; x <= 8; x += 2) {
+      put(x, 7, 7, "limestone");
+      put(x, 7, -8, "limestone");
     }
-    slab(6, 6, 22, -4, -3, "window");
-    for (let x = -1; x <= 1; x++) beam(x, 2, 4, 5, "slate");
-    // The front trail follows the retaining walls between the shore, garden and observatory.
-    const steps = [0, 1, 2, 2, 2, 3, 3];
-    for (let i = 0; i < steps.length; i++) {
-      const z = 9 - i, level = steps[i], x = i < 2 ? -2 : -1;
-      for (let y = 0; y < level; y++) slab(x, x + 2, y, z, z, y === 0 ? "earth" : "shale");
-      slab(x, x + 2, level, z, z, i % 3 === 2 ? "shale" : "limestone");
+    for (let z = -6; z < 7; z += 2) {
+      put(9, 7, z, "limestone");
+      put(-9, 7, z, "limestone");
     }
-    slab(-8, -5, 1, 1, 5, "earth");
-    slab(-8, -5, 2, 1, 4, "grass");
-    slab(-7, -5, 2, 5, 5, "grass");
-    slab(-8, -6, 3, 1, 2, "grass");
-    slab(-6, -6, 2, 5, 6, "limestone");
-    slab(-5, -4, 3, 4, 4, "limestone");
-    slab(6, 8, 1, -5, 1, "earth");
-    slab(6, 8, 2, -5, 0, "grass");
-    slab(7, 8, 2, 1, 1, "grass");
-    slab(7, 8, 3, -3, -1, "grass");
-    slab(6, 8, 1, 2, 4, "grass");
-    slab(6, 7, 2, 2, 3, "grass");
-    slab(6, 7, 1, 4, 5, "limestone");
-    broadTree(-7, 3, 3, -1, "leaves");
-    broadTree(7, -2, 4, 1, "goldleaf");
-    broadTree(-4, -7, 1, -1, "leaves");
-    trailVines(-6, 9, 8, 1);
-    trailVines(9, 4, 7, -1);
-    trailVines(7, 7, 7, -1);
-    trailVines(9, -4, 5, -1);
-    for (const [x, y, fromZ] of [[-5, -3, 9], [-4, -4, 8], [6, -5, 8], [4, -6, 7], [8, -3, 5], [7, -5, 4]]) {
-      for (let z = fromZ; z >= fromZ - 4; z--) {
+    for (const x of [-2, 2]) {
+      for (let y = 2; y <= 5; y++) put(x, y, 8, "shale");
+      put(x, 4, 9, "lantern");
+      put(x / 2, 5, 8, "shale");
+    }
+    put(0, 6, 8, "shale");
+    for (const z of [-2, 2, 5]) {
+      put(10, 2, z, "shale");
+      beam(10, z, 3, 5, "limestone");
+      put(10, 5, z, "shale");
+    }
+
+    // Asymmetric curtain towers leave the roofline stepped across the whole island.
+    tower(-7, 6, 2, 11, "copper");
+    tower(8, 4, 2, 15, "slate");
+    tower(6, -6, 2, 13, "copper");
+    tower(-7, -6, 2, 13, "slate");
+    tower(-1, -5, 3, 21, "copper");
+
+    // The keep's smaller observation platform and instrument can be read above the roofs.
+    slab(-3, 1, 22, -7, -3, "slate");
+    for (let y = 23; y <= 25; y++) wall(-2, 0, -6, -4, y, "copper", y === 24);
+    slab(-3, 1, 26, -7, -3, "copper");
+    slab(-2, 0, 27, -6, -4, "slate");
+    for (let x = -1; x <= 2; x++) put(x, 27 + Math.ceil((x + 1) / 2), -4, x === 2 ? "window" : "wire");
+    beam(-1, -6, 28, 30, "copper");
+    put(-1, 31, -6, "lantern");
+
+    broadTree(-5, 1, 3, -1, "leaves");
+    tree(5, -1, 3, true);
+    tree(-9, 2, 1);
+    broadTree(8, -9, 1, 1, "goldleaf");
+    for (const [x, z] of [[-4, 4], [3, 4], [4, 0], [7, -2], [-4, -2]]) {
+      put(x, 2, z, "moss");
+      detail(x - 0.24, 2.65, z + 0.2, "pine", 0.29);
+      detail(x - 0.24, 2.88, z + 0.2, noise(x, z) % 2 ? "goldleaf" : "limestone", 0.2);
+    }
+    lamp(-2, 4, 3); lamp(2, -2, 3); lamp(4, 8, 1);
+    trailVines(-9, 9, 8, 1);
+    trailVines(12, 3, 9, -1);
+    trailVines(9, 8, 6, -1);
+    trailVines(11, -6, 6, -1);
+    for (const [x, y, fromZ] of [[-6, -3, 11], [-4, -4, 9], [9, -4, 9], [5, -5, 9], [8, -6, 8]]) {
+      for (let z = fromZ; z >= fromZ - 5; z--) {
         const cliff = blocks.get(`${x},${y},${z}`);
         if (cliff?.kind === "shale" || cliff?.kind === "slate" || cliff?.kind === "limestone") {
-          detail(x + 0.13, y + 0.1, z + 0.51, "moss", 0.42);
+          detail(x + 0.12, y + 0.12, z + 0.5, "moss", 0.44);
           break;
         }
       }
     }
-    detail(8.12, 1.43, 6.08, "moss", 0.42);
-    detail(7.16, 0.43, 9.08, "moss", 0.42);
-    lamp(-4, 4, 2); lamp(4, 4, 2);
-    lamp(-3, 7, 1); lamp(7, 3, 3);
-    for (const [x, y, z] of [[-8, 3, 4], [-5, 3, 5], [-4, 1, 7], [-3, 1, 6],
-      [7, 2, 4], [8, 1, 7], [3, 1, 9], [5, 1, 5], [8, 3, -4]]) {
-      detail(x + 0.18, y - 0.33, z - 0.15, "pine", 0.27);
-      detail(x + 0.18, y - 0.13, z - 0.15, noise(x, z) % 3 ? "goldleaf" : "limestone", 0.2);
+
+    function tower(x: number, z: number, r: number, top: number, roof: VoxelKind): void {
+      for (let y = 2; y < top; y++) {
+        for (let dx = -r; dx <= r; dx++) for (let dz = -r; dz <= r; dz++) {
+          if (Math.max(Math.abs(dx), Math.abs(dz)) !== r || Math.abs(dx) + Math.abs(dz) > r * 2 - 1) continue;
+          const slot = y > 4 && (y % 5 === 2 || y % 5 === 3)
+            && (dx === 0 || dz === 0) && (dx > 0 || dz > 0);
+          const belt = y === 2 || y === top - 2 || y % 5 === 0;
+          put(x + dx, y, z + dz, slot ? (y % 5 === 2 ? "window" : "darkwindow") : belt ? "shale" : "limestone");
+        }
+      }
+      slab(x - r, x + r, top - 1, z - r, z + r, "slate");
+      for (let i = -r; i <= r; i += 2) {
+        put(x + i, top, z - r, "limestone"); put(x + i, top, z + r, "limestone");
+        put(x - r, top, z + i, "limestone"); put(x + r, top, z + i, "limestone");
+      }
+      for (let i = 0; i < r; i++) {
+        const inset = r - i - 1;
+        slab(x - inset, x + inset, top + i, z - inset, z + inset, roof);
+      }
+      if (r === 2) put(x, top + 2, z, "wire");
     }
   } else {
     slab(-3, 3, 1, -3, 2, id === "banco" ? "slate" : "shale");
@@ -223,6 +270,11 @@ export function makeIsland(id: RecipeId): Recipe {
         for (const x of [2, 4]) beam(x, 2, 3, 4, "limestone");
         slab(2, 4, 5, -1, 2, "copper");
         tree(-4, 1, 1, true);
+        slab(-6, -3, 1, 2, 4, "earth");
+        slab(-6, -4, 2, 2, 3, "grass");
+        slab(-6, -5, 3, 2, 2, "grass");
+        put(-4, 2, 4, "limestone");
+        lamp(1, 4, 1);
         break;
       case "taller":
         for (let y = 2; y <= 4; y++) wall(-3, 3, -3, 1, y, "oak", y === 3);
@@ -233,6 +285,14 @@ export function makeIsland(id: RecipeId): Recipe {
         beam(4, -2, 4, 8, "limestone");
         slab(3, 4, 8, -3, -2, "slate");
         put(3, 6, 1, "lantern");
+        slab(4, 7, 1, -1, 2, "shale");
+        slab(5, 8, 1, 0, 1, "oak");
+        for (const x of [5, 7]) {
+          beam(x, 1, 2, 3, "oak");
+          put(x, 2, 2, "oak");
+        }
+        slab(-7, -4, 1, -2, 1, "slate");
+        slab(-6, -4, 2, -1, 0, "shale");
         break;
       case "banco":
         for (const x of [-3, 3]) for (const z of [-2, 2]) {
@@ -243,6 +303,12 @@ export function makeIsland(id: RecipeId): Recipe {
         for (let x = -3; x <= 3; x++) slab(x, x, 5, -2, -1, "copper");
         slab(-1, 1, 2, -1, 2, "wire");
         slab(-1, 1, 3, -2, -2, "window");
+        slab(-4, 4, 1, 3, 4, "limestone");
+        slab(-2, 2, 1, 5, 6, "slate");
+        for (const x of [-4, 4]) {
+          beam(x, 4, 2, 3, "copper");
+          put(x, 4, 4, "lantern");
+        }
         break;
       case "radar":
         slab(-2, 2, 2, -2, 2, "slate");
@@ -250,6 +316,11 @@ export function makeIsland(id: RecipeId): Recipe {
         slab(-2, 2, 7, -1, 1, "slate");
         for (let x = -3; x <= 3; x++) put(x, 8 + Math.abs(x), -1, "wire");
         put(0, 9, 0, "lantern");
+        slab(-4, -3, 1, -3, 1, "slate");
+        slab(-4, -3, 2, -2, 0, "shale");
+        slab(-3, -3, 3, -1, -1, "slate");
+        slab(3, 4, 1, 0, 2, "shale");
+        beam(4, 1, 2, 3, "slate");
         break;
       case "archivo":
         for (let y = 2; y <= 5; y++) wall(-3, 3, -2, 1, y, "oak", y === 4);
@@ -258,6 +329,11 @@ export function makeIsland(id: RecipeId): Recipe {
         slab(-3, 3, 7, -2, 1, "oak");
         slab(-2, 2, 8, -1, 0, "goldleaf");
         tree(-3, 3, 1, true);
+        slab(4, 7, 1, -4, 3, "grass");
+        slab(5, 7, 2, -3, 1, "grass");
+        broadTree(6, -2, 3, 1, "goldleaf");
+        tree(5, 3, 2, true);
+        tree(-6, -3, 1, true);
         break;
       case "puesto":
         for (const x of [-2, 2]) for (const z of [-2, 1]) beam(x, z, 2, 6, "oak");
@@ -266,6 +342,11 @@ export function makeIsland(id: RecipeId): Recipe {
         peak(8, 2, "pine");
         put(2, 6, 2, "lantern");
         tree(-4, 0, 1);
+        slab(2, 5, 1, -6, -3, "earth");
+        slab(2, 5, 2, -6, -3, "grass");
+        slab(3, 5, 3, -6, -4, "grass");
+        tree(4, -5, 4);
+        trailVines(4, 6, 5, -1);
         break;
       case "refugio":
         for (let y = 2; y <= 4; y++) wall(-2, 2, -2, 1, y, "limestone", y === 3);
@@ -274,8 +355,15 @@ export function makeIsland(id: RecipeId): Recipe {
         tree(3, -3, 1, true);
         break;
     }
-    slab(-5, -4, 1, -1, 2, "grass");
   }
   const ordered = [...blocks.values()].sort((a, b) => a.y - b.y || a.z - b.z || a.x - b.x);
-  return { id, blocks: ordered, radius, bottom: ordered[0].y - 0.5, top: ordered[ordered.length - 1].y + 0.5 };
+  let halfX = 0, halfZ = 0, bottom = Infinity, top = -Infinity;
+  for (const { x, y, z, size = 1 } of ordered) {
+    const half = size / 2;
+    halfX = Math.max(halfX, Math.abs(x) + half);
+    halfZ = Math.max(halfZ, Math.abs(z) + half);
+    bottom = Math.min(bottom, y - half);
+    top = Math.max(top, y + half);
+  }
+  return { id, blocks: ordered, radius: Math.max(halfX, halfZ), bottom, top, halfX, halfZ };
 }
