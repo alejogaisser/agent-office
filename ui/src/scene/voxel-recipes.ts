@@ -252,6 +252,29 @@ export function makeIsland(id: RecipeId): Recipe {
     tower(6, -6, 3, 21, 11, "slate");
     tower(-7, -6, 2, 24, 10, "slate");
 
+    // Lower palace wings frame the keep instead of competing with its tallest spire.
+    palaceWing(-12, 4, 7, "copper");
+    palaceWing(12, 3, 5, "slate");
+    for (let stage = 0; stage < 3; stage++) {
+      const front = 14 - stage * 2;
+      slab(-4 + stage, 4 - stage, stage, front - 1, front, "limestone");
+      for (const side of [-1, 1]) {
+        const edge = side > 0 && stage === 0 ? 4 : side * (5 - stage);
+        put(edge, stage, front, "shale");
+        put(edge, stage + 1, front, "sandstone");
+      }
+    }
+    for (const x of [-12, -7, 10, 15]) {
+      const front = Math.abs(x) === 15 ? 10 : 12;
+      for (let y = -6; y <= -1; y++) {
+        const retreat = Math.floor((-y - 1) / 2);
+        const z = front - retreat;
+        put(x, y, z, y % 3 === 0 ? "shale" : "limestone");
+        if (y >= -3) put(x + 1, y, z, "sandstone");
+      }
+      trailVines(x - 1, front - 1, 7, x < 0 ? 1 : -1);
+    }
+
     // A long nave, steep gable and tall window make the keep visible through the gate court.
     for (let y = 3; y <= 14; y++) {
       wall(-4, 4, -8, 1, y, y === 3 || y === 13 ? "shale" : "limestone");
@@ -305,6 +328,47 @@ export function makeIsland(id: RecipeId): Recipe {
           break;
         }
       }
+    }
+
+    function palaceWing(cx: number, cz: number, roofHeight: number, roof: VoxelKind): void {
+      const left = cx - 4, right = cx + 4;
+      const back = cz - 4, front = cz + 4;
+      slab(left - 1, right + 1, 1, back - 1, front + 2, "shale");
+      slab(left, right, 2, back, front + 1, "limestone");
+      for (let y = 3; y < roofHeight; y++) {
+        wall(left, right, back, front - 2, y, "sandstone");
+        for (let x = left + 2; x < right; x += 2) {
+          put(x, y, front - 2, y === 3 ? "shale" : "window");
+        }
+        for (let z = back + 1; z < front - 2; z += 2) {
+          put(right, y, z, y === 3 ? "shale" : "window");
+        }
+      }
+      // Columns stand in front of recessed glowing bays on both camera-facing sides.
+      for (let x = left; x <= right; x += 2) {
+        beam(x, front, 3, roofHeight - 1, "limestone");
+        put(x, 3, front + 1, "sandstone");
+        put(x, roofHeight, front, "limestone");
+        if (x < right) {
+          put(x + 1, roofHeight - 1, front, "sandstone");
+          put(x + 1, roofHeight - 2, front - 1, "lantern");
+        }
+      }
+      for (let z = back; z <= front; z += 2) {
+        beam(right + 1, z, 3, roofHeight - 1, "limestone");
+        if (z < front) put(right, roofHeight - 2, z + 1, "lantern");
+      }
+      slab(left - 1, right + 1, roofHeight, back - 1, front + 1, "limestone");
+      for (let step = 0; step < 4; step++) {
+        const inset = step === 3 ? 3 : step;
+        const y = roofHeight + step + 1;
+        wall(left + inset, right - inset, back + inset, front - inset, y, roof);
+        for (const side of [-1, 1]) {
+          put(cx + side * (4 - inset), y, cz, "copper");
+          put(cx, y, cz + side * (4 - inset), "copper");
+        }
+      }
+      put(cx, roofHeight + 5, cz, "lantern");
     }
 
     function tower(x: number, z: number, r: number, top: number, rise: number, roof: VoxelKind): void {

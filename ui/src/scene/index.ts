@@ -114,10 +114,10 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   const scene = new Scene();
   const sky = createVoxelSky(renderer);
   let skyDirty = true;
-  scene.fog = new FogExp2(0xa69ab7, 0.0041);
-  scene.add(new HemisphereLight(0xb4c9ff, 0x5b526e, 0.89));
-  const sunDirection = new Vector3(-78, 21, 49);
-  const sunlight = new DirectionalLight(0xffad6f, 4);
+  scene.fog = new FogExp2(0x555782, 0.0031);
+  scene.add(new HemisphereLight(0xb7c9fb, 0x5d537c, 0.98));
+  const sunDirection = new Vector3(-55, 36, 73);
+  const sunlight = new DirectionalLight(0xffb777, 4.1);
   sunlight.position.copy(sunDirection);
   sunlight.castShadow = true;
   sunlight.shadow.camera.left = sunlight.shadow.camera.bottom = -56;
@@ -138,11 +138,11 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   const bucket = new Map<VoxelKind, { block: Block; x: number; y: number; z: number; color: Color }[]>();
   const working = new Color(1, 1, 1);
   const dormant = new Color(0.43, 0.46, 0.53);
-  const idleLantern = new Color(0x76868c);
-  const fixtureLantern = new Color(0x667b8b);
+  const idleLantern = new Color(0x9993cf);
+  const fixtureLantern = new Color(0x7b83b5);
   const outboundLantern = new Color(0xffce61);
   const inboundLantern = new Color(0xbb91ff);
-  const tracePlate = new MeshBasicMaterial({ color: 0xaf8d6b, map: materials.get("oak")?.map, toneMapped: false });
+  const tracePlate = new MeshBasicMaterial({ color: 0xeab175, map: materials.get("oak")?.map, toneMapped: false });
   const traceLeaf = new MeshBasicMaterial({ color: 0x95be7e, map: materials.get("leaves")?.map, toneMapped: false });
   const beam = createVoxelBeam();
   scene.add(beam.mesh);
@@ -242,14 +242,14 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       const ys = points.map((p) => p.dot(vertical));
       const minX = Math.min(...xs), maxX = Math.max(...xs);
       const minY = Math.min(...ys), maxY = Math.max(...ys);
-      const widthScale = (maxX - minX) * 0.57 / (width / height);
-      const heightScale = (maxY - minY) * (height < 680 ? 0.66 : 0.62);
+      const widthScale = (maxX - minX) * 0.53 / (width / height);
+      const heightScale = (maxY - minY) * (height < 680 ? 0.60 : 0.56);
       const speaker = islands.get(focus ?? "")?.center;
       const centerX = (minX + maxX) / 2;
       const centerY = (minY + maxY) / 2;
       goal = {
         x: centerX + (speaker ? (speaker.dot(horizontal) - centerX) * 0.09 : 0),
-        y: centerY - Math.max(widthScale, heightScale) * 0.07 + (speaker ? (speaker.dot(vertical) - centerY) * 0.035 : 0),
+        y: centerY - Math.max(widthScale, heightScale) * 0.035 + (speaker ? (speaker.dot(vertical) - centerY) * 0.025 : 0),
         scale: Math.max(widthScale, heightScale, 19) / zoom,
       };
     }
@@ -506,15 +506,16 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
         core.setColorAt(instance, colors[i]);
         const leafy = i === beacons[1];
         if (rebuild) {
-          matrix.makeScale(0.61, 0.65, 0.61).setPosition(point);
+          const scale = leafy ? 1.65 : 1;
+          matrix.makeScale(0.61 * scale, 0.65 * scale, 0.61 * scale).setPosition(point);
           core.setMatrixAt(instance, matrix);
-          cap(instance * 3, point.x, point.y - 0.36, point.z, 0.94);
-          cap(instance * 3 + 1, point.x, point.y + 0.36, point.z, 0.88);
-          cap(instance * 3 + 2, point.x, point.y + 0.50, point.z, 0.51);
+          cap(instance * 3, point.x, point.y - 0.36 * scale, point.z, 0.94 * scale);
+          cap(instance * 3 + 1, point.x, point.y + 0.36 * scale, point.z, 0.88 * scale);
+          cap(instance * 3 + 2, point.x, point.y + 0.50 * scale, point.z, 0.51 * scale);
           if (leafy) {
-            matrix.makeScale(0.32, 0.13, 0.26).setPosition(point.x + 0.26, point.y + 0.37, point.z + 0.10);
+            matrix.makeScale(0.53, 0.17, 0.36).setPosition(point.x + 0.51, point.y + 0.63, point.z + 0.14);
             leaf.setMatrixAt(leafCount, matrix);
-            matrix.makeScale(0.18, 0.13, 0.19).setPosition(point.x - 0.24, point.y + 0.34, point.z - 0.16);
+            matrix.makeScale(0.34, 0.17, 0.28).setPosition(point.x - 0.51, point.y + 0.58, point.z - 0.21);
             leaf.setMatrixAt(leafCount + 1, matrix);
           }
         }
@@ -607,7 +608,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
         const offset = queued.indexOf(item) % 3 * 0.45;
         const y = project.y + 0.12 + offset;
         const color = item.outbound ? outboundLantern : inboundLantern;
-        push({ x: project.x, y, z: project.z, kind: "packet", size: 0.82 }, 0, 0, 0, color);
+        push({ x: project.x, y, z: project.z, kind: "packet", size: 0.97 }, 0, 0, 0, color);
         movingLamps.push({ x: project.x, y, z: project.z });
       } else if (!item.arrived) {
         item.arrived = true;

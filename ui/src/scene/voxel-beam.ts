@@ -1,5 +1,5 @@
 import {
-  BufferAttribute, BufferGeometry, DoubleSide, DynamicDrawUsage, Mesh, ShaderMaterial,
+  BufferAttribute, BufferGeometry, DoubleSide, DynamicDrawUsage, Mesh, ShaderMaterial, Vector2,
   type Color, type Vector3,
 } from "three";
 
@@ -11,6 +11,7 @@ export interface VoxelBeamStrip {
 }
 
 const vertexShader = /* glsl */ `
+  uniform vec2 viewport;
   attribute vec3 tangent;
   attribute vec3 tint;
   attribute vec3 profile;
@@ -18,11 +19,12 @@ const vertexShader = /* glsl */ `
   varying vec3 vProfile;
 
   void main() {
-    vec3 center = (modelViewMatrix * vec4(position, 1.0)).xyz;
-    vec2 direction = (modelViewMatrix * vec4(tangent, 0.0)).xy;
+    vec4 center = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    vec2 direction = (projectionMatrix * modelViewMatrix * vec4(tangent, 0.0)).xy * viewport;
     vec2 normal = vec2(-direction.y, direction.x) * inversesqrt(max(dot(direction, direction), 0.000001));
-    center.xy += normal * profile.x * mix(0.50, 0.72, profile.z);
-    gl_Position = projectionMatrix * vec4(center, 1.0);
+    float haloRadius = mix(3.6, 5.0, profile.z);
+    center.xy += normal * profile.x * haloRadius * 2.0 / viewport * center.w;
+    gl_Position = center;
     vTint = tint;
     vProfile = profile;
   }
@@ -38,12 +40,17 @@ const fragmentShader = /* glsl */ `
     float distance = vProfile.y;
     float strength = vProfile.z;
     float feather = clamp(fwidth(edge), 0.006, 0.20);
-    float coreWidth = mix(0.15, 0.22, strength);
+    float coreWidth = mix(0.23, 0.30, strength);
     float core = 1.0 - smoothstep(coreWidth - feather, coreWidth + feather, edge);
-    float haze = (1.0 - smoothstep(0.02, 1.0, edge)) * (0.13 + strength * 0.34);
-    float sparkle = smoothstep(0.68, 1.0, sin(distance * 4.1 - phase * 8.0)) * strength;
-    vec3 color = mix(vTint, vec3(1.0), core * strength * (0.12 + sparkle * 0.22));
-    float opacity = max(haze, core * (0.60 + strength * 0.36));
+    float halo = (1.0 - smoothstep(0.05, 1.0, edge)) * mix(0.23, 0.51, strength);
+    // Glints flicker in place. The travelling crest is what shows direction.
+    float stripe = 1.0 - smoothstep(0.06, 0.20, abs(vProfile.x - 0.56));
+    float spacing = abs(fract(distance * 0.51) - 0.5);
+    float studs = stripe * (1.0 - smoothstep(0.07, 0.19, spacing));
+    float glint = studs * mix(0.06, 0.42 + 0.17 * sin(distance * 1.4 + phase * 7.0), strength);
+    float opacity = max(max(halo, glint), core * mix(0.82, 1.0, strength));
+    vec3 color = mix(vTint * 0.74, vTint, max(core, glint));
+    color = mix(color, vec3(1.0), max(core * mix(0.11, 0.25, strength), glint * 0.32));
     gl_FragColor = vec4(color, opacity);
     #include <colorspace_fragment>
   }
@@ -54,10 +61,11 @@ function dynamicAttribute(length: number): BufferAttribute {
 }
 
 export function createVoxelBeam() {
+  const viewport = new Vector2(1, 1);
   const material = new ShaderMaterial({
     vertexShader,
     fragmentShader,
-    uniforms: { phase: { value: 0 } },
+    uniforms: { phase: { value: 0 }, viewport: { value: viewport } },
     side: DoubleSide,
     transparent: true,
     depthWrite: false,
@@ -68,6 +76,11 @@ export function createVoxelBeam() {
   mesh.name = "voxel-route-beams";
   mesh.frustumCulled = false;
   mesh.visible = false;
+  mesh.onBeforeRender = (renderer) => {
+    renderer.getSize(viewport);
+    viewport.set(Math.max(1, viewport.x), Math.max(1, viewport.y));
+    material.uniformsNeedUpdate = true;
+  };
   let capacity = 0;
 
   function update(strips: readonly VoxelBeamStrip[]): void {
