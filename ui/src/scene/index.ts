@@ -1,15 +1,19 @@
 import {
   ACESFilmicToneMapping, BoxGeometry, Color, DirectionalLight, DynamicDrawUsage, FogExp2,
-  HemisphereLight, InstancedMesh, Matrix4, MeshBasicMaterial, OrthographicCamera, Scene, SRGBColorSpace,
-  Vector3, WebGLRenderer,
+  HemisphereLight, InstancedMesh, Matrix4, MathUtils, MeshBasicMaterial, PerspectiveCamera, Ray, Raycaster, Scene, Spherical, SRGBColorSpace,
+  Vector2, Vector3, WebGLRenderer,
 } from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import {
+  FIELD_OF_VIEW, fitPerspective, hitIsland, islandBox, keepCameraClear, MAX_DISTANCE, MAX_ELEVATION,
+  MIN_DISTANCE, MIN_ELEVATION, OVERVIEW_DIRECTION, type CameraPose,
+} from "./voxel-camera";
 import type { IslandModel, WorldModel } from "../view-models";
 import type { CreateWorld, RelayEvent, WorldApi } from "../world-api";
 import { createVoxelBeam, type VoxelBeamStrip } from "./voxel-beam";
 import { initVoxelDebug } from "./voxel-debug";
 import {
-  createIsland, makeRoute, projectedTerraceGapRatio, routeKey,
-  voxelViewDirection as direction, voxelViewHorizontal as horizontal, voxelViewVertical as vertical,
+  createIsland, makeRoute, routeKey, terraceGapRatio,
   type Island, type Route,
 } from "./voxel-layout";
 import { voxelKinds, voxelMaterial, voxelTraceMaterial, type VoxelKind } from "./voxel-materials";
@@ -19,9 +23,8 @@ import { createVoxelSky } from "./voxel-sky";
 const BUILD = 860;
 const TRAVEL = 630;
 const PULSE = 610;
-const CAMERA_MIN_DISTANCE = 105;
-const CAMERA_MIN_FAR = 300;
-const CAMERA_DEPTH_MARGIN = 20;
+const FLIGHT_MS = 800;
+const MANUAL_MS = 8000;
 const clamp = (n: number) => Math.min(1, Math.max(0, n));
 const statusSymbol = { work: "●", wait: "○", done: "✓" } as const;
 
@@ -78,12 +81,6 @@ interface Label {
   height: number;
 }
 
-interface Fit {
-  x: number;
-  y: number;
-  scale: number;
-}
-
 function fallBack(): WorldApi {
   return {
     setWorld() {}, relay() {}, focus() {}, setAmbient() {}, setMinimized() {}, requestRender() {}, resize() {},
@@ -132,7 +129,17 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   sunlight.shadow.normalBias = 0.035;
   scene.add(sunlight, sunlight.target);
 
-  const camera = new OrthographicCamera(-1, 1, 1, -1, 1, 300);
+  const camera = new PerspectiveCamera(FIELD_OF_VIEW, 1, 0.5, 2400);
+  camera.position.copy(OVERVIEW_DIRECTION).multiplyScalar(70);
+  const orbit = new OrbitControls(camera, canvas);
+  orbit.enablePan = false;
+  orbit.minDistance = MIN_DISTANCE;
+  orbit.maxDistance = MAX_DISTANCE;
+  orbit.minPolarAngle = Math.PI / 2 - MAX_ELEVATION;
+  orbit.maxPolarAngle = Math.PI / 2 - MIN_ELEVATION;
+  orbit.dampingFactor = 0.15;
+  canvas.tabIndex = 0;
+  canvas.setAttribute("aria-label", "Cámara de las islas. Flechas para girar, más y menos para acercar o alejar, Inicio para volver.");
   const geometry = new BoxGeometry(1, 1, 1);
   const phase = { value: 0 };
   const traceMaterial = voxelTraceMaterial();
@@ -166,15 +173,20 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
 
   let model: WorldModel | null = null;
   let focus: string | null = null;
-  let width = 1, height = 1, lastDraw = 0, raf = 0, timer = 0;
+  let width = 1, height = 1, raf = 0, timer = 0;
   let fps = 12, ambient = true, minimized = false, labelsVisible = true;
   let worldDirty = true, treeDirty = true, labelsDirty = true;
   let zoom = 1, packets = 0, pulses = 0, expansions = 0, calls = 0, voxels = 0, frames = 0, buildMs = 0, overlap = 0;
   let layoutMs = 0, hiddenLabels = 0;
   let measureBuild = false;
-  let fit = { x: 0, y: 6, scale: 21 };
-  let goal: Fit = fit;
-  const heroPose = import.meta.env.DEV && new URLSearchParams(location.search).get("pose") === "hero";
+  let mode: "overview" | "manual" | "island" = "overview";
+  let selectedIsland: string | null = null;
+  let flight: { from: CameraPose; to: CameraPose; start: number } | null = null;
+  let lastInput = -Infinity, dragging = false, updatingOrbit = false, orbitMoving = false, followTimer = 0;
+  const pose = import.meta.env.DEV ? new URLSearchParams(location.search).get("pose") : null;
+  let useCapturePose = import.meta.env.DEV && pose !== null
+    && ["hero", "overview", "main-close", "island-close"].includes(pose);
+  orbit.enableDamping = !reduced.matches;
   let activeRelay: Diagnostics["relay"] = null;
   let activePulse: string | null = null;
   let activePulseTone: Diagnostics["pulseTone"] = null;
@@ -216,13 +228,15 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     }
   }
 
-  function collectFit(id: string | null): Island[] {
+  function collectFit(): Island[] {
     if (!model) return [];
     const first = islands.get(model.main.agentId);
     if (!first) return [];
-    if (islands.size <= 6 && zoom === 1) return [...islands.values()];
+    if (islands.size <= 6 || (import.meta.env.DEV && useCapturePose && pose === "overview")) {
+      return [...islands.values()];
+    }
     const result = new Set<Island>([first]);
-    for (const target of [model.activeAgentId, id]) {
+    for (const target of [model.activeAgentId, focus]) {
       let island = islands.get(target ?? "");
       while (island && !result.has(island)) {
         result.add(island);
@@ -232,53 +246,33 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     return [...result];
   }
 
-  function aim(snap = false): void {
-    const hero = heroPose ? islands.get(model?.main.agentId ?? "") : undefined;
-    const relevant = hero ? [hero] : collectFit(focus);
-    const points = relevant.flatMap((island) => islandBounds(island));
+  function aim(snap = false, keepHeading = false): void {
+    if (mode === "manual") return;
+    let featured = mode === "island" ? islands.get(selectedIsland ?? "") : undefined;
+    let close = mode === "island";
+    if (import.meta.env.DEV && useCapturePose) {
+      const main = islands.get(model?.main.agentId ?? "");
+      if (pose === "hero" || pose === "main-close") featured = main;
+      if (pose === "island-close") featured = [...islands.values()].find((island) => island !== main);
+      close ||= pose === "main-close" || pose === "island-close";
+    }
+    const relevant = featured ? [featured] : collectFit();
+    const points = relevant.flatMap(islandBounds);
     const ids = new Set(relevant.map((island) => island.model.agentId));
     for (const route of routes.values()) {
       if (ids.has(route.from) && ids.has(route.to)) points.push(...route.points);
     }
-    if (!points.length) {
-      goal = { x: 0, y: 8, scale: 22 };
-    } else {
-      const xs = points.map((p) => p.dot(horizontal));
-      const ys = points.map((p) => p.dot(vertical));
-      const minX = Math.min(...xs), maxX = Math.max(...xs);
-      const minY = Math.min(...ys), maxY = Math.max(...ys);
-      const widthScale = (maxX - minX) * 0.56 / (width / height);
-      const heightScale = (maxY - minY) * (height < 680 ? 0.62 : 0.58);
-      const speaker = hero ? undefined : islands.get(focus ?? "")?.center;
-      const centerX = (minX + maxX) / 2;
-      const centerY = (minY + maxY) / 2;
-      goal = {
-        x: centerX + (speaker ? (speaker.dot(horizontal) - centerX) * 0.09 : 0),
-        y: centerY - Math.max(widthScale, heightScale) * 0.035 + (speaker ? (speaker.dot(vertical) - centerY) * 0.025 : 0),
-        scale: Math.max(widthScale, heightScale, 19) / zoom,
-      };
-    }
-    if (snap || reduced.matches || fps === 0 || !ambient) fit = goal;
-    labelsDirty = true;
-  }
-
-  function depthRange(): [number, number] {
-    let nearest = 0, farthest = 0;
-    for (const island of islands.values()) {
-      for (const point of islandBounds(island)) {
-        const depth = point.dot(direction);
-        nearest = Math.min(nearest, depth);
-        farthest = Math.max(farthest, depth);
-      }
-    }
-    for (const route of routes.values()) {
-      for (const point of route.points) {
-        const depth = point.dot(direction);
-        nearest = Math.min(nearest, depth);
-        farthest = Math.max(farthest, depth);
-      }
-    }
-    return [nearest, farthest];
+    const view = mode === "island" || keepHeading
+      ? camera.position.clone().sub(orbit.target).normalize() : OVERVIEW_DIRECTION;
+    const speaker = featured ? undefined : islands.get(focus ?? "")?.center;
+    const to = fitPerspective(points, view, camera.aspect, height >= 680, speaker, close);
+    const from = { target: orbit.target.clone(), offset: camera.position.clone().sub(orbit.target) };
+    const same = from.target.distanceToSquared(to.target) + from.offset.distanceToSquared(to.offset) < 1e-5;
+    if (same) return;
+    flight = snap || reduced.matches || (!ambient && mode !== "island") ? null
+      : { from, to, start: performance.now() };
+    if (!flight) applyPose(to);
+    schedule();
   }
 
   function islandBounds(island: Island): Vector3[] {
@@ -302,42 +296,55 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     return Math.max(0, Math.round(Math.min(...edges(active)) - Math.max(...edges(main))));
   }
 
+  function applyPose({ target, offset }: CameraPose): void {
+    updatingOrbit = true;
+    orbit.enableDamping = false;
+    orbit.update();
+    orbit.target.copy(target);
+    camera.position.copy(target).add(offset);
+    syncCamera();
+    orbit.enableDamping = !reduced.matches;
+    updatingOrbit = false;
+    orbitMoving = false;
+    labelsDirty = true;
+  }
+
+  function syncCamera(): void {
+    keepCameraClear(camera.position, orbit.target, islands.values());
+    camera.lookAt(orbit.target);
+    camera.updateMatrixWorld();
+  }
+
   function cameraFrame(now: number): boolean {
-    const distance = Math.abs(goal.x - fit.x) + Math.abs(goal.y - fit.y) + Math.abs(goal.scale - fit.scale);
-    if (distance > 0.015 && !reduced.matches && ambient && fps > 0) {
-      const step = 1 - Math.exp(-Math.min(110, Math.max(16, now - lastDraw)) / 133);
-      fit = {
-        x: fit.x + (goal.x - fit.x) * step,
-        y: fit.y + (goal.y - fit.y) * step,
-        scale: fit.scale + (goal.scale - fit.scale) * step,
-      };
-      labelsDirty = true;
-    } else if (goal !== fit) {
-      fit = goal;
+    if (flight) {
+      const t = reduced.matches ? 1 : clamp((now - flight.start) / FLIGHT_MS);
+      const step = 1 - (1 - t) ** 3;
+      const { from, to } = flight;
+      const a = new Spherical().setFromVector3(from.offset);
+      const b = new Spherical().setFromVector3(to.offset);
+      // Take the shortest angular path without interpolating through the orbit center.
+      const turn = MathUtils.euclideanModulo(b.theta - a.theta + Math.PI, 2 * Math.PI) - Math.PI;
+      a.theta += turn * step;
+      a.phi = MathUtils.lerp(a.phi, b.phi, step);
+      a.radius = MathUtils.lerp(a.radius, b.radius, step);
+      applyPose({ target: from.target.clone().lerp(to.target, step), offset: new Vector3().setFromSpherical(a) });
+      if (t === 1) flight = null;
+    } else if (orbitMoving) {
+      updatingOrbit = true;
+      orbitMoving = orbit.update();
+      updatingOrbit = false;
+      syncCamera();
       labelsDirty = true;
     }
-    const target = new Vector3().addScaledVector(horizontal, fit.x).addScaledVector(vertical, fit.y);
-    // The world grows with Main and with island spacing, so place the camera in front
-    // of everything along the view axis instead of at a fixed distance that clips near islands.
-    const [nearest, farthest] = depthRange();
-    const back = Math.max(CAMERA_MIN_DISTANCE, farthest + CAMERA_DEPTH_MARGIN);
-    camera.position.copy(target).addScaledVector(direction, back);
-    camera.near = 1;
-    camera.far = Math.max(CAMERA_MIN_FAR, back - nearest + CAMERA_DEPTH_MARGIN);
-    camera.lookAt(target);
-    camera.left = -fit.scale * (width / height);
-    camera.right = -camera.left;
-    camera.top = fit.scale;
-    camera.bottom = -fit.scale;
-    camera.updateProjectionMatrix();
-    camera.updateMatrixWorld();
-    return distance > 0.015;
+    return !!flight || orbitMoving;
   }
 
   function placeLabels(): void {
     const boxes: DOMRect[] = [];
     const offset = canvas.getBoundingClientRect();
-    const reserved = Array.from(overlay.parentElement?.querySelectorAll(".voxel-corner, .voxel-tools, .voxel-sessions") ?? [])
+    const reserved = Array.from(overlay.parentElement?.querySelectorAll(
+      ".voxel-corner, .voxel-tools, .voxel-sessions, .voxel-dialog, .voxel-history",
+    ) ?? [])
       .map((box) => box.getBoundingClientRect())
       .filter(({ width, height }) => width > 0 && height > 0)
       .map(({ left, top, width, height }) => new DOMRect(left - offset.left, top - offset.top, width, height));
@@ -353,8 +360,17 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       const { root } = label;
       root.style.visibility = "hidden";
       if (!labelsVisible || (island.building !== null && performance.now() - island.building < BUILD * 0.6)) continue;
-      project.set(island.center.x, island.recipe.top + 1.15, island.center.z).project(camera);
-      if (Math.abs(project.x) > 0.96 || Math.abs(project.y) > 0.95) continue;
+      const anchor = new Vector3(island.center.x, island.recipe.top + 1.15, island.center.z);
+      project.copy(anchor).project(camera);
+      if (Math.abs(project.x) > 0.96 || Math.abs(project.y) > 0.95 || Math.abs(project.z) > 1) continue;
+      const direction = anchor.sub(camera.position);
+      const distance = direction.length();
+      const ray = new Ray(camera.position, direction.normalize());
+      if ([...islands.values()].some((other) => other !== island
+        && hitIsland(ray, other, distance, visibleBlockCount(other)) < distance)) {
+        hiddenLabels++;
+        continue;
+      }
       const x = (project.x + 1) * width / 2;
       const y = (1 - project.y) * height / 2;
       if (!label.width) {
@@ -389,6 +405,98 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   function intersects(a: DOMRect, b: DOMRect): boolean {
     return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
   }
+
+  function visibleBlockCount(island: Island, now = performance.now()): number {
+    const progress = island.building === null ? 1 : clamp((now - island.building) / BUILD);
+    return Math.ceil(island.recipe.blocks.length * progress);
+  }
+
+  function cancelFollow(): void {
+    window.clearTimeout(followTimer);
+    followTimer = 0;
+  }
+
+  function followSpeaker(): void {
+    cancelFollow();
+    if (dragging || !focus || mode === "island" || (import.meta.env.DEV && useCapturePose)) return;
+    const wait = lastInput + MANUAL_MS - performance.now();
+    if (wait > 0) {
+      followTimer = window.setTimeout(followSpeaker, wait);
+      return;
+    }
+    mode = "overview";
+    aim(false, true);
+  }
+
+  function manualInput(): void {
+    lastInput = performance.now();
+    mode = "manual";
+    flight = null;
+    useCapturePose = false;
+    cancelFollow();
+  }
+
+  orbit.addEventListener("start", () => {
+    dragging = true;
+    manualInput();
+  });
+  orbit.addEventListener("end", () => {
+    dragging = false;
+    lastInput = performance.now();
+  });
+  orbit.addEventListener("change", () => {
+    if (updatingOrbit) return;
+    manualInput();
+    syncCamera();
+    orbitMoving = !reduced.matches;
+    labelsDirty = true;
+    schedule();
+  });
+
+  canvas.addEventListener("keydown", (event) => {
+    const keys = ["Home", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "+", "=", "-", "−"];
+    if (event.altKey || event.ctrlKey || event.metaKey || !keys.includes(event.key)) return;
+    event.preventDefault();
+    manualInput();
+    if (event.key === "Home") {
+      mode = "overview";
+      aim();
+      return;
+    }
+    const offset = new Spherical().setFromVector3(camera.position.clone().sub(orbit.target));
+    const turn = MathUtils.degToRad(10);
+    if (event.key === "ArrowLeft") offset.theta += turn;
+    if (event.key === "ArrowRight") offset.theta -= turn;
+    if (event.key === "ArrowUp") offset.phi -= turn;
+    if (event.key === "ArrowDown") offset.phi += turn;
+    if (["+", "="].includes(event.key)) offset.radius /= 1.12;
+    if (["-", "−"].includes(event.key)) offset.radius *= 1.12;
+    offset.phi = MathUtils.clamp(offset.phi, orbit.minPolarAngle, orbit.maxPolarAngle);
+    offset.radius = MathUtils.clamp(offset.radius, MIN_DISTANCE, MAX_DISTANCE);
+    applyPose({ target: orbit.target.clone(), offset: new Vector3().setFromSpherical(offset) });
+    schedule();
+  });
+
+  const picker = new Raycaster();
+  canvas.addEventListener("dblclick", (event) => {
+    const rect = canvas.getBoundingClientRect();
+    picker.setFromCamera(new Vector2(2 * (event.clientX - rect.left) / rect.width - 1,
+      1 - 2 * (event.clientY - rect.top) / rect.height), camera);
+    let nearest = Infinity;
+    let picked: Island | undefined;
+    for (const island of islands.values()) {
+      const hit = hitIsland(picker.ray, island, nearest, visibleBlockCount(island));
+      if (hit < nearest) {
+        nearest = hit;
+        picked = island;
+      }
+    }
+    if (!picked) return;
+    manualInput();
+    mode = "island";
+    selectedIsland = picked.model.agentId;
+    aim();
+  });
 
   function push(block: Block, x = 0, y = 0, z = 0, color = working): void {
     const group = bucket.get(block.kind) ?? [];
@@ -454,7 +562,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       colors: route.points.map(() => color.clone()),
       strength: route.points.map(() => 0),
       beacons: [...new Set(beacons)],
-      gapRatio: from && to && main ? projectedTerraceGapRatio(from, to, main) : null,
+      gapRatio: from && to && main ? terraceGapRatio(from, to, main) : null,
     };
     routeLights.set(route, lighting);
     return lighting;
@@ -602,7 +710,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       const { blocks, top } = island.recipe;
       const progress = island.building === null ? 1 : clamp((now - island.building) / BUILD);
       const color = island.model.mark === "done" ? dormant : working;
-      for (let i = 0; i < Math.ceil(blocks.length * progress); i++) {
+      const count = visibleBlockCount(island, now);
+      for (let i = 0; i < count; i++) {
         const block = blocks[i];
         const kind = color === dormant && (block.kind === "window" || block.kind === "lantern") ? "darkwindow" : block.kind;
         push(kind === block.kind ? block : { ...block, kind }, island.center.x, 0, island.center.z, color);
@@ -725,9 +834,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     calls = renderer.info.render.calls;
     frames++;
     treeDirty = false;
-    lastDraw = now;
-    const cadence = shouldAnimate || moving ? Math.max(12, fps) : fps;
-    if (animated && (model || moving || shouldAnimate)) schedule(Math.max(4, 1000 / cadence - 3));
+    if (moving) schedule();
+    else if (animated && shouldAnimate) schedule(Math.max(4, 1000 / Math.max(12, fps) - 3));
     else if (pulsesUntil.size) schedule(Math.max(4, Math.min(...Array.from(pulsesUntil.values(), ({ end }) => end)) - now + 1));
   }
 
@@ -755,6 +863,9 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       queued.length = 0;
       pulsesUntil.clear();
       focus = null;
+      mode = "overview";
+      selectedIsland = null;
+      cancelFollow();
     }
     model = next;
     let geometryChanged = !same;
@@ -791,7 +902,12 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     }
     if (marksChanged) worldDirty = true;
     const cameraChanged = geometryChanged || previousFocus !== next?.activeAgentId;
-    if (cameraChanged) aim(!same);
+    if (mode === "island" && !islands.has(selectedIsland ?? "")) mode = "overview";
+    if (cameraChanged && (mode === "overview" || (import.meta.env.DEV && useCapturePose))) aim(!same, same);
+    if (geometryChanged) {
+      syncCamera();
+      labelsDirty = true;
+    }
     if (cameraChanged || marksChanged) schedule();
     else if (labelsDirty && !raf && !minimized && !document.hidden) placeLabels();
   }
@@ -841,7 +957,9 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     skyDirty = true;
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.25));
     renderer.setSize(width, height, false);
-    aim(true);
+    camera.aspect = width / height;
+    camera.updateProjectionMatrix();
+    aim(true, true);
     schedule();
   }
 
@@ -850,7 +968,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     const active = islands.get(model?.activeAgentId ?? "") ?? first;
     const inside = (point: Vector3) => {
       project.copy(point).project(camera);
-      return Math.abs(project.x) < 0.99 && Math.abs(project.y) < 0.99;
+      return Math.abs(project.x) < 0.99 && Math.abs(project.y) < 0.99 && Math.abs(project.z) <= 1;
     };
     const islandFit = (island: Island | undefined) => !island || islandBounds(island).every(inside);
     const links: Route[] = [];
@@ -874,7 +992,6 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     }
     queued.length = 0;
     pulsesUntil.clear();
-    aim(true);
     worldDirty = treeDirty = true;
   }
 
@@ -884,7 +1001,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     focus(id) {
       if (focus === id) return;
       focus = id;
-      aim();
+      labelsDirty = true;
+      followSpeaker();
       schedule();
     },
     setAmbient(next, on) {
@@ -927,13 +1045,22 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     }),
     zoom(value) {
       if (!Number.isFinite(value)) return;
-      zoom = Math.min(2.5, Math.max(0.66, value));
-      aim(true);
+      const next = Math.min(2.5, Math.max(0.66, value));
+      if (next === zoom) return;
+      const offset = camera.position.clone().sub(orbit.target);
+      offset.setLength(MathUtils.clamp(offset.length() * zoom / next, MIN_DISTANCE, MAX_DISTANCE));
+      zoom = next;
+      manualInput();
+      applyPose({ target: orbit.target.clone(), offset });
       schedule();
     },
   });
   window.addEventListener("pagehide", (event) => {
-    if (!event.persisted) sky.dispose();
+    if (!event.persisted) {
+      cancelFollow();
+      orbit.dispose();
+      sky.dispose();
+    }
   });
   if (debug) initVoxelDebug(debug, api, () => voxelDiagnostics(api));
   window.addEventListener("keydown", (event) => {
@@ -947,7 +1074,12 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     if (!document.hidden) schedule();
   });
   reduced.addEventListener("change", () => {
-    if (reduced.matches) completeMotion();
+    if (reduced.matches) {
+      completeMotion();
+      applyPose(flight?.to ?? { target: orbit.target.clone(), offset: camera.position.clone().sub(orbit.target) });
+      flight = null;
+    }
+    orbit.enableDamping = !reduced.matches;
     schedule();
   });
   const resizeObserver = new ResizeObserver(resize);
@@ -959,16 +1091,25 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   });
   resize();
   if (import.meta.env.DEV) {
-    const pose = new URLSearchParams(location.search).get("pose");
-    if (pose !== null && pose !== "hero" && pose !== "overview") console.warn(`pose desconocida: ${pose}`);
+    if (pose !== null && !useCapturePose) console.warn(`pose desconocida: ${pose}`);
     (window as unknown as { __aoScene?: unknown }).__aoScene = {
-      pose: heroPose ? "hero" : "overview",
+      pose: pose ?? "overview",
       stats: () => ({
         ...api.debug(),
         tris: renderer.info.render.triangles,
         accentPct: voxels ? visibleWork / voxels * 100 : 0,
         overlap,
-        settled: fit === goal && queued.length === 0 && pulsesUntil.size === 0
+        camera: {
+          mode, selectedIsland, focus,
+          position: camera.position.toArray(), target: orbit.target.toArray(),
+          fov: camera.fov,
+          elevation: MathUtils.radToDeg(Math.asin((camera.position.y - orbit.target.y) / orbit.getDistance())),
+          azimuth: MathUtils.radToDeg(Math.atan2(camera.position.x - orbit.target.x, camera.position.z - orbit.target.z)),
+          distance: orbit.getDistance(),
+          colliding: [...islands.values()].filter((island) => islandBox(island).containsPoint(camera.position)).length,
+          flying: !!flight,
+        },
+        settled: !flight && !orbitMoving && queued.length === 0 && pulsesUntil.size === 0
           && ![...islands.values()].some((island) => island.building !== null)
           && ![...routes.values()].some((route) => route.building !== null),
       }),

@@ -21,29 +21,12 @@ export interface Route {
 const recipes = new Map<string, ReturnType<typeof makeIsland>>();
 const mainAngles = [3.10, 0.24, -1.60, 1.56, -0.66, 2.14, -2.46, 0.77];
 
-export const voxelViewDirection = new Vector3(0.78, 0.67, 1).normalize();
-export const voxelViewHorizontal = new Vector3(0, 1, 0).cross(voxelViewDirection).normalize();
-export const voxelViewVertical = voxelViewDirection.clone().cross(voxelViewHorizontal).normalize();
+type Footprint = Pick<Island["recipe"], "halfX" | "halfZ">;
+const radius = ({ halfX, halfZ }: Footprint) => Math.hypot(halfX, halfZ);
 
-type Footprint = Pick<Island["recipe"], "halfX" | "halfZ" | "radius">;
-
-export function projectedTerraceWidth(footprint: Footprint): number {
-  return 2 * (Math.abs(voxelViewHorizontal.x) * footprint.halfX
-    + Math.abs(voxelViewHorizontal.z) * footprint.halfZ);
-}
-
-export function projectedTerraceGap(origin: Vector3, from: Footprint, destination: Vector3, to: Footprint): number {
-  const delta = destination.clone().sub(origin);
-  const dx = delta.dot(voxelViewHorizontal), dy = delta.dot(voxelViewVertical);
-  const distance = Math.hypot(dx, dy);
-  if (!distance) return 0;
-  const x = Math.abs(voxelViewHorizontal.x * dx + voxelViewVertical.x * dy) / distance;
-  const z = Math.abs(voxelViewHorizontal.z * dx + voxelViewVertical.z * dy) / distance;
-  return distance - x * (from.halfX + to.halfX) - z * (from.halfZ + to.halfZ);
-}
-
-export function projectedTerraceGapRatio(from: Island, to: Island, main: Island): number {
-  return projectedTerraceGap(from.center, from.recipe, to.center, to.recipe) / projectedTerraceWidth(main.recipe);
+export function terraceGapRatio(from: Island, to: Island, main: Island): number {
+  const gap = from.center.distanceTo(to.center) - radius(from.recipe) - radius(to.recipe);
+  return gap / (2 * radius(main.recipe));
 }
 
 function position(islands: Map<string, Island>, model: IslandModel, recipe: Footprint): Vector3 {
@@ -56,23 +39,19 @@ function position(islands: Map<string, Island>, model: IslandModel, recipe: Foot
   const offset = isDirect ? 0 : Math.atan2(origin.z, origin.x);
   const angle = isDirect ? mainAngles[siblingCount % mainAngles.length] : offset + (siblingCount % 2 ? 0.77 : -1.05);
   const main = placed.find((island) => !island.model.parentId);
-  const mainWidth = main ? projectedTerraceWidth(main.recipe) : 64;
-  const baseDistance = (parent?.recipe.radius ?? 14) + recipe.radius + (isDirect ? 32 : 22);
+  const mainWidth = main ? 2 * radius(main.recipe) : 64;
+  const baseDistance = (parent ? radius(parent.recipe) : 14) + radius(recipe) + mainWidth * 0.62 + 2;
   const distance = baseDistance + (isDirect ? 22 * Math.floor(siblingCount / mainAngles.length) : 14 * Math.floor(siblingCount / 2));
   for (let attempt = 0; ; attempt++) {
     const heading = angle + (attempt % 7 === 0 ? 0 : (attempt % 2 ? 1 : -1) * Math.ceil((attempt % 7) / 2) * 0.19);
     const headingVector = new Vector3(Math.cos(heading), 0, Math.sin(heading));
-    const projectedStep = Math.hypot(headingVector.dot(voxelViewHorizontal), headingVector.dot(voxelViewVertical));
-    const nominal = origin.clone().addScaledVector(headingVector, distance);
-    const shortfall = parent ? mainWidth * 0.62 - projectedTerraceGap(origin, parent.recipe, nominal, recipe) : 0;
-    const spacing = distance + Math.max(0, shortfall + 1) / projectedStep + Math.floor(attempt / 7) * 8;
+    const spacing = distance + Math.floor(attempt / 7) * 8;
     const point = new Vector3(
       Math.round(origin.x + headingVector.x * spacing), 0, Math.round(origin.z + headingVector.z * spacing),
     );
     if (point.length() <= origin.length() + 14) continue;
-    if (parent && projectedTerraceGap(origin, parent.recipe, point, recipe) < mainWidth * 0.62) continue;
-    if (placed.every((island) => island.center.distanceTo(point) >= island.recipe.radius + recipe.radius + 18
-      && projectedTerraceGap(island.center, island.recipe, point, recipe) >= mainWidth * 0.42)) return point;
+    if (placed.every((island) => island.center.distanceTo(point)
+      >= radius(island.recipe) + radius(recipe) + mainWidth * 0.42)) return point;
   }
 }
 
