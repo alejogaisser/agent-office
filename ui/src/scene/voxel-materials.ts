@@ -44,7 +44,7 @@ const palette = {
 
 export const voxelKinds = Object.keys(palette) as (keyof typeof palette)[];
 export type VoxelKind = (typeof voxelKinds)[number];
-const mistStarts = new Map<VoxelKind, number>([["mistWater", 2 / 3], ["mistBlend", 1 / 3], ["mistTail", 0]]);
+export const mistStarts = new Map<VoxelKind, number>([["mistWater", 2 / 3], ["mistBlend", 1 / 3], ["mistTail", 0]]);
 
 function grain(x: number, y: number, seed: number): number {
   const n = Math.imul(x + 1, 374761393) + Math.imul(y + 1, 668265263) + Math.imul(seed, 1274126177);
@@ -213,71 +213,13 @@ export function voxelMaterial(kind: VoxelKind, phase: { value: number }): MeshSt
     emissiveIntensity: intensity,
     fog: true,
   });
-  if (flowing) {
-    material.customProgramCacheKey = () => mistStart === undefined ? "ao-voxel-water-surface-v2" : "ao-voxel-water-mist-v2";
-    material.onBeforeCompile = (shader) => {
-      shader.uniforms.voxelTime = phase;
-      if (mistStart !== undefined) shader.uniforms.voxelMistStart = { value: mistStart };
-      const mistVarying = mistStart === undefined ? "" : "varying float voxelMistHeight;\n";
-      shader.vertexShader = `varying vec3 voxelWorld;
-varying vec3 voxelFace;
-${mistVarying}` + shader.vertexShader.replace(
-        "#include <worldpos_vertex>",
-        `#include <worldpos_vertex>
-        vec4 voxelPosition = vec4(transformed, 1.0);
-        #ifdef USE_INSTANCING
-          voxelPosition = instanceMatrix * voxelPosition;
-        #endif
-        voxelWorld = (modelMatrix * voxelPosition).xyz;
-        voxelFace = abs(normal);
-        ${mistStart === undefined ? "" : "voxelMistHeight = transformed.y + 0.5;"}`,
-      );
-      const mistFragment = mistStart === undefined ? "" : `
-        float voxelWaterCoverage = voxelMistStart + clamp(voxelMistHeight, 0.0, 1.0) / 3.0;
-        vec3 mistCell = floor((voxelWorld + vec3(0.007)) * 32.0);
-        float mistGrain = fract(sin(dot(mistCell, vec3(12.9898, 78.233, 37.719))) * 43758.5453);
-        if (mistGrain > voxelWaterCoverage) discard;
-        waterTexel = mix(vec3(0.68, 0.84, 0.98), waterTexel, smoothstep(0.04, 0.92, voxelWaterCoverage));
-      `;
-      shader.fragmentShader = `uniform float voxelTime;
-varying vec3 voxelWorld;
-varying vec3 voxelFace;
-${mistVarying}${mistStart === undefined ? "" : "uniform float voxelMistStart;\n"}` + shader.fragmentShader.replace(
-        "#include <map_fragment>",
-        `float waterStep = floor(voxelTime * 12.0) / 16.0;
-         float waterTop = step(0.5, voxelFace.y);
-         float waterSpan = mix(voxelWorld.x, voxelWorld.z, step(0.5, voxelFace.x));
-         vec2 waterFall = vec2(waterSpan * 1.35, voxelWorld.y + waterStep * 1.3);
-         vec2 waterPool = voxelWorld.xz * 0.75 + vec2(waterStep * 0.35, -waterStep * 0.55);
-         vec2 waterUv = fract((floor(mix(waterFall, waterPool, waterTop) * 16.0) + 0.5) / 16.0);
-         vec3 waterTexel = texture2D(map, waterUv).rgb;
-         ${mistFragment}
-         diffuseColor.rgb *= waterTexel;`,
-      ).replace(
-        "#include <emissivemap_fragment>",
-        `#include <emissivemap_fragment>
-        vec3 waterView = isOrthographic ? vec3(0.0, 0.0, 1.0) : normalize(vViewPosition);
-        float waterEdge = pow(1.0 - clamp(dot(normal, waterView), 0.0, 1.0), 2.0);
-        float waterCrest = smoothstep(0.32, 0.85, waterTexel.b);
-        float waterRill = sin(floor(waterSpan * 16.0) * 0.52 + floor(waterFall.y * 16.0) * 0.38);
-        float waterGlint = smoothstep(0.58, 1.0, waterRill) * waterCrest;
-        float fallStreak = (1.0 - waterTop) * smoothstep(0.75, 1.0, sin(floor(waterSpan * 16.0) * 0.9 + floor(waterFall.y * 16.0) * 0.25));
-        totalEmissiveRadiance += (waterTexel * (0.12 + 0.26 * waterEdge)
-          + vec3(0.66, 0.88, 1.0) * (0.28 * waterGlint * (1.0 - 0.35 * waterTop))
-          + vec3(0.85, 0.95, 1.0) * (0.22 * fallStreak))
-          ${mistStart === undefined ? "" : "* mix(0.35, 1.0, voxelWaterCoverage)"};`,
-      );
-    };
-  } else if (kind === "work" || kind === "amethyst") {
-    const isWork = kind === "work";
-    material.customProgramCacheKey = () => isWork ? "ao-voxel-work" : "ao-voxel-amethyst";
+  if (kind === "work") {
+    material.customProgramCacheKey = () => "ao-voxel-work";
     material.onBeforeCompile = (shader) => {
       shader.uniforms.voxelTime = phase;
       shader.fragmentShader = "uniform float voxelTime;\n" + shader.fragmentShader.replace(
         "#include <emissivemap_fragment>",
-        isWork
-          ? "#include <emissivemap_fragment>\n totalEmissiveRadiance *= 0.75 + 0.25 * cos(voxelTime * 4.);"
-          : "#include <emissivemap_fragment>\n totalEmissiveRadiance *= 0.88 + 0.16 * sin(voxelTime * 2.2);",
+        "#include <emissivemap_fragment>\n totalEmissiveRadiance *= 0.75 + 0.25 * cos(voxelTime * 4.);",
       );
     };
   }

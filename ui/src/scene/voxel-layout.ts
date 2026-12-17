@@ -1,11 +1,11 @@
 import { CubicBezierCurve3, Vector3 } from "three";
 import type { IslandModel } from "../view-models";
-import { makeIsland, recipeId } from "./voxel-recipes";
+import type { MeshedRecipe } from "./voxel-mesh";
 
 export interface Island {
   model: IslandModel;
   center: Vector3;
-  recipe: ReturnType<typeof makeIsland>;
+  recipe: MeshedRecipe;
   born: number;
   building: number | null;
 }
@@ -18,7 +18,6 @@ export interface Route {
   building: number | null;
 }
 
-const recipes = new Map<string, ReturnType<typeof makeIsland>>();
 const mainAngles = [3.10, 0.24, -1.60, 1.56, -0.66, 2.14, -2.46, 0.77];
 
 type Footprint = Pick<Island["recipe"], "halfX" | "halfZ">;
@@ -55,10 +54,7 @@ function position(islands: Map<string, Island>, model: IslandModel, recipe: Foot
   }
 }
 
-export function createIsland(islands: Map<string, Island>, model: IslandModel, now: number): Island {
-  const id = recipeId(model.roleKey, model.agentId === "main");
-  const recipe = recipes.get(id) ?? makeIsland(id);
-  recipes.set(id, recipe);
+export function createIsland(islands: Map<string, Island>, model: IslandModel, recipe: MeshedRecipe, now: number): Island {
   const previous = islands.get(model.agentId);
   return {
     model,
@@ -85,11 +81,11 @@ export function makeRoute(from: Island, to: Island, fixtureOnly = false): Route 
     const outward = midpoint.clone().sub(island.center).normalize();
     let edge = 0;
     // Intersect the ray with the actual base blocks so diagonal routes begin at the cliff.
-    for (const block of island.recipe.blocks) {
-      if (block.y !== 0) continue;
-      const half = (block.size ?? 1) / 2;
-      const x = rayInterval(block.x, half, outward.x);
-      const z = rayInterval(block.z, half, outward.z);
+    const { blocks, terraceStart, terraceEnd } = island.recipe;
+    for (let i = terraceStart; i < terraceEnd; i += 4) {
+      const half = blocks[i + 3] / 2;
+      const x = rayInterval(blocks[i], half, outward.x);
+      const z = rayInterval(blocks[i + 2], half, outward.z);
       const exit = Math.min(x[1], z[1]);
       if (exit >= Math.max(0, x[0], z[0])) edge = Math.max(edge, exit);
     }

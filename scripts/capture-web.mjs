@@ -143,14 +143,21 @@ async function capture(browser, pose) {
 
 async function capturePage(page, pose, errors) {
   page.on("pageerror", (e) => errors.push(String(e.message ?? e)));
+  page.on("console", (msg) => {
+    if (msg.type() === "error" && msg.text().includes("THREE.WebGLProgram")) errors.push(msg.text());
+  });
   await page.clock.install({ time: T0 });
   await page.clock.pauseAt(T0 + 1000);
   await page.goto(`${base}/?fixture=islas&pose=${pose}`);
   // Real-time polling from Node: waitForFunction would use the fake requestAnimationFrame.
   const deadline = Date.now() + 30000;
   for (;;) {
-    const ready = await page.evaluate(() => !!(window.__ao?.world?.()?.sessionId) && !!window.__aoScene).catch(() => false);
-    if (ready) break;
+    const ready = await page.evaluate(() => {
+      if (!window.__ao?.world?.()?.sessionId || !window.__aoScene) return null;
+      return window.__aoScene.stats();
+    }).catch(() => null);
+    if (ready?.meshError) throw new Error(ready.meshError);
+    if (ready && ready.meshReady !== false) break;
     if (Date.now() > deadline) { process.stderr.write(`${pose}: la escena no cargó en 30 s\n`); return { code: 3 }; }
     await sleep(50);
   }
@@ -176,7 +183,8 @@ async function capturePage(page, pose, errors) {
   if (pose === "hero") fs.writeFileSync(path.join(dir, `${fase}.png`), png);
   const sha = crypto.createHash("sha256").update(png).digest("hex");
   const rel = path.relative(repo, file).split(path.sep).join("/");
-  console.log(`${fase}-${pose} ${rel} sha256=${sha} tris=${s.tris} calls=${s.calls} voxels=${s.voxels} islands=${s.islands} labels=${labels} overlap=${s.overlap} frames=${s.frames} fit=${s.fit} buildMs=0.0(reloj congelado)`);
+  const meshStats = s.mainTriangles === undefined ? "" : ` mainTris=${s.mainTriangles} workerMs=${s.workerMs.toFixed(1)}`;
+  console.log(`${fase}-${pose} ${rel} sha256=${sha} tris=${s.tris} calls=${s.calls} voxels=${s.voxels} islands=${s.islands} labels=${labels} overlap=${s.overlap} frames=${s.frames} fit=${s.fit} buildMs=0.0(reloj congelado)${meshStats}`);
   return { code: 0 };
 }
 

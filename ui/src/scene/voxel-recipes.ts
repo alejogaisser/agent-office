@@ -33,6 +33,8 @@ const terrainProfiles = {
   refugio: { x: 7, z: 7, depth: 8, taperX: 0.54, taperZ: 0.60, lean: 1 },
 } as const;
 
+export const recipeIds = Object.keys(terrainProfiles) as RecipeId[];
+
 const biomes: Record<RecipeId, { cap: VoxelKind; soil: VoxelKind; strata: readonly VoxelKind[] }> = {
   observatorio: { cap: "grass", soil: "earth", strata: ["slate", "shale", "limestone"] },
   estudio: { cap: "grass", soil: "earth", strata: ["sandstone", "shale", "limestone"] },
