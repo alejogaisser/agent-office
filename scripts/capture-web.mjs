@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Deterministic screenshots of the island scene, from `vite dev`, for the agent (and humans) to look at.
 //
-//   node scripts/capture-web.mjs --fase f<n> [--pose hero,overview,main-close,island-close] [--at 45000]
+//   node scripts/capture-web.mjs --fase f<n> [--pose hero,overview,main-close,island-close] [--at 45000] [--island-test 1]
 //
 // Method: Playwright with a fake clock (page.clock): install, pauseAt, fastForward to --at ms of the fixture script,
 // then runFor until the scene settles. Date.now, performance.now, timers and requestAnimationFrame are all fake, so the
@@ -27,7 +27,7 @@ const POSES = ["hero", "overview", "main-close", "island-close"];
 const PORT = 5173;
 const base = `http://localhost:${PORT}`;
 const T0 = Date.parse("2026-12-17T12:00:00Z");
-const USAGE = "uso: node scripts/capture-web.mjs --fase f<n> [--pose hero,overview,main-close,island-close] [--at 45000]";
+const USAGE = "uso: node scripts/capture-web.mjs --fase f<n> [--pose hero,overview,main-close,island-close] [--at 45000] [--island-test 1]";
 
 function usage(msg) {
   if (msg) process.stderr.write(`${msg}\n`);
@@ -37,7 +37,7 @@ function usage(msg) {
 
 // --- arguments (validated before opening anything) ---
 const argv = process.argv.slice(2);
-const known = new Set(["--fase", "--pose", "--at"]);
+const known = new Set(["--fase", "--pose", "--at", "--island-test"]);
 const values = new Map();
 for (let i = 0; i < argv.length; i++) {
   if (!known.has(argv[i])) usage(`argumento desconocido: ${argv[i]}`);
@@ -51,7 +51,12 @@ if (!fase || !/^f\d+[a-z]?$/.test(fase)) usage("--fase es obligatoria y tiene la
 const atText = values.get("--at") ?? "45000";
 if (!/^\d+$/.test(atText)) usage("--at es un entero de milisegundos >= 0");
 const at = Number(atText);
-const poses = (values.get("--pose") ?? POSES.join(",")).split(",").filter(Boolean);
+const testSeed = values.get("--island-test");
+if (testSeed !== undefined && (!/^[1-9]\d*$/.test(testSeed) || Number(testSeed) > 0xffffffff)) {
+  usage("--island-test requiere una semilla entre 1 y 4294967295");
+}
+const captureName = testSeed === undefined ? fase : `${fase}-test${testSeed === "1" ? "" : `-${testSeed}`}`;
+const poses = (values.get("--pose") ?? (testSeed ? "hero" : POSES.join(","))).split(",").filter(Boolean);
 if (!poses.length) usage("--pose vacía");
 for (const pose of poses) {
   if (!POSES.includes(pose)) {
@@ -148,14 +153,17 @@ async function capturePage(page, pose, errors) {
   });
   await page.clock.install({ time: T0 });
   await page.clock.pauseAt(T0 + 1000);
-  await page.goto(`${base}/?fixture=islas&pose=${pose}`);
+  const source = testSeed ? `island=test&seed=${testSeed}` : "fixture=islas";
+  await page.goto(`${base}/?${source}&pose=${pose}`);
   // Real-time polling from Node: waitForFunction would use the fake requestAnimationFrame.
   const deadline = Date.now() + 30000;
   for (;;) {
-    const ready = await page.evaluate(() => {
-      if (!window.__ao?.world?.()?.sessionId || !window.__aoScene) return null;
-      return window.__aoScene.stats();
-    }).catch(() => null);
+    const ready = await page.evaluate((seed) => {
+      const stats = window.__aoScene?.stats();
+      if (stats?.meshError) return stats;
+      if (seed) return stats?.previewMetrics?.seed === Number(seed) && stats.islands === 1 ? stats : null;
+      return window.__ao?.world?.()?.sessionId ? stats : null;
+    }, testSeed).catch(() => null);
     if (ready?.meshError) throw new Error(ready.meshError);
     if (ready && ready.meshReady !== false) break;
     if (Date.now() > deadline) { process.stderr.write(`${pose}: la escena no cargó en 30 s\n`); return { code: 3 }; }
@@ -178,13 +186,14 @@ async function capturePage(page, pose, errors) {
   const png = await page.screenshot({ animations: "disabled" });
   const dir = path.join(repo, "target", "qa-visual");
   fs.mkdirSync(dir, { recursive: true });
-  const file = path.join(dir, `${fase}-${pose}.png`);
+  const file = path.join(dir, `${captureName}-${pose}.png`);
   fs.writeFileSync(file, png);
-  if (pose === "hero") fs.writeFileSync(path.join(dir, `${fase}.png`), png);
+  if (pose === "hero" && !testSeed) fs.writeFileSync(path.join(dir, `${fase}.png`), png);
   const sha = crypto.createHash("sha256").update(png).digest("hex");
   const rel = path.relative(repo, file).split(path.sep).join("/");
   const meshStats = s.mainTriangles === undefined ? "" : ` mainTris=${s.mainTriangles} workerMs=${s.workerMs.toFixed(1)}`;
-  console.log(`${fase}-${pose} ${rel} sha256=${sha} tris=${s.tris} calls=${s.calls} voxels=${s.voxels} islands=${s.islands} labels=${labels} overlap=${s.overlap} frames=${s.frames} fit=${s.fit} buildMs=0.0(reloj congelado)${meshStats}`);
+  const previewStats = s.previewMetrics ? ` preview=${JSON.stringify(s.previewMetrics)}` : "";
+  console.log(`${captureName}-${pose} ${rel} sha256=${sha} tris=${s.tris} calls=${s.calls} voxels=${s.voxels} islands=${s.islands} labels=${labels} overlap=${s.overlap} frames=${s.frames} fit=${s.fit} buildMs=0.0(reloj congelado)${meshStats}${previewStats}`);
   return { code: 0 };
 }
 
