@@ -27,7 +27,7 @@ const POSES = ["hero", "overview", "main-close", "island-close"];
 const PORT = 5173;
 const base = `http://localhost:${PORT}`;
 const T0 = Date.parse("2026-12-17T12:00:00Z");
-const USAGE = "uso: node scripts/capture-web.mjs --fase f<n> [--pose hero,overview,main-close,island-close] [--at 45000] [--island-test 1]";
+const USAGE = "uso: node scripts/capture-web.mjs --fase f<n> [--pose hero,overview,main-close,island-close] [--at 45000] [--island-test 1 | --fixture lod]";
 
 function usage(msg) {
   if (msg) process.stderr.write(`${msg}\n`);
@@ -37,7 +37,7 @@ function usage(msg) {
 
 // --- arguments (validated before opening anything) ---
 const argv = process.argv.slice(2);
-const known = new Set(["--fase", "--pose", "--at", "--island-test"]);
+const known = new Set(["--fase", "--pose", "--at", "--island-test", "--fixture"]);
 const values = new Map();
 for (let i = 0; i < argv.length; i++) {
   if (!known.has(argv[i])) usage(`argumento desconocido: ${argv[i]}`);
@@ -52,6 +52,10 @@ const atText = values.get("--at") ?? "45000";
 if (!/^\d+$/.test(atText)) usage("--at es un entero de milisegundos >= 0");
 const at = Number(atText);
 const testSeed = values.get("--island-test");
+const fixture = values.get("--fixture") ?? "islas";
+if (!["islas", "lod"].includes(fixture) || (testSeed && values.has("--fixture"))) {
+  usage("--fixture admite islas o lod y no se combina con --island-test");
+}
 if (testSeed !== undefined && (!/^[1-9]\d*$/.test(testSeed) || Number(testSeed) > 0xffffffff)) {
   usage("--island-test requiere una semilla entre 1 y 4294967295");
 }
@@ -153,7 +157,7 @@ async function capturePage(page, pose, errors) {
   });
   await page.clock.install({ time: T0 });
   await page.clock.pauseAt(T0 + 1000);
-  const source = testSeed ? `island=test&seed=${testSeed}` : "fixture=islas";
+  const source = testSeed ? `island=test&seed=${testSeed}` : `fixture=${fixture}`;
   await page.goto(`${base}/?${source}&pose=${pose}`);
   // Real-time polling from Node: waitForFunction would use the fake requestAnimationFrame.
   const deadline = Date.now() + 30000;
@@ -193,7 +197,8 @@ async function capturePage(page, pose, errors) {
   const rel = path.relative(repo, file).split(path.sep).join("/");
   const meshStats = s.mainTriangles === undefined ? "" : ` mainTris=${s.mainTriangles} workerMs=${s.workerMs.toFixed(1)}`;
   const previewStats = s.previewMetrics ? ` preview=${JSON.stringify(s.previewMetrics)}` : "";
-  console.log(`${captureName}-${pose} ${rel} sha256=${sha} tris=${s.tris} calls=${s.calls} voxels=${s.voxels} islands=${s.islands} labels=${labels} overlap=${s.overlap} frames=${s.frames} fit=${s.fit} buildMs=0.0(reloj congelado)${meshStats}${previewStats}`);
+  const lodStats = s.lod ? ` lod=${s.lod.near}/${s.lod.mid}/${s.lod.far} shadow=${s.shadow?.id ?? ""}` : "";
+  console.log(`${captureName}-${pose} ${rel} sha256=${sha} tris=${s.tris} calls=${s.calls} voxels=${s.voxels} islands=${s.islands} labels=${labels} overlap=${s.overlap} frames=${s.frames} fit=${s.fit} buildMs=0.0(reloj congelado)${meshStats}${lodStats}${previewStats}`);
   return { code: 0 };
 }
 

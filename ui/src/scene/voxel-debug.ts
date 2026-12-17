@@ -4,6 +4,9 @@ interface LabelDiagnostics {
   overlap: number;
   accentPct: number;
   recipes: { agentId: string; recipeId: string; height: number }[];
+  lod: { near: number; mid: number; far: number };
+  tris: number;
+  workerMs: number;
 }
 
 const mounted = new WeakSet<HTMLElement>();
@@ -19,6 +22,8 @@ export function initVoxelDebug(el: HTMLElement, world: WorldApi, diagnostics: ()
     el.textContent = [
       `voxels ${d.voxels} islands ${d.islands}`,
       `calls ${d.calls} · buildMs ${d.buildMs.toFixed(1)} · frames ${d.frames}`,
+      ...(extra ? [`lod near=${extra.lod.near} mid=${extra.lod.mid} far=${extra.lod.far} · tris ${extra.tris}`,
+        `workerMs ${extra.workerMs.toFixed(1)}`] : []),
       `packets ${d.packets} · pulses ${d.pulses} · expansions ${d.expansions}`,
       `fit ${d.fit}`,
       `labels overlap=${extra?.overlap ?? 0}`,

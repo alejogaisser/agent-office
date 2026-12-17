@@ -8,6 +8,9 @@ export interface IslandUniforms {
   cut: { value: number };
   tint: { value: Color };
   dormant: { value: boolean };
+  flat: { value: boolean };
+  fade: { value: number };
+  outgoing: { value: boolean };
 }
 
 const side = 16;
@@ -81,6 +84,17 @@ export function islandSurfaces(sources: Map<VoxelKind, MeshStandardMaterial>, ti
   const normals = textureArray(tiles.map((tile) => tile.relief));
   const normalMap = sources.get("shale")!.normalMap;
   const params = new Float32Array(voxelKinds.length * 4);
+  const mean = new Float32Array(voxelKinds.length * 3);
+  for (const [i, tile] of tiles.entries()) {
+    const first = Math.floor(i / tileVariants) * 3;
+    for (let offset = 0; offset < tile.color.length; offset += 4) {
+      for (let channel = 0; channel < 3; channel++) {
+        const srgb = tile.color[offset + channel] / 255;
+        const linear = srgb <= 0.04045 ? srgb / 12.92 : ((srgb + 0.055) / 1.055) ** 2.4;
+        mean[first + channel] += linear / (side * side * tileVariants);
+      }
+    }
+  }
   materials.forEach(({ roughness, metalness, emissiveIntensity }, i) =>
     params.set([roughness, metalness, emissiveIntensity, mistStarts.get(voxelKinds[i]) ?? -1], i * 4));
   const vertex = `
@@ -111,9 +125,10 @@ export function islandSurfaces(sources: Map<VoxelKind, MeshStandardMaterial>, ti
     vec2 waterPool = voxelWorld.xz * 0.75 + vec2(waterStep * 0.35, -waterStep * 0.55);
     vec2 waterCoords = mix(waterFall, waterPool, waterTop);
     vec2 waterUv = fract((floor(waterCoords * 16.0) + 0.5) / 16.0);
-    vec3 texel = textureGrad(voxelColors, vec3(waterUv, tileLayer), dFdx(waterCoords), dFdy(waterCoords)).rgb;
+    vec3 texel = islandFlat ? voxelMean[int(layer)]
+      : textureGrad(voxelColors, vec3(waterUv, tileLayer), dFdx(waterCoords), dFdy(waterCoords)).rgb;
     float coverage = 1.0;
-    if (surface.w >= 0.0) {
+    if (!islandFlat && surface.w >= 0.0) {
       coverage = surface.w + clamp(voxelLocalHeight, 0.0, 1.0) / 3.0;
       vec3 cell = floor((voxelWorld + vec3(0.007)) * 32.0);
       float grain = fract(sin(dot(cell, vec3(12.9898, 78.233, 37.719))) * 43758.5453);
@@ -129,7 +144,7 @@ export function islandSurfaces(sources: Map<VoxelKind, MeshStandardMaterial>, ti
     float glint = smoothstep(0.58, 1.0, rill) * crest;
     float streak = (1.0 - waterTop) * smoothstep(0.75, 1.0, sin(floor(waterSpan * 16.0) * 0.9 + floor(waterFall.y * 16.0) * 0.25));
     float mistBrightness = surface.w < 0.0 ? 1.0 : mix(0.35, 1.0, coverage);
-    totalEmissiveRadiance += (texel * (0.12 + 0.26 * edge)
+    totalEmissiveRadiance += islandFlat ? texel * 0.12 : (texel * (0.12 + 0.26 * edge)
       + vec3(0.66, 0.88, 1.0) * (0.28 * glint * (1.0 - 0.35 * waterTop))
       + vec3(0.85, 0.95, 1.0) * (0.22 * streak)) * mistBrightness;
   `;
@@ -143,7 +158,8 @@ export function islandSurfaces(sources: Map<VoxelKind, MeshStandardMaterial>, ti
       material.onBeforeCompile = (shader) => {
         Object.assign(shader.uniforms, { voxelTime: time, voxelColors: { value: colors },
           voxelNormals: { value: normals }, voxelParams: { value: params }, islandCut: state.cut,
-          islandTint: state.tint, islandDormant: state.dormant, voxelAoStrength: { value: aoStrength } });
+          islandTint: state.tint, islandDormant: state.dormant, voxelAoStrength: { value: aoStrength },
+          islandFlat: state.flat, islandFade: state.fade, islandOutgoing: state.outgoing, voxelMean: { value: mean } });
         shader.vertexShader = vertex + shader.vertexShader.replace("#include <begin_vertex>", `
           #include <begin_vertex>
           islandY = position.y;
@@ -168,25 +184,38 @@ export function islandSurfaces(sources: Map<VoxelKind, MeshStandardMaterial>, ti
           uniform highp sampler2DArray voxelColors;
           uniform highp sampler2DArray voxelNormals;
           uniform vec4 voxelParams[${voxelKinds.length}];
+          uniform vec3 voxelMean[${voxelKinds.length}];
           uniform float voxelTime;
           uniform float islandCut;
           uniform vec3 islandTint;
           uniform bool islandDormant;
+          uniform bool islandFlat;
+          uniform float islandFade;
+          uniform bool islandOutgoing;
           uniform float voxelAoStrength;
         ` + shader.fragmentShader.replace("#include <map_fragment>", `
           ${applyCut}
+          if (islandFade < 1.0) {
+            const int bayer[16] = int[16](0,8,2,10,12,4,14,6,3,11,1,9,15,7,13,5);
+            ivec2 pixel = ivec2(gl_FragCoord.xy) % 4;
+            float threshold = (float(bayer[pixel.y * 4 + pixel.x]) + 0.5) / 16.0;
+            if (islandOutgoing ? threshold < islandFade : threshold >= islandFade) discard;
+          }
           float layer = voxelLayerShade.x;
           if (islandDormant && (layer == ${index("window")}.0 || layer == ${index("lantern")}.0)) layer = ${index("darkwindow")}.0;
           vec4 surface = voxelParams[int(layer)];
           float tileLayer = layer * ${tileVariants}.0 + float(voxelHash % ${tileVariants}u);
           float tone = 1.0 + (float((voxelHash >> 8u) & 255u) / 255.0 - 0.5) * 0.08;
-          ${liquid ? water : "vec3 texel = texture(voxelColors, vec3(voxelUv, tileLayer)).rgb;"}
+          ${liquid ? water : `vec3 texel = islandFlat ? voxelMean[int(layer)]
+            : texture(voxelColors, vec3(voxelUv, tileLayer)).rgb;`}
           diffuseColor.rgb *= texel * (islandTint * voxelLayerShade.y * tone);
         `).replace("#include <roughnessmap_fragment>", "float roughnessFactor = surface.x;")
           .replace("#include <metalnessmap_fragment>", "float metalnessFactor = surface.y;")
           .replace("#include <normal_fragment_maps>", liquid ? "" : `
-            vec4 relief = texture(voxelNormals, vec3(vNormalMapUv, tileLayer));
-            if (relief.a > 0.0) normal = normalize(tbn * (relief.xyz * 2.0 - 1.0));
+            if (!islandFlat) {
+              vec4 relief = texture(voxelNormals, vec3(vNormalMapUv, tileLayer));
+              if (relief.a > 0.0) normal = normalize(tbn * (relief.xyz * 2.0 - 1.0));
+            }
           `)
           .replace("#include <emissivemap_fragment>", liquid ? waterEmission : `
             float glow = layer == ${index("amethyst")}.0 ? 0.88 + 0.16 * sin(voxelTime * 2.2) : 1.0;

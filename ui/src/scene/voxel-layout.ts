@@ -39,8 +39,8 @@ function position(islands: Map<string, Island>, model: IslandModel, recipe: Foot
   const angle = isDirect ? mainAngles[siblingCount % mainAngles.length] : offset + (siblingCount % 2 ? 0.77 : -1.05);
   const main = placed.find((island) => !island.model.parentId);
   const mainWidth = main ? 2 * radius(main.recipe) : 64;
-  const baseDistance = (parent ? radius(parent.recipe) : 14) + radius(recipe) + mainWidth * 0.62 + 2;
-  const distance = baseDistance + (isDirect ? 22 * Math.floor(siblingCount / mainAngles.length) : 14 * Math.floor(siblingCount / 2));
+  const baseDistance = (parent ? radius(parent.recipe) : 14) + radius(recipe) + 17;
+  const distance = baseDistance + (isDirect ? 26 * Math.floor(siblingCount / mainAngles.length) : 18 * Math.floor(siblingCount / 2));
   for (let attempt = 0; ; attempt++) {
     const heading = angle + (attempt % 7 === 0 ? 0 : (attempt % 2 ? 1 : -1) * Math.ceil((attempt % 7) / 2) * 0.19);
     const headingVector = new Vector3(Math.cos(heading), 0, Math.sin(heading));
@@ -50,7 +50,7 @@ function position(islands: Map<string, Island>, model: IslandModel, recipe: Foot
     );
     if (point.length() <= origin.length() + 14) continue;
     if (placed.every((island) => island.center.distanceTo(point)
-      >= radius(island.recipe) + radius(recipe) + mainWidth * 0.42)) return point;
+      >= radius(island.recipe) + radius(recipe) + Math.min(16, mainWidth * 0.42))) return point;
   }
 }
 
