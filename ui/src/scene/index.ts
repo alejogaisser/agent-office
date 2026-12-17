@@ -405,15 +405,25 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     const cached = routeLights.get(route);
     if (cached) return cached;
     const last = route.points.length - 1;
-    const offset = Math.max(1, Math.round(last * 0.14));
     const middle = Math.floor(last / 2);
     const color = route.fixtureOnly ? fixtureLantern : idleLantern;
     const from = islands.get(route.from), to = islands.get(route.to);
     const main = islands.get(model?.main.agentId ?? "");
+    const step = last >= 22 ? 5 : last >= 10 ? 3 : 1;
+    const beacons: number[] = [];
+    if (last >= 0) {
+      if (step === 1) {
+        beacons.push(middle);
+      } else {
+        for (let k = 1; k <= step; k++) {
+          beacons.push(Math.max(1, Math.min(last - 1, Math.round((last * k) / (step + 1)))));
+        }
+      }
+    }
     const lighting = {
       colors: route.points.map(() => color.clone()),
       strength: route.points.map(() => 0),
-      beacons: last < 0 ? [] : last < 10 ? [middle] : [offset, middle, last - offset],
+      beacons: [...new Set(beacons)],
       gapRatio: from && to && main ? projectedTerraceGapRatio(from, to, main) : null,
     };
     routeLights.set(route, lighting);
@@ -504,7 +514,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
         if (i >= count) break;
         const point = points[i];
         core.setColorAt(instance, colors[i]);
-        const leafy = i === beacons[1];
+        const leafy = i === beacons[Math.floor(beacons.length / 2)];
         if (rebuild) {
           const scale = leafy ? 1.65 : 1;
           matrix.makeScale(0.61 * scale, 0.65 * scale, 0.61 * scale).setPosition(point);

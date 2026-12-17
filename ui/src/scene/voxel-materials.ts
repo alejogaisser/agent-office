@@ -6,8 +6,13 @@ import {
 const palette = {
   grass: ["#5d9c39", "#79c05a", "#447629", "#8fd46a"],
   earth: ["#866043", "#9c7250", "#654730", "#765339"],
-  shale: ["#7a7a7a", "#999999", "#595959", "#b3b3b3"], // Cobblestone / Stone Bricks
-  slate: ["#464652", "#5c5c6b", "#31313a", "#727284"], // Deepslate
+  shale: ["#7c7c7c", "#969696", "#565656", "#ababab"], // Minecraft Stone Bricks
+  cracked: ["#767676", "#8f8f8f", "#404040", "#a1a1a1"], // Cracked Stone Bricks
+  mossy: ["#6c7a62", "#839674", "#435238", "#588c3a"], // Mossy Stone Bricks
+  chiseled: ["#7e7e82", "#9e9ea3", "#4c4c52", "#b8b8be"], // Chiseled Stone Bricks
+  smoothstone: ["#98989c", "#b2b2b8", "#6d6d73", "#c8c8cf"], // Smooth Stone / Polished Andesite
+  cobble: ["#6e6e72", "#8a8a8f", "#48484d", "#a0a0a6"], // Cobblestone
+  slate: ["#3c3c46", "#50505c", "#26262e", "#636372"], // Deepslate Bricks / Tiles
   limestone: ["#ebe7df", "#faf8f2", "#c8c2b6", "#dcd7cb"], // Quartz / Calcite
   sandstone: ["#d8cb9a", "#ebe0b8", "#b5a676", "#f4ebd0"],
   terracotta: ["#9b5b45", "#b56c52", "#784231", "#cc8266"],
@@ -80,14 +85,34 @@ function texel(kind: VoxelKind, x: number, y: number, seed: number): number {
     if (y === 0 || y === 8 || x === (y < 8 ? 5 : 13)) return 2;
     return y === 1 || y === 9 ? 1 : random > 88 ? 3 : 0;
   }
-  if (kind === "shale" || kind === "slate") {
-    // Crisp Minecraft stone brick / deepslate brick pattern
+  if (kind === "shale" || kind === "slate" || kind === "cracked" || kind === "mossy") {
+    // Crisp Minecraft stone brick / deepslate brick / cracked / mossy pattern
     const row = Math.floor(y / 4);
     const mortarY = y % 4 === 0;
     const mortarX = (x + row * 4) % 8 === 0;
+    if (kind === "cracked" && ((x + y === 10 && x >= 3 && x <= 7) || (x - y === 3 && x >= 9 && x <= 13))) return 2;
+    if (kind === "mossy" && (cluster > 62 || (mortarY && fleck > 35) || (mortarX && random > 45))) return 3;
     if (mortarY || mortarX) return 2;
     if (y % 4 === 1 && random > 45) return 1;
     return fleck > 82 ? 3 : 0;
+  }
+  if (kind === "chiseled") {
+    // Concentric Minecraft chiseled stone brick squares
+    const ring = Math.max(Math.abs(x - 7.5), Math.abs(y - 7.5));
+    if (ring > 6.6 || (ring > 3.6 && ring < 4.6) || ring < 1.6) return 2;
+    if (ring > 5.6 || (ring > 2.6 && ring < 3.6)) return 1;
+    return 0;
+  }
+  if (kind === "smoothstone") {
+    if (x === 0 || y === 0 || x === 15 || y === 15) return 2;
+    if (x === 1 || y === 1) return 1;
+    return random > 86 ? 3 : 0;
+  }
+  if (kind === "cobble") {
+    const cellX = (x + (y >> 2) * 3) % 5;
+    const cellY = (y + (x >> 2) * 2) % 4;
+    if (cellX === 0 || cellY === 0) return 2;
+    return cluster > 68 ? 1 : fleck > 80 ? 3 : 0;
   }
   if (kind === "earth" || kind === "sandstone" || kind === "terracotta") {
     const seam = (y + Math.floor(x / 5)) % (kind === "earth" ? 6 : 5);
@@ -156,7 +181,9 @@ export function voxelMaterial(kind: VoxelKind, phase: { value: number }): MeshSt
   const flowing = kind === "water" || kind === "foam" || mistStart !== undefined;
   const textureKind = mistStart === undefined ? kind : "water";
   const colors = palette[kind].map((value) => Number.parseInt(value.slice(1), 16));
-  const stone = kind === "limestone" || kind === "shale" || kind === "slate" || kind === "sandstone" || kind === "terracotta";
+  const stone = kind === "limestone" || kind === "shale" || kind === "cracked" || kind === "mossy"
+    || kind === "chiseled" || kind === "smoothstone" || kind === "cobble" || kind === "slate"
+    || kind === "sandstone" || kind === "terracotta";
   const data = new Uint8Array(16 * 16 * 4);
   const indices = new Uint8Array(16 * 16);
   for (let y = 0; y < 16; y++) {

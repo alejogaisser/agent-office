@@ -22,7 +22,7 @@ const vertexShader = /* glsl */ `
     vec4 center = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
     vec2 direction = (projectionMatrix * modelViewMatrix * vec4(tangent, 0.0)).xy * viewport;
     vec2 normal = vec2(-direction.y, direction.x) * inversesqrt(max(dot(direction, direction), 0.000001));
-    float haloRadius = mix(3.6, 5.0, profile.z);
+    float haloRadius = mix(5.8, 8.2, profile.z);
     center.xy += normal * profile.x * haloRadius * 2.0 / viewport * center.w;
     gl_Position = center;
     vTint = tint;
@@ -40,7 +40,7 @@ const fragmentShader = /* glsl */ `
     float distance = vProfile.y;
     float strength = vProfile.z;
     float feather = clamp(fwidth(edge), 0.006, 0.20);
-    float coreWidth = mix(0.23, 0.30, strength);
+    float coreWidth = mix(0.28, 0.37, strength);
     float core = 1.0 - smoothstep(coreWidth - feather, coreWidth + feather, edge);
     float halo = (1.0 - smoothstep(0.05, 1.0, edge)) * mix(0.23, 0.51, strength);
     // Glints flicker in place. The travelling crest is what shows direction.
