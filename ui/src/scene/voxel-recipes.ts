@@ -21,22 +21,23 @@ interface Recipe {
 }
 
 // Each district has a different footprint, taper, and direction of its cliff face.
+// Main (observatorio) is a monumental citadel; satellite islands sit well apart.
 const terrainProfiles = {
-  observatorio: { x: 18, z: 15, depth: 18, taperX: 0.79, taperZ: 0.66, lean: -1 },
-  estudio: { x: 7, z: 6, depth: 7, taperX: 0.65, taperZ: 0.55, lean: -1 },
-  taller: { x: 9, z: 5, depth: 6, taperX: 1, taperZ: 0.44, lean: 1 },
-  banco: { x: 7, z: 8, depth: 6, taperX: 0.63, taperZ: 0.64, lean: 0 },
-  radar: { x: 5, z: 6, depth: 12, taperX: 0.3, taperZ: 0.42, lean: -1 },
-  archivo: { x: 9, z: 7, depth: 8, taperX: 0.81, taperZ: 0.61, lean: 1 },
-  puesto: { x: 6, z: 9, depth: 10, taperX: 0.42, taperZ: 0.64, lean: 0 },
-  refugio: { x: 6, z: 6, depth: 7, taperX: 0.54, taperZ: 0.6, lean: 1 },
+  observatorio: { x: 27, z: 23, depth: 27, taperX: 0.78, taperZ: 0.68, lean: -1 },
+  estudio: { x: 9, z: 8, depth: 9, taperX: 0.65, taperZ: 0.58, lean: -1 },
+  taller: { x: 9, z: 7, depth: 8, taperX: 0.78, taperZ: 0.52, lean: 1 },
+  banco: { x: 8, z: 8, depth: 7, taperX: 0.63, taperZ: 0.64, lean: 0 },
+  radar: { x: 7, z: 7, depth: 12, taperX: 0.40, taperZ: 0.46, lean: -1 },
+  archivo: { x: 9, z: 8, depth: 9, taperX: 0.72, taperZ: 0.60, lean: 1 },
+  puesto: { x: 7, z: 9, depth: 10, taperX: 0.48, taperZ: 0.64, lean: 0 },
+  refugio: { x: 7, z: 7, depth: 8, taperX: 0.54, taperZ: 0.60, lean: 1 },
 } as const;
 
 const biomes: Record<RecipeId, { cap: VoxelKind; soil: VoxelKind; strata: readonly VoxelKind[] }> = {
   observatorio: { cap: "grass", soil: "earth", strata: ["slate", "shale", "limestone"] },
-  estudio: { cap: "sandstone", soil: "sandstone", strata: ["terracotta", "sandstone", "limestone"] },
+  estudio: { cap: "grass", soil: "earth", strata: ["sandstone", "shale", "limestone"] },
   taller: { cap: "shale", soil: "slate", strata: ["slate", "shale", "limestone"] },
-  banco: { cap: "terracotta", soil: "sandstone", strata: ["terracotta", "sandstone", "shale"] },
+  banco: { cap: "grass", soil: "earth", strata: ["terracotta", "sandstone", "shale"] },
   radar: { cap: "snow", soil: "slate", strata: ["slate", "shale", "limestone"] },
   archivo: { cap: "grass", soil: "earth", strata: ["shale", "earth", "limestone"] },
   puesto: { cap: "moss", soil: "earth", strata: ["slate", "shale", "earth"] },
@@ -50,8 +51,8 @@ export function recipeId(role: string, main: boolean): RecipeId {
   if (/tester|test-|qa/.test(key)) return "banco";
   if (/engineer|programmer|coder/.test(key)) return "taller";
   if (/debug|security/.test(key)) return "radar";
-  if (/docs|writer/.test(key)) return "archivo";
-  if (/explore|scout|discovery/.test(key)) return "puesto";
+  if (/docs|writer|memory/.test(key)) return "archivo";
+  if (/explore|scout|discovery|research/.test(key)) return "puesto";
   return "refugio";
 }
 
@@ -84,11 +85,10 @@ export function makeIsland(id: RecipeId): Recipe {
       put(x, y, z, window && !corner && ((x + z) % 3 !== 0) ? "window" : kind);
     }
   };
-  const tree = (x: number, z: number, y: number, autumn = false) => {
+  const tree = (x: number, z: number, y: number, leaf: VoxelKind = "leaves") => {
     beam(x, z, y, y + 2, "oak");
-    const leaf = autumn ? "goldleaf" : "leaves";
     slab(x - 1, x + 1, y + 3, z - 1, z + 1, leaf);
-    slab(x - 1, x + 1, y + 2, z - 1, z + 1, "pine");
+    slab(x - 1, x + 1, y + 2, z - 1, z + 1, leaf === "leaves" ? "pine" : leaf);
     slab(x, x, y + 4, z - 1, z + 1, leaf);
   };
   const lamp = (x: number, z: number, y: number) => {
@@ -97,6 +97,12 @@ export function makeIsland(id: RecipeId): Recipe {
   };
   const peak = (n: number, outer: number, kind: VoxelKind, offset = 0) => {
     for (let i = 0; i <= outer; i++) slab(-outer + i, outer - i, n + i, -outer + i + offset, outer - i + offset, kind);
+  };
+  const banner = (x: number, topY: number, z: number, height: number) => {
+    put(x, topY, z, "gold");
+    for (let i = 1; i <= height; i++) {
+      put(x, topY - i, z, i === height ? "gold" : "crimson");
+    }
   };
   const broadTree = (x: number, z: number, base: number, side: number, leaf: VoxelKind) => {
     beam(x, z, base, base + 4, "oak");
@@ -116,7 +122,7 @@ export function makeIsland(id: RecipeId): Recipe {
         put(cx + dx, cy, cz + dz, leaf);
         if (distance < 2) put(cx + dx, cy + 1, cz + dz, leaf);
         if (distance > 1 && noise(cx + dx, cz + dz) % 4 === 0) {
-          put(cx + dx, cy - 1, cz + dz, "pine", 0.8);
+          put(cx + dx, cy - 1, cz + dz, leaf === "cherry" ? "cherry" : "pine", 0.85);
         }
       }
     }
@@ -142,6 +148,7 @@ export function makeIsland(id: RecipeId): Recipe {
   function rockFootprint(x: number, z: number, depth: number): boolean {
     const rx = profile.x - Math.floor(depth * profile.taperX);
     const rz = profile.z - Math.floor(depth * profile.taperZ);
+    if (rx <= 0 || rz <= 0) return false;
     const lean = Math.floor(depth / 5) * profile.lean;
     const ax = Math.abs(x - lean), az = Math.abs(z + Math.floor(depth / 8));
     const edge = ax / rx + az / rz;
@@ -161,19 +168,15 @@ export function makeIsland(id: RecipeId): Recipe {
     }
   }
 
-  // Only the castle and the woodland watchpost have exposed springs.
-  if (main) spring(6, 15, 2, 16);
-  else if (id === "puesto") spring(0, 9, 1, 8);
-
   function spring(x: number, edge: number, width: number, depth: number): void {
-    slab(x - 1, x + width, 0, edge - 3, edge - 1, "water");
+    slab(x - 1, x + width, 0, edge - 4, edge - 1, "water");
     slab(x, x + width - 1, 0, edge, edge, "water");
     for (let w = 0; w < width; w++) {
       for (let d = 1; d <= depth; d++) {
         const kind = d === depth ? "mistTail" : d === depth - 1 ? "mistBlend" : d === depth - 2 ? "mistWater" : "water";
         put(x + w, -d, edge, kind);
       }
-      detail(x + w, 0.47, edge - 0.1, "foam", 0.32);
+      detail(x + w, 0.47, edge - 0.1, "foam", 0.36);
     }
     for (const bank of [x - 2, x + width + 1]) {
       put(bank, 0, edge - 2, "shale");
@@ -181,194 +184,171 @@ export function makeIsland(id: RecipeId): Recipe {
     }
   }
 
-  for (let x = -1; x <= 1; x++) for (let z = 2; z <= profile.z; z++) put(x, 0, z, z % 2 ? "limestone" : "shale");
-  lamp(-3, profile.z - 2, 1); lamp(2, profile.z - 3, 1);
   if (main) {
-    // The gate and east curtain face the fixed camera. Interior roofs stay below the keep.
-    slab(-9, 9, 1, -8, 7, "shale");
-    slab(-8, 8, 2, -7, 6, "limestone");
-    slab(-6, 6, 2, -3, 6, "grass");
-    slab(-1, 1, 2, -6, 7, "shale");
-    slab(-1, 1, 1, 8, 9, "shale");
-    slab(-2, 2, 0, 10, 15, "limestone");
-    // Terraced gardens frame the entrance and leave the central stair open.
-    for (const side of [-1, 1]) {
-      for (let course = 0; course < 3; course++) {
-        const inner = 4 + course, outer = 12 - course;
-        const left = side < 0 ? -outer : inner;
-        const right = side < 0 ? -inner : outer;
-        const front = 10 - course;
-        // Keep clear of the spring outlet on the east terrace.
-        slab(left, right, course + 1, 7, front, course === 0 ? "shale" : "grass");
-        for (let x = left; x <= right; x += 2) {
-          put(x, course + 1, front, course === 1 ? "limestone" : "moss");
-        }
-      }
-      broadTree(side * 13, 2, 1, -side, side < 0 ? "leaves" : "goldleaf");
-      lamp(side * 3, 12, 1);
-      slab(side < 0 ? -16 : 12, side < 0 ? -12 : 16, 1, -2, 0, "earth");
-      slab(side < 0 ? -16 : 12, side < 0 ? -12 : 16, 2, -2, 0, "grass");
-      trailVines(side * 16, 4, 10, -side);
-    }
+    // Monumental Gothic + Greco-Roman Citadel on a large floating island.
+    // Front fountain terrace & two cascading waterfalls.
+    slab(-12, -5, 1, 13, 19, "limestone");
+    slab(-11, -6, 1, 14, 18, "water");
+    beam(-9, 16, 1, 3, "limestone");
+    put(-9, 4, 16, "foam");
+    spring(-10, 21, 3, 21);
+    spring(9, 20, 2, 19);
 
-    for (let y = 2; y <= 7; y++) {
-      for (let x = -9; x <= 9; x++) {
-        const gateWidth = y < 5 ? 2 : y < 7 ? 1 : 0;
-        if (Math.abs(x) > gateWidth) put(x, y, 7, y === 2 || y === 7 ? "shale" : "limestone");
-      }
-      for (let z = -7; z <= 6; z++) {
-        put(9, y, z, y === 3 || y === 7 ? "shale" : "limestone", z % 4 === 0 && y === 5 ? 0.78 : undefined);
-        put(-9, y, z, y === 2 ? "shale" : "limestone");
-      }
-      for (let x = -9; x <= 9; x++) put(x, y, -8, y === 7 ? "shale" : "limestone");
-    }
-    for (let x = -8; x <= 8; x += 2) {
-      put(x, 8, 7, "limestone");
-      put(x, 8, -8, "limestone");
-    }
-    for (let z = -6; z < 7; z += 2) {
-      put(9, 8, z, "limestone");
-      put(-9, 8, z, "limestone");
-    }
-    for (const side of [-1, 1]) {
-      for (let y = 2; y <= 8; y++) {
-        const x = side * (y < 5 ? 3 : y < 7 ? 2 : y < 8 ? 1 : 0);
-        put(x, y, 8, "limestone");
-        if (y < 7) put(x + side, y, 8, "shale");
-      }
-      put(side * 4, 4, 9, "lantern");
-    }
-    for (const z of [-4, -1, 2, 5]) {
-      for (const side of [-1, 1]) {
-        beam(side * 10, z, 2, 5, "limestone");
-        put(side * 11, 2, z, "shale");
-        put(side * 10, 6, z, "shale");
-      }
-    }
-
-    // Asymmetric curtain towers leave the roofline stepped across the whole island.
-    tower(-7, 6, 2, 12, 5, "slate");
-    tower(8, 4, 2, 14, 8, "copper");
-    tower(6, -6, 3, 21, 11, "slate");
-    tower(-7, -6, 2, 24, 10, "slate");
-
-    // Lower palace wings frame the keep instead of competing with its tallest spire.
-    palaceWing(-12, 4, 7, "copper");
-    palaceWing(12, 3, 5, "slate");
+    // Grand central stair & plaza.
+    for (let x = -2; x <= 2; x++) for (let z = 6; z <= 22; z++) put(x, 0, z, z % 2 ? "limestone" : "shale");
     for (let stage = 0; stage < 3; stage++) {
-      const front = 14 - stage * 2;
+      const front = 19 - stage * 2;
       slab(-4 + stage, 4 - stage, stage, front - 1, front, "limestone");
-      for (const side of [-1, 1]) {
-        const edge = side > 0 && stage === 0 ? 4 : side * (5 - stage);
-        put(edge, stage, front, "shale");
-        put(edge, stage + 1, front, "sandstone");
-      }
     }
-    for (const x of [-12, -7, 10, 15]) {
-      const front = Math.abs(x) === 15 ? 10 : 12;
-      for (let y = -6; y <= -1; y++) {
-        const retreat = Math.floor((-y - 1) / 2);
-        const z = front - retreat;
-        put(x, y, z, y % 3 === 0 ? "shale" : "limestone");
-        if (y >= -3) put(x + 1, y, z, "sandstone");
-      }
-      trailVines(x - 1, front - 1, 7, x < 0 ? 1 : -1);
+    lamp(-3, 20, 1); lamp(3, 20, 1);
+    lamp(-4, 15, 2); lamp(4, 15, 2);
+
+    // Retaining walls & hanging crimson/gold banners protruding from the front cliff edge.
+    for (const [bx, bz] of [[-5, 22], [5, 22], [14, 18], [-15, 18]]) {
+      put(bx, 1, bz - 1, "shale");
+      banner(bx, 1, bz, 7);
     }
 
-    // A long nave, steep gable and tall window make the keep visible through the gate court.
-    for (let y = 3; y <= 14; y++) {
-      wall(-4, 4, -8, 1, y, y === 3 || y === 13 ? "shale" : "limestone");
-      for (const side of [-1, 1]) for (const z of [-6, -3, 0]) {
-        const glass = y >= 8 && y <= 11;
-        if (glass) put(side * 4, y, z, y === 8 ? "darkwindow" : "glazed");
-        if (y <= 8) put(side * (y < 6 ? 5 : 4), y, z + 1, "shale");
+    // Outer cliff rim trees, lanterns & stone parapet accents so the large terrace feels lush.
+    for (const [tx, tz, leaf] of [[-21, 4, "leaves"], [-19, 12, "pine"], [20, 4, "goldleaf"], [19, 12, "leaves"], [-12, 19, "cherry"], [12, 17, "leaves"], [0, -18, "pine"], [-18, -12, "leaves"], [18, -13, "goldleaf"]] as const) {
+      if (rockFootprint(tx, tz, 0)) tree(tx, tz, 1, leaf);
+    }
+    for (const [lx, lz] of [[-14, 16], [14, 15], [-21, -2], [21, -2]]) {
+      if (rockFootprint(lx, lz, 0)) lamp(lx, lz, 1);
+    }
+
+    // Main courtyard & stepped citadel base.
+    slab(-12, 12, 1, -12, 10, "shale");
+    slab(-11, 11, 2, -11, 9, "limestone");
+    slab(-8, 8, 2, -6, 8, "grass");
+    slab(-2, 2, 2, -9, 11, "limestone");
+
+    // Gothic curtain wall & pointed gatehouse.
+    for (let y = 3; y <= 8; y++) {
+      for (let x = -11; x <= 11; x++) {
+        const gateWidth = y < 6 ? 2 : y < 8 ? 1 : 0;
+        if (Math.abs(x) > gateWidth) put(x, y, 9, y === 3 || y === 8 ? "shale" : "limestone");
+      }
+      for (let z = -10; z <= 8; z++) {
+        put(11, y, z, y === 3 || y === 8 ? "shale" : "limestone");
+        put(-11, y, z, y === 3 || y === 8 ? "shale" : "limestone");
+      }
+      for (let x = -11; x <= 11; x++) put(x, y, -11, y === 8 ? "shale" : "limestone");
+    }
+    for (let x = -10; x <= 10; x += 2) { put(x, 9, 9, "limestone"); put(x, 9, -11, "limestone"); }
+    for (let z = -10; z <= 8; z += 2) { put(11, 9, z, "limestone"); put(-11, 9, z, "limestone"); }
+    for (const side of [-1, 1]) {
+      put(side * 4, 5, 10, "lantern");
+      put(side * 8, 5, 10, "window");
+    }
+
+    // Roman Colosseum / Curved Colonnade Wing (left wing).
+    colosseum(-17, 2, 6, 9);
+
+    // Greek Temple Portico (front-right wing).
+    greekTemple(15, 10, 4, 9);
+
+    // Classical Quartz & Gold Monumental Statue (left-rear terrace).
+    slab(-17, -13, 1, -12, -8, "shale");
+    slab(-16, -14, 2, -11, -9, "limestone");
+    slab(-16, -14, 3, -11, -9, "gold");
+    beam(-15, -10, 4, 11, "limestone");
+    slab(-16, -14, 9, -10, -10, "limestone");
+    put(-16, 10, -10, "limestone");
+    put(-14, 10, -10, "gold");
+    put(-15, 12, -10, "gold");
+    put(-14, 12, -9, "lantern");
+
+    // Flanking gothic towers.
+    tower(-10, 8, 2, 16, 7, "slate");
+    tower(10, 6, 2, 17, 7, "copper");
+    tower(-9, -9, 3, 27, 11, "slate");
+    tower(9, -9, 3, 25, 10, "slate");
+
+    // Central Gothic Cathedral Nave + Glowing Amethyst Rose Window + Tall Spire.
+    for (let y = 3; y <= 18; y++) {
+      wall(-6, 6, -11, 3, y, y === 3 || y === 17 ? "shale" : "limestone");
+      for (const side of [-1, 1]) for (const z of [-9, -5, -1, 2]) {
+        if (y >= 7 && y <= 14) put(side * 6, y, z, y === 7 ? "darkwindow" : "window");
+        if (y <= 11) put(side * (y < 7 ? 7 : 6), y, z + 1, "shale"); // flying buttresses
       }
     }
-    for (let y = 9; y <= 17; y++) {
-      const width = y < 14 ? 2 : y < 16 ? 1 : 0;
-      for (let x = -width; x <= width; x++) put(x, y, 2, "glazed");
-      put(-width - 1, y, 2, "shale");
-      put(width + 1, y, 2, "shale");
+    // Large glowing amethyst rose window on the front facade.
+    for (let dy = -3; dy <= 3; dy++) for (let dx = -3; dx <= 3; dx++) {
+      const dist = Math.abs(dx) + Math.abs(dy);
+      if (dist <= 4) put(dx, 13 + dy, 3, dist === 4 ? "shale" : "amethyst");
     }
-    for (let x = -5; x <= 5; x++) {
-      const y = 24 - Math.abs(x) * 2;
-      for (let z = -9; z <= 1; z++) {
+    // Steep gothic roof.
+    for (let x = -7; x <= 7; x++) {
+      const y = 29 - Math.abs(x) * 2;
+      if (y < 18) continue;
+      for (let z = -12; z <= 3; z++) {
         put(x, y, z, "slate");
-        put(x, y - 1, z, z === 1 ? "limestone" : "slate");
-        if (z === 1 || z === -8) beam(x, z, 15, y - 2, "limestone");
+        put(x, y - 1, z, z === 3 ? "limestone" : "slate");
+        if (z === 3 || z === -11) beam(x, z, 18, y - 2, "limestone");
       }
     }
-    for (let z = -9; z <= 1; z += 2) put(0, 25, z, "copper");
-    tower(-1, -5, 3, 31, 12, "copper");
-    slab(-1, 3, 28, -4, -2, "shale");
-    for (const x of [-1, 3]) for (const z of [-4, -2]) put(x, 29, z, "limestone");
-    beam(1, -3, 29, 31, "copper");
-    for (let i = 0; i < 4; i++) put(1 + i, 31 + Math.floor(i / 2), -3, i === 3 ? "glazed" : "wire");
-    detail(4.4, 32, -3, "copper", 0.61);
+    for (let z = -12; z <= 3; z += 2) put(0, 30, z, "gold");
 
-    broadTree(-5, 1, 3, -1, "leaves");
-    tree(5, 3, 3, true);
-    tree(-9, 2, 1);
-    broadTree(8, -9, 1, 1, "goldleaf");
-    for (const [x, z] of [[-4, 4], [3, 4], [4, 0], [7, -2], [-4, -2]]) {
-      put(x, 2, z, "moss");
-      detail(x - 0.24, 2.65, z + 0.2, "pine", 0.29);
-      detail(x - 0.24, 2.88, z + 0.2, noise(x, z) % 2 ? "goldleaf" : "limestone", 0.2);
+    // Central towering spire & floating golden/amethyst voxel core.
+    tower(0, -6, 4, 36, 13, "slate");
+    put(0, 50, -6, "gold");
+    for (const [dx, dy, dz] of [[1, 52, -6], [-1, 52, -6], [0, 52, -5], [0, 52, -7], [0, 53, -6], [0, 51, -6]]) {
+      put(dx, dy, dz, "gold");
     }
-    lamp(-2, 4, 3); lamp(2, -2, 3); lamp(4, 8, 1);
-    trailVines(-9, 9, 8, 1);
-    trailVines(12, 3, 9, -1);
-    trailVines(9, 8, 6, -1);
-    trailVines(11, -6, 6, -1);
-    for (const [x, y, fromZ] of [[-6, -3, 14], [-4, -4, 12], [9, -4, 12], [5, -5, 12], [8, -6, 11]]) {
-      for (let z = fromZ; z >= fromZ - 5; z--) {
-        const cliff = blocks.get(`${x},${y},${z}`);
-        if (cliff?.kind === "shale" || cliff?.kind === "slate" || cliff?.kind === "limestone") {
-          detail(x + 0.12, y + 0.12, z + 0.5, "moss", 0.44);
-          break;
+    put(0, 52, -6, "amethyst");
+    put(0, 54, -6, "lantern");
+
+    // Trees & courtyard greenery.
+    broadTree(-14, -3, 1, 1, "leaves");
+    broadTree(16, -4, 1, -1, "goldleaf");
+    tree(-6, 12, 1, "leaves");
+    tree(6, 12, 1, "cherry");
+    tree(17, 1, 1, "leaves");
+    trailVines(-18, 12, 10, 1);
+    trailVines(18, 9, 9, -1);
+    trailVines(-4, 21, 9, 1);
+    trailVines(12, 19, 8, -1);
+
+    function colosseum(cx: number, cz: number, r: number, height: number): void {
+      slab(cx - r - 1, cx + r + 1, 1, cz - r - 1, cz + r + 1, "shale");
+      slab(cx - r, cx + r, 2, cz - r, cz + r, "sandstone");
+      for (let y = 3; y <= height; y++) {
+        for (let dx = -r; dx <= r; dx++) for (let dz = -r; dz <= r; dz++) {
+          const dist = Math.hypot(dx, dz);
+          if (dist < r - 0.8 || dist > r + 0.6) continue;
+          const arch = (Math.abs(dx) + Math.abs(dz)) % 2 === 1 && (y === 4 || y === 5 || y === 7 || y === 8);
+          put(cx + dx, y, cz + dz, arch ? "lantern" : y === 6 || y === height ? "sandstone" : "limestone");
         }
       }
+      slab(cx - 2, cx + 2, 2, cz - 2, cz + 2, "grass");
+      put(cx, 3, cz, "lantern");
     }
 
-    function palaceWing(cx: number, cz: number, roofHeight: number, roof: VoxelKind): void {
-      const left = cx - 4, right = cx + 4;
-      const back = cz - 4, front = cz + 4;
-      slab(left - 1, right + 1, 1, back - 1, front + 2, "shale");
-      slab(left, right, 2, back, front + 1, "limestone");
-      for (let y = 3; y < roofHeight; y++) {
-        wall(left, right, back, front - 2, y, "sandstone");
-        for (let x = left + 2; x < right; x += 2) {
-          put(x, y, front - 2, y === 3 ? "shale" : "window");
-        }
-        for (let z = back + 1; z < front - 2; z += 2) {
-          put(right, y, z, y === 3 ? "shale" : "window");
-        }
+    function greekTemple(cx: number, cz: number, halfW: number, topY: number): void {
+      slab(cx - halfW - 1, cx + halfW + 1, 1, cz - 4, cz + 4, "shale");
+      slab(cx - halfW, cx + halfW, 2, cz - 3, cz + 3, "limestone");
+      // Inner sanctuary with warm glow
+      for (let y = 3; y <= topY - 2; y++) {
+        wall(cx - halfW + 1, cx + halfW - 1, cz - 2, cz + 1, y, "sandstone", y >= 4 && y <= 6);
       }
-      // Columns stand in front of recessed glowing bays on both camera-facing sides.
-      for (let x = left; x <= right; x += 2) {
-        beam(x, front, 3, roofHeight - 1, "limestone");
-        put(x, 3, front + 1, "sandstone");
-        put(x, roofHeight, front, "limestone");
-        if (x < right) {
-          put(x + 1, roofHeight - 1, front, "sandstone");
-          put(x + 1, roofHeight - 2, front - 1, "lantern");
-        }
+      // Front & side quartz columns
+      for (let x = cx - halfW; x <= cx + halfW; x += 2) {
+        beam(x, cz + 3, 3, topY - 1, "limestone");
+        put(x, 3, cz + 3, "sandstone");
       }
-      for (let z = back; z <= front; z += 2) {
-        beam(right + 1, z, 3, roofHeight - 1, "limestone");
-        if (z < front) put(right, roofHeight - 2, z + 1, "lantern");
+      for (let z = cz - 3; z <= cz + 1; z += 2) {
+        beam(cx - halfW, z, 3, topY - 1, "limestone");
+        beam(cx + halfW, z, 3, topY - 1, "limestone");
       }
-      slab(left - 1, right + 1, roofHeight, back - 1, front + 1, "limestone");
-      for (let step = 0; step < 4; step++) {
-        const inset = step === 3 ? 3 : step;
-        const y = roofHeight + step + 1;
-        wall(left + inset, right - inset, back + inset, front - inset, y, roof);
-        for (const side of [-1, 1]) {
-          put(cx + side * (4 - inset), y, cz, "copper");
-          put(cx, y, cz + side * (4 - inset), "copper");
-        }
+      // Entablature & triangular pediment
+      slab(cx - halfW - 1, cx + halfW + 1, topY, cz - 4, cz + 4, "limestone");
+      for (let step = 1; step <= halfW; step++) {
+        slab(cx - halfW + step, cx + halfW - step, topY + step, cz - 3, cz + 3, step === halfW ? "gold" : "terracotta");
+        put(cx - halfW + step, topY + step, cz + 3, "limestone");
+        put(cx + halfW - step, topY + step, cz + 3, "limestone");
       }
-      put(cx, roofHeight + 5, cz, "lantern");
+      put(cx, topY + halfW + 1, cz + 3, "gold");
     }
 
     function tower(x: number, z: number, r: number, top: number, rise: number, roof: VoxelKind): void {
@@ -378,7 +358,7 @@ export function makeIsland(id: RecipeId): Recipe {
           const slot = y > 4 && (y % 5 === 2 || y % 5 === 3)
             && (dx === 0 || dz === 0) && (dx > 0 || dz > 0);
           const belt = y === 2 || y >= top - 3 || y % 5 === 0;
-          put(x + dx, y, z + dz, slot ? (y % 5 === 2 ? "window" : "glazed") : belt ? "shale" : "limestone");
+          put(x + dx, y, z + dz, slot ? (y % 5 === 2 ? "window" : "amethyst") : belt ? "shale" : "limestone");
         }
       }
       slab(x - r, x + r, top - 2, z - r, z + r, "shale");
@@ -396,157 +376,117 @@ export function makeIsland(id: RecipeId): Recipe {
         const width = Math.floor(r * (1 - i / rise));
         wall(x - width, x + width, z - width, z + width, top + i, roof);
         if (width > 0 && i % 3 === 0) {
-          put(x, top + i, z + width + 1, "copper");
-          put(x + width + 1, top + i, z, "copper");
+          put(x, top + i, z + width + 1, "gold");
+          put(x + width + 1, top + i, z, "gold");
         }
       }
-      put(x, top + rise, z, "wire");
-      put(x, top + rise + 1, z, roof === "copper" ? "lantern" : "wire");
+      put(x, top + rise, z, "gold");
+      put(x, top + rise + 1, z, roof === "copper" ? "lantern" : "gold");
     }
   } else {
-    slab(-3, 3, 1, -3, 2, id === "banco" ? "slate" : "shale");
+    slab(-4, 4, 1, -4, 3, id === "banco" ? "slate" : "shale");
     switch (id) {
       case "estudio":
-        // Open classical ruins on sandstone, with a surviving pediment and fractured side aisle.
-        slab(-4, 4, 1, -4, 3, "sandstone");
-        slab(-3, 3, 2, -3, 2, "limestone");
-        for (const [x, z, top] of [[-3, 2, 7], [-1, 2, 7], [1, 2, 7], [3, 2, 7], [-3, -2, 7], [3, -2, 4]]) {
+        // Greek / Roman Temple (Planner / Architect) with glowing arcane tablet & waterfall.
+        slab(-5, 5, 1, -4, 4, "sandstone");
+        slab(-4, 4, 2, -3, 3, "limestone");
+        for (const [x, z] of [[-4, 3], [-2, 3], [0, 3], [2, 3], [4, 3], [-4, -3], [4, -3], [-4, 0], [4, 0]]) {
           put(x, 3, z, "sandstone");
-          beam(x, z, 4, top, "limestone");
-          detail(x, top + 0.4, z, "sandstone", 0.72);
+          beam(x, z, 4, 8, "limestone");
         }
-        slab(-4, 4, 8, 1, 2, "sandstone");
-        for (let y = 9; y <= 12; y++) slab(y - 12, 12 - y, y, 1, 2, y % 2 ? "limestone" : "terracotta");
-        slab(-4, -2, 8, -3, 0, "limestone");
-        for (let x = -3; x <= -1; x++) for (let z = -3; z <= 1; z++) {
-          if ((x + z) % 2 === 0) put(x, 2, z, "terracotta");
+        // Glowing golden map/plan tablet inside the temple
+        slab(-2, 2, 4, -2, -2, "window");
+        slab(-2, 2, 6, -2, -2, "window");
+        put(0, 5, -2, "gold");
+        slab(-5, 5, 9, -4, 4, "limestone");
+        for (let step = 1; step <= 4; step++) {
+          slab(-5 + step, 5 - step, 9 + step, -3, 3, step % 2 ? "terracotta" : "limestone");
         }
-        for (const [x, z] of [[-5, 2], [4, 3], [5, -2], [-5, -3]]) {
-          put(x, 0, z, "moss");
-          detail(x, 0.68, z, "limestone", 0.34);
-        }
-        tree(-5, -1, 1, true);
-        fir(5, -3, 1, 5);
-        trailVines(-4, -3, 4, 1);
+        put(0, 14, 3, "gold");
+        spring(0, 7, 1, 8);
+        fir(-6, -2, 1, 6);
+        fir(6, -2, 1, 6);
+        trailVines(-5, 4, 6, 1);
         break;
       case "taller":
-        for (let y = 2; y <= 4; y++) wall(-3, 3, -3, 1, y, "oak", y === 3);
-        for (let i = 0; i <= 3; i++) slab(-3 + i, 3 - i, 5 + i, -4, 2, "slate");
-        slab(-2, 1, 3, 1, 1, "slate");
-        slab(-1, 1, 2, 2, 3, "limestone");
-        beam(3, -2, 4, 8, "limestone");
-        beam(4, -2, 4, 8, "limestone");
-        slab(3, 4, 8, -3, -2, "slate");
-        put(3, 6, 1, "lantern");
-        slab(4, 7, 1, -1, 2, "shale");
-        slab(5, 8, 1, 0, 1, "oak");
-        for (const x of [5, 7]) {
-          beam(x, 1, 2, 3, "oak");
-          put(x, 2, 2, "oak");
-        }
-        // The quarry is cut in steps, with exposed pale bands, ore and a timber crane.
-        for (let step = 0; step < 4; step++) {
-          slab(-8 + step, -7 + step, step, -2, 3 - step, step === 2 ? "limestone" : "slate");
-        }
-        for (const z of [-1, 1, 3]) detail(-7 + (z === 1 ? 1 : 0), 1.2, z, "copper", 0.48);
-        beam(-5, -2, 2, 7, "oak");
-        slab(-8, -4, 7, -2, -2, "oak");
-        beam(-8, -2, 4, 6, "wire");
-        put(-8, 3, -2, "limestone");
-        slab(4, 8, 0, 3, 3, "sandstone");
+        // Gothic Forge & Spire (Coder) with slate roofs, warm forge glow, banner & dish.
+        slab(-5, 5, 1, -4, 4, "slate");
+        for (let y = 2; y <= 6; y++) wall(-4, 4, -3, 2, y, "shale", y >= 3 && y <= 5);
+        for (let i = 0; i <= 4; i++) slab(-4 + i, 4 - i, 7 + i, -4, 3, "slate");
+        // Tall gothic corner spire
+        for (let y = 2; y <= 11; y++) wall(2, 5, -4, -1, y, "limestone", y === 5 || y === 8);
+        for (let i = 0; i <= 3; i++) slab(2 + Math.floor(i / 2), 5 - Math.floor(i / 2), 12 + i, -4 + Math.floor(i / 2), -1 - Math.floor(i / 2), "slate");
+        put(3, 16, -2, "gold");
+        // Iron crane & glowing lantern
+        beam(-6, -1, 2, 8, "oak");
+        slab(-6, -3, 8, -1, -1, "oak");
+        beam(-3, -1, 6, 7, "wire");
+        put(-3, 5, -1, "lantern");
+        banner(0, 3, 4, 4);
         break;
       case "banco":
-        // Pools sit below the boardwalk. Reeds and rocky banks frame the testing pavilion.
+        // Roman/Aquatic Testing Pavilion with water pools, quartz columns & copper dome.
         for (const side of [-1, 1]) {
-          const left = side < 0 ? -5 : 2;
-          const right = side < 0 ? -2 : 5;
+          const left = side < 0 ? -6 : 2;
+          const right = side < 0 ? -2 : 6;
           slab(left, right, 0, -5, -2, "water");
-          for (const x of [left, right]) {
-            put(x, 0, -5, "moss");
-            detail(x, 0.7, -4.8, "pine", 0.36);
-            detail(x, 0.98, -4.8, "goldleaf", 0.22);
-          }
         }
-        slab(-1, 1, 1, -7, -3, "oak");
-        for (const z of [-6, -4]) for (const x of [-1, 1]) put(x, 0, z, "oak");
+        slab(-1, 1, 1, -6, 3, "oak");
         for (const x of [-3, 3]) for (const z of [-2, 2]) {
-          slab(x - 1, x, 2, z - 1, z, "copper");
-          beam(x, z, 3, 5, "limestone");
-          put(x, 6, z, "lantern");
+          slab(x - 1, x + 1, 2, z - 1, z + 1, "copper");
+          beam(x, z, 3, 6, "limestone");
+          put(x, 7, z, "lantern");
         }
-        for (let x = -3; x <= 3; x++) slab(x, x, 5, -2, -1, "copper");
-        slab(-1, 1, 2, -1, 2, "wire");
-        slab(-1, 1, 3, -2, -2, "window");
-        slab(-4, 4, 1, 3, 4, "limestone");
-        slab(-2, 2, 1, 5, 6, "slate");
-        for (const x of [-4, 4]) {
-          beam(x, 4, 2, 3, "copper");
-          put(x, 4, 4, "lantern");
-        }
-        for (const side of [-1, 1]) {
-          for (let course = 0; course < 3; course++) {
-            slab(side < 0 ? -7 : 4 + course, side < 0 ? -4 - course : 7, course + 1, 1, 4 - course, course % 2 ? "sandstone" : "terracotta");
-          }
-          detail(side * 5, 1, 5, "pine", 0.42);
-          detail(side * 5, 1.39, 5, "moss", 0.37);
-        }
+        slab(-4, 4, 6, -3, 3, "copper");
+        slab(-2, 2, 7, -1, 1, "copper");
+        put(0, 8, 0, "gold");
+        slab(-2, 2, 3, -1, 1, "window");
         break;
       case "radar":
-        slab(-2, 2, 2, -2, 2, "slate");
-        for (let y = 3; y <= 6; y++) wall(-1, 1, -1, 1, y, "limestone", y === 4);
-        slab(-2, 2, 7, -1, 1, "slate");
-        for (let x = -3; x <= 3; x++) put(x, 8 + Math.abs(x), -1, "wire");
-        put(0, 9, 0, "lantern");
-        slab(-4, -3, 1, -3, 1, "slate");
-        slab(-4, -3, 2, -2, 0, "shale");
-        slab(-3, -3, 3, -1, -1, "slate");
-        slab(3, 4, 1, 0, 2, "shale");
-        beam(4, 1, 2, 3, "slate");
-        slab(-4, -3, 3, -2, 0, "snow");
-        slab(2, 4, 1, 2, 3, "snow");
-        fir(-3, 3, 1, 4, true);
-        fir(3, -3, 1, 5, true);
-        fir(-3, -4, 1, 3, true);
+        // Mountain Observatory (Debugger) with slate tower, snow caps & iron dish.
+        slab(-3, 3, 2, -3, 3, "slate");
+        for (let y = 3; y <= 8; y++) wall(-2, 2, -2, 2, y, "limestone", y === 5 || y === 6);
+        slab(-3, 3, 9, -2, 2, "slate");
+        for (let x = -3; x <= 3; x++) put(x, 10 + Math.abs(x), -1, "wire");
+        put(0, 11, 0, "lantern");
+        slab(-5, -3, 2, -3, 1, "snow");
+        slab(3, 5, 1, 1, 4, "snow");
+        fir(-4, 3, 1, 5, true);
+        fir(4, -3, 1, 5, true);
         break;
       case "archivo":
-        for (let y = 2; y <= 5; y++) wall(-3, 3, -2, 1, y, "oak", y === 4);
-        for (let x = -3; x <= 3; x += 2) beam(x, 2, 2, 5, "limestone");
-        slab(-4, 4, 6, -3, 2, "limestone");
-        slab(-3, 3, 7, -2, 1, "oak");
-        slab(-2, 2, 8, -1, 0, "goldleaf");
-        tree(-3, 3, 1, true);
-        slab(4, 7, 1, -4, 3, "grass");
-        slab(5, 7, 2, -3, 1, "grass");
-        broadTree(6, -2, 3, 1, "goldleaf");
-        tree(5, 3, 2, true);
-        tree(-6, -3, 1, true);
-        broadTree(-5, 3, 1, 1, "goldleaf");
-        for (const [x, z] of [[-5, 4], [-2, 4], [2, 4], [5, 1], [7, 1]]) {
-          put(x, 0, z, "goldleaf", 0.79);
-          detail(x, 0.57, z, "goldleaf", 0.26);
-        }
+        // Glass & Quartz Conservatory (Memory / Docs) surrounded by Cherry Blossom trees.
+        slab(-4, 4, 1, -3, 3, "limestone");
+        for (let y = 2; y <= 5; y++) wall(-3, 3, -2, 2, y, "glazed", y === 3 || y === 4);
+        for (const x of [-3, 3]) for (const z of [-2, 2]) beam(x, z, 2, 6, "limestone");
+        slab(-3, 3, 6, -2, 2, "limestone");
+        slab(-2, 2, 7, -1, 1, "glazed");
+        slab(-1, 1, 8, 0, 0, "limestone");
+        put(0, 4, 0, "lantern");
+        broadTree(-6, 1, 1, 1, "cherry");
+        broadTree(6, -1, 1, -1, "cherry");
+        tree(-4, -4, 1, "cherry");
+        tree(4, 4, 1, "cherry");
         break;
       case "puesto":
-        for (const x of [-2, 2]) for (const z of [-2, 1]) beam(x, z, 2, 6, "oak");
-        slab(-2, 2, 5, -2, 1, "oak");
-        for (let y = 6; y <= 7; y++) wall(-2, 2, -2, 1, y, "pine", y === 7);
-        peak(8, 2, "pine");
-        put(2, 6, 2, "lantern");
-        fir(-4, 0, 1, 7);
-        fir(-3, -5, 1, 6);
-        fir(-2, 4, 1, 6);
-        fir(3, 4, 1, 7);
-        slab(2, 5, 1, -6, -3, "earth");
-        slab(2, 5, 2, -6, -3, "grass");
-        slab(3, 5, 3, -6, -4, "grass");
-        fir(4, -5, 4, 6);
+        // Woodland Watchtower (Researcher / Explorer) with telescope/lantern & waterfall.
+        slab(-4, 4, 1, -4, 3, "shale");
+        for (const x of [-2, 2]) for (const z of [-2, 2]) beam(x, z, 2, 6, "limestone");
+        slab(-3, 3, 5, -3, 3, "oak");
+        for (let y = 6; y <= 8; y++) wall(-2, 2, -2, 2, y, "sandstone", y === 7);
+        peak(9, 2, "copper");
+        put(2, 8, 2, "gold");
+        put(3, 9, 3, "gold");
+        spring(0, 8, 1, 9);
+        fir(-5, 0, 1, 7);
+        fir(5, -3, 1, 6);
         trailVines(4, 6, 5, -1);
         break;
       case "refugio":
-        for (let y = 2; y <= 4; y++) wall(-2, 2, -2, 1, y, "limestone", y === 3);
-        peak(5, 2, "oak");
-        tree(-3, 2, 1);
-        tree(3, -3, 1, true);
+        for (let y = 2; y <= 5; y++) wall(-2, 2, -2, 2, y, "limestone", y === 3);
+        peak(6, 2, "oak");
+        tree(-4, 2, 1);
+        tree(4, -3, 1, "cherry");
         break;
     }
   }

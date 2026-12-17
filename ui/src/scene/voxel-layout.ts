@@ -56,23 +56,23 @@ function position(islands: Map<string, Island>, model: IslandModel, recipe: Foot
   const offset = isDirect ? 0 : Math.atan2(origin.z, origin.x);
   const angle = isDirect ? mainAngles[siblingCount % mainAngles.length] : offset + (siblingCount % 2 ? 0.77 : -1.05);
   const main = placed.find((island) => !island.model.parentId);
-  const mainWidth = main ? projectedTerraceWidth(main.recipe) : 48;
-  const baseDistance = (parent?.recipe.radius ?? 10) + recipe.radius + (isDirect ? 23 : 17);
-  const distance = baseDistance + (isDirect ? 17 * Math.floor(siblingCount / mainAngles.length) : 12 * Math.floor(siblingCount / 2));
+  const mainWidth = main ? projectedTerraceWidth(main.recipe) : 64;
+  const baseDistance = (parent?.recipe.radius ?? 14) + recipe.radius + (isDirect ? 32 : 22);
+  const distance = baseDistance + (isDirect ? 22 * Math.floor(siblingCount / mainAngles.length) : 14 * Math.floor(siblingCount / 2));
   for (let attempt = 0; ; attempt++) {
     const heading = angle + (attempt % 7 === 0 ? 0 : (attempt % 2 ? 1 : -1) * Math.ceil((attempt % 7) / 2) * 0.19);
     const headingVector = new Vector3(Math.cos(heading), 0, Math.sin(heading));
     const projectedStep = Math.hypot(headingVector.dot(voxelViewHorizontal), headingVector.dot(voxelViewVertical));
     const nominal = origin.clone().addScaledVector(headingVector, distance);
-    const shortfall = parent ? mainWidth * 0.56 - projectedTerraceGap(origin, parent.recipe, nominal, recipe) : 0;
+    const shortfall = parent ? mainWidth * 0.62 - projectedTerraceGap(origin, parent.recipe, nominal, recipe) : 0;
     const spacing = distance + Math.max(0, shortfall + 1) / projectedStep + Math.floor(attempt / 7) * 8;
     const point = new Vector3(
       Math.round(origin.x + headingVector.x * spacing), 0, Math.round(origin.z + headingVector.z * spacing),
     );
-    if (point.length() <= origin.length() + 10) continue;
-    if (parent && projectedTerraceGap(origin, parent.recipe, point, recipe) < mainWidth * 0.56) continue;
-    if (placed.every((island) => island.center.distanceTo(point) >= island.recipe.radius + recipe.radius + 11
-      && projectedTerraceGap(island.center, island.recipe, point, recipe) >= mainWidth * 0.34)) return point;
+    if (point.length() <= origin.length() + 14) continue;
+    if (parent && projectedTerraceGap(origin, parent.recipe, point, recipe) < mainWidth * 0.62) continue;
+    if (placed.every((island) => island.center.distanceTo(point) >= island.recipe.radius + recipe.radius + 18
+      && projectedTerraceGap(island.center, island.recipe, point, recipe) >= mainWidth * 0.42)) return point;
   }
 }
 
