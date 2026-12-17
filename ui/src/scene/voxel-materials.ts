@@ -4,34 +4,34 @@ import {
 
 // Authentic Minecraft-inspired block palette (4 shades per 16x16 texture: base, highlight, shadow, accent).
 const palette = {
-  grass: ["#5d9c39", "#79c05a", "#447629", "#8fd46a"],
-  earth: ["#866043", "#9c7250", "#654730", "#765339"],
-  shale: ["#7c7c7c", "#969696", "#565656", "#ababab"], // Minecraft Stone Bricks
-  cracked: ["#767676", "#8f8f8f", "#404040", "#a1a1a1"], // Cracked Stone Bricks
-  mossy: ["#6c7a62", "#839674", "#435238", "#588c3a"], // Mossy Stone Bricks
-  chiseled: ["#7e7e82", "#9e9ea3", "#4c4c52", "#b8b8be"], // Chiseled Stone Bricks
-  smoothstone: ["#98989c", "#b2b2b8", "#6d6d73", "#c8c8cf"], // Smooth Stone / Polished Andesite
-  cobble: ["#6e6e72", "#8a8a8f", "#48484d", "#a0a0a6"], // Cobblestone
-  slate: ["#3c3c46", "#50505c", "#26262e", "#636372"], // Deepslate Bricks / Tiles
-  limestone: ["#ebe7df", "#faf8f2", "#c8c2b6", "#dcd7cb"], // Quartz / Calcite
+  grass: ["#789552", "#8fb04a", "#4f7a2e", "#a7b96f"],
+  earth: ["#8a5a3c", "#a77551", "#684933", "#947458"],
+  shale: ["#7d7f80", "#969995", "#5d6162", "#a8aaa5"],
+  cracked: ["#777a79", "#92948e", "#545859", "#a3a49d"],
+  mossy: ["#777d71", "#909787", "#525e4b", "#6d914f"],
+  chiseled: ["#898b8a", "#a4a59e", "#5e6262", "#b8b8b0"],
+  smoothstone: ["#9b9d98", "#b2b3aa", "#777971", "#c8c8bf"],
+  cobble: ["#777b79", "#8e928d", "#565c5b", "#a9aca3"],
+  slate: ["#3b3f4a", "#535966", "#2b303c", "#68717b"],
+  limestone: ["#b8b8b0", "#dad9cb", "#8f9189", "#c8c7bb"],
   sandstone: ["#d8cb9a", "#ebe0b8", "#b5a676", "#f4ebd0"],
   terracotta: ["#9b5b45", "#b56c52", "#784231", "#cc8266"],
   snow: ["#eef6f8", "#ffffff", "#cde2ea", "#dceef2"],
   copper: ["#4e9f87", "#6cc2a4", "#357865", "#8fd9bd"], // Oxidized Copper / Prismarine
   oak: ["#9c7b4c", "#b8945f", "#735833", "#caa874"],
   pine: ["#3a5c42", "#4d7754", "#294230", "#63916a"],
-  leaves: ["#4e8a35", "#68ab46", "#356623", "#85c75d"],
-  cherry: ["#eb9ec2", "#f9c4dd", "#c7749c", "#ffdbe9"], // Cherry Blossom Leaves
+  leaves: ["#5e813d", "#8fb04a", "#4f7a2e", "#a4b965"],
+  cherry: ["#c9a8d8", "#dfbedf", "#a183ad", "#e8cde4"],
   goldleaf: ["#d49b2a", "#f2c14e", "#9e6e18", "#ffdc73"],
   gold: ["#f6d038", "#fff078", "#c49419", "#ffe252"], // Gold Block
-  crimson: ["#a12722", "#c4362f", "#731916", "#e04f46"], // Red Wool / Banners
+  crimson: ["#704a56", "#906575", "#513942", "#a57b86"],
   amethyst: ["#8f4cf5", "#bc8cff", "#5c27b0", "#dcbfff"], // Amethyst / Arcane Glass
   window: ["#ffbe55", "#ffe799", "#c47d2b", "#fff6cc"], // Warm Glowstone / Lit Window
   darkwindow: ["#3a4459", "#4f5e78", "#272f40", "#667896"],
   glazed: ["#44858c", "#6ec2c4", "#2c545e", "#9ce0dc"],
   lantern: ["#ffd060", "#fff4b8", "#d4882a", "#ffe680"],
   water: ["#3f76e4", "#66a0ff", "#2952b3", "#b3d9ff"], // Minecraft Water
-  moss: ["#547a38", "#719e49", "#3c5927", "#8dbd5e"],
+  moss: ["#4f7a2e", "#789947", "#3d5a29", "#8fb04a"],
   foam: ["#8cc4ff", "#d4ecff", "#5b96e6", "#ffffff"],
   mistWater: ["#3f76e4", "#66a0ff", "#2952b3", "#b3d9ff"],
   mistBlend: ["#3f76e4", "#66a0ff", "#2952b3", "#b3d9ff"],
@@ -44,6 +44,7 @@ const palette = {
 
 export const voxelKinds = Object.keys(palette) as (keyof typeof palette)[];
 export type VoxelKind = (typeof voxelKinds)[number];
+export const tileVariants = 4;
 export const mistStarts = new Map<VoxelKind, number>([["mistWater", 2 / 3], ["mistBlend", 1 / 3], ["mistTail", 0]]);
 
 function grain(x: number, y: number, seed: number): number {
@@ -51,7 +52,7 @@ function grain(x: number, y: number, seed: number): number {
   return ((n ^ (n >>> 13)) >>> 0) % 101;
 }
 
-function texel(kind: VoxelKind, x: number, y: number, seed: number): number {
+function texel(kind: VoxelKind, x: number, y: number, seed: number, variant: number): number {
   const random = grain(x, y, seed);
   const cluster = grain(Math.floor(x / 3), Math.floor((y + Math.floor(x / 4) % 2) / 3), seed);
   const fleck = grain(Math.floor(x / 2), Math.floor(y / 2), seed + 11);
@@ -82,18 +83,19 @@ function texel(kind: VoxelKind, x: number, y: number, seed: number): number {
   }
   if (kind === "limestone") {
     // Classic quartz / stone brick mortar lines
-    if (y === 0 || y === 8 || x === (y < 8 ? 5 : 13)) return 2;
+    if (y === 0 || y === 8 || x === ((y < 8 ? 5 : 13) + variant * 3) % 16) return 2;
     return y === 1 || y === 9 ? 1 : random > 88 ? 3 : 0;
   }
   if (kind === "shale" || kind === "slate" || kind === "cracked" || kind === "mossy") {
     // Crisp Minecraft stone brick / deepslate brick / cracked / mossy pattern
-    const row = Math.floor(y / 4);
-    const mortarY = y % 4 === 0;
-    const mortarX = (x + row * 4) % 8 === 0;
+    const course = y + variant;
+    const row = Math.floor(course / 4);
+    const mortarY = course % 4 === 0;
+    const mortarX = (x + row * 4 + variant * 2) % 8 === 0;
     if (kind === "cracked" && ((x + y === 10 && x >= 3 && x <= 7) || (x - y === 3 && x >= 9 && x <= 13))) return 2;
     if (kind === "mossy" && (cluster > 62 || (mortarY && fleck > 35) || (mortarX && random > 45))) return 3;
     if (mortarY || mortarX) return 2;
-    if (y % 4 === 1 && random > 45) return 1;
+    if (course % 4 === 1 && random > 45) return 1;
     return fleck > 82 ? 3 : 0;
   }
   if (kind === "chiseled") {
@@ -144,7 +146,7 @@ function voxelTexture(name: string, data: Uint8Array<ArrayBuffer>): DataTexture 
   return map;
 }
 
-function stoneRelief(kind: VoxelKind, indices: Uint8Array): DataTexture {
+function stoneRelief(indices: Uint8Array): Uint8Array<ArrayBuffer> {
   const data = new Uint8Array(16 * 16 * 4);
   const heights = [0.52, 0.72, 0.14, 0.86];
   const at = (x: number, y: number): number => heights[indices[(y & 15) * 16 + (x & 15)]];
@@ -156,9 +158,7 @@ function stoneRelief(kind: VoxelKind, indices: Uint8Array): DataTexture {
       data.set([127.5 - dx * inv, 127.5 - dy * inv, 127.5 + inv, 255], (y * 16 + x) * 4);
     }
   }
-  const map = voxelTexture(`${kind}-relief`, data);
-  map.colorSpace = NoColorSpace;
-  return map;
+  return data;
 }
 
 export function voxelTraceMaterial(): MeshBasicMaterial {
@@ -176,10 +176,9 @@ export function voxelTraceMaterial(): MeshBasicMaterial {
   });
 }
 
-export function voxelMaterial(kind: VoxelKind, phase: { value: number }): MeshStandardMaterial {
-  const mistStart = mistStarts.get(kind);
-  const flowing = kind === "water" || kind === "foam" || mistStart !== undefined;
-  const textureKind = mistStart === undefined ? kind : "water";
+export function voxelTile(kind: VoxelKind, variant: number) {
+  const textureKind = mistStarts.has(kind) ? "water" : kind;
+  const seed = voxelKinds.indexOf(textureKind) + 1 + variant * 101;
   const colors = palette[kind].map((value) => Number.parseInt(value.slice(1), 16));
   const stone = kind === "limestone" || kind === "shale" || kind === "cracked" || kind === "mossy"
     || kind === "chiseled" || kind === "smoothstone" || kind === "cobble" || kind === "slate"
@@ -188,13 +187,23 @@ export function voxelMaterial(kind: VoxelKind, phase: { value: number }): MeshSt
   const indices = new Uint8Array(16 * 16);
   for (let y = 0; y < 16; y++) {
     for (let x = 0; x < 16; x++) {
-      const index = texel(textureKind, x, y, voxelKinds.indexOf(textureKind) + 1);
+      const shade = texel(textureKind, x, y, seed, variant);
+      // A grain pass also varies motifs with fixed outlines, such as chiseled stone.
+      const index = variant > 0 && shade === 0 && grain(x, y, seed + 7) > 94 ? 1 : shade;
       indices[y * 16 + x] = index;
       const rgb = colors[index];
       data.set([(rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255, 255], (y * 16 + x) * 4);
     }
   }
-  const map = voxelTexture(kind, data);
+  return { color: data, relief: stone ? stoneRelief(indices) : null };
+}
+
+export function voxelMaterial(kind: VoxelKind, phase: { value: number }): MeshStandardMaterial {
+  const flowing = kind === "water" || kind === "foam" || mistStarts.has(kind);
+  const { color, relief } = voxelTile(kind, 0);
+  const map = voxelTexture(kind, color);
+  const normalMap = relief ? voxelTexture(`${kind}-relief`, relief) : null;
+  if (normalMap) normalMap.colorSpace = NoColorSpace;
   const intensity = kind === "packet" ? 2
     : kind === "amethyst" ? 0.95
     : kind === "lantern" ? 0.85
@@ -205,8 +214,8 @@ export function voxelMaterial(kind: VoxelKind, phase: { value: number }): MeshSt
     : 0;
   const material = new MeshStandardMaterial({
     map,
-    normalMap: stone ? stoneRelief(kind, indices) : null,
-    roughness: flowing ? 0.16 : kind === "gold" ? 0.28 : stone ? 0.84 : 0.90,
+    normalMap,
+    roughness: flowing ? 0.16 : kind === "gold" ? 0.28 : relief ? 0.84 : 0.90,
     metalness: kind === "gold" ? 0.55 : kind === "wire" ? 0.35 : 0,
     emissiveMap: intensity ? map : null,
     emissive: 0xffffff,
