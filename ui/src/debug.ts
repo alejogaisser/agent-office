@@ -1,9 +1,12 @@
 import { clearFrameTiming, fit, frameTiming, isHidden, renderInfo, stats } from "./scene/renderer";
 import { lighting } from "./scene/lighting";
+import { voxelDiagnostics } from "./scene";
+import { initVoxelDebug } from "./scene/voxel-debug";
 import type { OfficeScene } from "./scene/office";
 import type { Store } from "./store";
 import type { SessionView, TaskListView } from "./types";
 import { elapsed, hhmm } from "./view-models";
+import type { WorldApi } from "./world-api";
 
 function taskLine(tasks: TaskListView | null | undefined): string {
   if (!tasks) return "sel tasks -";
@@ -53,8 +56,11 @@ export function noteDelta(size: number): void {
   lastDeltaSize = size;
 }
 
-/** F3 overlay: frames, deltas, sessions, agents, floor, room lights, walkers, draw calls, geometries, fibers, fit. F4: scene only. */
-export function initDebug(el: HTMLElement, store: Store, office: OfficeScene): void {
+export function initDebug(el: HTMLElement, store: Store, office: OfficeScene | WorldApi): void {
+  if ("setWorld" in office) {
+    initVoxelDebug(el, office, () => voxelDiagnostics(office));
+    return;
+  }
   let timer: number | null = null;
   const draw = (): void => {
     let agents = 0;

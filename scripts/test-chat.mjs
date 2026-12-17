@@ -1,0 +1,217 @@
+// Fase 1 C6: checks of the chat voice (F1-AC14 to F1-AC19). Bundles ui/src/view-models.ts with the esbuild that
+// Vite brings (a transitive dependency; nothing is added to package.json) into a temp .mjs and imports it.
+import { createRequire } from "node:module";
+import { readFileSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, dirname } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+let esbuild;
+try {
+  esbuild = createRequire(join(root, "ui", "package.json"))("esbuild");
+} catch (e) {
+  console.error("FAIL esbuild not found in ui/node_modules (Vite no longer brings it?). Use `vite build --ssr`.", e.message);
+  process.exit(1);
+}
+const dir = mkdtempSync(join(tmpdir(), "test-chat-"));
+const out = join(dir, "view-models.mjs");
+let failed = false;
+const check = (name, fn) => {
+  try {
+    fn();
+    console.log(`CHECK ${name} ok`);
+  } catch (e) {
+    failed = true;
+    console.log(`FAIL ${name}: ${e.message}`);
+  }
+};
+const eq = (a, b, m) => {
+  if (a !== b) throw new Error(`${m ?? "expected"}: got ${JSON.stringify(a)}, want ${JSON.stringify(b)}`);
+};
+const ok = (c, m) => {
+  if (!c) throw new Error(m);
+};
+
+try {
+  await esbuild.build({ entryPoints: [join(root, "ui/src/view-models.ts")], bundle: true, format: "esm", platform: "node", outfile: out, logLevel: "silent" });
+  const vm = await import(pathToFileURL(out).href);
+  const { humanDur, clock, chatLine, voiceOf, permissionText, waitDialog } = vm;
+
+  const MIN = 60_000, H = 60 * MIN;
+  check("humanDur", () => {
+    for (const v of [0, 59_999, NaN, -5]) eq(humanDur(v), "menos de un minuto", `humanDur(${v})`);
+    eq(humanDur(MIN), "1 minuto");
+    eq(humanDur(17 * MIN), "17 minutos");
+    eq(humanDur(60 * MIN), "1 h");
+    eq(humanDur(72 * MIN), "1 h 12 min");
+    eq(humanDur(232 * MIN), "3 h 52 min");
+    eq(humanDur(25 * H), "1 d 1 h");
+    eq(humanDur(48 * H), "2 d");
+    eq(clock(30_000), "recién", "clock under a minute");
+    eq(clock(17 * 60_000), "17 m", "clock minutes");
+  });
+
+  // ---- fixtures ----
+  const keys = ["main", "subagent", "zzz"];
+  const src = readFileSync(join(root, "crates/office-core/src/roles.rs"), "utf8");
+  const table = src.match(/const TABLE[\s\S]*?\n\];/)[0];
+  for (const m of table.matchAll(/&\[([^\]]*)\]/g)) for (const a of m[1].matchAll(/"([^"]+)"/g)) keys.push(a[1]);
+  const fam = src.match(/const KNOWN_FAMILY_ROLES[\s\S]*?\n\];/)[0];
+  for (const m of fam.matchAll(/\("(\w+)",\s*&\[([^\]]*)\]/g)) for (const r of m[2].matchAll(/"([^"]+)"/g)) keys.push(`${m[1]}-${r[1]}`);
+
+  check("roles", () => {
+    const general = new Set(["general-purpose", "subagent", "product-ux", "content-designer", "game-designer", "zzz"]);
+    const voices = new Set(["main", "architect", "forge", "lab", "debugger", "review", "docs", "explore", "devops", "db", "diagrammer", "general"]);
+    for (const k of keys) {
+      const v = voiceOf(k);
+      ok(voices.has(v), `${k} -> undefined voice ${v}`);
+      eq(v === "general", general.has(k), `${k} -> ${v}: general mismatch (map the new role in view-models.ts)`);
+    }
+    eq(voiceOf("Explore"), "explore");
+    eq(voiceOf("SOFTWARE-Architect"), "architect");
+  });
+
+  const VOICE_ROLE = { main: "main", architect: "software-architect", forge: "software-engineer", lab: "software-test-engineer", debugger: "software-debugger", review: "software-code-reviewer", docs: "software-docs-writer", explore: "Explore", devops: "software-devops", db: "software-db-engineer", diagrammer: "software-diagrammer", general: "general-purpose" };
+  const mkAgent = (id, role, label) => ({ id, parentId: id === "main" ? null : "main", role: { key: role, label, color: "#000", team: null, room: "r" }, description: "Plan the change", activity: "working", startedAt: 0, lastActivityAt: 0 });
+  const session = (id, label = "Network Engineer") => ({
+    id, title: "simulated SUBJ-123 Plan the change", displayName: null, project: "p", cwd: "c", startedAt: 0, lastActivityAt: 0, status: "working", wait: null, waitDetail: null, agents: [
+      mkAgent("main", "main", "Main"), ...Object.entries(VOICE_ROLE).filter(([v]) => v !== "main").map(([v, r]) => mkAgent(`SUBJ-123-${v}`, r, label)),
+      mkAgent("sub-null", "zzz", label),
+    ],
+  });
+  const agentIds = ["main", ...Object.keys(VOICE_ROLE).filter((v) => v !== "main").map((v) => `SUBJ-123-${v}`)];
+  const T0 = new Date(2026, 0, 1, 23, 59).getTime();
+  const base = (sessionId, seq) => ({ sessionId, seq, atMs: T0 });
+  const evs = (sessionId, seq, agentId, other, worked, resets, big) => {
+    const dur = big ? 2 * 24 * H + 23 * H : 11 * H + 59 * MIN;
+    return [
+      { ...base(sessionId, seq), kind: "delegated", fromAgentId: agentId, toAgentId: other, toRole: "software-architect" },
+      { ...base(sessionId, seq), kind: "handback", fromAgentId: agentId, toAgentId: "main", workedMs: worked },
+      { ...base(sessionId, seq), kind: "milestone", agentId, countedTokens: 1_200_000, elapsedMs: dur },
+      { ...base(sessionId, seq), kind: "turnEnded", sessionElapsedMs: dur },
+      { ...base(sessionId, seq), kind: "question", agentId },
+      { ...base(sessionId, seq), kind: "limit", agentId, resetsAt: resets },
+      { ...base(sessionId, seq), kind: "error", agentId },
+      { ...base(sessionId, seq), kind: "compact", agentId },
+    ];
+  };
+  const all = [];
+  for (const label of ["Network Engineer", "Coder"]) {
+    const s = session("sess-A", label);
+    for (let seq = 1; seq <= 12; seq++)
+      for (const a of agentIds)
+        for (const other of [null, "SUBJ-123-lab", "main"])
+          for (const worked of [null, 0, 17 * MIN, 11 * H + 59 * MIN])
+            for (const resets of [null, T0])
+              for (const big of [false, true]) for (const ev of evs(s.id, seq, a, other, worked, resets, big)) all.push({ ev, s, line: chatLine(ev, s) });
+  }
+  const bodyOf = (l) => l.text.slice(l.speaker.length + 2);
+
+  check("coverage", () => {
+    const kinds = new Set(all.map((x) => x.ev.kind));
+    eq(kinds.size, 8, "event kinds");
+    const hb = new Map(), ms = new Map();
+    for (const { ev, s, line } of all) {
+      ok(!/[{}]|undefined|NaN/.test(line.text), `unresolved: ${line.text}`);
+      if (ev.kind === "handback" || ev.kind === "milestone") {
+        let v = voiceOf(s.agents.find((a) => a.id === (ev.fromAgentId ?? ev.agentId)).role.key);
+        if (ev.kind === "handback" && v === "main") v = "general";
+        const m = ev.kind === "handback" ? hb : ms;
+        if (!m.has(v)) m.set(v, new Set());
+        m.get(v).add(bodyOf(line).replace(/\d+[^.;,]*?(minutos?|min|h)\b/g, "N").replace(/[\d,.]+[kM]?/g, "N"));
+      }
+    }
+    eq(ms.size, 12, "voices in milestone");
+    eq(hb.size, 11, "voices in handback (Main speaks as general)");
+    for (const [v, set] of ms) ok(set.size >= 2, `milestone ${v} variants ${set.size}`);
+    for (const [v, set] of hb) ok(set.size >= 3, `handback ${v} variants ${set.size}`);
+    const lead = new Map();
+    for (const [v, set] of ms) for (const t of set) { if (lead.has(t) && lead.get(t) !== v) throw new Error(`milestone text shared by ${v} and ${lead.get(t)}: ${t}`); lead.set(t, v); }
+    ok(all.some((x) => x.ev.kind === "limit" && x.ev.resetsAt != null && /23:59/.test(x.line.text)), "limit with hour");
+    ok(all.some((x) => x.ev.kind === "limit" && x.ev.resetsAt == null), "limit without hour");
+  });
+
+  check("format", () => {
+    const allowed = /^[\x20-\x7E áéíóúñ¿¡]+$/;
+    for (const { s, line } of all) {
+      ok(line.text.startsWith(`${line.speaker}: `), `prefix: ${line.text}`);
+      const b = bodyOf(line);
+      ok(b.length > 0 && b.length <= 90, `length ${b.length}: ${line.text}`);
+      ok(!b.startsWith(`${line.speaker}: `), `repeated prefix: ${line.text}`);
+      ok(!b.endsWith(" "), `trailing space: ${line.text}`);
+      ok(allowed.test(b), `characters: ${b}`);
+      ok(!/[▸—…«»]/u.test(b) && !/\p{Extended_Pictographic}/u.test(b), `forbidden glyph: ${b}`);
+      ok(!/<1|un rato/.test(line.text), `bad text: ${line.text}`);
+      eq(Object.keys(line).sort().join(","), "key,live,roleKey,sessionId,speaker,speakerAgentId,text,time", "ChatLine fields");
+      ok(/^sess-A:\d+$/.test(line.key), `key ${line.key}`);
+      ok(s.id === "sess-A");
+    }
+  });
+
+  check("determinism", () => {
+    const s = session("sess-A");
+    const realNow = Date.now;
+    for (const ev of evs("sess-A", 3, "main", "SUBJ-123-lab", 17 * MIN, T0, false)) {
+      const a = chatLine(ev, s).text;
+      Date.now = () => realNow() + 86_400_000;
+      const b = chatLine(ev, s).text;
+      Date.now = realNow;
+      eq(a, b, "same event, same text");
+    }
+    const want = { delegated: 3, handback: 3, milestone: 2, turnEnded: 3, question: 3, limit: 3, error: 3, compact: 3 };
+    for (const [kind, n] of Object.entries(want)) {
+      for (const sid of ["sess-A", "sess-B"]) {
+        const ss = session(sid);
+        const lines = [];
+        for (let q = 1; q <= 12; q++) lines.push(chatLine(evs(sid, q, "SUBJ-123-architect", "SUBJ-123-lab", 17 * MIN, T0, false).find((e) => e.kind === kind), ss).text);
+        eq(new Set(lines).size, n, `${kind} variants in 12 events`);
+        for (let q = 1; q < lines.length; q++) ok(lines[q] !== lines[q - 1], `${kind} repeats in a row at ${q}`);
+      }
+    }
+    let differs = false;
+    for (const kind of ["delegated", "turnEnded", "limit", "error", "compact", "question"]) {
+      const f = (sid) => chatLine(evs(sid, 1, "main", "SUBJ-123-lab", 17 * MIN, T0, false).find((e) => e.kind === kind), session(sid)).text;
+      if (f("sess-A") !== f("sess-B") || f("sess-A") !== f("sess-Q")) differs = true;
+    }
+    ok(differs, "changing sessionId changes at least one case");
+    const vmSrc = readFileSync(join(root, "ui/src/view-models.ts"), "utf8");
+    ok(!vmSrc.includes("Math.random"), "Math.random in view-models.ts");
+  });
+
+  check("facts", () => {
+    const s = session("sess-F");
+    const mk = (o) => ({ sessionId: "sess-F", seq: 1, atMs: T0, ...o });
+    const hbk = chatLine(mk({ kind: "handback", fromAgentId: "SUBJ-123-architect", toAgentId: "main", workedMs: 1_023_000 }), s).text;
+    ok(hbk.includes("17 minutos"), hbk);
+    const hbn = chatLine(mk({ kind: "handback", fromAgentId: "SUBJ-123-architect", toAgentId: "main", workedMs: null }), s).text;
+    ok(!/\d/.test(hbn), `number without data: ${hbn}`);
+    const ml = chatLine(mk({ kind: "milestone", agentId: "SUBJ-123-forge", countedTokens: 183_000, elapsedMs: 1_023_000 }), s).text;
+    ok(ml.includes("183k") && ml.includes("17 minutos"), ml);
+    const te = chatLine(mk({ kind: "turnEnded", sessionElapsedMs: 13_920_000 }), s).text;
+    ok(te.includes("3 h 52 min"), te);
+    const lm = chatLine(mk({ kind: "limit", agentId: "main", resetsAt: T0 }), s).text;
+    ok(lm.includes("23:59"), lm);
+    const lmn = chatLine(mk({ kind: "limit", agentId: "main", resetsAt: null }), s).text;
+    ok(/\d/.test(lmn.replace("5 h", "")) === false, lmn);
+    for (const { line, s: ss, ev } of all) {
+      ok(!/SUBJ-|Plan the change|simulated/.test(line.text), `leak: ${line.text}`);
+      ok(!line.text.includes(ss.title), "title leak");
+      if (ev.kind === "handback") ok(!/arregl|resuelt|pasaron|aprob|encontr|atrap|éxito/i.test(line.text), `claim: ${line.text}`);
+    }
+    const ctl = (id) => ({ permModeFor: () => ({ kind: "other", hold: { agentId: id } }) });
+    const tool = (d) => ({ ...s, wait: { reason: "permission", since: 5 }, waitDetail: d });
+    const withTool = waitDialog(tool({ kind: "tool", tool: "Bash", command: null, target: null, truncated: false }), ctl(null)).text;
+    ok(withTool.includes("Bash"), withTool);
+    const noTool = waitDialog(tool({ kind: "questions", questions: [] }), ctl(null)).text;
+    ok(!noTool.includes("Bash") && /continuar|seguir/.test(noTool), noTool);
+    ok(!waitDialog(tool(null), ctl(null)).text.includes("Bash"));
+    ok(permissionText("k:1", null) !== "" && permissionText("k:1", "Edit").includes("Edit"));
+    const q = { ...s, wait: { reason: "question", since: 5 }, waitDetail: { kind: "questions", questions: [{ question: "¿Sigo con A?", header: null, multiSelect: false, options: [] }] } };
+    eq(waitDialog(q, ctl(null)).text, "¿Sigo con A?");
+    eq(waitDialog({ ...q, waitDetail: null }, ctl(null)).text, "Antes de seguir necesito tu palabra.");
+  });
+} finally {
+  rmSync(dir, { recursive: true, force: true });
+}
+process.exit(failed ? 1 : 0);

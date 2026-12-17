@@ -1,0 +1,68 @@
+// Fase 1 (C0): the contract between the data lane and the scene lane. Types only: Codex implements
+// `createWorld` (scene/index.ts), `createHud` (hud.ts) and `createChat` (chat.ts) against these shapes.
+// Changing any signature here needs a new hash and an entry in the coordination note.
+import type { ChatLine, CornerModel, HotbarModel, WaitDialog, WorldModel } from "./view-models";
+
+export interface RelayEvent {
+  kind: "spawn" | "return" | "report";
+  fromAgentId: string;
+  toAgentId: string;
+  atMs: number;
+  /** A sibling leg that only exists in the dev fixture; never invented for real sessions. */
+  fixtureOnly?: boolean;
+}
+
+export interface WorldDebug {
+  calls: number;
+  voxels: number;
+  islands: number;
+  packets: number;
+  pulses: number;
+  expansions: number;
+  frames: number;
+  fit: string;
+  buildMs: number;
+}
+
+export interface WorldApi {
+  setWorld(m: WorldModel | null): void;
+  /**
+   * `spawn` goes parent -> island; `return` and `report` go island -> parent and the destination pulses.
+   * A `spawn` toward an island that just arrived in `setWorld` triggers the expansion: the island builds
+   * itself block by block and the bridge grows from the parent.
+   */
+  relay(ev: RelayEvent): void;
+  focus(agentId: string | null): void;
+  setAmbient(fps: number, on: boolean): void;
+  setMinimized(m: boolean): void;
+  requestRender(): void;
+  resize(): void;
+  debug(): WorldDebug;
+}
+
+/** The scene factory: `canvas` for WebGL, `overlay` for the sharp DOM labels. */
+export type CreateWorld = (canvas: HTMLCanvasElement, overlay: HTMLElement) => WorldApi;
+
+export interface HudHandlers {
+  onSelect(id: string): void;
+  onDismiss(id: string): void;
+  onConsumo(): void;
+  onOptions(): void;
+  onHistory(): void;
+}
+
+/** Corner block + minimal session selector + gear + history button. */
+export interface HudApi {
+  render(corner: CornerModel, bar: HotbarModel, h: HudHandlers): void;
+}
+export type CreateHud = (root: HTMLElement) => HudApi;
+
+/** `say` is a passing box (it fades); a wait stays until decided; the history is hidden by default. */
+export interface ChatApi {
+  say(line: ChatLine): void;
+  setHistory(lines: ChatLine[]): void;
+  toggleHistory(open?: boolean): void;
+  setWait(d: WaitDialog | null, choices: (host: HTMLElement) => void): void;
+  onSpeaker(cb: (agentId: string) => void): void;
+}
+export type CreateChat = (root: HTMLElement) => ChatApi;

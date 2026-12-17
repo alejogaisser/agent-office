@@ -1,21 +1,18 @@
 import type { Store } from "./store";
 import type { FocusResult } from "./ipc";
-import type { ControlPermHold, SessionView, WaitDetail } from "./types";
+import type { SessionView, WaitDetail } from "./types";
 import { ALERT_REASONS, RO_PERM_TEXT, RO_TEXT, withHeldPerms, type ControlUi } from "./control"; // S13, S14
 import { permSummary } from "./perm-card"; // S21: a one-line command shows the compact card
-import { REASON_ICON, REASON_LABEL, timeEl } from "./waits";
-import { bindFullSessionName, sessionName, sessionNames, type SessionName } from "./session-name"; // codex: shared presentation.
-import { card, el } from "./ui-kit"; // v3: the shared DOM helper; S21: the shared card shell.
+import { REASON_LABEL } from "./waits";
+import { sessionName } from "./session-name"; // codex: shared presentation.
+import { el } from "./ui-kit"; // v3: the shared DOM helper.
 
 export interface PanelHandlers {
-  onSelect: (id: string) => void;
   onGoClaude: (id: string) => void;
-  /** «Ver qué pasó»: the Trazabilidad view of that session. */
-  onTimeline: (id: string) => void;
   /** «Ir a Opciones». */
   onOptions?: () => void;
-  /** The dashboard shows the Centro de control view (the cards live there). */
-  onShowControl?: () => void;
+  /** The options of a wait changed on their own (the «Ver detalle» toggle): the dialog must draw them again. */
+  onInvalidate?: () => void;
 }
 
 const CMD_HINT_CHARS = 120;
@@ -25,18 +22,12 @@ interface Banner {
   result: Exclude<FocusResult, "focused">;
 }
 
-/** "a 1 min", "a los N min", "a la 1 h" or "a las N h" (hours when N is a multiple of 60). */
-function limitPhrase(min: number): string {
-  if (min === 1) return "a 1 min";
-  if (min === 60) return "a la 1 h";
-  if (min % 60 === 0) return `a las ${min / 60} h`;
-  return `a los ${min} min`;
-}
-
 /**
- * «Decisiones pendientes» (S21): the cards of what waits for the user, drawn into `#decisions`.
- * It keeps every S13/S14 rule (cards(), pinned, announce, banner, note, control flows); only the
- * shell changed: no tabs, header, collapse pill or footer.
+ * Fase 1: what is left of «Decisiones pendientes». The cards are gone (the chat dialog is the surface now);
+ * the panel keeps every S13/S14 rule for what waits on the user: `cards()` (the waits, held permissions
+ * included), the pinned set, the screen-reader announcements, the «Abrí Claude» banner and the confirmation
+ * note, and draws only the OPTIONS of a wait into the host the chat gives it (`renderChoices`). `root` holds
+ * the live region and the banner and note.
  */
 export class Panel {
   private body: HTMLElement;
@@ -44,19 +35,20 @@ export class Panel {
   private signature = "";
   private announced = new Map<string, string>();
   private firstRender = true;
-  private finishedLimit = 240;
   private banner: Banner | null = null;
-  /** S14 (revision): sessions whose card was interactive; their card stays open next to the others. */
+  /** S14 (revision): sessions whose permission or question was interactive; kept for the dialog's lifetime. */
   private pinned = new Set<string>();
   /** S21: sessions whose compact permission card shows its full detail («Ver detalle»). */
   private detail = new Set<string>();
   private noteText: string | null = null;
   private noteTimer: number | null = null;
-  /** How many cards the last render drew (the badge). */
+  /** The host of the dialog's options, to focus its first control. */
+  private choicesHost: HTMLElement | null = null;
+  /** How many waits the last render saw. */
   count = 0;
 
   constructor(
-    private root: HTMLElement,
+    root: HTMLElement,
     private store: Store,
     private h: PanelHandlers,
     private control: ControlUi,
@@ -65,7 +57,6 @@ export class Panel {
     // S14: the label of the subagent that asks for a permission
     control.agentLabel = (sid, aid) => this.store.agent(sid, aid)?.role.label ?? null;
     root.lang = "es-AR";
-    root.tabIndex = -1;
     this.body = el("div", "dec");
     this.live = el("div", "sr-only");
     this.live.setAttribute("aria-live", "polite");
@@ -79,13 +70,12 @@ export class Panel {
     this.render();
   }
 
-  setFinishedLimit(min: number): void {
-    this.finishedLimit = min;
-    this.signature = "";
-    this.render();
+  /** What the dialog's options depend on besides the session: the control's state and the open details. */
+  choicesSignature(): string {
+    return `${this.control.signature()}|${[...this.detail].join(",")}`;
   }
 
-  /** S13: a confirmation above the cards for 10 s (`role=status`). */
+  /** S13: a confirmation for 10 s (`role=status`). */
   note(text: string): void {
     this.noteText = text;
     if (this.noteTimer !== null) clearTimeout(this.noteTimer);
@@ -107,48 +97,20 @@ export class Panel {
     this.body.querySelector<HTMLElement>('[data-fid="banner-ok"]')?.focus();
   }
 
-  /** The card that shows its body: the selected session if it waits, else the first question or permission. */
-  private expandedId(waiting: SessionView[]): string | null {
-    const sel = waiting.find((s) => s.id === this.store.selectedId);
-    if (sel) return sel.id;
-    return waiting.find((s) => s.wait!.reason !== "finished")?.id ?? null;
-  }
-
   /** S14 (revision): «Te esperan» plus the permission holds the core does not see as a wait. */
   cards(): SessionView[] {
-    return withHeldPerms(this.store.waiting(), this.store.sessions.values(), this.control.status);
+    return withHeldPerms(this.store.waitingForUser(), this.store.sessions.values(), this.control.status);
   }
 
-  /** The base card plus every card that was interactive: an interactive card never closes another. */
-  private expandedIds(cards: SessionView[]): Set<string> {
-    const ids = new Set<string>();
-    const base = this.expandedId(cards);
-    if (base) ids.add(base);
-    for (const s of cards) if (this.pinned.has(s.id)) ids.add(s.id);
-    return ids;
-  }
-
-  /** The bell: puts focus on the first card head (or on the card itself when nobody waits). */
-  focusFirst(): void {
-    this.root.scrollIntoView({ block: "nearest" });
-    const first = this.body.querySelector<HTMLElement>(".whead");
-    (first ?? this.root).focus();
-  }
-
-  /** Asks for the control view, then puts focus on the card of `id`. */
-  focusWait(id: string): void {
-    this.h.onShowControl?.();
-    const card = this.body.querySelector<HTMLElement>(`.whead[data-id="${CSS.escape(id)}"]`);
-    if (card) {
-      card.scrollIntoView({ block: "nearest" });
-      card.focus();
-    }
+  /** Puts focus on the first control of the dialog's options (a notification was clicked). */
+  focusChoices(): void {
+    const first = this.choicesHost?.querySelector<HTMLElement>("button, [data-fid], input, select, textarea");
+    first?.focus();
   }
 
   render(): void {
     const waiting = this.cards();
-    const n = waiting.length;
-    this.count = n;
+    this.count = waiting.length;
     this.announce(waiting);
     if (this.banner && !waiting.some((s) => s.id === this.banner!.id)) this.banner = null;
     for (const s of waiting) {
@@ -158,15 +120,8 @@ export class Panel {
     }
     for (const id of [...this.pinned]) if (!waiting.some((s) => s.id === id)) this.pinned.delete(id);
     for (const id of [...this.detail]) if (!waiting.some((s) => s.id === id)) this.detail.delete(id);
-    const expanded = this.expandedIds(waiting);
-    const open = waiting.filter((s) => expanded.has(s.id));
-    const detail = JSON.stringify(open.map((s) => s.waitDetail ?? null));
-    const listed = this.hiddenCount(waiting);
     const sig = [
-      this.store.selectedId ?? "",
-      `${open.map((s) => s.id).join(",")}|${detail}|${this.banner ? this.banner.id + this.banner.result : ""}|${this.finishedLimit}`,
-      // S13: the control's state and the confirmation note
-      `${this.control.signature()}|${this.noteText ?? ""}|${[...this.detail].join(",")}|${listed}`,
+      `${this.banner ? this.banner.id + this.banner.result : ""}|${this.noteText ?? ""}`,
       ...waiting.map((s) => `${s.id}|${s.wait!.reason}|${s.wait!.since}|${s.displayName}|${s.project}|${s.startedAt}`), // codex: presentation changes invalidate the panel.
     ].join("\n");
     if (sig === this.signature) return;
@@ -174,111 +129,33 @@ export class Panel {
     const active = document.activeElement as HTMLElement | null;
     const focusId =
       active && this.body.contains(active) ? (active.closest("[data-fid]")?.getAttribute("data-fid") ?? null) : null;
-    const scrollTop = this.body.scrollTop;
-    this.renderCards(waiting, listed);
-    this.body.scrollTop = scrollTop;
-    this.control.restoreScroll(this.body); // S14: keep the scroll of a permission's blocks
-    if (focusId) this.body.querySelector<HTMLElement>(`[data-fid="${CSS.escape(focusId)}"]`)?.focus();
-  }
-
-  /** Cards whose session is not in the list the Sesiones view shows (old sessions hidden). */
-  private hiddenCount(waiting: SessionView[]): number {
-    const listed = new Set(this.store.listed().map((s) => s.id));
-    return waiting.filter((s) => !listed.has(s.id)).length;
-  }
-
-  private renderCards(waiting: SessionView[], hidden: number): void {
-    const count = el("span", "dec__count");
-    const badge = el("span", "badge", String(waiting.length));
-    count.append(badge);
-    if (hidden > 0) {
-      count.append(" ", el("span", "note", `· ${hidden} en viejas`));
-      count.title = `${hidden} son de sesiones viejas ocultas`;
-    }
-    // The shared card shell (title, gavel icon, badge as meta); the live region stays outside the body.
-    this.body = card(this.root, { title: "Decisiones pendientes", icon: "gavel", meta: count });
-    this.body.classList.add("dec");
-    this.root.append(this.live);
+    this.body.replaceChildren();
     if (this.noteText) {
       const note = el("div", "wnote", this.noteText);
       note.setAttribute("role", "status");
       this.body.append(note);
     }
     if (this.banner) this.body.append(this.bannerEl(this.banner));
-    if (waiting.length === 0) {
-      this.body.append(
-        el("p", "pempty", "Nadie te espera"),
-        el("p", "phelp", "Cuando una sesión necesite algo tuyo, aparece acá y como marcador en el 3D."),
-      );
-      return;
-    }
-    const ul = el("ul", "wlist dlist");
-    const expanded = this.expandedIds(waiting);
-    const names = sessionNames(waiting); // codex: disambiguate the project fallback.
-    for (const s of waiting) ul.append(this.card(s, expanded.has(s.id), names.get(s.id)!));
-    this.body.append(ul);
+    if (focusId) this.body.querySelector<HTMLElement>(`[data-fid="${CSS.escape(focusId)}"]`)?.focus();
   }
 
-  /** Who asks: «Main» or the subagent of the held permission; null when the core does not say. */
-  private who(s: SessionView): string | null {
-    if (s.wait?.reason === "question") return "Main";
-    const h: ControlPermHold | undefined = this.control.status?.permHolds.find((x) => x.sessionId === s.id);
-    if (!h) return null;
-    if (h.agentId) return this.store.agent(s.id, h.agentId)?.role.label ?? h.agentType ?? "Subagente";
-    return h.agentType ?? "Main";
-  }
-
-  /** The meta line of a card: «<tool> · <rol>», «Pregunta · <rol>» or «Terminó su turno». */
-  private metaText(s: SessionView): string {
-    const w = s.wait!;
-    if (w.reason === "finished") return "Terminó su turno";
-    const who = this.who(s);
-    if (w.reason === "question") return who ? `Pregunta · ${who}` : "Pregunta";
-    // The held permission names the tool actually asked for; waitDetail can say «Agent» while a subagent asks.
-    const hold = this.control.status?.permHolds.find((x) => x.sessionId === s.id);
-    const tool = hold?.toolName ?? (s.waitDetail?.kind === "tool" ? s.waitDetail.tool : "Permiso");
-    return who ? `${tool} · ${who}` : tool;
-  }
-
-  /** An interactive permission whose command is one complete line shows the compact card. */
-  private compactPerm(s: SessionView): boolean {
-    if (s.wait?.reason !== "permission" || this.detail.has(s.id)) return false;
-    const m = this.control.permModeFor(s);
-    return m.kind === "interactive" && permSummary(m.hold).complete;
-  }
-
-  private card(s: SessionView, expanded: boolean, name: SessionName): HTMLElement {
-    const w = s.wait!;
-    const alert = w.reason !== "finished"; // v3: question and permission are the accent cards, «Terminó» stays grey.
-    const compact = w.reason === "finished" || this.compactPerm(s);
-    const li = el(
-      "li",
-      "dcard wcard card" + (alert ? " dcard--alert wcard--alert" : "") + (compact ? " dcard--compact" : "") + (s.id === this.store.selectedId ? " sel dcard--sel" : ""),
-    );
-    const b = el("button", "whead dcard__head");
-    b.type = "button";
-    b.dataset.id = s.id;
-    b.dataset.fid = `head:${s.id}`;
-    b.setAttribute("aria-expanded", String(expanded));
-    const icon = el("span", "wicon dcard__icon", REASON_ICON[w.reason]);
-    icon.setAttribute("aria-hidden", "true");
-    icon.dataset.reason = w.reason;
-    const text = el("span", "wtext dcard__text");
-    const title = el("span", "wtitle dcard__title", name.title); // codex: full name remains keyboard-accessible.
-    text.append(title);
-    if (name.detail) text.append(el("span", "wproj card__meta", name.detail));
-    // The reason is text (never color or glyph alone): a hidden label, then the meta line.
-    const meta = el("span", "dcard__meta card__meta");
-    meta.append(el("span", "sr-only", `${REASON_LABEL[w.reason]}: `), this.metaText(s));
-    text.append(meta);
-    const timer = timeEl(w.since);
-    timer.className = "wtimer dcard__timer";
-    b.append(icon, text, timer);
-    bindFullSessionName(b, title, name);
-    b.addEventListener("click", () => this.h.onSelect(s.id));
-    li.append(b);
-    if (expanded) li.append(this.cardBody(s));
-    return li;
+  /**
+   * The options of the wait of `sessionId`, drawn into `host` (the chat's dialog). The question's answers, the
+   * permission's «Aprobar» and «Rechazar» and the read-only reasons all come from control.ts and perm-card.ts,
+   * unchanged. Safe to call again: it redraws and keeps the focused control by `data-fid`.
+   */
+  renderChoices(host: HTMLElement, sessionId: string): void {
+    this.choicesHost = host;
+    const s = this.cards().find((x) => x.id === sessionId);
+    const active = document.activeElement as HTMLElement | null;
+    const focusId = active && host.contains(active) ? (active.closest("[data-fid]")?.getAttribute("data-fid") ?? null) : null;
+    host.replaceChildren();
+    if (!s?.wait || s.wait.reason === "finished") return;
+    const body = el("div", "wbody dcard__body");
+    this.choicesBody(body, s);
+    host.append(body);
+    this.control.restoreScroll(host); // S14: keep the scroll of a permission's blocks
+    if (focusId) host.querySelector<HTMLElement>(`[data-fid="${CSS.escape(focusId)}"]`)?.focus();
   }
 
   private button(label: string, fid: string, onClick: () => void, primary = false): HTMLButtonElement {
@@ -289,38 +166,30 @@ export class Panel {
     return b;
   }
 
-  /** Read-only body of an expanded card (S2: no controls to answer or decide). */
-  private cardBody(s: SessionView): HTMLElement {
+  /** An interactive permission whose command is one complete line shows the compact form. */
+  private compactPerm(s: SessionView): boolean {
+    if (s.wait?.reason !== "permission" || this.detail.has(s.id)) return false;
+    const m = this.control.permModeFor(s);
+    return m.kind === "interactive" && permSummary(m.hold).complete;
+  }
+
+  /** The options of a question or a permission (the «finished» wait has none: it is not a dialog). */
+  private choicesBody(body: HTMLElement, s: SessionView): void {
     const w = s.wait!;
-    const body = el("div", "wbody dcard__body");
     const goClaude = this.button("Ir a Claude", `claude:${s.id}`, () => this.h.onGoClaude(s.id), true);
-    if (w.reason === "finished") {
-      body.append(
-        el(
-          "p",
-          "whint",
-          `Main terminó su turno y no hay subagentes trabajando. Sale de esta lista cuando le escribas o ${limitPhrase(this.finishedLimit)} (se cambia en config.json); después queda «inactiva».`,
-        ),
-      );
-      const row = el("div", "wrow");
-      row.append(this.button("Ver qué pasó", `timeline:${s.id}`, () => this.h.onTimeline(s.id)));
-      row.append(goClaude);
-      body.append(row);
-      return body;
-    }
     if (w.reason === "question") {
-      // S13: with the control on and the question held, the card is the interactive one
-      if (this.control.questionBody(body, s)) return body;
+      // S13: with the control on and the question held, the options are the interactive ones
+      if (this.control.questionBody(body, s)) return;
       this.questionBody(body, s.waitDetail);
       const reason = this.control.reasonFor(s);
       if (reason === "pending") {
         body.append(this.reasonEl(reason, RO_TEXT[reason]));
-        return body;
+        return;
       }
       body.append(this.roRow(s, goClaude, reason), this.reasonEl(reason, RO_TEXT[reason]));
-      return body;
+      return;
     }
-    // S14: with the control on and the permission held, the card is the interactive one
+    // S14: with the control on and the permission held, the options are the interactive ones
     const compact = this.compactPerm(s);
     if (this.control.permissionBody(body, s, compact)) {
       const m = this.control.permModeFor(s);
@@ -331,22 +200,20 @@ export class Panel {
           this.button(open ? "Ocultar detalle" : "Ver detalle", `detail:${s.id}`, () => {
             if (open) this.detail.delete(s.id);
             else this.detail.add(s.id);
-            this.signature = "";
-            this.render();
+            this.h.onInvalidate?.();
           }),
         );
         body.append(row);
       }
-      return body;
+      return;
     }
     this.permissionBody(body, s);
     const reason = this.control.permReasonFor(s);
     if (reason === "pending") {
       body.append(this.reasonEl(reason, RO_PERM_TEXT[reason]));
-      return body;
+      return;
     }
     body.append(this.roRow(s, goClaude, reason), this.reasonEl(reason, RO_PERM_TEXT[reason]));
-    return body;
   }
 
   /** S13: «Solo lectura», «Ir a Claude» and, by reason, «Ir a Opciones» or «Reintentar canal». */

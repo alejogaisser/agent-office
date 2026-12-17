@@ -151,6 +151,13 @@ impl AgentTracker {
         true
     }
 
+    /// Ends the agent at `t` (its last event), even when it is already Done.
+    pub fn finish_at(&mut self, t: i64) {
+        self.pending.clear();
+        self.set(Activity::Done, None, None, t);
+        self.activity_since = t;
+    }
+
     /// Applies one event; returns true when visible state may have changed.
     pub fn apply(&mut self, ev: &LineEvent, now_ms: i64) -> bool {
         if self.activity == Activity::Done {

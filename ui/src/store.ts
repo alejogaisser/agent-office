@@ -14,89 +14,54 @@ export interface Changes {
 export class Store {
   sessions = new Map<string, SessionView>();
   selectedId: string | null = null;
-  /** Team key of the floor shown in the selected building. */
-  selectedFloor: string | null = null;
-  /** True while the floor was auto-picked before any subagent was known. */
-  private floorPending = false;
   /** Handoffs of the delta being processed; cleared when the window is hidden. */
   pendingHandoffs: Handoff[] = [];
   error: string | null = null;
-  /** «Mostrar sesiones viejas»: never saved, back to false on restart (S4b). */
-  showStale = false;
-  /** Effective threshold from the core, for the texts. */
-  staleAfterMinutes = 60;
 
   load(snap: Snapshot): void {
     this.sessions.clear();
     for (const s of snap.sessions) this.sessions.set(s.id, s);
     this.error = snap.error;
-    if (!this.selectedId || !this.sessions.has(this.selectedId)) {
-      this.selectedId = this.defaultId();
-      this.selectedFloor = null;
-    }
-    this.ensureFloor();
+    if (!this.selectedId || !this.sessions.has(this.selectedId)) this.selectedId = this.defaultId();
   }
 
-  /** The team whose agents were active most recently; "general" when there are no subagents. */
-  autoFloor(s: SessionView | null): string {
-    let best: string | null = null;
-    let at = -1;
-    for (const a of s?.agents ?? []) {
-      if (a.id === "main" || !a.role.team) continue;
-      if (a.lastActivityAt > at) {
-        at = a.lastActivityAt;
-        best = a.role.team;
-      }
-    }
-    return best ?? "general";
+  select(id: string): void {
+    if (this.sessions.has(id)) this.selectedId = id;
   }
 
-  /** Picks a floor when none is chosen; a chosen floor stays across deltas. */
-  ensureFloor(): void {
-    const s = this.selected();
-    const has = !!s?.agents.some((a) => a.id !== "main");
-    if (!this.selectedFloor || (this.floorPending && has)) {
-      this.selectedFloor = this.autoFloor(s);
-      this.floorPending = !has;
-    }
-  }
-
-  selectFloor(team: string): void {
-    this.selectedFloor = team;
-    this.floorPending = false;
-  }
-
-  selectBuilding(id: string): void {
-    if (this.selectedId === id) return;
-    this.selectedId = id;
-    this.selectedFloor = null;
-    this.ensureFloor();
-  }
-
-  /** Sessions that wait for the user, longest wait first. */
-  waiting(): SessionView[] {
+  /** Sessions that wait on a question or a permission, longest wait first. */
+  waitingForUser(): SessionView[] {
     return [...this.sessions.values()]
-      .filter((s) => s.wait && s.status !== "closed")
+      .filter((s) => s.wait && s.wait.reason !== "finished" && s.status !== "closed")
       .sort((a, b) => a.wait!.since - b.wait!.since || a.id.localeCompare(b.id));
   }
 
-  /** First session that is not «vieja», else the first one. */
-  private defaultId(): string | null {
-    const all = this.sorted();
-    return (all.find((s) => !s.stale) ?? all[0])?.id ?? null;
+  /** «Pausa»: Main finished its turn and nothing runs (the selector's paused slot). */
+  pausedOrDone(): SessionView[] {
+    return [...this.sessions.values()]
+      .filter((s) => s.wait?.reason === "finished" && s.status !== "closed" && !s.stale)
+      .sort((a, b) => a.wait!.since - b.wait!.since || a.id.localeCompare(b.id));
   }
 
-  /** Building list: the not-stale ones, then the stale ones (all, or only the selected). */
+  /** What the session selector can show: working or waiting sessions, then the paused ones. Never old or closed. */
   listed(): SessionView[] {
-    const all = this.sorted();
-    const fresh = all.filter((s) => !s.stale);
-    const stale = all.filter((s) => s.stale && (this.showStale || s.id === this.selectedId));
-    return [...fresh, ...stale];
+    const live = this.sorted().filter(
+      (s) => !s.stale && s.status !== "closed" && s.wait?.reason !== "finished" && (s.status === "working" || s.wait),
+    );
+    return [...live, ...this.pausedOrDone()];
   }
 
-  /** Stale sessions the list is not showing. */
-  hiddenStale(): SessionView[] {
-    return this.sorted().filter((s) => s.stale && s.id !== this.selectedId);
+  /** The session the world shows by default: the one that works, then one that waits, else the latest. */
+  private defaultId(): string | null {
+    const all = [...this.sessions.values()].filter((s) => s.status !== "closed");
+    const latest = (a: SessionView, b: SessionView): number => b.lastActivityAt - a.lastActivityAt || a.id.localeCompare(b.id);
+    const pick = (f: (s: SessionView) => boolean): SessionView | undefined => all.filter(f).sort(latest)[0];
+    const chosen =
+      pick((s) => s.status === "working" && !s.stale) ??
+      pick((s) => !!s.wait && s.wait.reason !== "finished") ??
+      pick((s) => !s.stale) ??
+      [...all].sort(latest)[0];
+    return chosen?.id ?? null;
   }
 
   /** Newest first. */
@@ -150,14 +115,7 @@ export class Store {
       if (!set) ch.removedAgents.set(sid, (set = new Set()));
       set.add(aid);
     }
-    if (this.selectedId && !this.sessions.has(this.selectedId)) {
-      this.selectedId = this.defaultId();
-      this.selectedFloor = null;
-    } else if (!this.selectedId) {
-      this.selectedId = this.defaultId();
-      this.selectedFloor = null;
-    }
-    this.ensureFloor();
+    if (!this.selectedId || !this.sessions.has(this.selectedId)) this.selectedId = this.defaultId();
     this.pendingHandoffs = d.handoffs ?? [];
     return ch;
   }

@@ -2,6 +2,7 @@ use crate::focus::{self, FocusResult};
 use crate::logging;
 use crate::worker::WorkerMsg;
 use crate::usage::UsageHost;
+use office_core::story::StoryView;
 use office_core::{Catalog, Snapshot, TimelineView};
 use std::sync::mpsc::{channel, Sender};
 use std::time::Duration;
@@ -87,6 +88,29 @@ pub async fn get_timeline(
         .tx
         .send(WorkerMsg::Timeline { session_id, new_since: usage.new_since(), reply: tx })
         .map_err(|e| e.to_string())?;
+    rx.recv_timeout(Duration::from_secs(5)).map_err(|e| e.to_string())
+}
+
+/// Fase 1: «Dar por terminada». True only when the core hid the session; false for an unknown or malformed id,
+/// or for a session that works or waits on a question or a permission (the UI says it came back to work).
+#[tauri::command]
+pub async fn dismiss_session(state: State<'_, AppState>, session_id: String) -> Result<bool, String> {
+    if !office_core::usage::safe_id(&session_id) {
+        return Ok(false);
+    }
+    let (tx, rx) = channel();
+    state.tx.send(WorkerMsg::Dismiss { session_id, reply: tx }).map_err(|e| e.to_string())?;
+    rx.recv_timeout(Duration::from_secs(5)).map_err(|e| e.to_string())
+}
+
+/// Fase 1: the story of one session, built by the core (ids and numbers, no text). `Ok(None)` for an unknown id.
+#[tauri::command]
+pub async fn get_story(state: State<'_, AppState>, session_id: String) -> Result<Option<StoryView>, String> {
+    if !office_core::usage::safe_id(&session_id) {
+        return Ok(None);
+    }
+    let (tx, rx) = channel();
+    state.tx.send(WorkerMsg::Story { session_id, reply: tx }).map_err(|e| e.to_string())?;
     rx.recv_timeout(Duration::from_secs(5)).map_err(|e| e.to_string())
 }
 

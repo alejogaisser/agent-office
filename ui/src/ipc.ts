@@ -1,9 +1,25 @@
 // codex: local consumption IPC type.
 import type { QuotaUpdate } from "./types";
 import type { OptionsStatus } from "./types"; // S8
-import { invoke } from "@tauri-apps/api/core";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import type { Catalog, Delta, Snapshot, TimelineView, UsageStatus } from "./types";
+import { invoke as tauriInvoke } from "@tauri-apps/api/core";
+import { listen as tauriListen, type UnlistenFn } from "@tauri-apps/api/event";
+import type { Catalog, Delta, Snapshot, StoryView, TimelineView, UsageStatus } from "./types";
+
+// Fase 1: in DEV only, `?fixture=islas` swaps the host for a scripted fake (dev/fixture.ts). In production the
+// condition is a constant false, so the dynamic import and the script are dropped from the bundle.
+const fixture = import.meta.env.DEV && new URLSearchParams(location.search).get("fixture") === "islas"
+  ? import("./dev/fixture")
+  : null;
+
+function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  return fixture ? fixture.then((m) => m.fixtureInvoke(cmd, args) as Promise<T>) : tauriInvoke<T>(cmd, args);
+}
+
+function listen<T>(event: string, handler: (e: { payload: T }) => void): Promise<UnlistenFn> {
+  return fixture
+    ? fixture.then((m) => m.fixtureListen(event, (payload) => handler({ payload: payload as T })))
+    : tauriListen<T>(event, handler);
+}
 
 export function getSnapshot(): Promise<Snapshot> {
   return invoke<Snapshot>("get_snapshot");
@@ -63,6 +79,16 @@ export function getGraphicsTestHour(): Promise<string | null> {
 /** «Qué pasó» of one session, built by the core from memory (null when unknown). */
 export function getTimeline(sessionId: string): Promise<TimelineView | null> {
   return invoke<TimelineView | null>("get_timeline", { sessionId });
+}
+
+/** Fase 1: «Dar por terminada». False when the core refused (it works or waits on a question or permission) or the id is unknown. */
+export function dismissSession(sessionId: string): Promise<boolean> {
+  return invoke<boolean>("dismiss_session", { sessionId });
+}
+
+/** Fase 1: the story of one session (ids and numbers; the chat lines are templates). Null when unknown. */
+export function getStory(sessionId: string): Promise<StoryView | null> {
+  return invoke<StoryView | null>("get_story", { sessionId });
 }
 
 export type UsageAction = "card" | "pill" | "marker" | "tab" | "goto-claude";

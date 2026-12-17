@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="dark" />
     <title>Agent Office</title>
+    <link rel="license" href="/src/fonts/OFL.txt" />
   </head>
   <body>
     <header id="topnav" aria-label="Navegación principal"></header>
@@ -12,9 +13,12 @@
       <section id="wf-active"></section>
       <section id="decisions" tabindex="0"></section>
       <section id="wf-flow" tabindex="0"></section>
-      <section id="stage" aria-label="Oficina" tabindex="0">
-        <canvas id="scene"></canvas>
+      <section id="stage" aria-label="Mundo de Agent Office" tabindex="0">
+        <canvas id="scene" aria-label="Archipiélago de agentes"></canvas>
         <div id="overlay"></div>
+        <div id="hud"></div>
+        <div id="chat"></div>
+        <div id="notices"></div>
         <div id="sign"></div>
         <div id="viewctl" role="group" aria-label="Controles de la vista">
           <button id="rot-left" type="button" title="Girar a la izquierda" aria-label="Girar a la izquierda">&#x27F2;</button>

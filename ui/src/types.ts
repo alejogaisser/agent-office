@@ -57,6 +57,9 @@ export interface TaskItemView {
   subject: string | null;
   activeForm: string | null;
   status: TaskStatus;
+  /** Fase 1: epoch ms of the transition to in_progress / completed; absent or null when unknown. */
+  startedAt?: number | null;
+  completedAt?: number | null;
 }
 
 export interface TaskListView {
@@ -73,6 +76,9 @@ export interface TaskListView {
   partial: boolean;
   /** epoch ms of the last change to the list. */
   updatedAt: number;
+  /** Fase 1: when the list was first seen, and when the turn that owned it ended (null: still open). */
+  startedAt?: number | null;
+  closedAt?: number | null;
 }
 
 export type SessionStatus = "working" | "waiting" | "idle" | "closed";
@@ -103,6 +109,15 @@ export type WaitDetail =
 
 export type StaleReason = "quiet" | "noProcess";
 
+/** Fase 1.1: what one role did in a session, summed over every instance (archived ones included). */
+export interface RoleTotal {
+  key: string;
+  calls: number;
+  doneWorkedMs: number;
+  countedTenths: number;
+  tokensPartial: boolean;
+}
+
 export interface SessionView {
   id: string;
   title: string;
@@ -124,6 +139,10 @@ export interface SessionView {
   activeTeams: string[];
   /** Bumps with every timeline entry; the Sesión tab asks again when it changes. */
   timelineRev?: number;
+  /** Fase 1: bumps with every story event; the history asks again when it changes. */
+  storyRev?: number;
+  /** Fase 1.1: totals per role over all subagents, ordered by key; absent without subagents. */
+  roleTotals?: RoleTotal[];
   /** «Vieja» (S4b): hidden from the building list by default. */
   stale?: StaleReason | null;
   /** Counted tokens of Main and every subagent, archived ones included (tenths). */
@@ -155,6 +174,8 @@ export interface Delta {
   handoffs: Handoff[];
   /** Reports delivered live (no text); absent when empty. */
   reports?: ReportEvent[];
+  /** Fase 1: story events, live only (never in the first look at a session). */
+  story?: StoryEvent[];
 }
 
 export interface ReportEvent {
@@ -174,6 +195,26 @@ export interface Handoff {
   toTeam: string | null;
   relayFromAgentId: string | null;
   atMs: number;
+  /** Fase 1: a sibling-to-sibling leg that exists only in the dev fixture; the core never sets it. */
+  fixtureOnly?: boolean;
+}
+
+// Fase 1 (mirrors crates/office-core/src/story.rs): events without text; the chat lines are templates.
+export type StoryKind =
+  | { kind: "delegated"; fromAgentId: string; toAgentId: string | null; toRole: string }
+  | { kind: "handback"; fromAgentId: string; toAgentId: string; workedMs: number | null }
+  | { kind: "milestone"; agentId: string; countedTokens: number; elapsedMs: number }
+  | { kind: "turnEnded"; sessionElapsedMs: number }
+  | { kind: "question"; agentId: string }
+  | { kind: "limit"; agentId: string; resetsAt: number | null }
+  | { kind: "error"; agentId: string }
+  | { kind: "compact"; agentId: string };
+
+export type StoryEvent = { sessionId: string; seq: number; atMs: number; fixtureOnly?: boolean } & StoryKind;
+
+export interface StoryView {
+  entries: StoryEvent[];
+  partial: boolean;
 }
 
 export interface Rect {
