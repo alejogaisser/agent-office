@@ -120,10 +120,10 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   const sunlight = new DirectionalLight(0xffbc7a, 4.3);
   sunlight.position.copy(sunDirection);
   sunlight.castShadow = true;
-  sunlight.shadow.camera.left = sunlight.shadow.camera.bottom = -80;
-  sunlight.shadow.camera.right = sunlight.shadow.camera.top = 80;
+  sunlight.shadow.camera.left = sunlight.shadow.camera.bottom = -105;
+  sunlight.shadow.camera.right = sunlight.shadow.camera.top = 105;
   sunlight.shadow.camera.near = 2;
-  sunlight.shadow.camera.far = 220;
+  sunlight.shadow.camera.far = 260;
   sunlight.shadow.mapSize.set(2048, 2048);
   sunlight.shadow.bias = -0.00026;
   sunlight.shadow.normalBias = 0.035;
