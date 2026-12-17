@@ -5,8 +5,13 @@ import {
 } from "three";
 import type { IslandModel, WorldModel } from "../view-models";
 import type { CreateWorld, RelayEvent, WorldApi } from "../world-api";
+import { createVoxelBeam, type VoxelBeamStrip } from "./voxel-beam";
 import { initVoxelDebug } from "./voxel-debug";
-import { createIsland, makeRoute, routeKey, type Island, type Route } from "./voxel-layout";
+import {
+  createIsland, makeRoute, projectedTerraceGapRatio, routeKey,
+  voxelViewDirection as direction, voxelViewHorizontal as horizontal, voxelViewVertical as vertical,
+  type Island, type Route,
+} from "./voxel-layout";
 import { voxelKinds, voxelMaterial, voxelTraceMaterial, type VoxelKind } from "./voxel-materials";
 import type { Block } from "./voxel-recipes";
 import { createVoxelSky } from "./voxel-sky";
@@ -14,12 +19,7 @@ import { createVoxelSky } from "./voxel-sky";
 const BUILD = 860;
 const TRAVEL = 630;
 const PULSE = 610;
-const LANTERN_SPACING = 1.95;
-const LANTERN_HEIGHT = 0.95;
 const clamp = (n: number) => Math.min(1, Math.max(0, n));
-const direction = new Vector3(0.78, 0.67, 1).normalize();
-const horizontal = new Vector3(0, 1, 0).cross(direction).normalize();
-const vertical = direction.clone().cross(horizontal).normalize();
 const statusSymbol = { work: "●", wait: "○", done: "✓" } as const;
 
 interface Relay {
@@ -44,6 +44,8 @@ interface Diagnostics {
     fixtureOnly: boolean;
     shown: number;
     total: number;
+    beacons: number;
+    gapRatio: number | null;
     lit: number;
     pulse: number;
     tone: "gold" | "violet" | null;
@@ -142,8 +144,11 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   const inboundLantern = new Color(0xbb91ff);
   const tracePlate = new MeshBasicMaterial({ color: 0xaf8d6b, map: materials.get("oak")?.map, toneMapped: false });
   const traceLeaf = new MeshBasicMaterial({ color: 0x95be7e, map: materials.get("leaves")?.map, toneMapped: false });
-  const tracePoints = new WeakMap<Route, Vector3[]>();
-  const traceColor = new Color();
+  const beam = createVoxelBeam();
+  scene.add(beam.mesh);
+  const routeLights = new WeakMap<Route, {
+    colors: Color[]; strength: number[]; beacons: number[]; gapRatio: number | null;
+  }>();
   const surfaceColor = new Color();
   let trace: { core: InstancedMesh; plate: InstancedMesh; leaf: InstancedMesh } | null = null;
   const movingLamps: { x: number; y: number; z: number }[] = [];
@@ -211,7 +216,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     if (!model) return [];
     const first = islands.get(model.main.agentId);
     if (!first) return [];
-    if (islands.size <= 4 && zoom === 1) return [...islands.values()];
+    if (islands.size <= 6 && zoom === 1) return [...islands.values()];
     const result = new Set<Island>([first]);
     for (const target of [model.activeAgentId, id]) {
       let island = islands.get(target ?? "");
@@ -226,6 +231,10 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   function aim(snap = false): void {
     const relevant = collectFit(focus);
     const points = relevant.flatMap((island) => islandBounds(island));
+    const ids = new Set(relevant.map((island) => island.model.agentId));
+    for (const route of routes.values()) {
+      if (ids.has(route.from) && ids.has(route.to)) points.push(...route.points);
+    }
     if (!points.length) {
       goal = { x: 0, y: 8, scale: 22 };
     } else {
@@ -392,19 +401,23 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     }
   }
 
-  function lanternPositions(route: Route): Vector3[] {
-    const cached = tracePoints.get(route);
+  function routeLighting(route: Route) {
+    const cached = routeLights.get(route);
     if (cached) return cached;
     const last = route.points.length - 1;
-    const steps = Math.max(1, Math.round(last / LANTERN_SPACING));
-    const positions = last < 0 ? [] : Array.from({ length: last === 0 ? 1 : steps + 1 }, (_, i) => {
-      const point = i * last / steps;
-      const p = route.points[Math.floor(point)].clone().lerp(route.points[Math.ceil(point)], point % 1);
-      p.y += LANTERN_HEIGHT;
-      return p;
-    });
-    tracePoints.set(route, positions);
-    return positions;
+    const offset = Math.max(1, Math.round(last * 0.14));
+    const middle = Math.floor(last / 2);
+    const color = route.fixtureOnly ? fixtureLantern : idleLantern;
+    const from = islands.get(route.from), to = islands.get(route.to);
+    const main = islands.get(model?.main.agentId ?? "");
+    const lighting = {
+      colors: route.points.map(() => color.clone()),
+      strength: route.points.map(() => 0),
+      beacons: last < 0 ? [] : last < 10 ? [middle] : [offset, middle, last - offset],
+      gapRatio: from && to && main ? projectedTerraceGapRatio(from, to, main) : null,
+    };
+    routeLights.set(route, lighting);
+    return lighting;
   }
 
   function traceGroup(material: MeshBasicMaterial, capacity: number, name: string): InstancedMesh {
@@ -416,8 +429,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     return mesh;
   }
 
-  function drawLanterns(now: number, rebuild: boolean): void {
-    const total = [...routes.values()].reduce((n, route) => n + lanternPositions(route).length, 0);
+  function drawLinks(now: number, rebuild: boolean): void {
+    const total = [...routes.values()].reduce((n, route) => n + routeLighting(route).beacons.length, 0);
     const needed = total + movingLamps.length;
     if (needed && (!trace || trace.core.instanceMatrix.count < needed)) {
       if (trace) {
@@ -434,8 +447,13 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       };
       rebuild = true;
     }
-    if (!trace) return;
+    if (!trace) {
+      beam.update([]);
+      diagnosticRoutes = [];
+      return;
+    }
     const { core, plate, leaf } = trace;
+    const strips: VoxelBeamStrip[] = [];
     diagnosticRoutes = [];
     let instance = 0, leafCount = 0;
     function cap(at: number, x: number, y: number, z: number, size: number): void {
@@ -443,7 +461,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       plate.setMatrixAt(at, matrix);
     }
     for (const route of routes.values()) {
-      const points = lanternPositions(route);
+      const points = route.points;
+      const { colors, strength, beacons, gapRatio } = routeLighting(route);
       const building = route.building;
       const progress = building === null ? 1 : clamp((now - building) / BUILD);
       const count = Math.ceil(points.length * progress);
@@ -456,7 +475,6 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       const idle = route.fixtureOnly ? fixtureLantern : idleLantern;
       let lit = 0, pulsing = 0;
       for (let i = 0; i < count; i++) {
-        const point = points[i];
         let intensity = 0;
         let accent = idle;
         for (const { travel, reverse, outbound } of transfers) {
@@ -464,11 +482,11 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
           const fraction = order / Math.max(1, points.length - 1);
           const nearest = Math.round(travel * (points.length - 1));
           if (building === null && fraction > travel * 1.19 && order !== nearest) continue;
-          // Keep a bright crest on the nearest lamp. If two packets cross,
+          // Keep the brightest light with the packet. If two packets cross,
           // the stronger crest supplies its color without blending the tones.
           const crest = building !== null ? Number(i === count - 1) : Math.max(
             order === nearest ? 0.70 : 0,
-            clamp(1 - Math.abs(travel + 0.055 - fraction) * 4.5),
+            clamp(1 - Math.abs(travel + 0.025 - fraction) * 6),
           );
           const light = 0.48 + 0.52 * crest;
           if (light <= intensity) continue;
@@ -477,15 +495,22 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
         }
         if (intensity > 0) lit++;
         if (intensity >= 0.66) pulsing++;
-        traceColor.copy(idle).lerp(accent, intensity);
-        core.setColorAt(instance, traceColor);
-        const leafy = i % 3 === 1;
+        colors[i].copy(idle).lerp(accent, intensity > 0 ? 0.7 + 0.3 * intensity : 0);
+        strength[i] = intensity;
+      }
+      strips.push({ points, shown: count, colors, strength });
+      let visibleBeacons = 0;
+      for (const i of beacons) {
+        if (i >= count) break;
+        const point = points[i];
+        core.setColorAt(instance, colors[i]);
+        const leafy = i === beacons[1];
         if (rebuild) {
-          matrix.makeScale(0.49, 0.55, 0.49).setPosition(point);
+          matrix.makeScale(0.61, 0.65, 0.61).setPosition(point);
           core.setMatrixAt(instance, matrix);
-          cap(instance * 3, point.x, point.y - 0.31, point.z, 0.72);
-          cap(instance * 3 + 1, point.x, point.y + 0.30, point.z, 0.68);
-          cap(instance * 3 + 2, point.x, point.y + 0.41, point.z, 0.39);
+          cap(instance * 3, point.x, point.y - 0.36, point.z, 0.94);
+          cap(instance * 3 + 1, point.x, point.y + 0.36, point.z, 0.88);
+          cap(instance * 3 + 2, point.x, point.y + 0.50, point.z, 0.51);
           if (leafy) {
             matrix.makeScale(0.32, 0.13, 0.26).setPosition(point.x + 0.26, point.y + 0.37, point.z + 0.10);
             leaf.setMatrixAt(leafCount, matrix);
@@ -495,15 +520,17 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
         }
         if (leafy) leafCount += 2;
         instance++;
+        visibleBeacons++;
       }
       if (progress === 1) route.building = null;
       diagnosticRoutes.push({
         from: route.from, to: route.to, fixtureOnly: route.fixtureOnly,
-        shown: count, total: points.length, lit, pulse: pulsing,
+        shown: count, total: points.length, beacons: visibleBeacons, gapRatio, lit, pulse: pulsing,
         tone: !first ? null : first.outbound ? "gold" : "violet",
         firstLight: !first ? null : first.reverse ? "to" : "from",
       });
     }
+    beam.update(strips);
     let plateCount = instance * 3;
     for (const { x, y, z } of movingLamps) {
       cap(plateCount++, x, y - 0.43, z, 0.91);
@@ -578,7 +605,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
           project.copy(origin).lerp(destination, travel);
         }
         const offset = queued.indexOf(item) % 3 * 0.45;
-        const y = project.y + LANTERN_HEIGHT + 0.22 + offset;
+        const y = project.y + 0.12 + offset;
         const color = item.outbound ? outboundLantern : inboundLantern;
         push({ x: project.x, y, z: project.z, kind: "packet", size: 0.82 }, 0, 0, 0, color);
         movingLamps.push({ x: project.x, y, z: project.z });
@@ -638,7 +665,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     const started = measureBuild ? performance.now() : 0;
     if (reload) assemble(now);
     if (shouldAnimate || batch.get("packet")?.count) updateEffects(now);
-    if (reload || shouldAnimate) drawLanterns(now, reload);
+    if (reload || shouldAnimate) drawLinks(now, reload);
     if (measureBuild) {
       buildMs = layoutMs + performance.now() - started;
       measureBuild = false;
@@ -647,6 +674,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       + [...batch.values()].reduce((total, mesh) => total + mesh.count, 0);
     if (labelsDirty || building) placeLabels();
     phase.value = animated ? now / 1000 : 0;
+    beam.setTime(phase.value);
     renderer.info.reset();
     if (skyDirty) {
       scene.background = sky.resize(width, height);
