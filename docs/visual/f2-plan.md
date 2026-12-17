@@ -16,7 +16,7 @@ Usar texturas de 16×16 por capa y conservar el muestreo, el relieve y los pará
 
 Cambios de código en `ui/src/scene/` y en el script de captura para esperar la preparación. Guardar `target/qa-visual/f2.png` y las cuatro poses. Verificar el build y los criterios antes de cerrar la fase.
 
-## Evidencia en Edge en Windows
+## Evidencia inicial en Edge en Windows
 
 | Medición | Resultado |
 | --- | --- |
@@ -30,3 +30,28 @@ Cambios de código en `ui/src/scene/` y en el script de captura para esperar la 
 | Build | Pasaron typecheck, build de Vite, `test:world` y `test:chat`. El build produce un archivo dedicado para el worker. |
 
 El shader de sombras calcula la salida del rayo del primer cubo a partir de su cara exterior. Así conserva la profundidad que escribían las caras traseras de los cubos individuales de F1, con el mismo corte que usa el pase de color. Las capturas y registros de esta fase quedaron en `target/qa-visual/`.
+
+## Revisión del primer envío a WebGL
+
+Instrumentar el contexto WebGL2 de Edge con reloj real. Comparar la preparación más el envío síncrono del primer cuadro de **cada** alta, con el mismo límite de 16 ms. Registrar por separado la latencia de arranque, el trabajo de preparación gráfica y cualquier espera de compilación. Repetir con procesos nuevos y verificar de nuevo el límite visual de 2 % y la secuencia de aparición.
+
+El perfil inicial registró esperas en `getProgramInfoLog` de 105,7, 125,2 y 175,3 ms durante el primer dibujo de Main. Las cargas grandes de buffers costaron entre 1,8 y 3,2 ms cada una. Preparar de forma anticipada los programas que usan las islas, sus sombras, el indicador de trabajo y las rutas. Mantenerlos en el mismo contexto y probarlos con las mismas variantes de materiales para evitar una compilación durante el alta.
+
+El enlace de los programas de color empieza en paralelo con el worker. Cuando llegan las recetas, una prueba recortada a un píxel en el framebuffer real termina de preparar texturas, buffers de Main y sombras. Un destino de render aparte usaría otra variante de espacio de color y tone mapping. Las normales de los cubos y las coordenadas UV se transfieren como bytes porque solo guardan valores −1, 0 y 1. Los valores de posición y sombreado conservan su precisión.
+
+### Presupuesto después de la optimización
+
+Tres procesos nuevos de Edge headless en Windows con ANGLE sobre Intel Arc 140T / D3D11. El fixture corrió a velocidad 3 con reloj real. Cada valor suma la actualización de escena y del relevo, la preparación del primer cuadro y la llamada síncrona a `renderer.render`.
+
+| Alta (ms) | Corrida 1 | Corrida 2 | Corrida 3 |
+| --- | ---: | ---: | ---: |
+| Main | 7,8 | 8,8 | 11,8 |
+| Architect | 9,8 | 13,0 | 13,1 |
+| Coder | 7,7 | 7,4 | 6,8 |
+| Tester | 6,9 | 6,1 | 5,9 |
+
+**Pasa con un máximo de 13,1 ms en 12 altas** frente al límite de 16 ms. La llamada síncrona a WebGL llegó a un máximo de 4,2 ms. La preparación gráfica se mide aparte. El inicio del enlace tomó 22,1–25,7 ms y la prueba gráfica 125,3–139,1 ms. Desde el lanzamiento del worker hasta disponer de la escena pasaron 1,32–1,43 s. La medición de alta observa el hilo principal y el envío de comandos, mientras la GPU ejecuta los comandos de forma asíncrona.
+
+Para repetir la medición, cargar `/?fixture=islas&speed=3` con Vite dev y reloj real. Consultar `window.__aoScene.stats().adds` después de cuatro altas y tomar el mayor `totalMs`. Los registros locales están en `target/qa-visual/f2-full-budget.log` y `target/qa-visual/f2-profile-before.log`.
+
+Se repitieron las cuatro poses. Hero difiere de F1 en 98 de 1.024.000 píxeles (0,009570 %) y Main conserva 108.996 triángulos. V-AC15, el apagado, movimiento reducido, build, `test:world` y `test:chat` volvieron a pasar.

@@ -1,7 +1,7 @@
 import {
   ACESFilmicToneMapping, BoxGeometry, Color, DirectionalLight, DynamicDrawUsage, FogExp2,
   HemisphereLight, InstancedMesh, Matrix4, MathUtils, MeshBasicMaterial, PerspectiveCamera, Ray, Raycaster, Scene, Spherical, SRGBColorSpace,
-  Vector2, Vector3, WebGLRenderer,
+  Vector2, Vector3, Vector4, WebGLRenderer,
 } from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import {
@@ -172,8 +172,10 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   const recipes = new Map<RecipeId, MeshedRecipe>();
   const pending: (() => void)[] = [];
   let meshReady = false, meshError = "", workerMs = 0, handoffMs = 0;
+  let precompileMs = 0, warmupMs = 0;
+  let graphicsReadyMs = 0;
   let worker: Worker | undefined;
-  const measuredAdds: { ids: string[]; layoutMs: number; buildMs: number; submitMs: number }[] = [];
+  const measuredAdds: { ids: string[]; layoutMs: number; buildMs: number; submitMs: number; totalMs: number }[] = [];
   let addedBeforeDraw: string[] = [];
   const routes = new Map<string, Route>();
   const labels = new Map<string, Label>();
@@ -584,24 +586,26 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     return mesh;
   }
 
+  function reserveTrace(needed: number): boolean {
+    if (!needed || (trace && trace.core.instanceMatrix.count >= needed)) return false;
+    if (trace) {
+      for (const mesh of Object.values(trace)) {
+        scene.remove(mesh);
+        mesh.dispose();
+      }
+    }
+    const capacity = Math.max(16, 2 ** Math.ceil(Math.log2(needed)));
+    trace = {
+      core: traceGroup(traceMaterial, capacity, "voxel-route-lamps"),
+      plate: traceGroup(tracePlate, capacity * 3, "voxel-route-caps"),
+      leaf: traceGroup(traceLeaf, capacity * 2, "voxel-route-leaves"),
+    };
+    return true;
+  }
+
   function drawLinks(now: number, rebuild: boolean): void {
     const total = [...routes.values()].reduce((n, route) => n + routeLighting(route).beacons.length, 0);
-    const needed = total + movingLamps.length;
-    if (needed && (!trace || trace.core.instanceMatrix.count < needed)) {
-      if (trace) {
-        for (const mesh of Object.values(trace)) {
-          scene.remove(mesh);
-          mesh.dispose();
-        }
-      }
-      const capacity = Math.max(16, 2 ** Math.ceil(Math.log2(needed)));
-      trace = {
-        core: traceGroup(traceMaterial, capacity, "voxel-route-lamps"),
-        plate: traceGroup(tracePlate, capacity * 3, "voxel-route-caps"),
-        leaf: traceGroup(traceLeaf, capacity * 2, "voxel-route-leaves"),
-      };
-      rebuild = true;
-    }
+    rebuild = reserveTrace(total + movingLamps.length) || rebuild;
     if (!trace) {
       beam.update([]);
       diagnosticRoutes = [];
@@ -808,13 +812,13 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   function draw(now: number): void {
     raf = 0;
     if (minimized || document.hidden) return;
+    const started = measureBuild ? performance.now() : 0;
     const animated = ambient && fps > 0 && !reduced.matches;
     const moving = cameraFrame(now);
     const building = [...islands.values()].some((island) => island.building !== null);
     if (treeDirty || building) renderer.shadowMap.needsUpdate = true;
     const shouldAnimate = queued.length > 0 || pulsesUntil.size > 0 || building;
     const reload = worldDirty || building;
-    const started = measureBuild ? performance.now() : 0;
     if (reload) assemble(now);
     if (shouldAnimate || batch.get("packet")?.count) updateEffects(now);
     if (reload || shouldAnimate) drawLinks(now, reload);
@@ -834,7 +838,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     if (measureBuild) {
       buildMs = layoutMs + beforeSubmit - started;
       if (import.meta.env.DEV && addedBeforeDraw.length) {
-        measuredAdds.push({ ids: addedBeforeDraw, layoutMs, buildMs, submitMs: performance.now() - beforeSubmit });
+        const submitMs = performance.now() - beforeSubmit;
+        measuredAdds.push({ ids: addedBeforeDraw, layoutMs, buildMs, submitMs, totalMs: buildMs + submitMs });
         if (measuredAdds.length > 128) measuredAdds.shift();
         addedBeforeDraw = [];
       }
@@ -934,6 +939,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       if (!meshError) pending.push(() => relay(event));
       return;
     }
+    const started = measureBuild ? performance.now() : 0;
     const from = islands.get(event.fromAgentId);
     const to = islands.get(event.toAgentId);
     if (!from || !to || from === to) return;
@@ -965,6 +971,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     }
     worldDirty = true;
     schedule();
+    if (measureBuild) layoutMs += performance.now() - started;
   }
 
   function resize(): void {
@@ -1123,20 +1130,75 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     worker?.terminate();
     console.error("No se pudieron preparar las mallas de las islas", error);
   }
+
+  function withGraphicsSamples(run: () => void): void {
+    reserveTrace(1);
+    const { core, plate, leaf } = trace!;
+    core.setColorAt(0, idleLantern);
+    for (const part of [core, plate, leaf]) part.count = 1;
+    for (const kind of ["work", "packet"] as const) {
+      push({ x: 0, y: 0, z: 0, kind });
+      upload(kind);
+    }
+    beam.update([{ points: [new Vector3(), new Vector3(1, 0, 0)], shown: 2,
+      colors: [idleLantern, idleLantern], strength: [0, 0] }]);
+
+    try {
+      run();
+    } finally {
+      for (const part of [core, plate, leaf]) part.count = 0;
+      bucket.clear();
+      for (const part of batch.values()) part.count = 0;
+      beam.update([]);
+    }
+  }
+
+  function prepareGraphics(main: MeshedRecipe): void {
+    // Exercise the production variants on a single pixel of the real framebuffer.
+    // A render target would use a different color-space/tone-mapping variant.
+    const scissor = renderer.getScissor(new Vector4());
+    const scissorTest = renderer.getScissorTest();
+    const oldShadowUpdate = renderer.shadowMap.needsUpdate;
+    try {
+      renderer.setScissor(0, 0, 1, 1);
+      renderer.setScissorTest(true);
+      renderer.shadowMap.needsUpdate = true;
+      withGraphicsSamples(() => meshes.prime(main, () => renderer.render(scene, camera)));
+    } finally {
+      renderer.setScissor(scissor);
+      renderer.setScissorTest(scissorTest);
+      renderer.shadowMap.needsUpdate = oldShadowUpdate;
+    }
+  }
+
   try {
+    const bootStart = performance.now();
     worker = new Worker(new URL("./voxel-mesh.worker.ts", import.meta.url), { type: "module" });
     worker.onmessage = ({ data }: MessageEvent<MeshBatch>) => {
       const started = performance.now();
       for (const recipe of data.recipes) recipes.set(recipe.id, recipe);
       handoffMs = performance.now() - started;
       workerMs = data.durationMs;
-      meshReady = true;
       worker?.terminate();
+      try {
+        const beforeWarmup = performance.now();
+        prepareGraphics(recipes.get("observatorio")!);
+        warmupMs = performance.now() - beforeWarmup;
+      } catch (error) {
+        failedMesh(String(error));
+        return;
+      }
+      graphicsReadyMs = performance.now() - bootStart;
+      meshReady = true;
       for (const run of pending.splice(0)) run();
     };
     worker.onerror = (event) => failedMesh(event.message);
     worker.onmessageerror = () => failedMesh("Respuesta del worker ilegible");
     worker.postMessage(voxelKinds);
+    // Start the links while the worker generates recipes, before any draw waits for them.
+    const beforeCompile = performance.now();
+    withGraphicsSamples(() => meshes.precompile(geometry, () => renderer.compile(scene, camera)));
+    precompileMs = performance.now() - beforeCompile;
   } catch (error) {
     failedMesh(String(error));
   }
@@ -1151,6 +1213,9 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
         meshError,
         workerMs,
         handoffMs,
+        precompileMs,
+        warmupMs,
+        graphicsReadyMs,
         meshBuilds: meshes.builds(),
         mainTriangles: (() => {
           const main = islands.get(model?.main.agentId ?? "")?.recipe;

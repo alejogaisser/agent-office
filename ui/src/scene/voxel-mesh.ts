@@ -4,8 +4,8 @@ import { makeIsland, type RecipeId } from "./voxel-recipes";
 
 export interface RecipeMesh {
   positions: Float32Array<ArrayBuffer>;
-  normals: Float32Array<ArrayBuffer>;
-  uvs: Float32Array<ArrayBuffer>;
+  normals: Int8Array<ArrayBuffer>;
+  uvs: Uint8Array<ArrayBuffer>;
   surfaces: Float32Array<ArrayBuffer>;
   indices: Uint32Array<ArrayBuffer>;
 }
@@ -33,8 +33,8 @@ function meshBuffer() {
 
 function packMesh(mesh: ReturnType<typeof meshBuffer>): RecipeMesh {
   return {
-    positions: new Float32Array(mesh.positions), normals: new Float32Array(mesh.normals),
-    uvs: new Float32Array(mesh.uvs), surfaces: new Float32Array(mesh.surfaces),
+    positions: new Float32Array(mesh.positions), normals: new Int8Array(mesh.normals),
+    uvs: new Uint8Array(mesh.uvs), surfaces: new Float32Array(mesh.surfaces),
     indices: new Uint32Array(mesh.indices),
   };
 }
