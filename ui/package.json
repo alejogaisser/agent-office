@@ -8,6 +8,7 @@
     "prebuild": "node ../scripts/bake-islands.mjs --roles",
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
+    "test:kit": "node ../scripts/test-kit.mjs",
     "test:chat": "node ../scripts/test-chat.mjs",
     "test:world": "node ../scripts/test-world.mjs",
     "tauri": "tauri"

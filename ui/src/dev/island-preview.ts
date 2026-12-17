@@ -1,6 +1,8 @@
 import "../theme";
 import "../styles.css";
+import "./kit-preview.css";
 import { createWorld } from "../scene";
+import { catalogSpec } from "../scene/kit/kit.mjs";
 import type { WorldModel } from "../view-models";
 
 const query = new URLSearchParams(location.search);
@@ -19,7 +21,28 @@ const preview: WorldModel = {
   archived: 0,
   activeAgentId: null,
 };
-if (query.get("fixture") === "lod") {
+if (query.get("kit") === "1") {
+  const kitModel: WorldModel = {
+    ...preview, sessionId: "kit-catalog", title: "Kit arquitectónico", elapsedText: `${catalogSpec.length} piezas`,
+    main: { ...preview.main, name: "Kit arquitectónico", statusText: "Catálogo del kit" },
+  };
+  const legend = document.createElement("aside");
+  legend.className = "kit-legend";
+  legend.setAttribute("aria-label", "Piezas del kit");
+  for (const [row, title] of [["back", "Atrás"], ["front", "Adelante"]] as const) {
+    const heading = document.createElement("h2");
+    heading.textContent = title;
+    const list = document.createElement("ol");
+    for (const spec of catalogSpec.filter((item) => item.row === row)) {
+      const item = document.createElement("li");
+      item.textContent = spec.label;
+      list.append(item);
+    }
+    legend.append(heading, list);
+  }
+  document.querySelector("#stage")!.append(legend);
+  world.setWorld(kitModel);
+} else if (query.get("fixture") === "lod") {
   const roles = [
     "software-architect", "software-engineer", "software-test-engineer", "software-debugger",
     "software-docs-writer", "Explore", "general-purpose", "product-spec",

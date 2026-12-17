@@ -40,6 +40,9 @@ const palette = {
   packet: ["#ffe285", "#fff7b1", "#eab85b", "#fff4cf"],
   work: ["#b32b38", "#e54855", "#831c29", "#ff6972"],
   cloud: ["#d4d9e6", "#eef1f8", "#aeb6cc", "#ffffff"],
+  // F6: kit arquitectónico. Van al final para que los tipos anteriores conserven índice, capa y semilla.
+  plaster: ["#e6dfcc", "#f3eedf", "#c9c0a8", "#d8cfb8"], // revoque
+  roof: ["#3b3f4a", "#4b505e", "#2a2e37", "#5b6272"], // tejas
 } as const;
 
 export const voxelKinds = Object.keys(palette) as (keyof typeof palette)[];
@@ -77,7 +80,26 @@ function texel(kind: VoxelKind, x: number, y: number, seed: number, variant: num
     if (x === 0 || x === 15) return 3;
     return (x + y) % 2 === 0 ? (cluster > 60 ? 1 : 0) : (cluster < 30 ? 2 : 0);
   }
-  if (kind === "oak" || kind === "copper") {
+  if (kind === "copper") {
+    // Chapa con juntas alzadas cada 4 px y vetas de pátina.
+    if (x % 4 === 0) return 2;
+    if (x % 4 === 1) return 1;
+    return fleck > 80 || (random > 93 && y % 5 === 0) ? 3 : cluster < 14 ? 2 : 0;
+  }
+  if (kind === "roof") {
+    // Hileras de tejas de 4 px: línea inferior oscura, junta vertical desplazada 2 px en hileras alternas.
+    const row = Math.floor(y / 4);
+    if (y % 4 === 3) return 2;
+    if ((x + (row % 2) * 2) % 4 === 0) return 2;
+    if (y % 4 === 0) return 1;
+    return random > 91 ? 3 : 0;
+  }
+  if (kind === "plaster") {
+    // Revoque liso con manchas suaves y alguna grieta fina según la variante.
+    if ((variant === 1 && x - y === 4 && x >= 6 && x <= 11) || (variant === 3 && x + y === 17 && x >= 5 && x <= 10)) return 2;
+    return cluster > 82 ? 1 : cluster < 12 ? 2 : random > 96 ? 3 : 0;
+  }
+  if (kind === "oak") {
     if (y === 0 || y === 7 || y === 15 || x === (y < 7 ? 10 : 4)) return 2;
     return y === 1 || y === 8 ? 3 : cluster > 75 ? 1 : 0;
   }
@@ -182,7 +204,7 @@ export function voxelTile(kind: VoxelKind, variant: number) {
   const colors = palette[kind].map((value) => Number.parseInt(value.slice(1), 16));
   const stone = kind === "limestone" || kind === "shale" || kind === "cracked" || kind === "mossy"
     || kind === "chiseled" || kind === "smoothstone" || kind === "cobble" || kind === "slate"
-    || kind === "sandstone" || kind === "terracotta";
+    || kind === "sandstone" || kind === "terracotta" || kind === "roof";
   const data = new Uint8Array(16 * 16 * 4);
   const indices = new Uint8Array(16 * 16);
   for (let y = 0; y < 16; y++) {

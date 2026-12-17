@@ -2,3 +2,6 @@ target
 node_modules
 ui/dist
 src-tauri/gen
+
+# Referencias de terceros: el repo es público, no se suben (copias en la carpeta del proyecto)
+docs/refs/*.png

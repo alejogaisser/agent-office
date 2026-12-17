@@ -16,6 +16,7 @@ import { islandMeshes } from "./voxel-islands";
 import type { MeshedRecipe } from "./voxel-mesh";
 import type { MeshBatch, MeshRequest } from "./voxel-mesh.worker";
 import type { IslandMetrics } from "./baked/grid.mjs";
+import type { KitCatalogMetrics } from "../dev/kit-catalog";
 import {
   createIsland, makeRoute, routeKey, terraceGapRatio,
   type Island, type Route,
@@ -175,12 +176,15 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   const captureParams = import.meta.env.DEV ? new URLSearchParams(location.search) : null;
   const previewSeed = import.meta.env.DEV && captureParams?.get("island") === "test"
     ? captureParams.get("seed") ?? "1" : undefined;
+  const previewKit = import.meta.env.DEV && captureParams?.get("kit") === "1";
+  const preview = previewSeed !== undefined || previewKit;
   const aoStrength = import.meta.env.DEV && captureParams?.get("qa-ao") === "0" ? 0 : 1;
   const meshes = islandMeshes(scene, islandSurfaces(materials, phase, aoStrength));
   const recipes = new Map<RecipeId, MeshedRecipe>();
   const pending: (() => void)[] = [];
   let meshReady = false, meshError = "", workerMs = 0, workerElapsedMs = 0, handoffMs = 0;
   let previewMetrics: IslandMetrics | undefined;
+  let kitMetrics: KitCatalogMetrics | undefined;
   let precompileMs = 0, warmupMs = 0;
   let graphicsReadyMs = 0;
   let worker: Worker | undefined;
@@ -385,7 +389,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       const { root } = label;
       root.style.visibility = "hidden";
       if (!labelsVisible || (island.building !== null && performance.now() - island.building < BUILD * 0.6)) continue;
-      const labelClearance = import.meta.env.DEV && previewSeed !== undefined ? 5 : 1.15;
+      const labelClearance = import.meta.env.DEV && preview ? 5 : 1.15;
       const anchor = new Vector3(island.center.x, island.recipe.top + labelClearance, island.center.z);
       project.copy(anchor).project(camera);
       if (Math.abs(project.x) > 0.96 || Math.abs(project.y) > 0.95 || Math.abs(project.z) > 1) continue;
@@ -1191,7 +1195,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     meshError = error;
     pending.length = 0;
     worker?.terminate();
-    if (import.meta.env.DEV && previewSeed !== undefined) {
+    if (import.meta.env.DEV && preview) {
       const message = document.createElement("p");
       message.className = "voxel-empty";
       message.setAttribute("role", "alert");
@@ -1254,7 +1258,10 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       handoffMs = performance.now() - started;
       workerMs = data.durationMs;
       workerElapsedMs = data.elapsedMs;
-      if (import.meta.env.DEV) previewMetrics = data.previewMetrics;
+      if (import.meta.env.DEV) {
+        previewMetrics = data.previewMetrics;
+        kitMetrics = data.kitMetrics;
+      }
       worker?.terminate();
       try {
         const beforeWarmup = performance.now();
@@ -1270,7 +1277,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     };
     worker.onerror = (event) => failedMesh(event.message);
     worker.onmessageerror = () => failedMesh("Respuesta del worker ilegible");
-    const request: MeshRequest = { kinds: voxelKinds, previewSeed };
+    const request: MeshRequest = { kinds: voxelKinds, previewSeed, previewKit };
     worker.postMessage(request);
     // Start the links while the worker generates recipes, before any draw waits for them.
     const beforeCompile = performance.now();
@@ -1289,6 +1296,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
         meshReady,
         meshError,
         previewMetrics,
+        kit: kitMetrics,
         workerMs,
         workerElapsedMs,
         ...meshes.stats(),
