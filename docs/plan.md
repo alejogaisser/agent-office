@@ -1057,13 +1057,14 @@ El chat Story Mode son cajas pasajeras dentro del mundo. No es otro lab ni una r
 7. **Ventana baja.** Con tamaños chicos, Main, el agente activo y su ruta siguen siendo legibles.
 
 **Criterios (V-AC).**
-- **V-AC1 Solo voxels.**
+- Los criterios marcados «(enmendado por 0028)» siguen la [decisión 0028](decisions/0028-islas-grandes-camara-libre.md) y se verifican a medida que llegan las fases de [docs/plan-visual-islas.md](plan-visual-islas.md); F11 los verifica todos.
+- **V-AC1 Solo voxels.** (enmendado por 0028)
   - Comprobar: `rg -n "SphereGeometry|CylinderGeometry|ConeGeometry|TorusGeometry|CapsuleGeometry|ExtrudeGeometry|bevel|EffectComposer|RenderPixelatedPass" ui/src/scene`, y abrir F3.
-  - Pasa: 0 resultados, y F3 muestra `voxels <n> islands <m>`. Toda la geometría del mundo sale de `BoxGeometry(1,1,1)` instanciada.
-- **V-AC2 Texturas propias.**
+  - Pasa: 0 resultados, y F3 muestra `voxels <n> islands <m>`. Toda la geometría sale de caras de cubo unitario, en mallas o `BoxGeometry(1,1,1)` instanciada.
+- **V-AC2 Texturas propias.** (enmendado por 0028)
   - Comprobar: el código y DevTools.
   - Pasa:
-    - cada textura es de 16x16, con `NearestFilter` y `generateMipmaps` false;
+    - cada textura es de 16x16 en `DataArrayTexture`, con `NearestFilter` al ampliar y `NearestMipmapLinearFilter` al achicar;
     - existe `ui/src/scene/TEXTURES.md` con la autoría;
     - no hay archivos de Minecraft.
 - **V-AC3 Identidad de las islas.**
@@ -1073,10 +1074,10 @@ El chat Story Mode son cajas pasajeras dentro del mundo. No es otro lab ni una r
   - Pasa:
     - Main mide ≥2× la altura de cualquier otra isla;
     - el título y el tiempo de su cartel son iguales a los de `WorldModel`.
-- **V-AC5 Luz y paleta.**
-  - Comprobar: `capture-window.ps1` sin trabajo y con trabajo.
+- **V-AC5 Luz y paleta.** (enmendado por 0028)
+  - Comprobar: `node scripts/capture-web.mjs` en la pose `hero`, sin trabajo y con trabajo.
   - Pasa:
-    - hay sol con sombras y niebla;
+    - sol con sombra en la isla en foco, niebla clara y AO visible en los rincones;
     - `accentPct` ≤0,3 sin trabajo y >0 con trabajo (el latido).
 - **V-AC6 Relevos.**
   - Comprobar: F con F3 (`packets` y `pulses` son acumulativos).
@@ -1084,10 +1085,11 @@ El chat Story Mode son cajas pasajeras dentro del mundo. No es otro lab ni una r
     - cada `relay` crea 1 paquete en el sentido correcto, que llega en ≤1,5 s, y 1 latido en el destino;
     - las otras rutas quedan tenues;
     - el tramo entre hermanos aparece solo con `fixtureOnly`.
-- **V-AC7 Etiquetas.**
+- **V-AC7 Etiquetas.** (enmendado por 0028)
   - Pasa:
     - las etiquetas son DOM, con la fuente pixel y en px enteros;
-    - F3 muestra `labels overlap=0`.
+    - F3 muestra `labels overlap=0`;
+    - ninguna etiqueta visible para una isla detrás de la cámara o tapada por otra.
 - **V-AC8 Sin GUI arriba y selector mínimo.**
   - Comprobar: F con una sesión, después con 2 sesiones trabajando, después con una en pausa; usarlo con teclado y con click.
   - Pasa:
@@ -1113,34 +1115,41 @@ El chat Story Mode son cajas pasajeras dentro del mundo. No es otro lab ni una r
     - `@font-face` aparece solo para ese archivo;
     - no hay URLs externas;
     - salen 3 líneas `ok`.
-- **V-AC11 Ventana baja.**
+- **V-AC11 Ventana baja.** (enmendado por 0028)
   - Comprobar: tamaños 1200x600, 900x600 y 1670x940.
   - Pasa:
     - F3 muestra `fit main=ok active=ok route=ok`;
-    - el bloque de esquina, el selector y las cajas de chat no tapan a Main ni al agente activo.
-- **V-AC12 Presupuestos.**
+    - el bloque de esquina, el selector y las cajas de chat no tapan a Main ni al agente activo;
+    - vale en la pose general (tecla Inicio) y cuando la cámara vuelve sola; si el usuario movió la cámara, la app no se la saca.
+- **V-AC12 Presupuestos.** (enmendado por 0028)
   - Comprobar: build release y `measure-resources.ps1 -ProcessId <pid> -Seconds 60`.
   - Pasa:
     - CPU ≤3,0 % con el ambient por defecto, ≤1,0 % trabajando con `ambientFps:0`, ≤0,3 % en reposo con `ambientFps:0` y ≤0,3 % minimizada;
     - `privateMB` ≤500;
     - F3 `calls` ≤150, sombra incluida;
-    - `buildMs` ≤150 con 12 islas;
+    - ≤16 ms en el hilo principal por isla nueva;
+    - mallado de las 8 recetas en el worker ≤1.500 ms;
+    - ≤1,5 millones de triángulos en la pose general con 12 islas;
+    - los límites de CPU se miden sin tocar la cámara (mientras se mueve, sin límite);
     - `frames` quieto durante 30 s de reposo.
-- **V-AC13 Capturas**, en `target/qa-voxel/`:
+- **V-AC13 Capturas** (enmendado por 0028), en `target/qa-voxel/`:
   1. vista general, a 1670x940;
   2. un acercamiento donde se vean los bloques y los píxeles;
   3. una secuencia de 5 frames de un relevo: lanzar, paquete, latido, informe, vuelta;
-  4. la ventana baja, a 900x600.
-- **V-AC14 Accesibilidad.**
+  4. la ventana baja, a 900x600;
+  5. `hero`, `main-close` e `island-close` en `target/qa-visual/`, con `scripts/capture-web.mjs`.
+- **V-AC14 Accesibilidad.** (enmendado por 0028)
   - Pasa:
     - `CONTRAST ok` para el HUD y el chat;
     - el texto siempre va sobre una placa, nunca directo sobre una textura;
-    - el anillo de foco es de 2 px y se ve.
-- **V-AC15 Expansión.**
+    - el anillo de foco es de 2 px y se ve;
+    - la cámara se maneja con teclado (flechas giran, + y − el zoom, Inicio vuelve);
+    - con movimiento reducido no hay inercia, ni vuelos de cámara, ni viento.
+- **V-AC15 Expansión.** (enmendado por 0028)
   - Comprobar: F con F3 (`expansions` es acumulativo) y una captura de 5 frames del lanzamiento del Tester desde el Coder.
   - Pasa:
     - cada isla nueva suma 1 a `expansions`;
-    - se ve armarse o subir bloque por bloque en 0,6 a 2 s, mientras el puente crece desde su padre (en los frames se ve un puente parcial);
+    - la isla sube con un corte en altura en 0,6 a 2 s, mientras el puente crece desde su padre (en los frames se ve un puente parcial);
     - el paquete sale cuando el puente está completo;
     - el sub de un sub queda más lejos de Main que su padre;
     - al terminar, la isla se apaga y no desaparece;
@@ -1154,10 +1163,22 @@ El chat Story Mode son cajas pasajeras dentro del mundo. No es otro lab ni una r
     - los timers se actualizan al menos una vez por minuto sin forzar frames de la escena;
     - tocarlo abre la capa de Consumo, que tiene «Volver» y responde a Escape.
 
+- **V-AC17 Cámara.** (nuevo, 0028)
+  - Pasa:
+    - giro de 360° e inclinación entre 10° y 80°;
+    - la cámara nunca entra en una isla;
+    - doble clic acerca a la isla en 0,8 s, e Inicio vuelve a la pose general;
+    - si el usuario no tocó la cámara en 8 s, la cámara puede ir sola a quien habla.
+- **V-AC18 Detalle según la distancia.** (nuevo, 0028)
+  - Pasa:
+    - hay tres niveles por receta;
+    - F3 muestra `lod near/mid/far` y `tris`;
+    - el cambio de nivel no se nota en una secuencia de 5 cuadros de acercamiento.
+
 **Conservar:**
 - las aprobaciones, por `choices(host)`;
 - el historial, en el chat;
 - el detalle de consumo, con `usagePanel` en la capa de Consumo y sin anillos;
 - Opciones.
 
-**Cierre.** Tu carril termina cuando V-AC1 a V-AC16 pasan en tu rama, con el fixture y con el simulador, y publicás «V listo <hash>» en la nota.
+**Cierre.** Tu carril termina cuando V-AC1 a V-AC18 pasan en tu rama, con el fixture y con el simulador, y publicás «V listo <hash>» en la nota.
