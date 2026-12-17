@@ -19,6 +19,9 @@ import { createVoxelSky } from "./voxel-sky";
 const BUILD = 860;
 const TRAVEL = 630;
 const PULSE = 610;
+const CAMERA_MIN_DISTANCE = 105;
+const CAMERA_MIN_FAR = 300;
+const CAMERA_DEPTH_MARGIN = 20;
 const clamp = (n: number) => Math.min(1, Math.max(0, n));
 const statusSymbol = { work: "●", wait: "○", done: "✓" } as const;
 
@@ -257,6 +260,25 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     labelsDirty = true;
   }
 
+  function depthRange(): [number, number] {
+    let nearest = 0, farthest = 0;
+    for (const island of islands.values()) {
+      for (const point of islandBounds(island)) {
+        const depth = point.dot(direction);
+        nearest = Math.min(nearest, depth);
+        farthest = Math.max(farthest, depth);
+      }
+    }
+    for (const route of routes.values()) {
+      for (const point of route.points) {
+        const depth = point.dot(direction);
+        nearest = Math.min(nearest, depth);
+        farthest = Math.max(farthest, depth);
+      }
+    }
+    return [nearest, farthest];
+  }
+
   function islandBounds(island: Island): Vector3[] {
     const y = island.recipe;
     const c = island.center;
@@ -293,7 +315,13 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       labelsDirty = true;
     }
     const target = new Vector3().addScaledVector(horizontal, fit.x).addScaledVector(vertical, fit.y);
-    camera.position.copy(target).addScaledVector(direction, 105);
+    // The world grows with Main and with island spacing, so place the camera in front
+    // of everything along the view axis instead of at a fixed distance that clips near islands.
+    const [nearest, farthest] = depthRange();
+    const back = Math.max(CAMERA_MIN_DISTANCE, farthest + CAMERA_DEPTH_MARGIN);
+    camera.position.copy(target).addScaledVector(direction, back);
+    camera.near = 1;
+    camera.far = Math.max(CAMERA_MIN_FAR, back - nearest + CAMERA_DEPTH_MARGIN);
     camera.lookAt(target);
     camera.left = -fit.scale * (width / height);
     camera.right = -camera.left;
