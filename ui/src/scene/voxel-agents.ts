@@ -526,17 +526,33 @@ export function createAgents(scene: Scene, geometry: BufferGeometry) {
     return next;
   }
 
+  // fixes-d: the walk of an island is a pure function of its id and recipe, kept per recipe so it is computed once.
+  // Main's (3 000 walkable cells) cost ~100 ms on the main thread; `prepare` runs it during boot instead of on its add.
+  const prepared = new WeakMap<MeshedRecipe, Map<string, Walker>>();
+  function prepare(id: string, recipe: MeshedRecipe): Walker {
+    const byId = prepared.get(recipe) ?? prepared.set(recipe, new Map()).get(recipe)!;
+    const known = byId.get(id);
+    if (known) return known;
+    const seed = Math.floor(hash01(id) * 1e6);
+    const { cells, spots } = agentSpots(recipe, seed);
+    const next = { recipe, cells, spots, loop: walkLoop(cells, spots, seed), seed, rest: restSpot(cells, spots) };
+    byId.set(id, next);
+    return next;
+  }
+
   function walker(island: AgentIsland): Walker {
     const known = walkers.get(island.id);
     if (known && known.recipe === island.recipe) return known;
-    const seed = Math.floor(hash01(island.id) * 1e6);
-    const { cells, spots } = agentSpots(island.recipe, seed);
-    const next = { recipe: island.recipe, cells, spots, loop: walkLoop(cells, spots, seed), seed, rest: restSpot(cells, spots) };
+    const next = prepare(island.id, island.recipe);
     walkers.set(island.id, next);
     return next;
   }
 
   return {
+    /** fixes-d: computes the walk of island `id` ahead of its first draw (boot warm-up). */
+    prepare(id: string, recipe: MeshedRecipe): void {
+      prepare(id, recipe);
+    },
     /**
      * Places every character at `t` (quantized seconds). Islands at far detail, not drawn yet or still being built
      * get none. `live` false («Personajes» off, no ambient, reduced motion) holds still poses, still drawn.

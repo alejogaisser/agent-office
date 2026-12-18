@@ -2,7 +2,6 @@ import { clearFrameTiming, fit, frameTiming, isHidden, renderInfo, stats } from 
 import { lighting } from "./scene/lighting";
 import { voxelDiagnostics } from "./scene";
 import { initVoxelDebug } from "./scene/voxel-debug";
-import type { OfficeScene } from "./scene/office";
 import type { Store } from "./store";
 import type { SessionView, TaskListView } from "./types";
 import { elapsed, hhmm } from "./view-models";
@@ -56,7 +55,20 @@ export function noteDelta(size: number): void {
   lastDeltaSize = size;
 }
 
-export function initDebug(el: HTMLElement, store: Store, office: OfficeScene | WorldApi): void {
+/**
+ * fixes-d: the shape of the old building scene's diagnostics. Its `office.ts` and the chain (floorplan, themes, decor,
+ * props, walk…) were dead code and are gone; only the voxel world reaches this file now.
+ */
+interface LegacyScene {
+  debug(): {
+    floor: string; lit: number; dim: number; dark: number; walkers: number; cells: number; edges: number; buildMs: number;
+    fibers: { links: number; particles: number; bursts: number };
+    decor: { rugs: number; doors: number; windows: number; ceiling: number; teamSign: number; common: number;
+      roleRooms: number; themed: number; equippedDesks: number } | null;
+  };
+}
+
+export function initDebug(el: HTMLElement, store: Store, office: LegacyScene | WorldApi): void {
   if ("setWorld" in office) {
     initVoxelDebug(el, office, () => voxelDiagnostics(office));
     return;

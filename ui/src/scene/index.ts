@@ -39,6 +39,11 @@ import { createEvents } from "./voxel-events";
 const BUILD = 860;
 // F10d: a messenger bird carries the packet (630 ms was a blur for a bird).
 const TRAVEL = TRAVEL_MS;
+// fixes-d: on a bridge still being built the bird takes off this long after the build starts, so it lands
+// LAUNCH + TRAVEL = 1350 ms after the packet (V-AC6: ≤1.5 s; F11 measured ~2.0 s waiting for the whole BUILD). It flies
+// at 1/TRAVEL of the bridge per ms and the build grows at 1/BUILD, faster, so the bird never passes the bridge's tip, and
+// the bridge is whole (BUILD) before the landing.
+const LAUNCH = 250;
 const PULSE = 610;
 /** F10d: frame wait while an event runs (60 fps). */
 const EVENT_WAIT = 1000 / 60 - 3;
@@ -180,7 +185,10 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   const materials = new Map(voxelKinds.map((kind) => [kind, voxelMaterial(kind, phase)]));
   const baseEmissive = new Map(voxelKinds.map((kind) => [kind, materials.get(kind)!.emissiveIntensity]));
   const glow = { value: 1 };
-  const sky = createVoxelSky(sunDirection, phase);
+  // fixes-d: the clock of «Mundo vivo» (water, waterfalls and the sky's clouds): `phase` while it is live, 0 when not,
+  // so the falls stand still in one pose (like the low clouds at t = 0) with the switch off. F11 found them flowing.
+  const worldPhase = { value: 0 };
+  const sky = createVoxelSky(sunDirection, worldPhase);
   scene.add(sky.mesh);
   const batch = new Map<VoxelKind, InstancedMesh>();
   const bucket = new Map<VoxelKind, { block: Block; x: number; y: number; z: number; color: Color }[]>();
@@ -216,7 +224,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   const wind = { value: 0 };
   const waterFog = { value: 1 };
   const waterTint = { value: new Vector3(1, 1, 1) };
-  const meshes = islandMeshes(scene, islandSurfaces(materials, phase, aoStrength, glow, wind, waterFog, waterTint));
+  const meshes = islandMeshes(scene, islandSurfaces(materials, phase, aoStrength, glow, wind, waterFog, waterTint, worldPhase));
   const life = createLife(scene, geometry);
   // F10c: one cube character per visible island.
   const agents = createAgents(scene, geometry);
@@ -993,6 +1001,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     if (labelsDirty || building) placeLabels();
     // F10a: 12 steps per second, so the fake clock's ±3 ms between runs lands on the same frame (motion sheets).
     phase.value = t;
+    worldPhase.value = worldLive ? t : 0;
     beam.setTime(phase.value);
     renderer.info.reset();
     const beforeSubmit = measureBuild ? performance.now() : 0;
@@ -1174,7 +1183,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       }
     }
     if (animated) {
-      const start = Math.max(now, route.building === null ? now : route.building + BUILD);
+      const start = Math.max(now, route.building === null ? now : route.building + LAUNCH);
       queued.push({
         from: event.fromAgentId, to: event.toAgentId, path: route,
         outbound: spawn,
@@ -1436,6 +1445,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     try {
       const beforeWarmup = performance.now();
       prepareGraphics(recipes.get("observatorio")!);
+      // fixes-d: Main's walk (~100 ms) is worked out here, not on its first add (F11 measured a 71.7 ms hitch).
+      agents.prepare("main", recipes.get("observatorio")!);
       warmupMs = performance.now() - beforeWarmup;
     } catch (error) {
       failedMesh(String(error));

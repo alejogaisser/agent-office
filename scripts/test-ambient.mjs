@@ -2,6 +2,7 @@
 // F9: the ambient at rest, the rest criterion of F1 (redefined) and the sky theme, on `vite dev` with a fake clock.
 // F10: the animation cases, `f10a.*` (camera, switches), `f10b.*` (living world) and `f10.reduced`; later sessions add
 // `f10d.*`; F10c adds `f10c.*` (characters); F10d adds `f10d.*` (events: rise, messenger, sparkle, sink, end).
+// fixes-d adds `f10b.water-off` and `f10d.relay-new` / `f10d.relay-existing`.
 // fixes-a adds `fixes.worker-*` (`?qa-worker=error|hang|garbage|fail-once`: notice, main-thread fallback, «Reintentar»);
 // they open with `waitReady: false` and poll the boot in real time before moving the clock.
 //
@@ -873,6 +874,33 @@ const cases = {
       return `${s.puffs.count} grupos, deriva ${drift.toFixed(1)} en 10 s, techo ${(s.puffs.minBottom - s.puffs.top).toFixed(1)} bajo el fondo`;
     } finally { await context.close(); }
   },
+  // fixes-d · AC22: «Mundo vivo» off stills the water and the falls (one pose, still drawn); on, they flow. F11 saw the
+  // falls change with all three switches off. Main's front fall in `main-close` (crop (738,520)–(750,620) at 1280x800,
+  // here at 640x400 below the chat box: x 362–380, y 273–323); characters off in both halves so only the world switch differs.
+  async "f10b.water-off"(browser) {
+    const { context, page } = await open(browser, { query: "&labels=0&pose=main-close" });
+    try {
+      const clip = { x: 362, y: 273, width: 18, height: 50 };
+      const pair = async () => {
+        const f0 = (await stats(page)).frames;
+        const a = await page.screenshot({ clip, animations: "disabled" });
+        await page.clock.runFor(3000);
+        const b = await page.screenshot({ clip, animations: "disabled" });
+        return { same: a.equals(b), frames: (await stats(page)).frames - f0 };
+      };
+      await page.evaluate(() => window.__aoScene.setMotion({ world: false, agents: false }));
+      await page.clock.runFor(1000);
+      const off = await pair();
+      expect(off.frames > 0, "sin cuadros con world:false (la comparación no prueba nada)");
+      expect(off.same, `con world:false el agua cambió en 3 s (${off.frames} cuadros)`);
+      await page.evaluate(() => window.__aoScene.setMotion({ world: true }));
+      await page.clock.runFor(1000);
+      const on = await pair();
+      expect(on.frames > 0, "sin cuadros con world:true");
+      expect(!on.same, "con world:true el agua no cambió en 3 s");
+      return `world:false igual tras 3 s (+${off.frames} cuadros); world:true distinto (+${on.frames} cuadros)`;
+    } finally { await context.close(); }
+  },
   // F10c · AC23: one character per island at near or mid detail (none still building), none on far islands.
   async "f10c.count"(browser) {
     let note = "";
@@ -1047,6 +1075,54 @@ const cases = {
       expect(list.filter((x) => x.t > flying.at(-1).t).every((x) => x.v.n === 0) && list.at(-1).v.n === 0, "queda un mensajero");
       expect(list.at(-1).v.total === before + 1, `total.messenger ${before} → ${list.at(-1).v.total}`);
       return `1 mensajero ${flying[0].t}–${flying.at(-1).t} ms tras el spawn (≈${span} ms), a ≤${far.toFixed(2)} del puente, 0 después`;
+    } finally { await context.close(); }
+  },
+  // fixes-d · AC25 (V-AC6): a spawn to a NEW island lands ≤1450 ms after its packet is created. The bird takes off
+  // while the bridge is still growing, flies behind its tip and the bridge is whole by the landing. F11: ~2.0 s.
+  async "f10d.relay-new"(browser) {
+    const { context, page } = await open(browser, { at: 9000 });
+    try {
+      const pick = () => {
+        const s = window.__aoScene.stats();
+        const id = s.events.rising[0] ?? null;
+        const route = id ? s.routes.find((r) => r.to === id || r.from === id) : null;
+        return { packets: s.packets, pulses: s.pulses, expansions: s.expansions, id, messengers: s.events.messengers,
+          bird: s.events.birds[0]?.progress ?? null, shown: route?.shown ?? null, total: route?.total ?? null };
+      };
+      await page.clock.runFor(900);
+      const first = await page.evaluate(pick);
+      const list = await samples(page, 2600, 8, pick);
+      const created = list.find((x) => x.v.packets > first.packets);
+      expect(created, "no se creó ningún paquete (spawn a 10 009 ms)");
+      expect(created.v.expansions === first.expansions + 1 && created.v.id, `el paquete no fue a una isla nueva: ${JSON.stringify(created.v)}`);
+      const arrival = list.find((x) => x.v.pulses > first.pulses);
+      expect(arrival, "el paquete no llegó en 2,6 s");
+      const ms = arrival.t - created.t;
+      expect(ms <= 1450, `llega ${ms} ms después de crearse (máx. 1450)`);
+      const growing = list.filter((x) => x.t >= created.t && x.v.shown !== null && x.v.shown < x.v.total);
+      expect(growing.length, "nunca se vio el puente a medio construir");
+      const whole = list.find((x) => x.t >= created.t && x.v.shown !== null && x.v.shown === x.v.total);
+      expect(whole && whole.t <= arrival.t, `el puente se completa a ${whole?.t} ms, después de la llegada (${arrival.t})`);
+      const overlap = growing.filter((x) => x.v.messengers > 0);
+      expect(overlap.length, "el mensajero no despega mientras se construye el puente");
+      const ahead = overlap.filter((x) => x.v.bird > x.v.shown / x.v.total + 1e-9);
+      expect(!ahead.length, `el pájaro pasa la punta del puente: ${JSON.stringify(ahead[0]?.v)}`);
+      const launch = list.find((x) => x.v.messengers > 0).t - created.t;
+      return `${created.v.id}: despega a ${launch} ms con el puente a ${overlap[0].v.shown}/${overlap[0].v.total}, puente completo a ${whole.t - created.t} ms, llega a ${ms} ms`;
+    } finally { await context.close(); }
+  },
+  // fixes-d · AC25: a relay to an existing island (bridge already built) keeps landing TRAVEL_MS after its packet.
+  async "f10d.relay-existing"(browser) {
+    const { context, page } = await open(browser);
+    try {
+      const pair = await relayPair(page);
+      const before = (await stats(page)).pulses;
+      await page.evaluate((r) => window.__aoScene.relay(r), pair);
+      const list = await samples(page, 1600, 8, () => window.__aoScene.stats().pulses);
+      const arrival = list.find((x) => x.v > before);
+      expect(arrival, "el paquete no llegó en 1,6 s");
+      expect(arrival.t >= TRAVEL_MS && arrival.t <= TRAVEL_MS + 50, `llega a ${arrival.t} ms (esperado ${TRAVEL_MS}–${TRAVEL_MS + 50})`);
+      return `${pair.fromAgentId}→${pair.toAgentId}: llega a ${arrival.t} ms`;
     } finally { await context.close(); }
   },
   // AC31: a returned packet lands with sparkles for SPARKLE_MS, then nothing.

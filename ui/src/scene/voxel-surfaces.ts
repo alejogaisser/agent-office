@@ -81,7 +81,8 @@ export function islandDepthMaterial(state: IslandUniforms): MeshDepthMaterial {
 
 export function islandSurfaces(sources: Map<VoxelKind, MeshStandardMaterial>, time: { value: number }, aoStrength = 1,
   glow: { value: number } = { value: 1 }, wind: { value: number } = { value: 0 },
-  waterFog: { value: number } = { value: 1 }, waterTint: { value: Vector3 } = { value: new Vector3(1, 1, 1) }) {
+  waterFog: { value: number } = { value: 1 }, waterTint: { value: Vector3 } = { value: new Vector3(1, 1, 1) },
+  flow: { value: number } = time) {
   // F10b: leaves and crops sway as whole cells (every face of a block moves alike), near and mid detail only.
   const windy = WIND_KINDS.map((kind) => `abs(voxelSurface.x - ${index(kind)}.0) < 0.5`).join(" || ");
   const materials = voxelKinds.map((kind) => sources.get(kind)!);
@@ -166,7 +167,9 @@ export function islandSurfaces(sources: Map<VoxelKind, MeshStandardMaterial>, ti
       });
       material.customProgramCacheKey = () => liquid ? "voxel-island-liquid-fixes" : "voxel-island-solid-fixes";
       material.onBeforeCompile = (shader) => {
-        Object.assign(shader.uniforms, { voxelTime: time, voxelColors: { value: colors },
+        // fixes-d: liquids read `voxelTime` from `flow` («Mundo vivo»: still at 0 with it off); nothing else in them
+        // depends on the time (no lantern or wind in water), so the solids keep the ambient clock.
+        Object.assign(shader.uniforms, { voxelTime: liquid ? flow : time, voxelColors: { value: colors },
           voxelNormals: { value: normals }, voxelParams: { value: params }, islandCut: state.cut,
           islandTint: state.tint, islandDormant: state.dormant, voxelAoStrength: { value: aoStrength },
           islandFlat: state.flat, islandFade: state.fade, islandOutgoing: state.outgoing, voxelMean: { value: mean },

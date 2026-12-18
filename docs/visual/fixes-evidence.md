@@ -230,3 +230,62 @@ Con el rehorneado el recorte seguía en 192,8° al atardecer (0,2° de margen) y
 - `backstay` solo en el puente de piedra: en ese lado la caja proyectada de piedra quedaba en 31–34 px (el puente entero ocupa ~7 celdas en el eje horizontal de pantalla) y el tirante sobre la galería la lleva a 43 px. Detrás del pilón del colgante no hay galería y el suelo queda demasiado abajo para anclarlo.
 - El pilón de Main del puente de piedra sube 17 en vez de 12 para que su tapa pase el techo de la galería (y=13, almenas en 14) que lo tapaba desde +x+z.
 - `bridge.visible` y `bridge.suspension` quedaron como los dejó la corrida anterior para `bridge.visible` (revisado: pose idéntica a la de la captura, AC19); `bridge.suspension` es nuevo.
+
+## fixes-d · hallazgos de F11
+
+Base `c58cb53` (fixes-c), sin commit. Criterios en `fixes-plan.md` § fixes-d (AC22–AC26).
+
+| AC | Resultado |
+|----|-----------|
+| AC1 | **PASS** `npm run typecheck && npm run build` → `exit=0` (también tras el último cambio, un comentario en `debug.ts`) |
+| AC2 | **PASS** `test:world` (9), `test:chat` (6), `test:kit`, `test:citadel`, `test:roles` (`roles sha256=f47f4835…cc24`, `vac4 main=125 others=59 ratio=2.12`), `test:motion`, `test:scene` y `test:ambient` completo (39 casos, `exit=0`): ninguna línea `FAIL` ni `SUITE_FAIL` |
+| AC3 | **PASS** dos corridas de `capture-web --fase fixesd`: `exit=0`, `overlap=0`, `boot=worker` en las 4 poses, mismos `sha256` (tabla abajo). Cambian respecto de fixes-c: explicado abajo |
+| AC4 | **PASS** `n=1` (ningún gancho DEV en `dist/`) y `No se pudo preparar el mundo` en 1 archivo |
+| AC5 | **PASS** `TOKENS ok`, `STYLE ok`, `CONTRAST ok` |
+| AC6 | `--fixture lod --pose overview,hero` → `exit=0`: overview `tris=128299 calls=24 workerMs=773.6 lod=0/6/6`, hero `tris=393581 calls=24 workerMs=935.1 lod=1/11/0`; **mismos sha256 que fixes-c** (`ba7017e5c766…`, `58f666c4b285…`) |
+| AC22 | **PASS** `CHECK f10b.water-off ok (world:false igual tras 3 s (+31 cuadros); world:true distinto (+31 cuadros))`; `CHECK ambient.on ok (frames +312 en 30 s)`. Con el código anterior (`worldPhase = phase`) el caso da `FAIL f10b.water-off: con world:false el agua cambió en 3 s (31 cuadros)` (corrido con el primer recorte, 362,255 18×60, que tocaba el borde de la caja del chat): la prueba discrimina |
+| AC23 | **PASS** `node scripts/measure-adds.mjs 3` → `MAIN build max=10.5 total max=18.7` (`build` 8,4 / 10,5 / 6,2 ms). Antes, mismo método: 108,3 / 118,3 / 116,6 ms (tabla abajo) |
+| AC24 | **PASS** el `rg` de V-AC1 sobre `ui/src/scene` → sin salida, `rg=1`; referencias a la cadena borrada en `ui` y `scripts` → `refs=1` |
+| AC25 | **PASS** `CHECK f10d.relay-new ok (role:software-architect: despega a 264 ms con el puente a 11/33, puente completo a 840 ms, llega a 1384 ms)`; `CHECK f10d.relay-existing ok (role:software-architect→main: llega a 1128 ms)`; `f10d.messenger ok (1 mensajero 275–1375 ms tras el spawn (≈1100 ms), a ≤1.37 del puente)`; `f10d.end ok` |
+| AC26 | **Cambian los 4 hashes, explicado** (abajo): con `LAUNCH` vuelto a `BUILD` y el resto de fixes-d puesto, `overview` da `7f429fed…` = fixes-c |
+
+### 1 · Cascada y «Mundo vivo»
+
+`worldPhase` (`index.ts`) vale `phase` con el mundo vivo y 0 sin él; lo leen los líquidos (`voxel-surfaces.ts`, `flow` → `voxelTime` solo en el shader de líquidos) y el cielo (`skyTime`: la deriva de las nubes del cielo también es «Mundo vivo» por la decisión 1 de F10; desvío menor, la tarea nombraba el agua). Pose quieta a t = 0, la misma que ya usan las nubes bajas y la que dibujaba el agua con el ambiente apagado. Faroles, ventanas y amatista siguen el reloj del ambiente (no son «Mundo vivo»). `fixesd-water-off-on.png`: recorte de la cascada frontal de Main en `main-close` (640×400), de izquierda a derecha `world:false` t y t+3 s (idénticos), `world:true` t y t+3 s (la isla flota, el agua corre y caen gotas).
+
+### 2 · Primera alta de Main
+
+Medición por tramos de `draw()` (instrumentación temporal, ya quitada): de los ~100 ms de `buildMs`, ~98 ms eran `agents.update` → `walker()` → `agentSpots(Main)` (`walkableCells` 3 092 celdas con claves de texto + BFS, JIT frío). Geometría, shaders y sombras ya estaban precalentados por `prepareGraphics` (F2). Arreglo: `voxel-agents.ts` guarda el paseo por receta e id (`WeakMap`, mismo resultado) y `finishBoot` llama `agents.prepare("main", observatorio)` dentro del precalentamiento.
+
+`scripts/measure-adds.mjs` (nuevo; reloj real, Chromium headless 1280×800, `?fixture=islas&speed=3`, `stats().adds`):
+
+| Corrida | Main build antes | Main build después | total después | otras altas (build) después | warmup antes → después |
+|---------|-----------------:|-------------------:|--------------:|-----------------------------|------------------------|
+| 1 | 108,3 | 8,4 | 10,7 | 5,1 / 3,7 / 4,3 | 76 → 222 ms |
+| 2 | 118,3 | 10,5 | 18,7 (submit 8,2) | 5,5 / 3,8 / 6,6 | 183 → 359 ms |
+| 3 | 116,6 | 6,2 | 7,9 | 5,7 / 4,5 / 1,3 | 197 → 267 ms |
+
+El costo se mueve al arranque (`warmupMs` +~100–150 ms, antes de que se vea el mundo, detrás del arranque del worker); `total` incluye `renderer.render` en SwiftShader, que en una corrida llegó a 8,2 ms (informativo, 0029). El «antes» es la misma medición sobre `c58cb53` con el script temporal que dio origen a `measure-adds.mjs`.
+
+### 3 · Cadena muerta
+
+Borrados (12): `props.ts`, `themes.ts`, `floorplan.ts`, `decor.ts`, `office.ts`, `walk.ts` y sus dependencias exclusivas `person.ts`, `fibers.ts`, `marker.ts`, `labels.ts`, `floor-occupancy.ts`, `palette.ts`. Comprobado antes de borrar: ningún módulo los importa fuera de la cadena salvo `debug.ts` (`import type { OfficeScene }`), los scripts no los empaquetan (`rg "scene/…"` en `scripts/` solo da `voxel-*`, `baked`, `kit`, `hud-chat`) y `index.html`/`island-preview.html` entran por `main.ts` y `dev/island-preview.ts`. `debug.ts` ahora describe con una interfaz local la forma que usa. Quedan sin importador (fuera de alcance, sin geometría prohibida): `debug.ts`, `tooltip.ts`, `renderer.ts`, `lighting.ts`, `tweens.ts`.
+
+### 4 · Relevo a isla nueva
+
+`LAUNCH = 250` ms (`index.ts`): sobre un puente en construcción el pájaro despega 250 ms después de empezar la obra (antes esperaba `BUILD` = 860). Llega a 250 + 1 100 + el escalón de 1/12 s: **1 384 ms** medidos (antes ~1 985). El puente (sin acelerar, 860 ms) está completo a 840 ms, antes de la llegada; el pájaro despega con el puente en 11/33 y en ninguna muestra pasa la punta. Los relevos a islas existentes siguen en 1 128 ms.
+
+### Capturas (AC3/AC26: 1280×800, reloj falso, `--at 45000`)
+
+| Pose | sha256 fixes-d (corridas 1 y 2) | fixes-c | frames | cam |
+|------|----------------------------------|---------|--------|-----|
+| hero | `b930ef16454f73da8d77bacbb942b7000bbde9c880865335ab5f8af146a0647e` | `d3a14c542079…` | 170 → 132 | 200.22,173.99,256.69 |
+| overview | `2c792e780b56ca1f86b37eeb89f33587af38bbe5a2a24fd68100e56ffef75eed` | `7f429fed9613…` | 170 → 132 | 272.67,213.54,299.93 |
+| main-close | `82bc826ae4f1e32780d238e03da5281b408ed66ee91c1e1630ce9acb6fa2932c` | `006e7d5fbd2a…` | 170 → 132 | 170.61,148.55,218.73 |
+| island-close | `35f10fe0121ccd351fc96ac1770ec690814ef88fb1b3dc2b2539e8d19a9c6fc5` | `5609b582d6f4…` | 170 → 132 | -27.86,80.56,110.31 |
+
+Atardecer `main-close`: `5ab09cb1fc17…` (`waterFog=0.15`); AC15 re-medido: día `hue=186.2`, atardecer `hue=186.5` (iguales a fixes-c).
+
+Por qué cambian: con `qa-ambient=0` la captura asentada es el **último cuadro que pidió alguna animación**. El guion tiene relevos a islas nuevas; con `LAUNCH` cada uno termina 610 ms antes, así que el último cuadro cae ~610 ms antes en el reloj falso (`frames` 170 → 132: 38 cuadros ≈ 633 ms a 60 fps) y con él cambia la fase del ambiente (flotación de las islas, escalón del agua, deriva de las nubes): diferencias en toda la imagen (en `overview` el 80 % de los píxeles igual y la mayoría del resto ±1). Bisección: el estado de trabajo completo con `LAUNCH` → `2c792e78…`; con `createVoxelSky(…, phase)` en vez de `worldPhase` → el mismo `2c792e78…` (el reloj del mundo no cambia nada con el mundo vivo); con el despegue vuelto a `route.building + BUILD` → `7f429fed…`, **el hash de fixes-c**: la cadena borrada, el reloj del mundo y el paseo precalculado no cambian ningún píxel. Las capturas de `--fixture lod` (sin relevos) dan los hashes de fixes-c.
+
+Capturas en `/mnt/project-files/visual/fixes/`: `fixesd-{hero,overview,main-close,island-close,atardecer-main-close}.png` y `fixesd-water-off-on.png`.
