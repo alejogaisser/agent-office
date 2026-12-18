@@ -21,7 +21,13 @@ const preview: WorldModel = {
   archived: 0,
   activeAgentId: null,
 };
-if (query.get("kit") === "1") {
+if (query.get("island") === "role") {
+  // F8: neutral model for the isolated role view, so no text names the role (V-AC3 sheet).
+  world.setWorld({
+    ...preview, sessionId: "role-preview", title: "Isla", elapsedText: "",
+    main: { ...preview.main, name: "Isla", statusText: "" },
+  });
+} else if (query.get("kit") === "1") {
   const kitModel: WorldModel = {
     ...preview, sessionId: "kit-catalog", title: "Kit arquitectónico", elapsedText: `${catalogSpec.length} piezas`,
     main: { ...preview.main, name: "Kit arquitectónico", statusText: "Catálogo del kit" },

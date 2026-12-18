@@ -1,10 +1,11 @@
 import { decodeGrid, materialKind, measureGrid, occupiedCells } from "./baked/grid.mjs";
+import { composedRoles } from "./baked/roles.mjs";
 import type { VoxelKind } from "./voxel-materials";
 import { meshRecipeData } from "./voxel-mesh";
 import { makeIsland, recipeFromBlocks, type Block, type RecipeId } from "./voxel-recipes";
 
-// Recipes whose baked grid already carries the architecture (F7): they are not merged with makeIsland.
-const bakedArchitecture: ReadonlySet<RecipeId> = new Set(["observatorio"]);
+// Recipes whose baked grid already carries the architecture (F7 Main, F8 composed roles): not merged with makeIsland.
+const bakedArchitecture: ReadonlySet<RecipeId> = new Set<RecipeId>(["observatorio", ...composedRoles]);
 
 // Inline the compressed grids in the worker module for the packaged app's CSP.
 const roleAssets = import.meta.glob<string>("./baked/roles/*.rle", { eager: true, query: "?url&inline", import: "default" });

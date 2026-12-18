@@ -7,6 +7,9 @@ import {
 } from "../ui/src/scene/baked/grid.mjs";
 import { bakeMainIsland } from "./citadel/compose.mjs";
 import { summary } from "./citadel/measure.mjs";
+import { composedRoles } from "../ui/src/scene/baked/roles.mjs";
+import { bakeRoleIsland } from "./islands/index.mjs";
+import { roleSummary } from "./islands/measure.mjs";
 
 const directory = new URL("../ui/src/scene/baked/", import.meta.url);
 const { values } = parseArgs({
@@ -186,6 +189,15 @@ if (values.roles) {
   console.log(JSON.stringify({ role: "observatorio", width: main.grid.width, depth: main.grid.depth, bytes: mainBytes.length,
     ...summary(main) }));
   for (const [role, width, depth, roleSeed] of profiles) {
+    // F8: composed roles are generated at native size by their own composer (islands/), never scaled.
+    if (composedRoles.includes(role)) {
+      const island = bakeRoleIsland(role, roleSeed);
+      const composed = encodeGrid(island.grid);
+      if (!isDeepStrictEqual(decodeGrid(composed), island.grid)) throw new Error(`El RLE no reconstruye ${role}`);
+      writeGrid(new URL(`roles/${role}.rle`, directory), composed);
+      console.log(JSON.stringify({ role, width, depth, bytes: composed.length, ...roleSummary(role, island) }));
+      continue;
+    }
     const source = generate(roleSeed);
     const occupied = occupiedCells(source);
     const bounds = occupied.reduce(([minX,maxX,minZ,maxZ],{x,z}) =>

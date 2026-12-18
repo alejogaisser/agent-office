@@ -1,8 +1,11 @@
 #!/usr/bin/env node
 // Deterministic screenshots of the island scene, from `vite dev`, for the agent (and humans) to look at.
 //
-//   node scripts/capture-web.mjs --fase f<n> [--pose hero,overview,main-close,island-close] [--at 45000] [--island-test 1 | --kit 1]
+//   node scripts/capture-web.mjs --fase f<n> [--pose hero,overview,main-close,island-close] [--at 45000]
+//     [--island-test 1 | --fixture lod | --kit 1 | --role <id>] [--labels 0]
 //
+// F8: `--role <id>` loads the isolated role view (`island=role&role=<id>&labels=0`, one island in Main's slot, no labels)
+// and writes <fase>-role-<id>-<pose>.png. `--labels 0` hides the labels in any mode and adds the suffix `-nolabels`.
 // Method: Playwright with a fake clock (page.clock): install, pauseAt, fastForward to --at ms of the fixture script,
 // then runFor until the scene settles. Date.now, performance.now, timers and requestAnimationFrame are all fake, so the
 // same frame comes out byte for byte. Also fixed: viewport 1280x800 at DPR 1, UTC, es-AR, CSS animations disabled, and a
@@ -27,7 +30,8 @@ const POSES = ["hero", "overview", "main-close", "island-close"];
 const PORT = 5173;
 const base = `http://localhost:${PORT}`;
 const T0 = Date.parse("2026-12-17T12:00:00Z");
-const USAGE = "uso: node scripts/capture-web.mjs --fase f<n> [--pose hero,overview,main-close,island-close] [--at 45000] [--island-test 1 | --fixture lod | --kit 1]";
+const ROLES = ["estudio", "taller", "banco", "radar", "archivo", "puesto", "refugio"];
+const USAGE = "uso: node scripts/capture-web.mjs --fase f<n> [--pose hero,overview,main-close,island-close] [--at 45000] [--island-test 1 | --fixture lod | --kit 1 | --role <id>] [--labels 0]";
 
 function usage(msg) {
   if (msg) process.stderr.write(`${msg}\n`);
@@ -37,7 +41,7 @@ function usage(msg) {
 
 // --- arguments (validated before opening anything) ---
 const argv = process.argv.slice(2);
-const known = new Set(["--fase", "--pose", "--at", "--island-test", "--fixture", "--kit"]);
+const known = new Set(["--fase", "--pose", "--at", "--island-test", "--fixture", "--kit", "--role", "--labels"]);
 const values = new Map();
 for (let i = 0; i < argv.length; i++) {
   if (!known.has(argv[i])) usage(`argumento desconocido: ${argv[i]}`);
@@ -63,8 +67,18 @@ const kitValue = values.get("--kit");
 if (kitValue !== undefined && kitValue !== "1") usage("--kit admite solo el valor 1");
 const kit = kitValue === "1";
 if (kit && (testSeed !== undefined || values.has("--fixture"))) usage("--kit no se combina con --island-test ni con --fixture");
-const captureName = kit ? `${fase}-kit` : testSeed === undefined ? fase : `${fase}-test${testSeed === "1" ? "" : `-${testSeed}`}`;
-const poses = (values.get("--pose") ?? (testSeed || kit ? "hero" : POSES.join(","))).split(",").filter(Boolean);
+const role = values.get("--role");
+if (role !== undefined && !ROLES.includes(role)) usage(`--role admite ${ROLES.join(", ")} (recibido ${role})`);
+if (role !== undefined && (testSeed !== undefined || values.has("--fixture") || kit)) {
+  usage("--role no se combina con --island-test, --fixture ni --kit");
+}
+const labelsValue = values.get("--labels");
+if (labelsValue !== undefined && labelsValue !== "0") usage("--labels admite solo el valor 0");
+const noLabels = labelsValue === "0" || role !== undefined;
+const baseName = role !== undefined ? `${fase}-role-${role}` : kit ? `${fase}-kit`
+  : testSeed === undefined ? fase : `${fase}-test${testSeed === "1" ? "" : `-${testSeed}`}`;
+const captureName = labelsValue === "0" && role === undefined ? `${baseName}-nolabels` : baseName;
+const poses = (values.get("--pose") ?? (testSeed || kit || role ? (role ? "main-close" : "hero") : POSES.join(","))).split(",").filter(Boolean);
 if (!poses.length) usage("--pose vacía");
 for (const pose of poses) {
   if (kit && !["hero", "main-close"].includes(pose)) usage(`--kit admite las poses hero y main-close (recibido ${pose})`);
@@ -162,18 +176,19 @@ async function capturePage(page, pose, errors) {
   });
   await page.clock.install({ time: T0 });
   await page.clock.pauseAt(T0 + 1000);
-  const source = kit ? "kit=1" : testSeed ? `island=test&seed=${testSeed}` : `fixture=${fixture}`;
-  await page.goto(`${base}/?${source}&pose=${pose}`);
+  const source = role ? `island=role&role=${role}` : kit ? "kit=1" : testSeed ? `island=test&seed=${testSeed}` : `fixture=${fixture}`;
+  await page.goto(`${base}/?${source}${noLabels ? "&labels=0" : ""}&pose=${pose}`);
   // Real-time polling from Node: waitForFunction would use the fake requestAnimationFrame.
   const deadline = Date.now() + 30000;
   for (;;) {
-    const ready = await page.evaluate(([seed, kitMode]) => {
+    const ready = await page.evaluate(([seed, kitMode, roleId]) => {
       const stats = window.__aoScene?.stats();
       if (stats?.meshError) return stats;
+      if (roleId) return stats?.previewRole === roleId && stats.islands === 1 ? stats : null;
       if (kitMode) return stats?.kit?.exhibits > 0 && stats.islands === 1 ? stats : null;
       if (seed) return stats?.previewMetrics?.seed === Number(seed) && stats.islands === 1 ? stats : null;
       return window.__ao?.world?.()?.sessionId ? stats : null;
-    }, [testSeed, kit]).catch(() => null);
+    }, [testSeed, kit, role]).catch(() => null);
     if (ready?.meshError) throw new Error(ready.meshError);
     if (ready && ready.meshReady !== false) break;
     if (Date.now() > deadline) { process.stderr.write(`${pose}: la escena no cargó en 30 s\n`); return { code: 3 }; }
@@ -198,7 +213,7 @@ async function capturePage(page, pose, errors) {
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, `${captureName}-${pose}.png`);
   fs.writeFileSync(file, png);
-  if (pose === "hero" && !testSeed && !kit) fs.writeFileSync(path.join(dir, `${fase}.png`), png);
+  if (pose === "hero" && !testSeed && !kit && !role && !noLabels) fs.writeFileSync(path.join(dir, `${fase}.png`), png);
   const sha = crypto.createHash("sha256").update(png).digest("hex");
   const rel = path.relative(repo, file).split(path.sep).join("/");
   const meshStats = s.mainTriangles === undefined ? "" : ` mainTris=${s.mainTriangles} workerMs=${s.workerMs.toFixed(1)}`;

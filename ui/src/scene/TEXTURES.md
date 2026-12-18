@@ -11,3 +11,5 @@ Los tres estratos de bruma al pie de la cascada son `mistWater`, `mistBlend` y `
 Los faroles de las rutas usan un vidrio neutro de 16 × 16 píxeles con un marco fino. El tinte por instancia conserva la dirección de cada relevo sin cambiar la textura.
 
 El cielo de `voxel-sky.ts` es un fondo procedural original. Su textura precalculada representa la atmósfera y las nubes. Los bloques del archipiélago conservan sus mosaicos de 16 × 16.
+
+Las islas de rol (F8a) suman dos ramas originales de 16 × 16. `snow` es nieve en ventisqueros: bandas suaves que ondulan en diagonal con una sombra azulada y algún destello de un píxel, y cada variante corre la onda. `ice` es hielo translúcido celeste con grietas claras en zigzag que cruzan el mosaico y burbujas oscuras sueltas; las cuatro variantes desplazan las grietas. `sandstone` pasa a tener código de grilla (37) y conserva su rama de estratos.

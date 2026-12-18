@@ -43,6 +43,8 @@ const palette = {
   // F6: kit arquitectónico. Van al final para que los tipos anteriores conserven índice, capa y semilla.
   plaster: ["#e6dfcc", "#f3eedf", "#c9c0a8", "#d8cfb8"], // revoque
   roof: ["#3b3f4a", "#4b505e", "#2a2e37", "#5b6272"], // tejas
+  // F8: una isla por rol. Al final, en el orden del plan, para no mover capas ni semillas.
+  ice: ["#9fd3e6", "#d6f1fa", "#6fa9c4", "#f2fcff"], // hielo con grietas claras
 } as const;
 
 export const voxelKinds = Object.keys(palette) as (keyof typeof palette)[];
@@ -98,6 +100,21 @@ function texel(kind: VoxelKind, x: number, y: number, seed: number, variant: num
     // Revoque liso con manchas suaves y alguna grieta fina según la variante.
     if ((variant === 1 && x - y === 4 && x >= 6 && x <= 11) || (variant === 3 && x + y === 17 && x >= 5 && x <= 10)) return 2;
     return cluster > 82 ? 1 : cluster < 12 ? 2 : random > 96 ? 3 : 0;
+  }
+  if (kind === "snow") {
+    // Nieve en ventisqueros: bandas suaves que ondulan en diagonal y algún destello de un píxel.
+    const drift = (y + Math.floor(Math.sin((x + variant * 3) * 0.7) * 2) + 16) % 6;
+    if (drift === 0 && cluster > 30) return 2;
+    if (drift === 1) return 3;
+    return random > 95 ? 1 : 0;
+  }
+  if (kind === "ice") {
+    // Hielo: base translúcida con grietas claras en zigzag que cruzan el mosaico y burbujas oscuras sueltas.
+    const crackA = (x + Math.floor(y / 3) * 2 + variant * 5) % 11 === 0;
+    const crackB = (y + (x >> 1) + variant * 3) % 13 === 0 && x > 2 && x < 14;
+    if (crackA || crackB) return 3;
+    if (fleck > 90) return 2;
+    return cluster > 70 || (x + y) % 9 === 0 ? 1 : 0;
   }
   if (kind === "oak") {
     if (y === 0 || y === 7 || y === 15 || x === (y < 7 ? 10 : 4)) return 2;
