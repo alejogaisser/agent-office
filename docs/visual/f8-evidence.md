@@ -97,3 +97,61 @@ Informados (0029): vista aislada taller `tris=90525 calls=5 workerMs≈140`, ban
 - `timber` se aclaró después de la primera captura (se leía negro). `wheat` y `flowers` entran a `vegetation`, así que la poda los trata como plantas.
 - `bake-islands.mjs` y `baked-island.ts` no cambian en F8b: ya leen `composedRoles`.
 - Taller mide 58 de alto, justo el presupuesto de diseño (panza más honda para que no sea un plato).
+
+## F8c · archivo, refugio y cierre
+
+Sin commit todavía (lo hace quien cierra la sesión).
+
+| AC | Resultado |
+| --- | --- |
+| AC1 | `npm run test:roles` exit 0, ninguna `FAIL`; las 9 comunes de los 7 roles más AC13–AC19 |
+| AC2 | `test:roles` y `test:citadel`: `vac4 main=125 others=59 ratio=2.12`, `CHECK vac4 ok` (archivo mide 51, refugio 45) |
+| AC3 | `observatorio.rle` `4c0ba373…b947`; diff vacío contra `c94b0f8` (citadel, kit, test-1, main, view-models, world-api, crates, .gitignore); contra `ddd10d0` solo cambian `archivo.rle` y `refugio.rle`; `kit sha256=7e3c373c…c754`; `citadel sha256=4c0ba373…b947` |
+| AC4 | dos `bake-islands --roles`: los 8 hashes iguales; `--check` exit 0; `roles sha256=f47f4835c599c8cf2fe294674156cd58aac7e96ee233db8e7eaae9f21f91cc24` igual en dos corridas |
+| AC5 | `typecheck`, `build`, `test:world`, `test:chat`, `test:kit`, `test:citadel`, `test:roles`: exit 0 |
+| AC6 | las 4 corridas exit 0; `hero` `labels=3 overlap=0`, `overview` `labels=4 overlap=0`, `vac4=125/59=2.12`; `--fixture lod`: `labels=11 overlap=0` en `hero` y `overview` |
+| AC7 | dos corridas por rol, `islands=1 labels=0`, mismo `sha256=`: estudio `b073aebb…5416`, radar `405ffae2…4963`, taller `cce2980c…c898`, banco `366c945d…ce75`, puesto `8a1f008f…cf20` (los cinco iguales a F8b), archivo `1d4a6dbe562a45e523ac5bb40114e7a2545ff2d0c9e2be823a423c23d5a0a8b9`, refugio `6f7813184f787d94f9471497195f6d9d22199ae83ab5f9a6d0bdd101807efede` |
+| AC8 | `roles-sheet --fase f8c` exit 0, `sha256=145ab0de8529ab95dd1ba19db6dd32cf5358927fac69c5c72ff6cc45bb29dda8`; `f8c-roles-key.json` (`030168996e92…5345`) con 7 roles distintos; stdout solo rutas y `sha256=`; sin PNG ni JSON en `git status` |
+| AC9 | archivo adulterado: exit 1 con `Grilla ausente o desactualizada: …archivo.rle`; restaurado: exit 0 |
+| AC10 | `CHECK errors ok`; `capture-web --role nope`, `--role estudio --island-test 1`, `roles-sheet --fase f99`, `compare-ref --role nope`: los cuatro salen con 2 y nombran el argumento o el archivo |
+| AC11 | `CHECK textures ok` (los 9 de F8a/F8b más `books` y `hedge`), `CHECK kinds ok`; `books` y `hedge` en `TEXTURES.md` |
+| AC12 | este documento |
+| AC18 | `archivo.arches ok` (8 con vano 5), `ring ok` (8 centros a R=12,0±0,6), `books ok` (170), `ruin ok` (5 columnas cortadas a <70 % de 14; 101 bloques caídos apoyados), `weathering ok` (47,8 %), `vines ok` (51,2 % del borde) |
+| AC19 | `refugio.ring ok` (17 coníferas, hueco máximo 37°), `cabin ok` (98 % `log`, techo, chimenea hasta y=11 sobre cumbrera 9, puerta en y=1), `hedges ok` (165), `fountain ok` (21), `rim ok` (100 %), `bowl ok` (94,6 %) |
+| AC20 | los dos `grep` sin salida; `composedRoles.length` = 7 |
+| AC21 | `CHECK distinct ok`, `distinct min=0.98 pair=estudio/refugio` |
+| AC22 | los tres exit 0: `f8c-estudio-vs-ref2.png` `93f3ac45…4c71`, `f8c-archivo-vs-ref4.png` `381f3c8d…b9c5`, `f8c-refugio-vs-ref3.png` `ae719e7d…1a95` |
+| AC23 | **pendiente de Alejo**: mirar `f8c-roles-sheet.png` (copiada a `/mnt/project-files/visual/f8-roles-sheet.png`, sin la clave) y anotar número → rol. F8 no se da por cerrada sin esa respuesta |
+| AC24 | dos lecciones nuevas al final de `docs/lessons-learned.md` (LOD de piezas finas; lámina numerada con clave aparte) |
+
+Resúmenes del horneado:
+- `{"role":"archivo","width":54,"depth":48,"bytes":34502,"blocks":32194,"grid":[54,63,48],"top":20,"bottom":-30,"height":51,"rock":60.6,"drips":"14 4..22","windows":15,"vegetation":40.8,"terrace":92.1,"pruned":{"removed":0,"total":3388},"arches":8,"ring":"12.0±0.6","books":170,"ruin":"5/14 101","weathering":47.8,"vines":51.2}`
+- `{"role":"refugio","width":42,"depth":40,"bytes":12869,"blocks":15686,"grid":[42,58,40],"top":15,"bottom":-29,"height":45,"rock":59.9,"drips":"6 4..16","windows":24,"vegetation":58.3,"terrace":100,"pruned":{"removed":0,"total":2903},"ring":"17/37","cabin":"98%/9/11","hedges":165,"fountain":21,"rim":100,"bowl":94.6}`
+
+Hashes: `archivo.rle` `c9fbf58858e3881a30f83b08e1599b04bc87a92e885011543833953f96e1c96f`, `refugio.rle` `73202af81a105b68bb7f681a4b58f5e042a9d54eeecd28f56dc12dd65f7e262a`.
+Informados (0029): vista aislada archivo `tris=65259 calls=4 workerMs≈135–157`, refugio `tris=34059 calls=5 workerMs≈72–80`; RLE 34 502 y 12 869 bytes (antes 14 600 y 11 603). Clave de la lámina f8c (no mostrar a Alejo antes de su respuesta): en `target/qa-visual/f8c-roles-key.json`.
+
+### Qué se lee en las capturas aisladas
+
+- **archivo**: un anillo de arcos de piedra clara con musgo y grietas, más alto atrás que adelante; arriba un arquitrabe con almenas rotas y matas de hojas que cuelgan, y lianas en tiras sobre las pilas.
+- Por los vanos se ven los estantes de libros del fondo con nichos encendidos; adelante la columna de la esquina está quebrada y hay tambores, bloques de arquitrabe y cascotes por el piso empedrado. A la derecha asoma el pórtico suelto.
+- La panza es honda y lobulada, con estratos grises y una banda de tierra, cortinas de musgo y goteos largos. Se lee más verde y menos «columnata alta» que la ref. 4: el fuego central y la plaza casi no se ven desde esta pose.
+- **refugio**: un disco con borde y pared de caliza blanca que baja en cuenco liso hasta una punta, con pocos goteos. Arriba un anillo ordenado de coníferas frondosas, más bajas adelante y más altas atrás.
+- En el centro, la cabaña de troncos con techo oscuro a dos aguas, chimenea y ventanas encendidas, y delante la fuente con faroles; por el hueco del frente entra un sendero con flores y setos bajos. Los setos y canteros interiores quedan tapados por los árboles desde esta pose.
+
+### Lámina de los 7 roles
+
+`f8c-roles-sheet.png`: los siete se separan por silueta y color de un vistazo: radar blanco con mástil, refugio con pared blanca en cuenco y cabaña entre árboles, estudio con aguja oscura y cascada, archivo con anillo de ruinas grises cubierto de verde, banco con la cruz del molino y el trigal, puesto con bosque oscuro y atalaya, taller con techos rojos. El par más cercano a la máquina es estudio/refugio (0,98). Los que más podrían confundirse a ojo son puesto y refugio (los dos con coníferas), aunque refugio se separa por la pared blanca y la cabaña.
+
+### Desvíos
+
+- Archivo: arcos del kit de span 5 con pilas de 2 y espesor 2, dos por lado de un octógono (pilas compartidas). Los arcos del frente (+x, +z) tienen pilas de 5 y los de atrás de 8, para que el patio se vea desde `main-close`; el arquitrabe sigue esa altura.
+- Archivo: los arcos y las 3 columnas sanas son del kit con `limestone` (código `ashlar`, piedra clara); la piedra gris de la ref. 4 solo está en la hilada interior del arquitrabe (`shalework`) y en el desgaste `mossy`/`cracked`. Con `shalework` en todo el anillo la ruina se leía malva y sin volumen bajo la luz del atardecer.
+- Archivo: las 5 columnas cortadas (la de la esquina del frente y 4 en el patio) se arman con `box`, no con el kit (una columna del kit cortada quedaría por debajo del 90 % de `pieces`). `ruin` mide el alto contiguo en el eje desde la base contra el alto de la columna sana del kit (14). Se suma un pórtico suelto afuera, a la derecha, como la ref. 4.
+- Archivo: estantes en los 4 vanos de atrás (5×6), tres estanterías en el patio y una volcada con libros por el piso; los nichos `window` dan las 15 ventanas que pide la constante de satélites.
+- Refugio: la cabaña mide 7×6 de paredes con techo `gableRoof` de span 9 girado (cumbrera a lo largo de z), gables de `oak` por `remap`; la chimenea de `cobble` atraviesa el techo (pierde 2 celdas del techo, `pieces` sigue ≥90 %). Está atrás a la izquierda, dentro del anillo; la conífera de atrás se corre 1,2 hacia afuera.
+- Refugio: las coníferas usan una función de cono propia del compositor (copa de `leaves` con algo de `pine` en el borde), no `builder.conifer`, para que se lean más claras que las de puesto; 17 con hueco de 36° hacia +x+z. Las del frente son más bajas (6–9) que las de atrás (hasta 15).
+- Refugio: la panza tiene 6 goteos (el plan dice «pocos»; la común `drips` pide ≥5 largos distintos y máximo ≥14). `bowl` cuenta caras expuestas bajo y=0 de `limestone`/`ashlar`; `rim` cuenta columnas del borde con piedra clara en y=−1..1.
+- `bake-islands.mjs`: se borran `profiles` y el escalado; planta y semilla salen de `ROLE_PROFILES` y el orden de la salida es el de `composedRoles`. `generate()` queda porque hace `test-1.rle`.
+- `baked-island.ts`: sin la mezcla con `makeIsland`; `meshRoleIsland` lanza si una receta no tiene grilla compuesta. `test-roles.mjs` conserva en `vac4` la rama vieja para recetas no compuestas, que ya no se usa.
+- LOD medio: las copas en cono de refugio y las lianas finas de archivo se vuelven bultos en `--fixture lod` (`meshCoarse`), como anticipaba el plan para piezas finas; V-AC3 se juzga sobre la lámina de capturas cercanas.

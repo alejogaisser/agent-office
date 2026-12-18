@@ -52,6 +52,8 @@ const palette = {
   flowers: ["#5fa83a", "#f7f3e6", "#e0403a", "#f6c82c"], // pasto con pétalos blancos, rojos y amarillos
   sail: ["#e6dcc4", "#f7f1df", "#b9ad92", "#d2c5a6"], // lona con costura y trama
   log: ["#5d4229", "#7a5733", "#3c2a19", "#a07a4b"], // troncos con corteza
+  books: ["#8a3428", "#3f5f8a", "#4a3020", "#d6b04c"], // lomos de libros de colores entre estantes
+  hedge: ["#3f7a34", "#5d9a42", "#2a5424", "#7fb456"], // seto de hojas chicas densas
 } as const;
 
 export const voxelKinds = Object.keys(palette) as (keyof typeof palette)[];
@@ -183,6 +185,32 @@ function texel(kind: VoxelKind, x: number, y: number, seed: number, variant: num
     if (furrow === 0) return 2;
     if (furrow === 2) return cluster > 40 ? 1 : 0;
     return random > 94 ? 3 : 0;
+  }
+  if (kind === "books") {
+    // Estante: tabla oscura arriba y abajo (filas 0–1 y 14–15) y lomos de 1–3 px de ancho entre medio. Cada lomo toma
+    // un color (rojo, azul o dorado) del ruido de su columna, con una banda de título clara a media altura y alguno
+    // inclinado o más bajo que deja ver el fondo del estante.
+    if (y <= 1 || y >= 14) return y === 1 || y === 14 ? (x % 5 === variant % 5 ? 3 : 2) : 2;
+    let start = 0, spine = 0;
+    for (let s = 0, i = 0; s <= x; i++) {
+      start = s;
+      spine = i;
+      s += 1 + (grain(i + variant * 7, 3, seed + 31) % 3);
+    }
+    const pick = grain(spine + variant * 7, 5, seed + 37);
+    const short = pick % 7 === 0 ? 5 : pick % 5 === 0 ? 3 : 2;
+    if (y < short) return 2;
+    if (x === start && pick % 3 === 0) return 2;
+    const color = pick % 3 === 0 ? 1 : pick % 3 === 1 ? 0 : 3;
+    if (y === 7 + (pick % 3) && color !== 3) return 3;
+    return color;
+  }
+  if (kind === "hedge") {
+    // Seto recortado: hojitas de 1–2 px muy juntas, huecos de sombra en grupos chicos y brillos sueltos arriba.
+    const leaf = grain(Math.floor((x + variant) / 2), Math.floor(y / 2), seed + 41);
+    if (cluster < 18 || (leaf < 22 && random > 50)) return 2;
+    if (random > 90 || (leaf > 80 && y % 2 === 0)) return 3;
+    return (x + y * 3 + variant) % 4 === 0 ? 1 : leaf > 55 ? 1 : 0;
   }
   if (kind === "oak") {
     if (y === 0 || y === 7 || y === 15 || x === (y < 7 ? 10 : 4)) return 2;

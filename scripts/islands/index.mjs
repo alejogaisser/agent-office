@@ -5,16 +5,18 @@ import { compose as radar } from "./roles/radar.mjs";
 import { compose as taller } from "./roles/taller.mjs";
 import { compose as banco } from "./roles/banco.mjs";
 import { compose as puesto } from "./roles/puesto.mjs";
+import { compose as archivo } from "./roles/archivo.mjs";
+import { compose as refugio } from "./roles/refugio.mjs";
 
-// Plant and seed of each role (the `profiles` of bake-islands.mjs); `compose` is null until its session composes it.
+// Plant and seed of each role (the old `profiles` of bake-islands.mjs) and its compositor.
 export const ROLE_PROFILES = Object.freeze({
   estudio: Object.freeze({ width: 48, depth: 44, seed: 223, compose: estudio }),
   taller: Object.freeze({ width: 56, depth: 46, seed: 277, compose: taller }),
   banco: Object.freeze({ width: 48, depth: 48, seed: 331, compose: banco }),
   radar: Object.freeze({ width: 40, depth: 40, seed: 397, compose: radar }),
-  archivo: Object.freeze({ width: 54, depth: 48, seed: 449, compose: null }),
+  archivo: Object.freeze({ width: 54, depth: 48, seed: 449, compose: archivo }),
   puesto: Object.freeze({ width: 44, depth: 52, seed: 503, compose: puesto }),
-  refugio: Object.freeze({ width: 42, depth: 40, seed: 557, compose: null }),
+  refugio: Object.freeze({ width: 42, depth: 40, seed: 557, compose: refugio }),
 });
 
 export function bakeRoleIsland(role, seed = ROLE_PROFILES[role]?.seed) {

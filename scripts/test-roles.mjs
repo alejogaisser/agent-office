@@ -50,6 +50,7 @@ rmSync(dir, { recursive: true, force: true });
 
 const rleOf = (role) => readFileSync(join(root, `ui/src/scene/baked/roles/${role}.rle`));
 const bakedBytes = [];
+const tops = new Map();
 
 for (const role of composedRoles) {
   const island = bakeRoleIsland(role);
@@ -176,6 +177,33 @@ for (const role of composedRoles) {
       ok(w.ratio >= 1.4, `punta ${w.height} / árbol más alto ${w.tallest} = ${w.ratio.toFixed(2)}`);
     });
   }
+  if (role === "archivo") {
+    const a = measure.archivo(grid, features);
+    check("archivo.arches", () => ok(a.arches.count >= 8, `${a.arches.count} arcos con vano ≥5 (${a.arches.openings.join(",")})`));
+    check("archivo.ring", () => ok(a.ring.count >= 8 && a.ring.spread <= 2, `${a.ring.count} centros a R=${a.ring.radius.toFixed(1)}±${a.ring.spread.toFixed(1)}`));
+    check("archivo.books", () => ok(a.books >= 150, `${a.books} celdas books`));
+    check("archivo.ruin", () => {
+      ok(a.ruin.cut >= 4, `${a.ruin.cut} columnas cortadas a <70 % de ${a.ruin.healthy} (${a.ruin.columns.join(",")})`);
+      ok(a.ruin.fallen >= 20, `${a.ruin.fallen} bloques caídos apoyados`);
+    });
+    check("archivo.weathering", () => ok(a.weathering.pct >= 25, `mossy/cracked en ${a.weathering.pct.toFixed(1)} % de ${a.weathering.stone}`));
+    check("archivo.vines", () => ok(a.vines.pct >= 40, `lianas en ${a.vines.pct.toFixed(1)} % del borde`));
+  }
+  if (role === "refugio") {
+    const r = measure.refugio(grid, features);
+    check("refugio.ring", () => ok(r.ring.count >= 14 && r.ring.gap <= 40, `${r.ring.count} coníferas en el anillo, hueco ${r.ring.gap.toFixed(1)}°`));
+    check("refugio.cabin", () => {
+      ok(r.cabin.logs >= 80, `log en ${r.cabin.logs.toFixed(0)} % de las paredes`);
+      ok(r.cabin.roofed, "sin techo");
+      ok(r.cabin.chimney > r.cabin.ridge, `chimenea ${r.cabin.chimney} / cumbrera ${r.cabin.ridge}`);
+      ok(r.cabin.door, "sin puerta a nivel del piso");
+    });
+    check("refugio.hedges", () => ok(r.hedges >= 80, `${r.hedges} celdas hedge`));
+    check("refugio.fountain", () => ok(r.fountain.water >= 5, `${r.fountain.water} celdas de agua a ≤4 del centro`));
+    check("refugio.rim", () => ok(r.rim.pct >= 60, `piedra clara en ${r.rim.pct.toFixed(1)} % del borde`));
+    check("refugio.bowl", () => ok(r.bowl.pct >= 50, `limestone en ${r.bowl.pct.toFixed(1)} % de las caras de la panza`));
+  }
+  tops.set(role, measure.topCodes(grid, features));
   console.log(JSON.stringify({ role, ...measure.roleSummary(role, island) }));
 }
 
@@ -207,8 +235,8 @@ check("kinds", () => {
   });
 });
 
-// New textures: F8a `ice` (new palette kind) and `snow` (first grid code, own branch now); F8b the seven new kinds.
-const newKinds = ["ice", "snow", "brick", "timber", "hay", "wheat", "flowers", "sail", "log"];
+// New textures: F8a `ice` (new palette kind) and `snow` (first grid code, own branch now); F8b the seven new kinds; F8c two.
+const newKinds = ["ice", "snow", "brick", "timber", "hay", "wheat", "flowers", "sail", "log", "books", "hedge"];
 check("textures", () => {
   // Compare the pattern, not the colours: each texel as the luminance rank of its colour inside its own tile.
   const pattern = (kind, variant) => {
@@ -248,6 +276,28 @@ check("vac4", () => {
   const ratio = main / Math.max(...others);
   console.log(`vac4 main=${main} others=${Math.max(...others)} ratio=${ratio.toFixed(2)}`);
   ok(ratio >= 2, `cociente ${ratio.toFixed(2)}`);
+});
+
+// Distinct by machine (a help for V-AC3): L1 distance between the top-view VoxelKind histograms of every pair of roles.
+check("distinct", () => {
+  const hist = new Map();
+  for (const [role, counts] of tops) {
+    const byKind = new Map();
+    let total = 0;
+    for (const [code, n] of counts) { byKind.set(materialKind[code], (byKind.get(materialKind[code]) ?? 0) + n); total += n; }
+    for (const [k, n] of byKind) byKind.set(k, n / total);
+    hist.set(role, byKind);
+  }
+  let min = Infinity, pair = "";
+  const roles = [...hist.keys()];
+  for (let i = 0; i < roles.length; i++) for (let j = i + 1; j < roles.length; j++) {
+    const a = hist.get(roles[i]), b = hist.get(roles[j]);
+    let d = 0;
+    for (const k of new Set([...a.keys(), ...b.keys()])) d += Math.abs((a.get(k) ?? 0) - (b.get(k) ?? 0));
+    if (d < min) { min = d; pair = `${roles[i]}/${roles[j]}`; }
+  }
+  console.log(`distinct min=${min.toFixed(2)} pair=${pair}`);
+  ok(roles.length === composedRoles.length && min >= 0.5, `distancia mínima ${min.toFixed(2)} (${pair})`);
 });
 
 const hash = createHash("sha256");

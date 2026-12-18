@@ -1,5 +1,5 @@
 // F8: mediciones puras de las islas de rol sobre `{ grid, features }`. Genéricas (planta, flotación, goteos, rutas,
-// ventanas, piezas, alto) y por rol (estudio, radar, taller, banco, puesto). Las usan test-roles.mjs y el resumen del horneado.
+// ventanas, piezas, alto) y por rol (estudio, radar, taller, banco, puesto, archivo, refugio). Las usan test-roles.mjs y el resumen del horneado.
 import { spireRatio } from "../../ui/src/scene/kit/kit.mjs";
 import { architecture, cellAt, gridIndex, material as m } from "../../ui/src/scene/baked/grid.mjs";
 import {
@@ -267,6 +267,113 @@ export function banco(grid, features) {
   };
 }
 
+// ---------- archivo ----------
+const STONE = new Set([m.ashlar, m.smoothstone, m.chiseled, m.cobble, m.cracked, m.mossy, m.shalework]);
+export function archivo(grid, features) {
+  const C = features.ringCentre;
+  const ring = features.pieces.filter((p) => p.name === "arch");
+  const openings = arches(features);
+  const distances = ring.map((p) => Math.hypot(p.origin.x - C.x, p.origin.z - C.z));
+  const radius = distances.reduce((a, d) => a + d, 0) / Math.max(1, distances.length);
+  // Columns: contiguous stone on the axis from the base up (capped at the healthy height of the kit column).
+  const columns = features.columns.map((c) => {
+    let h = 0;
+    for (let y = c.base; y < grid.minY + grid.height; y++) {
+      if (!STONE.has(cellAt(grid, c.x, y, c.z))) break;
+      h++;
+      if (h >= features.columnHeight) break;
+    }
+    return { ...c, measured: h };
+  });
+  const healthy = Math.max(0, ...columns.filter((c) => c.healthy).map((c) => c.measured));
+  const cut = columns.filter((c) => !c.healthy && c.measured < 0.7 * healthy).length;
+  // Fallen: stone cells on the floor, still in place, resting on something.
+  const fallen = features.fallen.filter(([x, y, z]) => STONE.has(cellAt(grid, x, y, z)) && cellAt(grid, x, y - 1, z)).length;
+  // Weathering over the architecture stone above the floor.
+  let stone = 0, worn = 0;
+  for (let y = 1; y < grid.minY + grid.height; y++) for (let z = grid.minZ; z < grid.minZ + grid.depth; z++) for (let x = grid.minX; x < grid.minX + grid.width; x++) {
+    const v = cellAt(grid, x, y, z);
+    if (!STONE.has(v)) continue;
+    stone++;
+    if (v === m.mossy || v === m.cracked) worn++;
+  }
+  // Vines: border columns with a vine (or hanging leaves) in an outside neighbour at or below the top.
+  const rock = new Set(features.rock.map(([x, z]) => `${x},${z}`));
+  let hung = 0;
+  for (const [x, z] of features.border) {
+    let found = false;
+    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      if (rock.has(`${x + dx},${z + dz}`)) continue;
+      for (let y = 1; y >= -20 && !found; y--) if (cellAt(grid, x + dx, y, z + dz) === m.vine) found = true;
+    }
+    if (found) hung++;
+  }
+  return {
+    arches: { count: openings.filter((o) => o >= 5).length, openings },
+    ring: { radius, spread: Math.max(0, ...distances.map((d) => Math.abs(d - radius))), count: distances.length },
+    books: countCodes(grid, m.books),
+    ruin: { healthy, cut, columns: columns.map((c) => c.measured), fallen },
+    weathering: { pct: worn / Math.max(1, stone) * 100, stone },
+    vines: { pct: hung / features.border.length * 100 },
+  };
+}
+
+// ---------- refugio ----------
+export function refugio(grid, features) {
+  const G = features.ring;
+  // Ring: conifers whose trunk is at R ± 2 from the centre, and the widest angular gap between them.
+  const ring = features.trees.filter((t) => t.kind === "conifer" && cellAt(grid, t.x, t.y, t.z) === m.trunk
+    && Math.abs(Math.hypot(t.x - G.x, t.z - G.z) - G.r) <= 2);
+  const angles = ring.map((t) => (Math.atan2(t.z - G.z, t.x - G.x) * 180 / Math.PI + 360) % 360).sort((a, b) => a - b);
+  const gap = angles.length ? Math.max(...angles.map((a, i) => (i ? a - angles[i - 1] : a + 360 - angles[angles.length - 1]))) : 360;
+  // Cabin: log share of the wall cells, roof over the middle, chimney tip over the ridge, door at floor level.
+  const K = features.cabin;
+  let wall = 0, logs = 0;
+  for (let y = 1; y <= K.wall; y++) for (let z = K.z0; z <= K.z1; z++) for (let x = K.x0; x <= K.x1; x++) {
+    if (x !== K.x0 && x !== K.x1 && z !== K.z0 && z !== K.z1) continue;
+    const v = cellAt(grid, x, y, z);
+    if (!v || v === m.window) continue;
+    wall++;
+    if (v === m.log) logs++;
+  }
+  const cx = Math.round((K.x0 + K.x1) / 2), cz = Math.round((K.z0 + K.z1) / 2);
+  let roofed = false;
+  for (let y = K.wall + 1; y < grid.minY + grid.height; y++) if (architecture.has(cellAt(grid, cx, y, cz))) roofed = true;
+  let tip = -Infinity;
+  for (let y = 1; y < grid.minY + grid.height; y++) if (cellAt(grid, K.chimney.x, y, K.chimney.z) === m.cobble) tip = y;
+  const [dx, dy, dz] = K.door;
+  const door = !cellAt(grid, dx, dy, dz) && !cellAt(grid, dx, dy + 1, dz) && !!cellAt(grid, dx, dy - 1, dz) && dy === 1
+    && !cellAt(grid, dx, dy, dz + 1);
+  // Fountain: water within 4 of the centre.
+  let water = 0;
+  for (let y = 0; y < grid.minY + grid.height; y++) for (let z = G.z - 4; z <= G.z + 4; z++) for (let x = G.x - 4; x <= G.x + 4; x++) {
+    if (Math.hypot(x - G.x, z - G.z) <= 4 && cellAt(grid, x, y, z) === m.water) water++;
+  }
+  // Rim: border columns with light stone at y = -1..1.
+  const light = new Set([m.smoothstone, m.ashlar, m.limestone, m.chiseled]);
+  let rim = 0;
+  for (const [x, z] of features.border) if ([-1, 0, 1].some((y) => light.has(cellAt(grid, x, y, z)))) rim++;
+  // Bowl: exposed faces (sides and bottom) of the cells under y = 0, and the share that is limestone.
+  let faces = 0, lime = 0;
+  for (let y = grid.minY; y < 0; y++) for (let z = grid.minZ; z < grid.minZ + grid.depth; z++) for (let x = grid.minX; x < grid.minX + grid.width; x++) {
+    const v = cellAt(grid, x, y, z);
+    if (!v) continue;
+    for (const [ox, oy, oz] of [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, -1, 0]]) {
+      if (cellAt(grid, x + ox, y + oy, z + oz)) continue;
+      faces++;
+      if (v === m.limestone || v === m.ashlar) lime++;
+    }
+  }
+  return {
+    ring: { count: ring.length, gap },
+    cabin: { logs: logs / Math.max(1, wall) * 100, roofed, ridge: K.ridge, chimney: tip, door },
+    hedges: countCodes(grid, m.hedge),
+    fountain: { water },
+    rim: { pct: rim / features.border.length * 100 },
+    bowl: { pct: lime / Math.max(1, faces) * 100 },
+  };
+}
+
 // ---------- puesto ----------
 export function puesto(grid, features) {
   const crown = new Set([m.pine, m.leaves, m.cherry]);
@@ -344,6 +451,16 @@ export function roleSummary(role, { grid, features }) {
     const p = puesto(grid, features);
     return { ...base, trees: `${p.trees.count}/${p.trees.conifers}`, canopy: Number(p.canopy.pct.toFixed(1)),
       watchtower: `${p.watchtower.height}/${p.watchtower.tallest}` };
+  }
+  if (role === "archivo") {
+    const a = archivo(grid, features);
+    return { ...base, arches: a.arches.count, ring: `${a.ring.radius.toFixed(1)}±${a.ring.spread.toFixed(1)}`, books: a.books,
+      ruin: `${a.ruin.cut}/${a.ruin.healthy} ${a.ruin.fallen}`, weathering: Number(a.weathering.pct.toFixed(1)), vines: Number(a.vines.pct.toFixed(1)) };
+  }
+  if (role === "refugio") {
+    const r = refugio(grid, features);
+    return { ...base, ring: `${r.ring.count}/${r.ring.gap.toFixed(0)}`, cabin: `${r.cabin.logs.toFixed(0)}%/${r.cabin.ridge}/${r.cabin.chimney}`,
+      hedges: r.hedges, fountain: r.fountain.water, rim: Number(r.rim.pct.toFixed(1)), bowl: Number(r.bowl.pct.toFixed(1)) };
   }
   return base;
 }
