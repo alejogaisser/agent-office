@@ -6,8 +6,9 @@ export const material = Object.freeze({
   ashlar: 12, smoothstone: 13, chiseled: 14, cobble: 15, cracked: 16, mossy: 17, copper: 18, oak: 19, gold: 20,
   glazed: 21, window: 22, wire: 23, lantern: 24, plaster: 25, roof: 26, pine: 27, cherry: 28,
   mistWater: 29, mistBlend: 30, mistTail: 31, foam: 32, slatework: 33, shalework: 34,
-  // F8: one island per role. New codes go at the end with fixed numbers (F8a: 35-37).
+  // F8: one island per role. New codes go at the end with fixed numbers (F8a: 35-37, F8b: 38-45).
   snow: 35, ice: 36, sandstone: 37,
+  tile: 38, brick: 39, timber: 40, hay: 41, wheat: 42, flowers: 43, sail: 44, log: 45,
 });
 // Code -> VoxelKind, shared by the bake, the worker and the tests. The index is the AOI1 code.
 export const materialKind = Object.freeze([
@@ -15,9 +16,11 @@ export const materialKind = Object.freeze([
   "limestone", "smoothstone", "chiseled", "cobble", "cracked", "mossy", "copper", "oak", "gold", "glazed", "window",
   "wire", "lantern", "plaster", "roof", "pine", "cherry", "mistWater", "mistBlend", "mistTail", "foam", "slate", "shale",
   "snow", "ice", "sandstone",
+  "terracotta", "brick", "timber", "hay", "wheat", "flowers", "sail", "log",
 ]);
-export const architecture = new Set([12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 33, 34, 37]);
-export const vegetation = new Set([material.grass, material.moss, material.vine, material.leaves, material.pine, material.cherry]);
+export const architecture = new Set([12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 33, 34, 37, 38, 39, 40, 44, 45]);
+export const vegetation = new Set([material.grass, material.moss, material.vine, material.leaves, material.pine, material.cherry,
+  material.wheat, material.flowers]);
 const headerBytes = 20;
 const magic = 0x414f4931; // AOI1
 export const neighbors = [[1, 0], [-1, 0], [0, 1], [0, -1]];

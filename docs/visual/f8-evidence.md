@@ -45,3 +45,55 @@ Informados (0029): vista aislada estudio `tris=50115 calls=5 workerMs≈78`, rad
 - Radar: el mástil usa postes en bandas de `plaster` y `wire` con hiladas de `slatework` cada 4, en vez de `wire` liso: todo `wire`/`slatework` se leía como un palo negro.
 - Radar: centro del pico movido de (−3, −4) a (−2, −3) para que quede a ≤6 del centro.
 - Chapitel r1 y mástil 3×3 desaparecen en el LOD medio (`meshCoarse`), como anticipa el plan.
+
+## F8b · taller, banco y puesto
+
+Sin commit todavía (lo hace quien cierra la sesión).
+
+| AC | Resultado |
+| --- | --- |
+| AC1 | `npm run test:roles` exit 0, ninguna `FAIL`; las 9 comunes de `estudio`, `radar`, `taller`, `banco` y `puesto` más AC13–AC17 |
+| AC2 | `test:roles` y `test:citadel`: `vac4 main=125 others=59 ratio=2.12`, `CHECK vac4 ok` (taller mide 58, banco 55, puesto 56; el máximo sigue siendo estudio) |
+| AC3 | `observatorio.rle` `4c0ba373…b947`; diff vacío contra `c94b0f8` (citadel, kit, test-1, main, view-models, world-api, crates, .gitignore, `archivo.rle`, `refugio.rle`); `estudio.rle` y `radar.rle` iguales a F8a; `kit sha256=7e3c373c…c754`; `citadel sha256=4c0ba373…b947` |
+| AC4 | dos `bake-islands --roles`: los 8 hashes iguales; `--check` exit 0; `roles sha256=a27a48d7308669028a39d4b6363199b7208700da5a71968ae726cddeda92a9da` igual en dos corridas |
+| AC5 | `typecheck`, `build`, `test:world`, `test:chat`, `test:kit`, `test:citadel`, `test:roles`: exit 0 |
+| AC6 | las 4 corridas exit 0; `hero` `labels=3 overlap=0`, `overview` `labels=4 overlap=0`, `vac4=125/59=2.12` |
+| AC7 | dos corridas por rol, `islands=1 labels=0`, mismo `sha256=`: estudio `b073aebb…5416` y radar `405ffae2…4963` (iguales a F8a), taller `cce2980c55cec5209c407bf5488ba90cf86f694f83a455eb49515c283fd4c898`, banco `366c945d1f2bcf2690a176341134ed9b08885c2f873bac9d246eb1d3678cce75`, puesto `8a1f008f3d9b043883de576ce97c40b0f354978374432075b52e5a0429bccf20` |
+| AC8 | `roles-sheet --fase f8b` exit 0, `sha256=7eff94f8fa7c219d2980a448223d8d791b8c435841e86972ce2760b4d54f7c9f`; `f8b-roles-key.json` con 7 roles distintos; stdout solo rutas y `sha256=`; sin PNG ni JSON en `git status` |
+| AC9 | taller adulterado: exit 1 con `Grilla ausente o desactualizada: …taller.rle`; restaurado: exit 0 |
+| AC10 | `CHECK errors ok`; `capture-web --role nope`, `--role estudio --island-test 1`, `roles-sheet --fase f99`, `compare-ref --role nope`: los cuatro salen con 2 |
+| AC11 | `CHECK textures ok` (`ice`, `snow`, `brick`, `timber`, `hay`, `wheat`, `flowers`, `sail`, `log`), `CHECK kinds ok`; los 7 tipos nuevos en `TEXTURES.md` |
+| AC12 | este documento |
+| AC15 | `taller.houses ok` (5 casas, 4 caras de `timberFrame` cada una, `gableRoof`), `chimneys ok` (5 de ladrillo, el ladrillo más alto 2 sobre la cumbrera, corona de pizarra arriba), `roofs ok` (1269 `tile`), `streets ok` (6/6 puertas, forja incluida, por el empedrado; `walkPath` entre todas), `forge ok` (20 `window`/`lantern`) |
+| AC16 | `banco.flowers ok` (43,5 %), `windmill ok` (torre hasta y=28), `blades ok` (4 aspas en «+» en el plano z del cubo, alcance 15, 132 `sail`, 6-conexas con la torre), `field ok` (134 `wheat` en surcos), `bales ok` (7 fardos 2×2×2, uno apilado) |
+| AC17 | `puesto.trees ok` (52 árboles, 42 coníferas = 81 %), `canopy ok` (80,9 %), `watchtower ok` (alto 29, plataforma 7×7, techo; árbol más alto 18, cociente 1,61) |
+
+Resúmenes del horneado:
+- `{"role":"taller","width":56,"depth":46,"bytes":42671,"blocks":36883,"grid":[56,68,46],"top":25,"bottom":-32,"height":58,"rock":65.9,"drips":"20 3..22","windows":198,"vegetation":42.1,"terrace":89.3,"pruned":{"removed":0,"total":4140},"houses":5,"chimneys":"2,2,2,2,2","tiles":1269,"streets":"6/6","forge":20}`
+- `{"role":"banco","width":48,"depth":48,"bytes":22355,"blocks":23148,"grid":[48,73,48],"top":30,"bottom":-24,"height":55,"rock":62.4,"drips":"13 5..20","windows":39,"vegetation":15.8,"terrace":78.1,"pruned":{"removed":0,"total":2365},"flowers":43.5,"windmill":28,"sails":132,"reach":"15,15,15,15","wheat":134,"bales":7}`
+- `{"role":"puesto","width":44,"depth":52,"bytes":35753,"blocks":29468,"grid":[44,72,52],"top":29,"bottom":-26,"height":56,"rock":62.5,"drips":"12 5..21","windows":26,"vegetation":92.5,"terrace":72.3,"pruned":{"removed":0,"total":8660},"trees":"52/42","canopy":80.9,"watchtower":"29/18"}`
+
+Hashes: `taller.rle` `d049735fae0ff4bb00ae9ea194ea563bb03abd38bc7f6a8b488fd7da60425f5c`, `banco.rle` `9a2f703454beacd076a89644ff06f01c27d34123896ba16d71532761cca9a262`, `puesto.rle` `f29c0960d6d6a07251f335bccea5692bd0e23a3760e4418163dc8d2b50094e12`.
+Informados (0029): vista aislada taller `tris=90525 calls=5 workerMs≈140`, banco `tris=50335 calls=5 workerMs≈100`, puesto `tris=83043 calls=4 workerMs≈135`; RLE 42 671, 22 355 y 35 753 bytes (antes 13 340, 12 905 y 15 317).
+
+### Qué se lee en las capturas aisladas
+
+- **taller**: un caserío apretado de cinco casas de piso bajo de piedra y altos de entramado oscuro con ventanas encendidas; las dos de atrás tienen dos pisos de entramado y suben la silueta hacia el fondo.
+- Techos a dos aguas de tejas de terracota con cumbrera oscura y chimeneas de ladrillo con corona de pizarra: lo único rojo-naranja del archipiélago. Las calles y la plaza con el pozo quedan casi tapadas por las casas desde esta pose.
+- La panza es un cono rocoso con estratos, musgo, raíces y goteos largos (ya no un plato). El entramado se lee más marrón que blanco y negro: las caras que mira la cámara están en sombra.
+- **banco**: el molino domina: torre de revoque 7×7 con galería y techo cónico, y la cruz de cuatro aspas de lona con travesaños se lee de lejos; al lado un galpón de tablas con techo de pizarra.
+- Delante, el trigal en surcos amarillos cercado, fardos de paja y frutales; la pradera tiene flores en manchas blancas, rojas y amarillas, pero desde lejos se ve más ocre que verde. Panza con estratos de terracota y arenisca.
+- **puesto**: un bosque denso de coníferas oscuras de alturas variadas, con algunos robles más claros, y la atalaya de troncos con riostras, garita de ventanas encendidas y techo a cuatro aguas con baliza, que asoma por encima del dosel.
+- Debajo, musgo, lianas y raíces largas. El claro con la fogata y el cobertizo quedan bajo los árboles desde esta pose.
+
+### Desvíos
+
+- Taller: las casas son de piso bajo de piedra (con puerta y ventanas) más uno o dos pisos de `timberFrame` de alto 6 con voladizo de una celda sobre las caras largas; el plan decía «9×7 con `timberFrame` en 2 pisos». Una casa tiene 13 de largo. En dos casas el relleno del entramado se remapea a `sandstone` en vez de `plaster`.
+- Taller: la calle mide su recorrido sobre `cobble` con alguna celda `mossy` (91 % `cobble` en lo recorrido; `streets` exige ≥60 %). La punta de cada chimenea es el ladrillo más alto (cumbrera + 2); encima va una corona de `slatework`.
+- Banco: la torre del molino es de 7×7 (plan: 5×5) y las aspas miden 12 con lona de ancho 3 (plan: 9 y 2), porque con las medidas del plan la cruz se perdía en la captura. El plano de las aspas mira a +z: con cubos no hay plano diagonal. El trigal es un rectángulo recortado por el borde de la isla.
+- Banco: los estratos de la panza usan el código 38 (`tile`, textura `terracotta`), que es de arquitectura, igual que estudio usa `sandstone`.
+- `flowers`: las variantes 0–2 tienen un color dominante (blanco, rojo, amarillo) y la 3 los mezcla. Con un solo verde en la paleta de 4 tonos, la pradera se lee ocre desde lejos.
+- `log`: el mosaico es el mismo en las 6 caras, así que el anillo del corte se reemplaza por un nudo anillado en la corteza.
+- `timber` se aclaró después de la primera captura (se leía negro). `wheat` y `flowers` entran a `vegetation`, así que la poda los trata como plantas.
+- `bake-islands.mjs` y `baked-island.ts` no cambian en F8b: ya leen `composedRoles`.
+- Taller mide 58 de alto, justo el presupuesto de diseño (panza más honda para que no sea un plato).

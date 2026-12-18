@@ -134,6 +134,48 @@ for (const role of composedRoles) {
     check("radar.dish", () => ok(r.dish.near >= 12, `${r.dish.near} celdas wire a ≤4 de la punta, conexas`));
     check("radar.pines", () => ok(r.pines.snowy >= 6, `${r.pines.snowy} coníferas nevadas de ${r.pines.count}`));
   }
+  if (role === "taller") {
+    const t = measure.taller(grid, features);
+    check("taller.houses", () => {
+      ok(t.houses.length >= 3, `${t.houses.length} casas`);
+      const bad = t.houses.filter((h) => h.faces < 2 || !h.roofed);
+      ok(!bad.length, bad.map((h) => `${h.name} caras=${h.faces} techo=${h.roofed}`).join(", "));
+    });
+    check("taller.chimneys", () => {
+      const bad = t.houses.filter((h) => h.chimney.bricks < 4 || h.chimney.over < 2);
+      ok(t.houses.length >= 3 && !bad.length, bad.map((h) => `${h.name} ladrillos=${h.chimney.bricks} sobre cumbrera=${h.chimney.over}`).join(", "));
+    });
+    check("taller.roofs", () => ok(t.tiles >= 300, `${t.tiles} celdas tile`));
+    check("taller.streets", () => {
+      ok(t.streets.reached === t.streets.fronts, `${t.streets.reached} de ${t.streets.fronts} puertas por el empedrado`);
+      ok(t.streets.walks.every((n) => n >= 0), `walkPath ${t.streets.walks.join(",")}`);
+      ok(t.streets.cobble >= 60, `cobble en ${t.streets.cobble.toFixed(1)} % de la calle`);
+    });
+    check("taller.forge", () => ok(t.forge.lit >= 8, `${t.forge.lit} celdas window/lantern en la forja`));
+  }
+  if (role === "banco") {
+    const k = measure.banco(grid, features);
+    check("banco.flowers", () => ok(k.flowers.pct >= 25, `flores en ${k.flowers.pct.toFixed(1)} % de la roca`));
+    check("banco.windmill", () => ok(k.windmill.tower >= 14, `torre hasta y=${k.windmill.tower}`));
+    check("banco.blades", () => {
+      ok(k.blades.cross && k.blades.arms.length === 4, `aspas ${k.blades.arms.map((a) => a.dir.join("/")).join(" ")}`);
+      ok(k.blades.arms.every((a) => a.reach >= 8 && a.planar), `alcance ${k.blades.arms.map((a) => `${a.reach}${a.planar ? "" : "!plano"}`).join(",")}`);
+      ok(k.blades.sails >= 40, `${k.blades.sails} celdas sail`);
+      ok(k.blades.connected, "las aspas no tocan la torre (6-conexo)");
+    });
+    check("banco.field", () => ok(k.field.wheat >= 120 && k.field.rows >= 4, `${k.field.wheat} wheat en ${k.field.rows} surcos`));
+    check("banco.bales", () => ok(k.bales.count >= 4, `${k.bales.count} fardos`));
+  }
+  if (role === "puesto") {
+    const p = measure.puesto(grid, features);
+    check("puesto.trees", () => ok(p.trees.count >= 25 && p.trees.pct >= 60, `${p.trees.count} árboles, ${p.trees.pct.toFixed(0)} % coníferas`));
+    check("puesto.canopy", () => ok(p.canopy.pct >= 35, `copas en ${p.canopy.pct.toFixed(1)} % de la roca`));
+    check("puesto.watchtower", () => {
+      const w = p.watchtower;
+      ok(w.height >= 18 && w.platform >= 5 && w.roofed, `atalaya alto=${w.height} plataforma=${w.platform} techo=${w.roofed}`);
+      ok(w.ratio >= 1.4, `punta ${w.height} / árbol más alto ${w.tallest} = ${w.ratio.toFixed(2)}`);
+    });
+  }
   console.log(JSON.stringify({ role, ...measure.roleSummary(role, island) }));
 }
 
@@ -165,8 +207,8 @@ check("kinds", () => {
   });
 });
 
-// New textures of F8a: `ice` (new palette kind) and `snow` (first grid code, own branch now).
-const newKinds = ["ice", "snow"];
+// New textures: F8a `ice` (new palette kind) and `snow` (first grid code, own branch now); F8b the seven new kinds.
+const newKinds = ["ice", "snow", "brick", "timber", "hay", "wheat", "flowers", "sail", "log"];
 check("textures", () => {
   // Compare the pattern, not the colours: each texel as the luminance rank of its colour inside its own tile.
   const pattern = (kind, variant) => {

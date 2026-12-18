@@ -5,6 +5,7 @@ export const material: Readonly<{
   glazed: 21; window: 22; wire: 23; lantern: 24; plaster: 25; roof: 26; pine: 27; cherry: 28;
   mistWater: 29; mistBlend: 30; mistTail: 31; foam: 32; slatework: 33; shalework: 34;
   snow: 35; ice: 36; sandstone: 37;
+  tile: 38; brick: 39; timber: 40; hay: 41; wheat: 42; flowers: 43; sail: 44; log: 45;
 }>;
 export const materialKind: readonly (string | null)[];
 export const architecture: ReadonlySet<number>;

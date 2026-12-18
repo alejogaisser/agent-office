@@ -2,15 +2,18 @@
 // y recorta la grilla al bloque más alto + 2. Puro y determinista; los errores empiezan con `island: `.
 import { compose as estudio } from "./roles/estudio.mjs";
 import { compose as radar } from "./roles/radar.mjs";
+import { compose as taller } from "./roles/taller.mjs";
+import { compose as banco } from "./roles/banco.mjs";
+import { compose as puesto } from "./roles/puesto.mjs";
 
 // Plant and seed of each role (the `profiles` of bake-islands.mjs); `compose` is null until its session composes it.
 export const ROLE_PROFILES = Object.freeze({
   estudio: Object.freeze({ width: 48, depth: 44, seed: 223, compose: estudio }),
-  taller: Object.freeze({ width: 56, depth: 46, seed: 277, compose: null }),
-  banco: Object.freeze({ width: 48, depth: 48, seed: 331, compose: null }),
+  taller: Object.freeze({ width: 56, depth: 46, seed: 277, compose: taller }),
+  banco: Object.freeze({ width: 48, depth: 48, seed: 331, compose: banco }),
   radar: Object.freeze({ width: 40, depth: 40, seed: 397, compose: radar }),
   archivo: Object.freeze({ width: 54, depth: 48, seed: 449, compose: null }),
-  puesto: Object.freeze({ width: 44, depth: 52, seed: 503, compose: null }),
+  puesto: Object.freeze({ width: 44, depth: 52, seed: 503, compose: puesto }),
   refugio: Object.freeze({ width: 42, depth: 40, seed: 557, compose: null }),
 });
 
