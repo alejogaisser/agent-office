@@ -22,6 +22,14 @@ export function islandBox({ center, recipe }: Island): Box3 {
   );
 }
 
+/** The 8 corners a camera fit keeps in frame: the island's box with 2 cells of headroom over its top. */
+export function islandBounds(island: Island): Vector3[] {
+  const y = island.recipe;
+  const c = island.center;
+  return [-y.halfX, y.halfX].flatMap((x) => [-y.halfZ, y.halfZ].flatMap((z) =>
+    [y.bottom, y.top + 2].map((yy) => new Vector3(c.x + x, yy, c.z + z))));
+}
+
 // Solve for distance using each point's depth and the usable part of the frustum.
 export function fitPerspective(points: Vector3[], view: Vector3, aspect: number, tall: boolean,
   speaker?: Vector3, close = false): CameraPose {

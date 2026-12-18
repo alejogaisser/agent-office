@@ -27,12 +27,17 @@ function levelShapes({ solid, liquid }: MeshLevel): BufferGeometry[] {
   return [geometryFor(solid), geometryFor(liquid)];
 }
 
-function detailFor(pixels: number, previous: number | undefined): number {
+export function detailFor(pixels: number, previous: number | undefined): number {
   if (previous === 0 && pixels >= 280) return 0;
   if (pixels >= 325) return 0;
   if (previous === 2 && pixels < 140) return 2;
   if (pixels < 112) return 2;
   return 1;
+}
+
+/** The level `update()` draws: a close view (`shadow`, the shadow focus) spends full geometry, the rest never does. */
+export function pickDetail(pixels: number, previous: number | undefined, shadow: boolean): number {
+  return Math.max(shadow ? 0 : 1, detailFor(pixels, previous));
 }
 
 export function islandMeshes(scene: Scene, surfaces: ReturnType<typeof islandSurfaces>) {
@@ -172,7 +177,7 @@ export function islandMeshes(scene: Scene, surfaces: ReturnType<typeof islandSur
       if (instance.outgoing !== null && (!animate || now - instance.started >= blendMs)) instance.outgoing = null;
       if (instance.outgoing === null) {
         // A close view spends full geometry on its focus island.
-        const next = Math.max(shadow ? 0 : 1, detailFor(pixels, previous));
+        const next = pickDetail(pixels, previous, shadow);
         instance.current = next;
         if (animate && previous !== undefined && previous !== next) {
           instance.outgoing = previous;

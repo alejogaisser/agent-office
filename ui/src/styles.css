@@ -705,6 +705,25 @@ body:has(.voxel-canvas) #dash {
   font: 400 13px/18px var(--mono);
 }
 
+/* fixes-a: the mesh boot notice (fallback on the main thread, or failed with «Reintentar»). Never red. */
+#stage:has(.voxel-canvas) .voxel-empty[data-boot] {
+  display: grid;
+  gap: var(--gap);
+  justify-items: start;
+  margin: 0;
+  pointer-events: auto;
+}
+
+#stage:has(.voxel-canvas) .voxel-empty[data-boot] p {
+  margin: 0;
+}
+
+#stage:has(.voxel-canvas) .voxel-empty[data-boot] .btn {
+  font-family: var(--mono);
+  text-transform: none;
+  letter-spacing: 0;
+}
+
 #stage:has(.voxel-canvas) #debug {
   z-index: 20;
   border-radius: 0;

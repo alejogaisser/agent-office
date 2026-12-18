@@ -5,7 +5,7 @@ import {
 } from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import {
-  FIELD_OF_VIEW, fitPerspective, hitIsland, islandBox, keepCameraClear, MAX_DISTANCE, MAX_ELEVATION,
+  FIELD_OF_VIEW, fitPerspective, hitIsland, islandBounds, islandBox, keepCameraClear, MAX_DISTANCE, MAX_ELEVATION,
   MIN_DISTANCE, MIN_ELEVATION, OVERVIEW_DIRECTION, type CameraPose,
 } from "./voxel-camera";
 import type { IslandModel, WorldModel } from "../view-models";
@@ -14,7 +14,7 @@ import { createVoxelBeam, type VoxelBeamStrip } from "./voxel-beam";
 import { initVoxelDebug } from "./voxel-debug";
 import { islandMeshes, TINTS } from "./voxel-islands";
 import type { MeshedRecipe } from "./voxel-mesh";
-import type { MeshBatch, MeshRequest } from "./voxel-mesh.worker";
+import { buildRoleBatch, isMeshBatch, type MeshBatch, type MeshRequest } from "./voxel-mesh-batch";
 import type { IslandMetrics } from "./baked/grid.mjs";
 import type { KitCatalogMetrics } from "../dev/kit-catalog";
 import {
@@ -48,6 +48,16 @@ const MANUAL_MS = 8000;
 const AUTO_IDLE_MS = 15000;
 const clamp = (n: number) => Math.min(1, Math.max(0, n));
 const statusSymbol = { work: "●", wait: "○", done: "✓" } as const;
+// fixes-a: a worker that does not answer by then is dropped and the world is built on the main thread.
+const BOOT_TIMEOUT_MS = 15000;
+
+interface BootStatus {
+  state: "loading" | "fallback" | "ready" | "failed";
+  source: "worker" | "main" | null;
+  attempts: number;
+  timeoutMs: number;
+  error: string;
+}
 
 interface Relay {
   from: string;
@@ -232,6 +242,17 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   let precompileMs = 0, warmupMs = 0;
   let graphicsReadyMs = 0;
   let worker: Worker | undefined;
+  // fixes-a: the mesh boot. `attempts` tags each try so a late answer from an older worker is ignored.
+  const bootStatus: BootStatus = {
+    state: "loading", source: null, attempts: 0, timeoutMs: BOOT_TIMEOUT_MS, error: "",
+  };
+  let bootTimer = 0;
+  let bootNotice: HTMLElement | null = null;
+  // While the meshes are not ready, the last world and focus survive a failure for «Reintentar».
+  let latestWorld: WorldModel | null | undefined;
+  let latestFocus: string | null | undefined;
+  // DEV: `?qa-worker=error|hang|garbage|fail-once` breaks the boot on purpose (fixes.worker-* in test-ambient).
+  const qaWorker = import.meta.env.DEV ? captureParams?.get("qa-worker") ?? null : null;
   const measuredAdds: { ids: string[]; layoutMs: number; buildMs: number; submitMs: number; totalMs: number }[] = [];
   let addedBeforeDraw: string[] = [];
   const routes = new Map<string, Route>();
@@ -361,13 +382,6 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       : { from, to, start: performance.now() };
     if (!flight) applyPose(to);
     schedule();
-  }
-
-  function islandBounds(island: Island): Vector3[] {
-    const y = island.recipe;
-    const c = island.center;
-    return [-y.halfX, y.halfX].flatMap((x) => [-y.halfZ, y.halfZ].flatMap((z) =>
-      [y.bottom, y.top + 2].map((yy) => new Vector3(c.x + x, yy, c.z + z))));
   }
 
   function terraceGap(): number | null {
@@ -1055,6 +1069,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
 
   function setWorld(next: WorldModel | null): void {
     if (!meshReady) {
+      latestWorld = next;
       if (!meshError) pending.push(() => setWorld(next));
       return;
     }
@@ -1236,6 +1251,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     relay,
     focus(id) {
       if (!meshReady) {
+        latestFocus = id;
         if (!meshError) pending.push(() => api.focus(id));
         return;
       }
@@ -1349,15 +1365,167 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   function failedMesh(error: string): void {
     meshError = error;
     pending.length = 0;
+    window.clearTimeout(bootTimer);
     worker?.terminate();
-    if (import.meta.env.DEV && preview) {
-      const message = document.createElement("p");
-      message.className = "voxel-empty";
-      message.setAttribute("role", "alert");
-      message.textContent = error;
-      overlay.append(message);
-    }
+    worker = undefined;
+    bootStatus.state = "failed";
+    bootStatus.error = error;
+    showBootNotice("failed", import.meta.env.DEV && preview ? error : undefined);
     console.error("No se pudieron preparar las mallas de las islas", error);
+  }
+
+  /** The boot notice, in the `.voxel-empty` style: `fallback` is a status, `failed` an alert with «Reintentar». */
+  function showBootNotice(kind: "fallback" | "failed", detail?: string): void {
+    bootNotice?.remove();
+    const notice = document.createElement("div");
+    notice.className = "voxel-empty";
+    notice.dataset.boot = kind;
+    notice.setAttribute("role", kind === "failed" ? "alert" : "status");
+    const text = document.createElement("p");
+    text.textContent = kind === "failed" ? "No se pudo preparar el mundo."
+      : "El mundo tarda más de lo normal; lo preparo de otra forma…";
+    notice.append(text);
+    if (detail) {
+      const extra = document.createElement("p");
+      extra.textContent = detail;
+      notice.append(extra);
+    }
+    if (kind === "failed") {
+      const retry = document.createElement("button");
+      retry.type = "button";
+      retry.className = "btn";
+      retry.textContent = "Reintentar";
+      retry.addEventListener("click", () => {
+        if (bootStatus.state !== "failed") return;
+        // The relays of the failed boot are gone; the last world and focus come back.
+        if (latestWorld !== undefined) {
+          const world = latestWorld;
+          pending.push(() => setWorld(world));
+        }
+        if (latestFocus !== undefined) {
+          const id = latestFocus;
+          pending.push(() => api.focus(id));
+        }
+        boot();
+      });
+      notice.append(retry);
+    }
+    overlay.append(notice);
+    bootNotice = notice;
+  }
+
+  function hideBootNotice(): void {
+    bootNotice?.remove();
+    bootNotice = null;
+  }
+
+  /** Hands a batch (from the worker or the main thread) to the scene, the same way for both. */
+  function finishBoot(data: Exclude<MeshBatch, { error: string }>, source: "worker" | "main", bootStart: number): void {
+    const started = performance.now();
+    for (const recipe of data.recipes) recipes.set(recipe.id, recipe);
+    handoffMs = performance.now() - started;
+    workerMs = data.durationMs;
+    workerElapsedMs = data.elapsedMs;
+    if (import.meta.env.DEV) {
+      previewMetrics = data.previewMetrics;
+      kitMetrics = data.kitMetrics;
+    }
+    try {
+      const beforeWarmup = performance.now();
+      prepareGraphics(recipes.get("observatorio")!);
+      warmupMs = performance.now() - beforeWarmup;
+    } catch (error) {
+      failedMesh(String(error));
+      return;
+    }
+    graphicsReadyMs = performance.now() - bootStart;
+    // `error` keeps why the worker was dropped when the main thread built the world.
+    bootStatus.state = "ready";
+    bootStatus.source = source;
+    hideBootNotice();
+    meshReady = true;
+    for (const run of pending.splice(0)) run();
+  }
+
+  /** The worker failed, answered garbage or timed out: show the notice, let it paint, then mesh here. */
+  async function fallBackToMain(reason: string, attempt: number, bootStart: number): Promise<void> {
+    window.clearTimeout(bootTimer);
+    worker?.terminate();
+    worker = undefined;
+    console.warn("El worker de mallas falló; armo el mundo en el hilo principal", reason);
+    // The DEV previews mesh one special recipe the fallback does not know.
+    if (import.meta.env.DEV && preview) {
+      failedMesh(reason);
+      return;
+    }
+    bootStatus.state = "fallback";
+    bootStatus.error = reason;
+    showBootNotice("fallback");
+    await new Promise((resolve) => window.setTimeout(resolve, 0));
+    if (attempt !== bootStatus.attempts) return;
+    try {
+      if (import.meta.env.DEV && qaWorker === "fail-once" && attempt === 1) {
+        throw new Error("Falla de prueba del fallback (qa-worker)");
+      }
+      const { loadRoleGrid } = await import("./baked-island");
+      if (attempt !== bootStatus.attempts) return;
+      const batch = buildRoleBatch(voxelKinds, loadRoleGrid);
+      if ("error" in batch) throw new Error(batch.error);
+      finishBoot(batch, "main", bootStart);
+    } catch (error) {
+      failedMesh(error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  /** Starts (or restarts, from «Reintentar») the mesh boot: worker first, with a timeout, then the main thread. */
+  function boot(): void {
+    const attempt = ++bootStatus.attempts;
+    bootStatus.state = "loading";
+    bootStatus.source = null;
+    bootStatus.error = "";
+    meshError = "";
+    hideBootNotice();
+    window.clearTimeout(bootTimer);
+    worker?.terminate();
+    const bootStart = performance.now();
+    const fail = (reason: string) => {
+      if (attempt !== bootStatus.attempts || bootStatus.state !== "loading") return;
+      void fallBackToMain(reason, attempt, bootStart);
+    };
+    try {
+      const current = new Worker(new URL("./voxel-mesh.worker.ts", import.meta.url), { type: "module" });
+      worker = current;
+      current.onmessage = ({ data }: MessageEvent<unknown>) => {
+        if (attempt !== bootStatus.attempts || bootStatus.state !== "loading") return;
+        if (!isMeshBatch(data)) {
+          fail("Respuesta del worker ilegible");
+          return;
+        }
+        if ("error" in data) {
+          fail(data.error);
+          return;
+        }
+        window.clearTimeout(bootTimer);
+        current.terminate();
+        worker = undefined;
+        finishBoot(data, "worker", bootStart);
+      };
+      current.onerror = (event) => {
+        event.preventDefault();
+        fail(event.message || "Error del worker de mallas");
+      };
+      current.onmessageerror = () => fail("Respuesta del worker ilegible");
+      const request: MeshRequest = { kinds: voxelKinds, previewSeed, previewKit, previewRole };
+      if (import.meta.env.DEV && (qaWorker === "error" || (qaWorker === "fail-once" && attempt === 1))) {
+        request.qaFail = "error";
+      }
+      if (import.meta.env.DEV && qaWorker === "garbage") request.qaFail = "garbage";
+      // DEV `hang`: the request is never sent, so only the timeout can end the wait.
+      if (!(import.meta.env.DEV && qaWorker === "hang")) current.postMessage(request);
+      bootTimer = window.setTimeout(() => fail(`El worker no respondió en ${BOOT_TIMEOUT_MS / 1000} s`), BOOT_TIMEOUT_MS);
+    } catch (error) {
+      fail(error instanceof Error ? error.message : String(error));
+    }
   }
 
   function withGraphicsSamples(run: () => void): void {
@@ -1400,40 +1568,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     }
   }
 
+  boot();
   try {
-    const bootStart = performance.now();
-    worker = new Worker(new URL("./voxel-mesh.worker.ts", import.meta.url), { type: "module" });
-    worker.onmessage = ({ data }: MessageEvent<MeshBatch>) => {
-      if ("error" in data) {
-        failedMesh(data.error);
-        return;
-      }
-      const started = performance.now();
-      for (const recipe of data.recipes) recipes.set(recipe.id, recipe);
-      handoffMs = performance.now() - started;
-      workerMs = data.durationMs;
-      workerElapsedMs = data.elapsedMs;
-      if (import.meta.env.DEV) {
-        previewMetrics = data.previewMetrics;
-        kitMetrics = data.kitMetrics;
-      }
-      worker?.terminate();
-      try {
-        const beforeWarmup = performance.now();
-        prepareGraphics(recipes.get("observatorio")!);
-        warmupMs = performance.now() - beforeWarmup;
-      } catch (error) {
-        failedMesh(String(error));
-        return;
-      }
-      graphicsReadyMs = performance.now() - bootStart;
-      meshReady = true;
-      for (const run of pending.splice(0)) run();
-    };
-    worker.onerror = (event) => failedMesh(event.message);
-    worker.onmessageerror = () => failedMesh("Respuesta del worker ilegible");
-    const request: MeshRequest = { kinds: voxelKinds, previewSeed, previewKit, previewRole };
-    worker.postMessage(request);
     // Start the links while the worker generates recipes, before any draw waits for them.
     const beforeCompile = performance.now();
     withGraphicsSamples(() => meshes.precompile(geometry, () => renderer.compile(scene, camera)));
@@ -1488,6 +1624,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
         tris: renderer.info.render.triangles,
         meshReady,
         meshError,
+        boot: { ...bootStatus },
         previewMetrics,
         previewRole,
         kit: kitMetrics,

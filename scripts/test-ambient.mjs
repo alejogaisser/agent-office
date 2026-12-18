@@ -2,6 +2,8 @@
 // F9: the ambient at rest, the rest criterion of F1 (redefined) and the sky theme, on `vite dev` with a fake clock.
 // F10: the animation cases, `f10a.*` (camera, switches), `f10b.*` (living world) and `f10.reduced`; later sessions add
 // `f10d.*`; F10c adds `f10c.*` (characters); F10d adds `f10d.*` (events: rise, messenger, sparkle, sink, end).
+// fixes-a adds `fixes.worker-*` (`?qa-worker=error|hang|garbage|fail-once`: notice, main-thread fallback, «Reintentar»);
+// they open with `waitReady: false` and poll the boot in real time before moving the clock.
 //
 //   node scripts/test-ambient.mjs [case,case]        (or `npm run test:ambient [case,case]` from ui/)
 //
@@ -90,7 +92,7 @@ const expect = (cond, why) => { if (!cond) throw new Check(why); };
  * Opens the islands fixture in a fresh context and returns once the scene settled after the script. With `at` (ms of
  * the fixture script) it stops there instead, without waiting for the scene to settle.
  */
-async function open(browser, { query = "", reducedMotion = "no-preference", init, at, fixture = "islas" } = {}) {
+async function open(browser, { query = "", reducedMotion = "no-preference", init, at, fixture = "islas", waitReady = true } = {}) {
   const context = await browser.newContext({
     viewport: { width: 640, height: 400 }, deviceScaleFactor: 1, timezoneId: "UTC", locale: "es-AR", reducedMotion,
   });
@@ -104,6 +106,11 @@ async function open(browser, { query = "", reducedMotion = "no-preference", init
   await page.clock.install({ time: T0 });
   await page.clock.pauseAt(T0 + 1000);
   await page.goto(`${base}/?fixture=${fixture}${query}`);
+  if (!waitReady) {
+    // fixes-a: only until the boot started (the worker cases drive the rest themselves).
+    await until(page, () => (window.__aoScene?.stats().boot?.attempts ?? 0) >= 1, "el arranque no empezó");
+    return { context, page, errors };
+  }
   const deadline = Date.now() + 60000;
   for (;;) {
     const ready = await page.evaluate(() => {
@@ -120,6 +127,23 @@ async function open(browser, { query = "", reducedMotion = "no-preference", init
     await page.clock.fastForward(at);
     return { context, page, errors };
   }
+  await finish(page);
+  return { context, page, errors };
+}
+
+/** Polls `fn` in the page in real time (the fake clock stays put) until it returns something truthy. */
+async function until(page, fn, why, ms = 60000) {
+  const deadline = Date.now() + ms;
+  for (;;) {
+    const value = await page.evaluate(fn).catch(() => null);
+    if (value) return value;
+    if (Date.now() > deadline) throw new Check(why);
+    await sleep(50);
+  }
+}
+
+/** Runs the fixture script to its end on the fake clock and waits for the scene to settle. */
+async function finish(page) {
   await page.clock.fastForward(AFTER_SCRIPT);
   await page.clock.runFor(3000);
   // The chat keeps reading the script's story lines after it ends, and each speaker moves the camera: wait for it.
@@ -130,7 +154,6 @@ async function open(browser, { query = "", reducedMotion = "no-preference", init
   }
   await page.clock.runFor(2000);
   await settle(page);
-  return { context, page, errors };
 }
 
 const stats = (page) => page.evaluate(() => window.__aoScene.stats());
@@ -242,6 +265,58 @@ async function samples(page, ms, every, pick, arg) {
     out.push({ t, v: await page.evaluate(pick, arg) });
   }
   return out;
+}
+
+// fixes-a: the worker failure cases (`?qa-worker=…`).
+const bootNotice = (kind) => document.querySelector(`.voxel-empty[data-boot="${kind}"]`) !== null;
+const lodSum = (lod) => lod.near + lod.mid + lod.far;
+let normalLod = null;
+/** `stats().lod` of the normal boot after the script, measured once and shared by the worker cases. */
+async function baselineLod(browser) {
+  if (normalLod) return normalLod;
+  const { context, page } = await open(browser);
+  try {
+    normalLod = (await stats(page)).lod;
+    return normalLod;
+  } finally { await context.close(); }
+}
+
+/** The fallback cases: the notice shows before the clock moves, then the main thread builds the world. */
+async function fallbackCase(browser, qa) {
+  const { context, page, errors } = await open(browser, { query: `&qa-worker=${qa}`, waitReady: false });
+  try {
+    await until(page, () => window.__aoScene.stats().boot.state === "fallback", "no pasó al fallback");
+    expect(await page.evaluate(bootNotice, "fallback"), "sin aviso data-boot=fallback antes de mover el reloj");
+    const role = await page.evaluate(() => document.querySelector('.voxel-empty[data-boot="fallback"]').getAttribute("role"));
+    expect(role === "status", `role=${role}`);
+    return await fallbackReady(browser, page, errors, "fallback");
+  } finally { await context.close(); }
+}
+
+async function fallbackReady(browser, page, errors, label) {
+  await page.clock.runFor(3000);
+  await until(page, () => window.__aoScene.stats().boot.state !== "fallback", "el fallback no terminó");
+  const s = await stats(page);
+  expect(JSON.stringify({ state: s.boot.state, source: s.boot.source, attempts: s.boot.attempts })
+    === '{"state":"ready","source":"main","attempts":1}', `boot=${JSON.stringify(s.boot)}`);
+  expect(s.meshReady === true, "meshReady=false");
+  expect(!(await page.evaluate(() => document.querySelector(".voxel-empty[data-boot]") !== null)), "el aviso sigue en pantalla");
+  await finish(page);
+  const lod = (await stats(page)).lod;
+  const normal = await baselineLod(browser);
+  expect(lodSum(lod) === lodSum(normal), `lod=${JSON.stringify(lod)} (normal ${JSON.stringify(normal)})`);
+  expect(!errors.length, errors.join("; "));
+  return `${label}: aviso antes del reloj, boot=main/1 ("${s.boot.error}"), lod ${JSON.stringify(lod)} = normal ${JSON.stringify(normal)}, 0 pageerror`;
+}
+
+/** Hue (degrees) and saturation (0–1, HSL) of a computed `rgb(…)`/`rgba(…)` color. */
+function hueSat(css) {
+  const [r, g, b] = css.match(/[\d.]+/g).slice(0, 3).map((v) => Number(v) / 255);
+  const max = Math.max(r, g, b), min = Math.min(r, g, b), l = (max + min) / 2, d = max - min;
+  if (d === 0) return { hue: 0, sat: 0 };
+  const sat = d / (1 - Math.abs(2 * l - 1));
+  const hue = max === r ? 60 * (((g - b) / d) % 6) : max === g ? 60 * ((b - r) / d + 2) : 60 * ((r - g) / d + 4);
+  return { hue: (hue + 360) % 360, sat };
 }
 
 const allOn = () => { try { localStorage.setItem("ao.motion", JSON.stringify({ world: true, agents: true, autoOrbit: true })); } catch { /* ignore */ } };
@@ -1089,6 +1164,72 @@ const cases = {
       expect(after.events.active === 0 && after.events.messengers === 0 && after.events.sparkles === 0, `events=${JSON.stringify(after.events)}`);
       expect(after.events.total.messenger === before.messenger && after.events.total.rise === before.rise, "el relay registró un evento");
       return `frames +0, live todo en false, lifts 0 salvo ${sunk.length} hundidas (−${SINK}), wind 0, ${s.agents.length} personajes quietos, relay → events.active=0`;
+    } finally { await context.close(); }
+  },
+  // fixes-a AC7: the worker throws → notice, main-thread fallback, the same world.
+  async "fixes.worker-error"(browser) {
+    return fallbackCase(browser, "error");
+  },
+  // fixes-a AC8: the request is never sent → the 15 s timeout, then the fallback.
+  async "fixes.worker-hang"(browser) {
+    const { context, page, errors } = await open(browser, { query: "&qa-worker=hang", waitReady: false });
+    try {
+      const first = await stats(page);
+      expect(first.boot.timeoutMs === 15000, `timeoutMs=${first.boot.timeoutMs}`);
+      await page.clock.runFor(14900);
+      const before = await stats(page);
+      expect(before.boot.state === "loading", `a 14,9 s state=${before.boot.state}`);
+      expect(!(await page.evaluate(() => document.querySelector(".voxel-empty[data-boot]") !== null)), "aviso antes del timeout");
+      await page.clock.runFor(200);
+      expect(await page.evaluate(bootNotice, "fallback"), "sin aviso data-boot=fallback a 15,1 s");
+      return await fallbackReady(browser, page, errors, "timeoutMs=15000, loading a 14,9 s, fallback a 15,1 s");
+    } finally { await context.close(); }
+  },
+  // fixes-a AC9: an unreadable answer ({ nope: 1 }) → the fallback.
+  async "fixes.worker-garbage"(browser) {
+    return fallbackCase(browser, "garbage");
+  },
+  // fixes-a AC10: worker and fallback fail in attempt 1 → alert with «Reintentar» (keyboard), attempt 2 by the worker.
+  async "fixes.worker-retry"(browser) {
+    const { context, page, errors } = await open(browser, { query: "&qa-worker=fail-once", waitReady: false });
+    try {
+      await until(page, () => window.__aoScene.stats().boot.state === "fallback", "no pasó al fallback");
+      await page.clock.runFor(100);
+      await until(page, () => window.__aoScene.stats().boot.state === "failed", "no llegó a failed");
+      const notice = await page.evaluate(() => {
+        const el = document.querySelector('.voxel-empty[data-boot="failed"]');
+        const button = el?.querySelector("button");
+        const colors = (node) => { const c = getComputedStyle(node); return [c.color, c.borderColor, c.backgroundColor]; };
+        return el && { role: el.getAttribute("role"), text: el.textContent, button: button?.textContent ?? null,
+          colors: [...colors(el), ...(button ? colors(button) : [])] };
+      });
+      expect(notice, "sin aviso data-boot=failed");
+      expect(notice.role === "alert", `role=${notice.role}`);
+      expect(notice.text.includes("No se pudo preparar el mundo."), `texto=${notice.text}`);
+      expect(notice.button === "Reintentar", `botón=${notice.button}`);
+      for (const color of notice.colors) {
+        const { hue, sat } = hueSat(color);
+        expect(!((hue >= 330 || hue <= 20) && sat >= 0.35), `color rojizo ${color} (h=${hue.toFixed(0)} s=${sat.toFixed(2)})`);
+      }
+      let tabs = 0;
+      for (; tabs < 80; tabs++) {
+        await page.keyboard.press("Tab");
+        if (await page.evaluate(() => document.activeElement?.closest('.voxel-empty[data-boot="failed"]') !== null
+          && document.activeElement?.tagName === "BUTTON")) break;
+      }
+      expect(tabs < 80, "Tab no llegó al botón Reintentar");
+      await page.keyboard.press("Enter");
+      await until(page, () => window.__aoScene.stats().boot.state === "ready", "el reintento no terminó");
+      const s = await stats(page);
+      expect(JSON.stringify({ state: s.boot.state, source: s.boot.source, attempts: s.boot.attempts })
+        === '{"state":"ready","source":"worker","attempts":2}', `boot=${JSON.stringify(s.boot)}`);
+      expect(!(await page.evaluate(() => document.querySelector(".voxel-empty[data-boot]") !== null)), "el aviso sigue en pantalla");
+      await finish(page);
+      const lod = (await stats(page)).lod;
+      const normal = await baselineLod(browser);
+      expect(JSON.stringify(lod) === JSON.stringify(normal), `lod=${JSON.stringify(lod)} (normal ${JSON.stringify(normal)})`);
+      expect(!errors.length, errors.join("; "));
+      return `alert + «Reintentar» sin rojo (${notice.colors.join(" ")}), ${tabs + 1} Tab + Enter → boot=worker/2, lod ${JSON.stringify(lod)} = normal`;
     } finally { await context.close(); }
   },
 };

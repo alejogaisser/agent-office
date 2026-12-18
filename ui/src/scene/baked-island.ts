@@ -1,11 +1,10 @@
-import { decodeGrid, materialKind, measureGrid, occupiedCells } from "./baked/grid.mjs";
-import { composedRoles } from "./baked/roles.mjs";
+import { decodeGrid, measureGrid } from "./baked/grid.mjs";
 import type { VoxelKind } from "./voxel-materials";
 import { meshRecipeData } from "./voxel-mesh";
-import { recipeFromBlocks, type Block, type RecipeId } from "./voxel-recipes";
+import { blocksOf } from "./voxel-mesh-batch";
+import { recipeFromBlocks, type RecipeId } from "./voxel-recipes";
 
-// Recipes whose baked grid carries the architecture (F7 Main, F8 every role), never merged with the old recipes.
-const bakedArchitecture: ReadonlySet<RecipeId> = new Set<RecipeId>(["observatorio", ...composedRoles]);
+export { meshRoleIsland } from "./voxel-mesh-batch";
 
 // Inline the compressed grids in the worker module for the packaged app's CSP.
 const roleAssets = import.meta.glob<string>("./baked/roles/*.rle", { eager: true, query: "?url&inline", import: "default" });
@@ -17,9 +16,6 @@ async function readGrid(url: string) {
   return { grid: decodeGrid(bytes), bytes: bytes.length };
 }
 
-const blocksOf = (grid: ReturnType<typeof decodeGrid>): Block[] => occupiedCells(grid)
-  .map(({ x, y, z, value }) => ({ x, y, z, kind: materialKind[value] as VoxelKind }));
-
 export function loadRoleGrid(id: RecipeId) {
   const asset = roleAssets[`./baked/roles/${id}.rle`];
   const header = asset?.indexOf(";base64,") ?? -1;
@@ -28,13 +24,6 @@ export function loadRoleGrid(id: RecipeId) {
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < bytes.length; i++) bytes[i] = binary.charCodeAt(i);
   return decodeGrid(bytes);
-}
-
-export function meshRoleIsland(id: RecipeId, grid: ReturnType<typeof loadRoleGrid>, layers: VoxelKind[]) {
-  if (!bakedArchitecture.has(id)) throw new Error(`Falta la arquitectura horneada de ${id}`);
-  const recipe = meshRecipeData(recipeFromBlocks(id, blocksOf(grid)), layers);
-  recipe.footprint = [grid.width, grid.depth];
-  return recipe;
 }
 
 export async function loadBakedIsland(seed: string, layers: VoxelKind[]) {
