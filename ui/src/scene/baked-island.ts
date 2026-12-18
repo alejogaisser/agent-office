@@ -1,21 +1,10 @@
-import { decodeGrid, material, measureGrid, occupiedCells } from "./baked/grid.mjs";
+import { decodeGrid, materialKind, measureGrid, occupiedCells } from "./baked/grid.mjs";
 import type { VoxelKind } from "./voxel-materials";
 import { meshRecipeData } from "./voxel-mesh";
 import { makeIsland, recipeFromBlocks, type Block, type RecipeId } from "./voxel-recipes";
 
-const kinds: Record<Exclude<(typeof material)[keyof typeof material], 0>, VoxelKind> = {
-  [material.slate]: "slate",
-  [material.shale]: "shale",
-  [material.earth]: "earth",
-  [material.grass]: "grass",
-  [material.moss]: "moss",
-  [material.limestone]: "limestone",
-  [material.root]: "earth",
-  [material.vine]: "leaves",
-  [material.trunk]: "oak",
-  [material.leaves]: "leaves",
-  [material.water]: "water",
-};
+// Recipes whose baked grid already carries the architecture (F7): they are not merged with makeIsland.
+const bakedArchitecture: ReadonlySet<RecipeId> = new Set(["observatorio"]);
 
 // Inline the compressed grids in the worker module for the packaged app's CSP.
 const roleAssets = import.meta.glob<string>("./baked/roles/*.rle", { eager: true, query: "?url&inline", import: "default" });
@@ -28,7 +17,7 @@ async function readGrid(url: string) {
 }
 
 const blocksOf = (grid: ReturnType<typeof decodeGrid>): Block[] => occupiedCells(grid)
-  .map(({ x, y, z, value }) => ({ x, y, z, kind: kinds[value as keyof typeof kinds] }));
+  .map(({ x, y, z, value }) => ({ x, y, z, kind: materialKind[value] as VoxelKind }));
 
 export function loadRoleGrid(id: RecipeId) {
   const asset = roleAssets[`./baked/roles/${id}.rle`];
@@ -41,6 +30,11 @@ export function loadRoleGrid(id: RecipeId) {
 }
 
 export function meshRoleIsland(id: RecipeId, grid: ReturnType<typeof loadRoleGrid>, layers: VoxelKind[]) {
+  if (bakedArchitecture.has(id)) {
+    const recipe = meshRecipeData(recipeFromBlocks(id, blocksOf(grid)), layers);
+    recipe.footprint = [grid.width, grid.depth];
+    return recipe;
+  }
   const original = makeIsland(id);
   const key = (x: number, y: number, z: number) => `${x},${y},${z}`;
   const blocks = new Map<string, Block>();

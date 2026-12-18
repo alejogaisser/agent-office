@@ -5,6 +5,8 @@ import { parseArgs, isDeepStrictEqual } from "node:util";
 import {
   cellAt, decodeGrid, encodeGrid, gridIndex, material as m, measureGrid, neighbors, occupiedCells,
 } from "../ui/src/scene/baked/grid.mjs";
+import { bakeMainIsland } from "./citadel/compose.mjs";
+import { summary } from "./citadel/measure.mjs";
 
 const directory = new URL("../ui/src/scene/baked/", import.meta.url);
 const { values } = parseArgs({
@@ -173,10 +175,16 @@ function writeGrid(file, bytes) {
 writeGrid(new URL(`test-${seed}.rle`, directory), bytes);
 if (values.roles) {
   const profiles = [
-    ["observatorio", 96, 80, 171], ["estudio", 48, 44, 223], ["taller", 56, 46, 277],
+    ["estudio", 48, 44, 223], ["taller", 56, 46, 277],
     ["banco", 48, 48, 331], ["radar", 40, 40, 397], ["archivo", 54, 48, 449],
     ["puesto", 44, 52, 503], ["refugio", 42, 40, 557],
   ];
+  // F7: Main is composed at native size (citadel/), never scaled.
+  const main = bakeMainIsland(171);
+  const mainBytes = encodeGrid(main.grid);
+  writeGrid(new URL("roles/observatorio.rle", directory), mainBytes);
+  console.log(JSON.stringify({ role: "observatorio", width: main.grid.width, depth: main.grid.depth, bytes: mainBytes.length,
+    ...summary(main) }));
   for (const [role, width, depth, roleSeed] of profiles) {
     const source = generate(roleSeed);
     const occupied = occupiedCells(source);

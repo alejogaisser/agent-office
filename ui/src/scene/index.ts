@@ -1313,6 +1313,20 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
           return main ? (main.solid.indices.length + main.liquid.indices.length) / 3 : 0;
         })(),
         adds: measuredAdds,
+        heights: [...islands].map(([id, i]) => ({ id, recipeId: i.recipe.id, height: i.recipe.top - i.recipe.bottom })),
+        mainScreen: (() => {
+          const main = islands.get(model?.main.agentId ?? "");
+          if (!main) return undefined;
+          const b = islandBox(main);
+          const xs: number[] = [], ys: number[] = [];
+          for (const x of [b.min.x, b.max.x]) for (const y of [b.min.y, b.max.y]) for (const z of [b.min.z, b.max.z]) {
+            const p = new Vector3(x, y, z).project(camera);
+            xs.push((p.x + 1) / 2);
+            ys.push((1 - p.y) / 2);
+          }
+          const r = (v: number) => Math.round(v * 1000) / 1000;
+          return [r(Math.min(...xs)), r(Math.min(...ys)), r(Math.max(...xs)), r(Math.max(...ys))];
+        })(),
         cuts: [...islands].map(([id, island]) => ({
           id, mark: island.model.mark, dormant: meshes.dormant(id), cut: islandCut(island, performance.now()),
           bottom: island.recipe.bottom, top: island.recipe.top,

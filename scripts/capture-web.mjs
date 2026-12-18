@@ -204,8 +204,13 @@ async function capturePage(page, pose, errors) {
   const meshStats = s.mainTriangles === undefined ? "" : ` mainTris=${s.mainTriangles} workerMs=${s.workerMs.toFixed(1)}`;
   const previewStats = s.previewMetrics ? ` preview=${JSON.stringify(s.previewMetrics)}` : "";
   const kitStats = s.kit ? ` kit=exhibits=${s.kit.exhibits} arches=${s.kit.arches.join(",")} spires=${s.kit.spires.map((r) => r.toFixed(1)).join(",")}` : "";
+  const mainHeight = s.heights?.find((h) => h.recipeId === "observatorio")?.height;
+  const otherHeights = (s.heights ?? []).filter((h) => h.recipeId !== "observatorio").map((h) => h.height);
+  const vac4 = mainHeight !== undefined && otherHeights.length
+    ? ` vac4=${mainHeight}/${Math.max(...otherHeights)}=${(mainHeight / Math.max(...otherHeights)).toFixed(2)}` : "";
+  const screen = s.mainScreen ? ` mainScreen=${s.mainScreen.join(",")}` : "";
   const lodStats = s.lod ? ` lod=${s.lod.near}/${s.lod.mid}/${s.lod.far} shadow=${s.shadow?.id ?? ""}` : "";
-  console.log(`${captureName}-${pose} ${rel} sha256=${sha} tris=${s.tris} calls=${s.calls} voxels=${s.voxels} islands=${s.islands} labels=${labels} overlap=${s.overlap} frames=${s.frames} fit=${s.fit} buildMs=0.0(reloj congelado)${meshStats}${lodStats}${previewStats}${kitStats}`);
+  console.log(`${captureName}-${pose} ${rel} sha256=${sha} tris=${s.tris} calls=${s.calls} voxels=${s.voxels} islands=${s.islands} labels=${labels} overlap=${s.overlap} frames=${s.frames} fit=${s.fit} buildMs=0.0(reloj congelado)${meshStats}${vac4}${screen}${lodStats}${previewStats}${kitStats}`);
   return { code: 0 };
 }
 
