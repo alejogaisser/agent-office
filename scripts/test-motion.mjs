@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // F10: pure tests of the animation (no browser). Bundles ui/src/motion-prefs.ts and ui/src/scene/voxel-motion.ts with
 // Vite's esbuild (as test-roles.mjs) and checks them; later sessions add their cases here (float.*, route.lift,
-// spots.edge, sink.*). F10c adds the agents' pure parts (voxel-agents.ts, three bundled in). Output: `CHECK <name> ok` or `FAIL <name>: <why>`; exit 1 if any fails.
+// spots.edge, sink.*). F10d adds events.lengths, rise.lift and sink.*. F10c adds the agents' pure parts (voxel-agents.ts, three bundled in). Output: `CHECK <name> ok` or `FAIL <name>: <why>`; exit 1 if any fails.
 //
 //   node scripts/test-motion.mjs        (or `npm run test:motion` from ui/)
 import { createRequire } from "node:module";
@@ -239,6 +239,75 @@ check("palette.nored", () => {
   }
   ok(!reds.length, `rojos: ${reds.join(", ")}`);
   return `${present.length}/${files.length} módulos, ${motion.AGENT_TONES.length} tonos de personajes`;
+});
+
+// F10d · Events: fixed lengths, rise, sink and revive.
+check("events.lengths", () => {
+  const got = { RISE_MS: motion.RISE_MS, RISE_DEPTH: motion.RISE_DEPTH, DUST_MS: motion.DUST_MS, TRAVEL_MS: motion.TRAVEL_MS,
+    SPARKLE_MS: motion.SPARKLE_MS, SINK_MS: motion.SINK_MS, SINK: motion.SINK, REVIVE_MS: motion.REVIVE_MS };
+  const want = { RISE_MS: 1400, RISE_DEPTH: 18, DUST_MS: 600, TRAVEL_MS: 1100, SPARKLE_MS: 700, SINK_MS: 900, SINK: 1.2, REVIVE_MS: 600 };
+  ok(same(got, want), JSON.stringify(got));
+  // Each event ends within half a 1/12 s step of its length, and jumps to its end with -Infinity.
+  for (const ms of [1400, 600, 1100, 700, 900]) {
+    const end = [...Array(4000).keys()].find((e) => motion.eventProgress(0, e, ms) === 1);
+    ok(Math.abs(end - ms) <= 42, `${ms} ms termina a ${end}`);
+    ok(motion.eventProgress(-Infinity, 0, ms) === 1, "-Infinity no salta al final");
+  }
+});
+
+check("rise.lift", () => {
+  const D = motion.RISE_DEPTH;
+  ok(motion.riseLift(null, 5) === 0, "sin subida ≠ 0");
+  ok(motion.riseLift(1000, 1000) === -D && motion.riseLift(1000, 1030) === -D, `arranque ${motion.riseLift(1000, 1030)}`);
+  let last = -Infinity;
+  for (let e = 0; e <= 1500; e += 10) {
+    const y = motion.riseLift(1000, 1000 + e);
+    ok(y >= last - 1e-12 && y <= 0, `no monótona en ${e}: ${y}`);
+    last = y;
+  }
+  ok(motion.riseLift(1000, 1000 + motion.RISE_MS) === 0, "no llega a 0 en RISE_MS");
+  ok(motion.islandLift("main", 3, false, -4) === -4 && motion.islandLift("main", 3, true, -4) === motion.floatLift("main", 3) - 4,
+    "islandLift ≠ flotación + evento");
+});
+
+check("sink.preloaded", () => {
+  // Already done when first seen: sunk at once, no animation, dormant tint.
+  const s = motion.markEvent(undefined, undefined, true, 5000, true);
+  ok(s.doneAt === -Infinity, `doneAt=${s.doneAt}`);
+  for (const now of [5000, 5001, 9000]) ok(motion.markLift(s, now) === -motion.SINK && motion.markDim(s, now) === 1, `lift ${motion.markLift(s, now)}`);
+  ok(!motion.markMoving(s, 5000), "se mueve");
+  const fresh = motion.markEvent(undefined, undefined, false, 5000, true);
+  ok(motion.markLift(fresh, 5000) === 0 && !motion.markMoving(fresh, 5000), "isla nueva no done hundida");
+  // work → done sinks over SINK_MS; without animation it jumps.
+  const live = motion.markEvent(fresh, false, true, 6000, true);
+  ok(motion.markLift(live, 6000) === 0 && motion.markMoving(live, 6000), "no arranca en 0");
+  ok(motion.markLift(live, 6000 + motion.SINK_MS) === -motion.SINK && !motion.markMoving(live, 6000 + motion.SINK_MS), "no llega a −SINK");
+  const jump = motion.markEvent(fresh, false, true, 6000, false);
+  ok(motion.markLift(jump, 6000) === -motion.SINK, "sin animación no salta");
+  return `−${motion.SINK} al aparecer, ${motion.SINK_MS} ms al terminar`;
+});
+
+check("sink.revive", () => {
+  const sunk = motion.markEvent(undefined, undefined, true, 0, true);
+  const back = motion.markEvent(sunk, true, false, 1000, true);
+  ok(back.doneAt === null && back.reviveAt === 1000 && back.from === -motion.SINK, JSON.stringify(back));
+  ok(motion.markLift(back, 1000) === -motion.SINK, `arranque ${motion.markLift(back, 1000)}`);
+  let last = -Infinity;
+  let end = null;
+  for (let e = 0; e <= motion.REVIVE_MS + 100; e += 1) {
+    const y = motion.markLift(back, 1000 + e);
+    ok(y >= last - 1e-12, `baja en ${e}`);
+    if (y === 0 && end === null) end = e;
+    last = y;
+  }
+  // Back at 0 in REVIVE_MS, within half a 1/12 s step.
+  ok(end !== null && Math.abs(end - motion.REVIVE_MS) <= 42, `vuelve a 0 a ${end} ms`);
+  ok(motion.markDim(back, 1000 + end) === 0 && !motion.markMoving(back, 1000 + end), "tinte o movimiento sin terminar");
+  // Mid-sink back to work: starts from the depth it had.
+  const half = motion.markEvent(motion.markEvent(undefined, undefined, false, 0, true), false, true, 0, true);
+  const early = motion.markEvent(half, true, false, 450, true);
+  ok(Math.abs(early.from - motion.markLift(half, 450)) < 1e-12 && early.from > -motion.SINK && early.from < 0, `desde ${early.from}`);
+  return `−${motion.SINK} → 0 en ${end} ms`;
 });
 
 process.exit(failed ? 1 : 0);

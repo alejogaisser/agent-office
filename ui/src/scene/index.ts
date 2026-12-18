@@ -12,7 +12,7 @@ import type { IslandModel, WorldModel } from "../view-models";
 import type { CreateWorld, RelayEvent, WorldApi } from "../world-api";
 import { createVoxelBeam, type VoxelBeamStrip } from "./voxel-beam";
 import { initVoxelDebug } from "./voxel-debug";
-import { islandMeshes } from "./voxel-islands";
+import { islandMeshes, TINTS } from "./voxel-islands";
 import type { MeshedRecipe } from "./voxel-mesh";
 import type { MeshBatch, MeshRequest } from "./voxel-mesh.worker";
 import type { IslandMetrics } from "./baked/grid.mjs";
@@ -28,13 +28,20 @@ import { applyAtmosphere } from "./voxel-atmosphere";
 import { getAtmosphere, onAtmosphere, setAtmosphere, type AtmosphereId } from "../atmosphere";
 import { islandSurfaces } from "./voxel-surfaces";
 import { getMotion, onMotion, setMotion, type MotionPrefs } from "../motion-prefs";
-import { autoOrbitAngle, islandLift, quantize, routeLift, WIND_AMPLITUDE } from "./voxel-motion";
+import {
+  autoOrbitAngle, eventProgress, islandLift, markDim, markEvent, markLift, markMoving, quantize, routeLift, TRAVEL_MS,
+  WIND_AMPLITUDE, type MarkState,
+} from "./voxel-motion";
 import { createLife } from "./voxel-life";
 import { createAgents } from "./voxel-agents";
+import { createEvents } from "./voxel-events";
 
 const BUILD = 860;
-const TRAVEL = 630;
+// F10d: a messenger bird carries the packet (630 ms was a blur for a bird).
+const TRAVEL = TRAVEL_MS;
 const PULSE = 610;
+/** F10d: frame wait while an event runs (60 fps). */
+const EVENT_WAIT = 1000 / 60 - 3;
 const FLIGHT_MS = 800;
 const MANUAL_MS = 8000;
 // F10a: the automatic turn starts after this long without input (when «Giro automático» is on).
@@ -201,6 +208,10 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   const life = createLife(scene, geometry);
   // F10c: one cube character per visible island.
   const agents = createAgents(scene, geometry);
+  // F10d: fixed-length events (rise dust, messenger birds, sparkles) and each island's done state (sink, revive).
+  const events = createEvents(scene, geometry, (id) => islands.get(id));
+  const marks = new Map<string, MarkState>();
+  let eventsActive = 0;
   // After islandSurfaces read the base emissive intensities: the theme scales the shared materials.
   let atmosphere = getAtmosphere();
   const atmosphereTargets = { scene, hemisphere, sun: sunlight, renderer, sky, glow, materials, baseEmissive };
@@ -713,7 +724,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       const transfers = queued.filter((item) => item.path === route).map((item) => ({
         outbound: item.outbound,
         reverse: item.from !== route.from,
-        travel: clamp((now - item.start) / TRAVEL),
+        travel: eventProgress(item.start, now, TRAVEL),
       }));
       const first = transfers[0];
       const idle = route.fixtureOnly ? fixtureLantern : idleLantern;
@@ -802,7 +813,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     for (const island of islands.values()) {
       const { top } = island.recipe;
       const progress = island.building === null ? 1 : clamp((now - island.building) / BUILD);
-      meshes.apply(island, islandCut(island, now));
+      meshes.apply(island, islandCut(island, now), markDim(marks.get(island.model.agentId), now));
       if (progress === 1 && island.building !== null) {
         island.building = null;
         labelsDirty = true;
@@ -876,29 +887,20 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     for (const item of queued) {
       if (now < item.start) continue;
       const { from, to, path } = item;
-      const travel = clamp((now - item.start) / TRAVEL);
+      const travel = eventProgress(item.start, now, TRAVEL);
       const origin = islands.get(from)?.center;
       const destination = islands.get(to)?.center;
       if (!origin || !destination) continue;
       const tone = item.outbound ? "gold" : "violet";
       if (!item.arrived) activeRelay = { from, to, progress: travel, tone };
-      if (travel < 1) {
-        const cells = path.points;
-        if (cells.length > 1) {
-          const k = (from === path.from ? travel : 1 - travel) * (cells.length - 1);
-          project.copy(cells[Math.floor(k)]).lerp(cells[Math.ceil(k)], k % 1);
-        } else {
-          project.copy(origin).lerp(destination, travel);
-        }
-        const offset = queued.indexOf(item) % 3 * 0.45;
-        const y = project.y + 0.12 + offset;
-        const color = item.outbound ? outboundLantern : inboundLantern;
-        push({ x: project.x, y, z: project.z, kind: "packet", size: 0.97 }, 0, 0, 0, color);
-        movingLamps.push({ x: project.x, y, z: project.z });
-      } else if (!item.arrived) {
+      // F10d: the packet rides a messenger bird (voxel-events.ts); here only its arrival.
+      if (travel >= 1 && !item.arrived) {
         item.arrived = true;
         pulses++;
         pulsesUntil.set(to, { end: now + PULSE, outbound: item.outbound });
+        // A returned packet lands with sparkles at the bridge's end, on the exact arrival time.
+        const end = to === path.to ? path.points.at(-1) : path.points[0];
+        if (!item.outbound && end) events.sparkle(to, item.start + TRAVEL, end);
         worldDirty = true;
       }
     }
@@ -948,19 +950,23 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     // F10b: the living world hangs off the same phase as the water (12 steps per second, 0 without the ambient).
     const t = animated ? quantize(now / 1000) : 0;
     const worldLive = animated && motion.world;
-    if (floatIslands(t, worldLive)) {
+    if (floatIslands(t, worldLive, now)) {
       worldDirty = labelsDirty = true;
     }
     wind.value = worldLive ? WIND_AMPLITUDE : 0;
     updateDetail(now);
     const building = [...islands.values()].some((island) => island.building !== null);
     if (treeDirty || building) renderer.shadowMap.needsUpdate = true;
-    const shouldAnimate = queued.length > 0 || pulsesUntil.size > 0 || building;
+    // F10d: events and sinks draw until they end, then nothing (D12).
+    const marksBusy = [...marks.values()].some((state) => markMoving(state, now));
+    if (marksBusy) worldDirty = true;
+    const shouldAnimate = queued.length > 0 || pulsesUntil.size > 0 || building || events.busy() || marksBusy;
     const reload = worldDirty || building;
     if (reload) liftRoutes();
     if (reload) assemble(now);
     if (shouldAnimate || batch.get("packet")?.count) updateEffects(now);
     if (reload || shouldAnimate) drawLinks(now, reload);
+    eventsActive = events.update(now, lifts) + [...marks.values()].filter((state) => markMoving(state, now)).length;
     voxels = (trace ? trace.core.count + trace.plate.count + trace.leaf.count : 0)
       + [...batch.values()].reduce((total, mesh) => total + mesh.count, 0)
       + [...islands.values()].reduce((total, island) => total + island.recipe.blocks.length / 4, 0);
@@ -994,18 +1000,24 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     else {
       const waits: number[] = [];
       if (animated && shouldAnimate) waits.push(Math.max(4, 1000 / Math.max(12, fps) - 3));
+      // F10d: events and sinks draw at 60 fps until they end (D12, decision 9), so each lands on its own length.
+      if (animated && eventsActive > 0) waits.push(EVENT_WAIT);
       if (ambientLive) waits.push(Math.max(4, 1000 / fps - 3));
       if (pulsesUntil.size) waits.push(Math.max(4, Math.min(...Array.from(pulsesUntil.values(), ({ end }) => end)) - now + 1));
       if (waits.length) schedule(Math.min(...waits));
     }
   }
 
-  /** Sets every island's float for `t`; true if any moved. DEV `setMotionOverride({lift})` holds them all at one value. */
-  function floatIslands(t: number, live: boolean): boolean {
+  /**
+   * Sets every island's lift for `t` (float) and `now` (F10d rise and sink); true if any moved. DEV
+   * `setMotionOverride({lift})` holds them all at one value.
+   */
+  function floatIslands(t: number, live: boolean, now: number): boolean {
     let changed = false;
     for (const id of lifts.keys()) if (!islands.has(id)) lifts.delete(id);
     for (const [id, island] of islands) {
-      const y = (import.meta.env.DEV ? motionOverride.lift : undefined) ?? islandLift(id, t, live);
+      const y = (import.meta.env.DEV ? motionOverride.lift : undefined)
+        ?? islandLift(id, t, live, events.lift(id, now) + markLift(marks.get(id), now));
       if (lifts.get(id) === y) continue;
       lifts.set(id, y);
       meshes.setLift(id, y, island.center);
@@ -1054,6 +1066,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       routes.clear();
       queued.length = 0;
       pulsesUntil.clear();
+      events.clear();
+      marks.clear();
       focus = null;
       mode = "overview";
       selectedIsland = null;
@@ -1067,6 +1081,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     for (const [id, island] of islands) {
       if (desiredIds.has(id)) continue;
       islands.delete(id);
+      marks.delete(id);
       if (island) geometryChanged = true;
     }
     for (const [id, label] of labels) {
@@ -1074,12 +1089,16 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       label.root.remove();
       labels.delete(id);
     }
+    const animatedNow = ambient && fps > 0 && !reduced.matches && !minimized;
     const remaining = [...desired];
     // Place first-time descendants after their known parents, even when the backend sends them out of order.
     while (remaining.length) {
       const index = remaining.findIndex((agent) => !agent.parentId || islands.has(agent.parentId) || !desiredIds.has(agent.parentId));
       const [agent] = remaining.splice(Math.max(0, index), 1);
       const prior = islands.get(agent.agentId);
+      // F10d: done → sinks (already done when first seen: sunk, no animation); done → work again: rises back.
+      marks.set(agent.agentId, markEvent(marks.get(agent.agentId), prior ? prior.model.mark === "done" : undefined,
+        agent.mark === "done", started, animatedNow));
       const recipe = recipes.get(recipeId(agent.roleKey, agent.agentId === "main"))!;
       const island = createIsland(islands, agent, recipe, started);
       islands.set(agent.agentId, island);
@@ -1131,14 +1150,20 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       expansions++;
       // Once consumed, a repeated event cannot restart the same island during the birth window.
       to.born = -Infinity;
-      if (animated) route.building = to.building = now;
+      if (animated) {
+        route.building = to.building = now;
+        events.rise(event.toAgentId, now);
+      }
     }
     if (animated) {
+      const start = Math.max(now, route.building === null ? now : route.building + BUILD);
       queued.push({
         from: event.fromAgentId, to: event.toAgentId, path: route,
         outbound: spawn,
-        start: Math.max(now, route.building === null ? now : route.building + BUILD), arrived: false,
+        start, arrived: false,
       });
+      events.messenger({ from: event.fromAgentId, to: event.toAgentId, points: route.points,
+        reverse: event.fromAgentId !== route.from, start, outbound: spawn });
     } else {
       pulses++;
       pulsesUntil.set(event.toAgentId, { end: now + PULSE, outbound: spawn });
@@ -1196,6 +1221,13 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     }
     queued.length = 0;
     pulsesUntil.clear();
+    // F10d: every event jumps to its end: no dust, birds or sparkles; sinks and revives at their final depth.
+    events.clear();
+    eventsActive = 0;
+    for (const state of marks.values()) {
+      if (state.doneAt !== null) state.doneAt = -Infinity;
+      if (state.reviveAt !== null) state.reviveAt = -Infinity;
+    }
     worldDirty = treeDirty = true;
   }
 
@@ -1276,6 +1308,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       meshes.dispose();
       life.dispose();
       agents.dispose();
+      events.dispose();
     }
   });
   if (debug) initVoxelDebug(debug, api, () => voxelDiagnostics(api));
@@ -1489,7 +1522,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
           return [r(Math.min(...xs)), r(Math.min(...ys)), r(Math.max(...xs)), r(Math.max(...ys))];
         })(),
         cuts: [...islands].map(([id, island]) => ({
-          id, mark: island.model.mark, dormant: meshes.dormant(id), cut: islandCut(island, performance.now()),
+          id, mark: island.model.mark, dormant: meshes.dormant(id), tint: meshes.tint(id),
+          dim: markDim(marks.get(id), performance.now()), cut: islandCut(island, performance.now()),
           bottom: island.recipe.bottom, top: island.recipe.top,
         })),
         activeRelay,
@@ -1503,6 +1537,9 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
         wind: wind.value,
         ...life.stats(),
         agents: agents.stats(camera, height),
+        events: { ...events.stats(), active: eventsActive },
+        tints: TINTS,
+        marks: Object.fromEntries([...marks].map(([id, state]) => [id, { ...state }])),
         accentPct: voxels ? visibleWork / voxels * 100 : 0,
         overlap,
         camera: {
@@ -1517,6 +1554,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
           coasting: orbitMoving,
         },
         settled: meshReady && !flight && !orbitMoving && !lodMoving && queued.length === 0 && pulsesUntil.size === 0
+          && eventsActive === 0 && !events.busy()
           && ![...islands.values()].some((island) => island.building !== null)
           && ![...routes.values()].some((route) => route.building !== null),
       }),

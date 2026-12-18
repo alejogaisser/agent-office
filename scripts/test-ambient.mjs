@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // F9: the ambient at rest, the rest criterion of F1 (redefined) and the sky theme, on `vite dev` with a fake clock.
 // F10: the animation cases, `f10a.*` (camera, switches), `f10b.*` (living world) and `f10.reduced`; later sessions add
-// `f10d.*`; F10c adds `f10c.*` (characters).
+// `f10d.*`; F10c adds `f10c.*` (characters); F10d adds `f10d.*` (events: rise, messenger, sparkle, sink, end).
 //
 //   node scripts/test-ambient.mjs [case,case]        (or `npm run test:ambient [case,case]` from ui/)
 //
@@ -219,6 +219,29 @@ async function reload(page) {
     if (Date.now() > deadline) throw new Check("no recargó");
     await sleep(50);
   }
+}
+
+// F10d: event lengths (voxel-motion.ts). An event ends within half a 1/12 s step (42 ms) of its length.
+const RISE_MS = 1400, RISE_DEPTH = 18, DUST_MS = 600, TRAVEL_MS = 1100, SPARKLE_MS = 700, SINK_MS = 900, SINK = 1.2;
+const BUILD_MS = 860, PULSE_MS = 610;
+
+/** A real return leg of the fixture world (child island → its parent), for `__aoScene.relay`. */
+async function relayPair(page) {
+  return page.evaluate(() => {
+    const w = window.__ao.world();
+    const child = w.islands.find((i) => i.parentId);
+    return { kind: "return", fromAgentId: child.agentId, toAgentId: child.parentId, atMs: 0 };
+  });
+}
+
+/** Samples `pick(stats)` every `every` ms for `ms`; returns [{ t, v }] with t counted from the call. */
+async function samples(page, ms, every, pick, arg) {
+  const out = [];
+  for (let t = every; t <= ms; t += every) {
+    await page.clock.runFor(every);
+    out.push({ t, v: await page.evaluate(pick, arg) });
+  }
+  return out;
 }
 
 const allOn = () => { try { localStorage.setItem("ao.motion", JSON.stringify({ world: true, agents: true, autoOrbit: true })); } catch { /* ignore */ } };
@@ -679,8 +702,9 @@ const cases = {
   async "f10b.texture"(browser) {
     const { context, page } = await open(browser, { query: "&labels=0&motion=world0&pose=island-close&qa-ambient=0" });
     try {
-      // Ambient off: the water and lanterns stand still between the two captures.
-      await page.evaluate(() => window.__aoScene.setAmbient(12, false));
+      // Ambient off: the water and lanterns stand still between the two captures. F10d: every island held at lift 0
+      // first (finished islands otherwise sit sunk at −SINK, and the override would move them 1,45 instead of 0,25).
+      await page.evaluate(() => { window.__aoScene.setAmbient(12, false); window.__aoScene.setMotionOverride({ lift: 0 }); });
       await page.clock.runFor(1000);
       const a = (await page.screenshot({ animations: "disabled" })).toString("base64");
       await page.evaluate(() => { window.__aoScene.setMotionOverride({ lift: 0.25 }); window.__aoScene.nudge(0.25); });
@@ -902,6 +926,137 @@ const cases = {
       return `${note}; «!» visible y quieto`;
     } finally { await context.close(); }
   },
+  // AC29: a new island rises RISE_DEPTH over RISE_MS with dust, on top of the 0028 cut reveal.
+  async "f10d.rise"(browser) {
+    const { context, page } = await open(browser, { at: 10000, query: "&motion=world0" });
+    try {
+      const before = (await stats(page)).events.total.rise;
+      await page.clock.runFor(9);
+      await page.clock.runFor(16);
+      const s0 = await stats(page);
+      const id = s0.events.rising[0];
+      expect(id, `ninguna isla subiendo: ${JSON.stringify(s0.events)}`);
+      expect(s0.lifts[id] <= -0.9 * RISE_DEPTH, `arranca en ${s0.lifts[id]}`);
+      const cut = s0.cuts.find((c) => c.id === id);
+      expect(cut && cut.cut < cut.top, "sin corte de aparición");
+      const list = await samples(page, 2200, 20, (i) => { const s = window.__aoScene.stats(); return { lift: s.lifts[i], dust: s.events.dust, total: s.events.total.rise }; }, id);
+      const at = (x) => 16 + x.t;
+      const arrival = list.find((x, k) => list.slice(k).every((y) => y.v.lift === 0));
+      expect(arrival && Math.abs(at(arrival) - RISE_MS) <= 50, `llega a su flotación a ${arrival && at(arrival)} ms`);
+      const lifts = list.map((x) => x.v.lift);
+      expect(lifts.every((y, k) => k === 0 || y >= lifts[k - 1] - 1e-9), "la subida no es monótona");
+      const during = list.filter((x) => at(x) < RISE_MS);
+      expect(during.every((x) => x.v.dust > 0), `sin polvo en ${during.filter((x) => !x.v.dust).map(at).join(",")}`);
+      const after = list.filter((x) => at(x) >= RISE_MS + DUST_MS);
+      expect(after.length && after.every((x) => x.v.dust === 0), `polvo tras ${RISE_MS + DUST_MS} ms`);
+      expect(list.at(-1).v.total === before + 1, `total.rise ${before} → ${list.at(-1).v.total}`);
+      return `${id}: ${s0.lifts[id].toFixed(1)} → 0 a ${at(arrival)} ms, polvo ${Math.max(...list.map((x) => x.v.dust))} cubos máx., 0 desde ${RISE_MS + DUST_MS} ms`;
+    } finally { await context.close(); }
+  },
+  // AC30: the packet rides a messenger bird along the bridge for TRAVEL_MS, close to the raised bridge.
+  async "f10d.messenger"(browser) {
+    const { context, page } = await open(browser, { at: 25000 });
+    try {
+      await page.clock.runFor(5000);
+      const before = (await stats(page)).events.total.messenger;
+      await page.clock.runFor(57);
+      const list = await samples(page, 2600, 25, () => { const e = window.__aoScene.stats().events; return { n: e.messengers, near: e.birds.map((b) => b.nearest), total: e.total.messenger }; });
+      expect(list.every((x) => x.v.n <= 1), `más de un mensajero: ${Math.max(...list.map((x) => x.v.n))}`);
+      const flying = list.filter((x) => x.v.n === 1);
+      expect(flying.length, "ningún mensajero");
+      const span = flying.at(-1).t - flying[0].t;
+      expect(Math.abs(span - TRAVEL_MS) <= 75, `vuela ${span} ms (muestras cada 25 ms)`);
+      expect(flying.every((x, k) => k === 0 || x.t - flying[k - 1].t === 25), "el vuelo se corta");
+      const far = Math.max(...flying.flatMap((x) => x.v.near));
+      expect(far <= 1.5, `a ${far.toFixed(2)} del puente`);
+      expect(list.filter((x) => x.t > flying.at(-1).t).every((x) => x.v.n === 0) && list.at(-1).v.n === 0, "queda un mensajero");
+      expect(list.at(-1).v.total === before + 1, `total.messenger ${before} → ${list.at(-1).v.total}`);
+      return `1 mensajero ${flying[0].t}–${flying.at(-1).t} ms tras el spawn (≈${span} ms), a ≤${far.toFixed(2)} del puente, 0 después`;
+    } finally { await context.close(); }
+  },
+  // AC31: a returned packet lands with sparkles for SPARKLE_MS, then nothing.
+  async "f10d.sparkle"(browser) {
+    const { context, page } = await open(browser, { at: 15000 });
+    try {
+      await page.clock.runFor(5298);
+      const list = await samples(page, 2400, 25, () => { const e = window.__aoScene.stats().events; return { n: e.messengers, sparks: e.sparkles, total: e.total.sparkle }; });
+      const flew = list.filter((x) => x.v.n > 0);
+      expect(flew.length, "sin mensajero de vuelta");
+      const arrival = flew.at(-1).t + 25;
+      const lit = list.filter((x) => x.v.sparks > 0);
+      expect(lit.length && lit[0].t >= arrival - 25 && lit[0].t <= arrival + 50, `chispas desde ${lit[0]?.t} (llegada ${arrival})`);
+      expect(lit.at(-1).t < arrival + SPARKLE_MS + 50, `chispas hasta ${lit.at(-1).t} (llegada ${arrival})`);
+      expect(list.filter((x) => x.t >= arrival + SPARKLE_MS + 50).every((x) => x.v.sparks === 0), "quedan chispas");
+      expect(list.filter((x) => x.t > lit[0].t && x.t < lit.at(-1).t).every((x) => x.v.sparks > 0), "las chispas se cortan");
+      expect(list.at(-1).v.total === list[0].v.total + 1 || list[0].v.total === 1, `total.sparkle ${list[0].v.total} → ${list.at(-1).v.total}`);
+      return `llegada a ${arrival} ms, chispas ${lit[0].t}–${lit.at(-1).t} ms (máx. ${Math.max(...lit.map((x) => x.v.sparks))}), 0 después`;
+    } finally { await context.close(); }
+  },
+  // AC32: a finished island sinks SINK over SINK_MS and fades to the dormant tint.
+  async "f10d.sink"(browser) {
+    const { context, page } = await open(browser, { at: 15000, query: "&motion=world0" });
+    try {
+      const id = (await page.evaluate(() => window.__ao.world().islands.find((i) => i.roleKey === "software-architect")?.agentId));
+      await page.clock.runFor(3000);
+      const start = await stats(page);
+      expect(start.lifts[id] === 0 && start.cuts.find((c) => c.id === id).tint === start.tints.working, `antes: lift ${start.lifts[id]}`);
+      await page.clock.runFor(2298);
+      const list = await samples(page, 1400, 25, (i) => { const s = window.__aoScene.stats(); const c = s.cuts.find((x) => x.id === i); return { lift: s.lifts[i], tint: c.tint, dormant: c.dormant, dim: c.dim }; }, id);
+      const end = list.find((x, k) => list.slice(k).every((y) => Math.abs(y.v.lift + SINK) < 1e-9));
+      expect(end && Math.abs(end.t - SINK_MS) <= 50, `llega a −${SINK} a ${end?.t} ms`);
+      const lifts = list.map((x) => x.v.lift);
+      expect(lifts.every((y, k) => k === 0 || y <= lifts[k - 1] + 1e-9), "el hundido no es monótono");
+      const mid = list.find((x) => x.t >= SINK_MS / 2);
+      expect(mid.v.dim > 0 && mid.v.dim < 1 && mid.v.tint !== start.tints.working && mid.v.tint !== start.tints.dormant, `sin fundido a mitad: ${JSON.stringify(mid.v)}`);
+      const last = list.at(-1).v;
+      expect(last.tint === start.tints.dormant && last.dormant && last.dim === 1, `tinte final ${last.tint} (dormant ${start.tints.dormant})`);
+      return `${id}: 0 → −${SINK} a ${end.t} ms, tinte ${start.tints.working} → ${mid.v.tint} → ${last.tint}`;
+    } finally { await context.close(); }
+  },
+  // AC33: with the rest loop off, every event ends: settled and nothing running at its end + 500 ms, then no frames.
+  async "f10d.end"(browser) {
+    const notes = [];
+    {
+      const { context, page } = await open(browser, { at: 9000, query: "&qa-ambient=0" });
+      try {
+        // Rise + dust, bird to the new island and its arrival pulse (spawn at 10 009).
+        await page.clock.runFor(1009);
+        const riseEnd = Math.max(RISE_MS + DUST_MS, BUILD_MS + TRAVEL_MS + 25 + PULSE_MS);
+        await page.clock.runFor(riseEnd + 500);
+        let s = await stats(page);
+        expect(s.settled && s.events.active === 0, `subida +500 ms: settled=${s.settled} active=${s.events.active}`);
+        // Quiet until the next scripted event (20 298).
+        const quiet1 = 20298 - (10009 + riseEnd + 500) - 100;
+        const d1 = await delta(page, quiet1);
+        expect(d1 === 0, `+${d1} cuadros tras la subida`);
+        // Return bird + sparkles, and Architect sinking (20 298).
+        await page.clock.runFor(100);
+        const backEnd = Math.max(TRAVEL_MS + 25 + Math.max(SPARKLE_MS, PULSE_MS), SINK_MS);
+        await page.clock.runFor(backEnd + 500);
+        s = await stats(page);
+        expect(s.settled && s.events.active === 0, `vuelta +500 ms: settled=${s.settled} active=${s.events.active}`);
+        const quiet2 = 30057 - (20298 + backEnd + 500) - 100;
+        const d2 = await delta(page, quiet2);
+        expect(d2 === 0, `+${d2} cuadros tras la vuelta y el hundido`);
+        notes.push(`subida +0 en ${(quiet1 / 1000).toFixed(1)} s`, `vuelta/hundido +0 en ${(quiet2 / 1000).toFixed(1)} s`);
+      } finally { await context.close(); }
+    }
+    const { context, page } = await open(browser, { query: "&qa-ambient=0" });
+    try {
+      // After the script: a return leg by hand (bird, sparkles, pulse), then 30 s with no frames.
+      const pair = await relayPair(page);
+      await page.evaluate((r) => window.__aoScene.relay(r), pair);
+      await page.clock.runFor(16);
+      expect((await stats(page)).events.active > 0, "el relay no arrancó un evento");
+      await page.clock.runFor(TRAVEL_MS + 25 + Math.max(SPARKLE_MS, PULSE_MS) + 500);
+      const s = await stats(page);
+      expect(s.settled && s.events.active === 0, `relay +500 ms: settled=${s.settled} active=${s.events.active}`);
+      const d = await delta(page, 30000);
+      expect(d === 0, `+${d} cuadros en 30 s tras el relay`);
+      notes.push("relay a mano +0 en 30 s");
+      return notes.join("; ");
+    } finally { await context.close(); }
+  },
   // AC4: everything on, reduced motion, nothing moves.
   async "f10.reduced"(browser) {
     const { context, page } = await open(browser, { reducedMotion: "reduce", init: allOn });
@@ -912,7 +1067,11 @@ const cases = {
       expect(JSON.stringify(s.motion.live) === '{"world":false,"agents":false,"autoOrbit":false}', `live=${JSON.stringify(s.motion.live)}`);
       expect(s.motion.prefs.autoOrbit === true, "no cargó las preferencias encendidas");
       // F10b: no float (no island is sunk until F10d), no wind, no spray.
-      expect(Object.values(s.lifts).every((y) => y === 0), `lifts=${JSON.stringify(s.lifts)}`);
+      // F10d: no float; only finished islands sit at their final sink (−SINK), with no animation.
+      const marks = await page.evaluate(() => { const w = window.__ao.world(); return Object.fromEntries([w.main, ...w.islands].map((i) => [i.agentId, i.mark])); });
+      const sunk = Object.entries(s.lifts).filter(([, y]) => y !== 0);
+      expect(sunk.every(([id, y]) => marks[id] === "done" && Math.abs(y + SINK) < 1e-9), `lifts=${JSON.stringify(s.lifts)}`);
+      expect(Object.entries(marks).every(([id, mark]) => mark !== "done" || Math.abs(s.lifts[id] + SINK) < 1e-9), `done sin hundir ${JSON.stringify(s.lifts)}`);
       expect(s.wind === 0, `wind=${s.wind}`);
       expect(s.spray.count === 0, `spray.count=${s.spray.count}`);
       // F10c: the characters are drawn and stand still: same positions at t and t+10 s.
@@ -921,7 +1080,15 @@ const cases = {
       expect(s.agents.length > 0, "sin personajes");
       expect(JSON.stringify(later.agents.map((a) => [a.id, a.position, a.bangY])) === JSON.stringify(s.agents.map((a) => [a.id, a.position, a.bangY])),
         "los personajes se movieron con movimiento reducido");
-      return `frames +0, live todo en false, lifts 0, wind 0, ${s.agents.length} personajes quietos`;
+      // F10d: a relay jumps to its end in the same frame: no bird, no sparkles, nothing running.
+      const pair = await relayPair(page);
+      const before = later.events.total;
+      await page.evaluate((r) => window.__aoScene.relay(r), pair);
+      await page.clock.runFor(16);
+      const after = await stats(page);
+      expect(after.events.active === 0 && after.events.messengers === 0 && after.events.sparkles === 0, `events=${JSON.stringify(after.events)}`);
+      expect(after.events.total.messenger === before.messenger && after.events.total.rise === before.rise, "el relay registró un evento");
+      return `frames +0, live todo en false, lifts 0 salvo ${sunk.length} hundidas (−${SINK}), wind 0, ${s.agents.length} personajes quietos, relay → events.active=0`;
     } finally { await context.close(); }
   },
 };

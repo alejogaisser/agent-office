@@ -169,3 +169,62 @@ Una llamada más (la `InstancedMesh` de personajes) y ~12 triángulos por cubo. 
 - `stats().agents[i]` suma `cell`, `walkable`, `spots`, `bangY`, `moving` y `screen` (caja en pantalla) a lo que pedía el plan; `capture-web` imprime `agents=<id>:<estado>[!]:<px>` (AC25 «en la métrica»).
 - `f10c.states` y `f10c.toggle` usan las poses `main-close`/`island-close` porque en el overview de 640×400 las islas satélite son `far` (sin personaje, AC23).
 - Pendiente: aprobación visual de las láminas (Alejo).
+
+## F10d · Eventos
+
+Sin commit al escribir esto. Cambios: `ui/src/scene/voxel-events.ts` (nuevo), dos `InstancedMesh` de `BoxGeometry(1, 1, 1)` (sólida y brillante, `count=0` sin eventos): **polvo** al subir una isla (30 migas que caen del fondo durante la subida y un anillo de 22 cubos que se abre al llegar), **mensajero** (pájaro de 5 cubos —cuerpo, cabeza, pico, dos alas con aleteo función del avance— a escala 2, con el paquete dorado o violeta colgando, sobre los puntos elevados del puente) y **chispas** (22 estrellas de dos barras, oro/violeta/blanco/celeste, que suben, se abren y titilan) donde aterriza un paquete devuelto. `voxel-motion.ts`: `RISE_MS 1400`, `RISE_DEPTH 18`, `DUST_MS 600`, `TRAVEL_MS 1100`, `SPARKLE_MS 700`, `SINK_MS 900`, `SINK 1.2`, `REVIVE_MS 600`; `eventStep`/`eventProgress` (avance desde el inicio, redondeado a pasos de 1/12 s: termina a ±42 ms de su largo), `riseLift`, `sinkLift`, `markEvent`/`markLift`/`markDim`/`markMoving` (estado `done` por isla) e `islandLift = flotación + subida + hundido`. `voxel-islands.ts`: `apply(island, cut, dim)` funde el tinte de trabajo a `dormant` (las ventanas se apagan desde la mitad), `tint(id)`, `TINTS`. `index.ts`: `TRAVEL = TRAVEL_MS`, la subida arranca con `island.building` (el corte de 0028 sigue encima), el paquete viaja en el pájaro (el cubo suelto del paquete ya no se dibuja; el haz dorado/violeta del puente sigue), chispas en la llegada de cada `return`/`report`, `doneAt` al pasar a `done` en `setWorld` (ya `done` al aparecer → hundida sin animación; `done → work` sube en `REVIVE_MS`), eventos y hundidos en `shouldAnimate` y **a 60 fps** mientras duran (`EVENT_WAIT`, decisión 9; antes iban a la cadencia del ambiente y el hundido terminaba ~75 ms tarde), `settled` exige `events.active=0`. Con movimiento reducido o sin ambiente no se registra ningún evento (el `relay` ya no encola) y los hundidos/subidas en curso saltan a su final. `stats().events = { dust, messengers, sparkles, active, total, birds, rising }`, `stats().marks`, `cuts[i].tint/dim`, `tints`.
+
+### Criterios
+
+| AC | Resultado |
+|----|-----------|
+| AC1 | `npm run typecheck && npm run build` → `exit=0` |
+| AC2 | `test:world` (9), `test:chat` (6), `test:kit` (60), `test:citadel` (25), `test:roles` (104), `test:motion` (17 `CHECK`, +4 de F10d: `events.lengths`, `rise.lift`, `sink.preloaded`, `sink.revive`): sin `FAIL` ni `SUITE_FAIL`. `test:ambient` en tres tandas (F9 + F10a, 16 casos; F10a–F10c, 10; F10d + reducidos, 7, repetida tras los últimos cambios): 32 `CHECK … ok`, `ambient.on` **+312** cuadros/30 s (igual que F9–F10c: los eventos del guion caen fuera de esa ventana). `f10b.texture` falló al principio (8,23 %): las islas `done` ahora están hundidas (−1,2) y el override las movía 1,45; el caso fija primero `setMotionOverride({lift:0})` → `0.030 %` |
+| AC3 | dos corridas `--fase f10d`: `exit=0`, `overlap=0` en las 4 poses, hashes iguales (tabla abajo) |
+| AC4 | `CHECK ambient.reduced ok` (+0); `CHECK f10.reduced ok`: +0 cuadros, `live` todo en false, `lifts` 0 salvo las **3** islas `done` a −1,2 (hundido final, sin animación), `wind` 0, personajes quietos, y un `relay` de prueba deja `events.active=0`, `messengers=0`, `sparkles=0` en el mismo cuadro sin sumar a `total` |
+| AC5 | `grep EffectComposer…` → `n=1`; `grep -l "qa-ambient|__aoScene|qa-motion|setMotionOverride" dist/assets/*.js` → `n=1` |
+| AC6 | `TOKENS ok`, `STYLE ok`, `CONTRAST ok` |
+| AC7 | `voxel-{life,agents,events}.ts`, `index.ts`: ninguna geometría salvo `BoxGeometry(1, 1, 1)` → `n=1` |
+| AC8 | `--pose hero --at 80000` → `accentPct=0.000`; `--at 45000` → `accentPct=0.001`; `CHECK palette.nored ok (3/3 módulos, 52 tonos de personajes)` (ahora incluye `voxel-events.ts`: polvo marrón, pájaro blanco/gris-azul con pico dorado, paquetes oro/violeta, chispas oro/violeta/blanco/celeste) |
+| AC9 | `--fixture lod --pose overview,hero` → `exit=0`; tabla abajo |
+| AC29 | `CHECK f10d.rise ok`: Architect (spawn 10 009) arranca en **−18,0** (≤ −16,2) con corte de aparición, llega a su flotación a **1 396 ms** (±50 de 1 400), subida monótona, `dust>0` en todas las muestras hasta 1 400 ms (máx. 32 cubos) y 0 desde 2 000 ms, `total.rise` +1 |
+| AC30 | `CHECK f10d.messenger ok` (spawn 30 057): `messengers=1` sin cortes de 875 a 1 975 ms tras el spawn (≈1 100 ms con muestras cada 25 ms; el pájaro sale al terminar la construcción del puente, 860 ms), a ≤**1,37** del punto elevado más cercano de su ruta, 0 después, `total.messenger` +1 |
+| AC31 | `CHECK f10d.sparkle ok` (vuelta 20 298): llegada a 1 150 ms, chispas de 1 175 a 1 800 ms (máx. 22), 0 desde llegada + 700 ms |
+| AC32 | `CHECK f10d.sink ok`: Architect 0 → −1,2 a **900 ms** (±50), monótono, tinte `#ffffff` → `#e4e5e9` a mitad → `#afb5c0` = `dormant`, `dormant=true`, `dim=1`. `CHECK sink.preloaded ok` (ya `done` al aparecer → −1,2 y tinte apagado sin animación; sin animación también salta) y `CHECK sink.revive ok` (−1,2 → 0 en 625 ms ≤ 600 + 42; desde la mitad del hundido arranca de su profundidad) |
+| AC33 | `CHECK f10d.end ok` (`qa-ambient=0`): subida + mensajero + pulso, y vuelta + chispas + hundido: `settled=true` y `events.active=0` a fin + 500 ms, luego +0 cuadros en 7,1 s y 7,3 s (hasta el siguiente evento del guion); `relay` a mano después del guion: +0 en 30 s |
+| AC34 | `--pose hero --at 10009 --frames 12 --step 150` dos corridas (y cuatro más antes de aclarar las chispas, que no caen en esa ventana): `sha256=c5e21115b3c9…` todas. Copia en `/mnt/project-files/visual/f10d-seq.png` |
+
+### Capturas (1280×800, reloj falso, `--at 45000`)
+
+| Pose | sha256 (dos corridas) | overlap |
+|------|------------------------|---------|
+| hero | `0dd4f83a4bce…` | 0 |
+| overview | `41758fd01b73…` | 0 |
+| main-close | `3c74752894fb…` | 0 |
+| island-close | `16427cf8bc03…` | 0 |
+
+A 45 000 no hay eventos en curso; Architect (`done`) se ve hundido 1,2 y apagado como antes (el tinte final es el mismo `dormant` de F9).
+
+Láminas:
+- `--pose main-close --at 10009 --frames 9 --step 150` y `--at 20200 --frames 12 --step 150`, revisadas recortadas a tamaño real: la isla sube con el corte por capas y migas que caen; el pájaro se lee (alas arriba/abajo, cuerpo blanco) a ~4 px por bloque; las chispas primero eran pálidas sobre las nubes y casi no se veían: se pasaron a oro/violeta/blanco/celeste más saturados, tamaño 2,6 y alcance 2,5–8,5, y ahora se leen como un estallido en la punta del puente de Main.
+- Lámina de eventos para Alejo, `/mnt/project-files/visual/f10d-events-sheet.png` (recortes de 500×320 de `main-close` a 0,6): fila 1, subida de Architect (10 159 → 11 509 ms: corte, subida, polvo, pájaro saliendo de Main); fila 2, hundido y apagado de Architect y vuelta con mensajero violeta y chispas (20 350 → 21 850 ms). Armada con un script temporal fuera del repo.
+
+### Láminas deterministas (`--frames`)
+
+Las láminas tenían cuadros distintos entre corridas desde F10b (cuadros 00–04 con islas a medio construir; ver AC28 de F10c). Causa encontrada: con el reloj falso de Playwright, `performance.now` y la grilla de `requestAnimationFrame` quedan desfasados 1–2 ms entre corridas según los tiempos de carga (dibujos en …9902, 9998… en una corrida y …9996, 10012… en otra), y un corte de construcción o una subida tomados 1 ms aparte son otra imagen. Pasar el reloj en pasos fijos de 16 ms no alcanzaba (lo empeoraba). Arreglo, sólo en `capture-web.mjs` con `--frames`: un `addInitScript` que cuenta `performance.now` desde el `Date.now` falso y pone `requestAnimationFrame` en una grilla fija de 16 ms con temporizadores falsos; además los últimos 12 s antes de `--at` se reproducen con `runFor` (sin salto). Resultado: 5/5 corridas iguales del cuadro 0 a 10 159 ms (antes 3 variantes en 6) y 6/6 de la lámina AC34. Los hashes de láminas de F10a–F10c anotados arriba cambian con este arreglo (la grilla de cuadros es otra); las capturas asentadas (AC3) no usan el gancho y no cambian.
+
+### Medición (informativa, 0029)
+
+| Pose (`--fixture lod`) | F9 | F10c | F10d |
+|------------------------|----|------|------|
+| overview | `tris=121857 calls=21` | `tris=125769 calls=24` | `tris=125769 calls=24 workerMs=724 lod=0/6/6` |
+| hero | `tris=383953 calls=21` | `tris=389389 calls=24` | `tris=389389 calls=24 workerMs=672 lod=1/11/0` |
+
+Sin eventos en curso las mallas de eventos tienen `count=0` y no suman llamadas ni triángulos. `ambient.on`: +312 cuadros/30 s. Durante un evento la escena dibuja a ~60 fps (lámina: ~9 cuadros por 150 ms) y vuelve a la cadencia del ambiente (o a 0 con el reposo) al terminar (AC33).
+
+### Notas y desvíos
+- Eventos a 60 fps con `EVENT_WAIT = 1000/60 − 3` (decisión 9); los paquetes y construcciones siguen con la espera previa.
+- El cubo suelto del paquete se quitó de `updateEffects`: lo lleva el pájaro. La llegada (pulso, `arrived`) sigue en `index.ts`.
+- `test-ambient.mjs`: `f10.reduced` ahora espera las islas `done` en −1,2 (AC4 «salvo el hundido final») y prueba el `relay`; `f10b.texture` fija `lift:0` antes de la primera captura (ver AC2).
+- Memoria: decisión registrada en `docs/decisions/0030-animacion-interruptores-elevacion-eventos.md`; lecciones (hash de textura en coordenadas de mundo; desfase de `performance.now`/rAF con el reloj falso) en `docs/lessons-learned.md`.
+- Pendiente: aprobación visual de las láminas (Alejo).

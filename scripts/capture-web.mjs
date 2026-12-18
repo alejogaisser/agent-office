@@ -42,6 +42,10 @@ const T0 = Date.parse("2026-12-17T12:00:00Z");
 const ROLES = ["estudio", "taller", "banco", "radar", "archivo", "puesto", "refugio"];
 const USAGE = "uso: node scripts/capture-web.mjs --fase f<n> [--pose hero,overview,main-close,island-close] [--at 45000] [--island-test 1 | --fixture lod | --kit 1 | --role <id>] [--labels 0] [--sky dia|atardecer] [--ambient 1] [--frames 1..60 --step 1..5000] [--motion world=0,agents=0,orbit=1]";
 const CELL = { width: 426, height: 266 };
+/** F10d: `--frames` plays this many ms before --at on the fake clock instead of jumping (see capturePage). */
+const LEAD = 12000;
+/** F10d: the animation-frame grid of `--frames` (ms of fake time). */
+const TICK = 16;
 
 function usage(msg) {
   if (msg) process.stderr.write(`${msg}\n`);
@@ -210,6 +214,21 @@ async function capturePage(page, pose, errors) {
   });
   await page.clock.install({ time: T0 });
   await page.clock.pauseAt(T0 + 1000);
+  if (frames) {
+    // F10d: performance.now counted from the fake Date.now, and animation frames on a fixed 16 ms grid of it (fake
+    // timers), so neither the time origin nor the phase of the frame grid shifts by a millisecond or two between runs
+    // with the navigation and load timing: the frames of a sequence land on the same fake times every run (a build
+    // cut or a rise caught 1 ms apart is a different picture).
+    await page.addInitScript((tick) => {
+      const origin = Date.now();
+      performance.now = () => Date.now() - origin;
+      window.requestAnimationFrame = (callback) => {
+        const now = performance.now();
+        return window.setTimeout(() => callback(performance.now()), tick - (now % tick));
+      };
+      window.cancelAnimationFrame = (id) => window.clearTimeout(id);
+    }, TICK);
+  }
   const source = role ? `island=role&role=${role}` : kit ? "kit=1" : testSeed ? `island=test&seed=${testSeed}` : `fixture=${fixture}`;
   const restOff = ambientValue === "1" || frames > 0 ? "" : "&qa-ambient=0";
   await page.goto(`${base}/?${source}${noLabels ? "&labels=0" : ""}&pose=${pose}&sky=${sky}${restOff}${motionQuery}`);
@@ -230,8 +249,15 @@ async function capturePage(page, pose, errors) {
     await sleep(50);
   }
   await page.evaluate(() => document.fonts.ready.then(() => true));
+  if (frames) {
+    // F10d: the last LEAD ms before --at play on the fake clock frame by frame (no jump), so the script's events fire
+    // at their own times and the frames after --at do not depend on what a jump fired at once.
+    const lead = Math.min(at, LEAD);
+    await page.clock.fastForward(at - lead);
+    await page.clock.runFor(lead);
+    return sequence(page, pose, errors);
+  }
   await page.clock.fastForward(at);
-  if (frames) return sequence(page, pose, errors);
   await page.clock.runFor(3000);
   const stats = () => page.evaluate(() => window.__aoScene.stats());
   let s = await stats();
