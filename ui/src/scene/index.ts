@@ -27,12 +27,16 @@ import { createVoxelSky } from "./voxel-sky";
 import { applyAtmosphere } from "./voxel-atmosphere";
 import { getAtmosphere, onAtmosphere, setAtmosphere, type AtmosphereId } from "../atmosphere";
 import { islandSurfaces } from "./voxel-surfaces";
+import { getMotion, onMotion, setMotion, type MotionPrefs } from "../motion-prefs";
+import { autoOrbitAngle, quantize } from "./voxel-motion";
 
 const BUILD = 860;
 const TRAVEL = 630;
 const PULSE = 610;
 const FLIGHT_MS = 800;
 const MANUAL_MS = 8000;
+// F10a: the automatic turn starts after this long without input (when «Giro automático» is on).
+const AUTO_IDLE_MS = 15000;
 const clamp = (n: number) => Math.min(1, Math.max(0, n));
 const statusSymbol = { work: "●", wait: "○", done: "✓" } as const;
 
@@ -147,7 +151,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   orbit.maxDistance = MAX_DISTANCE;
   orbit.minPolarAngle = Math.PI / 2 - MAX_ELEVATION;
   orbit.maxPolarAngle = Math.PI / 2 - MIN_ELEVATION;
-  orbit.dampingFactor = 0.15;
+  // F10a: a longer glide after letting go (0.15 stopped in a few frames).
+  orbit.dampingFactor = 0.06;
   canvas.tabIndex = 0;
   canvas.setAttribute("aria-label", "Cámara de las islas. Flechas para girar, más y menos para acercar o alejar, Inicio para volver.");
   const geometry = new BoxGeometry(1, 1, 1);
@@ -230,6 +235,11 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   let selectedIsland: string | null = null;
   let flight: { from: CameraPose; to: CameraPose; start: number } | null = null;
   let lastInput = -Infinity, dragging = false, updatingOrbit = false, orbitMoving = false, followTimer = 0;
+  // F10a: the animation switches (motion-prefs.ts); the automatic turn counts its idle time from `orbitArmed`.
+  let motion: MotionPrefs = getMotion();
+  let orbitArmed = performance.now();
+  let autoOrbit: { start: number; azimuth: number } | null = null;
+  let motionOverride: { lift?: number } = {};
   const pose = captureParams?.get("pose") ?? null;
   let useCapturePose = import.meta.env.DEV && pose !== null
     && ["hero", "overview", "main-close", "island-close"].includes(pose);
@@ -296,7 +306,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     return [...result];
   }
 
-  function aim(snap = false, keepHeading = false): void {
+  /** `user`: a flight the person asked for (double click, Home) also runs with the ambient off. */
+  function aim(snap = false, keepHeading = false, user = false): void {
     if (mode === "manual") return;
     let featured = mode === "island" ? islands.get(selectedIsland ?? "") : undefined;
     let close = mode === "island";
@@ -320,7 +331,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     const from = { target: orbit.target.clone(), offset: camera.position.clone().sub(orbit.target) };
     const same = from.target.distanceToSquared(to.target) + from.offset.distanceToSquared(to.offset) < 1e-5;
     if (same) return;
-    flight = snap || reduced.matches || (!ambient && mode !== "island") ? null
+    flight = snap || reduced.matches || (!ambient && !user) ? null
       : { from, to, start: performance.now() };
     if (!flight) applyPose(to);
     schedule();
@@ -387,7 +398,25 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       syncCamera();
       labelsDirty = true;
     }
+    turnByItself(now);
+    // The automatic turn is continuous: it draws at the ambient cadence, never at 60 fps.
     return !!flight || orbitMoving;
+  }
+
+  function autoOrbitLive(): boolean {
+    return motion.autoOrbit && ambient && fps > 0 && !reduced.matches && restAmbient;
+  }
+
+  function turnByItself(now: number): void {
+    if (!autoOrbitLive() || !ambientLive || flight || dragging || orbitMoving || mode === "island"
+      || (import.meta.env.DEV && useCapturePose) || now - Math.max(lastInput, orbitArmed) < AUTO_IDLE_MS) {
+      autoOrbit = null;
+      return;
+    }
+    const offset = new Spherical().setFromVector3(camera.position.clone().sub(orbit.target));
+    autoOrbit ??= { start: now, azimuth: MathUtils.radToDeg(offset.theta) };
+    offset.theta = MathUtils.degToRad(autoOrbitAngle(autoOrbit.azimuth, quantize((now - autoOrbit.start) / 1000) * 1000));
+    applyPose({ target: orbit.target.clone(), offset: new Vector3().setFromSpherical(offset) });
   }
 
   function placeLabels(): void {
@@ -484,6 +513,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     lastInput = performance.now();
     mode = "manual";
     flight = null;
+    autoOrbit = null;
     useCapturePose = false;
     cancelFollow();
   }
@@ -512,7 +542,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     manualInput();
     if (event.key === "Home") {
       mode = "overview";
-      aim();
+      aim(false, false, true);
       return;
     }
     const offset = new Spherical().setFromVector3(camera.position.clone().sub(orbit.target));
@@ -547,7 +577,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     manualInput();
     mode = "island";
     selectedIsland = picked.model.agentId;
-    aim();
+    aim(false, false, true);
   });
 
   function push(block: Block, x = 0, y = 0, z = 0, color = working): void {
@@ -909,7 +939,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       + [...batch.values()].reduce((total, mesh) => total + mesh.count, 0)
       + [...islands.values()].reduce((total, island) => total + island.recipe.blocks.length / 4, 0);
     if (labelsDirty || building) placeLabels();
-    phase.value = animated ? now / 1000 : 0;
+    // F10a: 12 steps per second, so the fake clock's ±3 ms between runs lands on the same frame (motion sheets).
+    phase.value = animated ? quantize(now / 1000) : 0;
     beam.setTime(phase.value);
     renderer.info.reset();
     const beforeSubmit = measureBuild ? performance.now() : 0;
@@ -1199,7 +1230,14 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden) schedule();
   });
+  onMotion((prefs) => {
+    if (prefs.autoOrbit && !motion.autoOrbit) orbitArmed = performance.now();
+    motion = prefs;
+    if (!motion.autoOrbit) autoOrbit = null;
+    schedule();
+  });
   reduced.addEventListener("change", () => {
+    autoOrbit = null;
     if (reduced.matches) {
       completeMotion();
       applyPose(flight?.to ?? { target: orbit.target.clone(), offset: camera.position.clone().sub(orbit.target) });
@@ -1318,6 +1356,14 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       setAmbient: api.setAmbient,
       setMinimized: api.setMinimized,
       setAtmosphere,
+      focus: api.focus,
+      relay: api.relay,
+      setMotion,
+      // F10b reads `lift` (the islands' elevation); F10a only keeps it.
+      setMotionOverride(next: { lift?: number }) {
+        motionOverride = { ...next };
+        schedule();
+      },
       orbit(deg: number) {
         const offset = camera.position.clone().sub(orbit.target);
         offset.applyAxisAngle(new Vector3(0, 1, 0), MathUtils.degToRad(deg));
@@ -1328,6 +1374,16 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       stats: () => ({
         ...api.debug(),
         ambientLive,
+        motion: {
+          prefs: motion,
+          live: {
+            world: motion.world && ambient && fps > 0 && !reduced.matches,
+            agents: motion.agents && ambient && fps > 0 && !reduced.matches,
+            autoOrbit: autoOrbitLive(),
+          },
+          override: motionOverride,
+          orbiting: autoOrbit !== null,
+        },
         atmosphere,
         fog: `#${(scene.fog as FogExp2).color.getHexString()}`,
         glow: glow.value,
@@ -1384,6 +1440,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
           distance: orbit.getDistance(),
           colliding: [...islands.values()].filter((island) => islandBox(island).containsPoint(camera.position)).length,
           flying: !!flight,
+          coasting: orbitMoving,
         },
         settled: meshReady && !flight && !orbitMoving && !lodMoving && queued.length === 0 && pulsesUntil.size === 0
           && ![...islands.values()].some((island) => island.building !== null)
