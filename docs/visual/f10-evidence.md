@@ -53,3 +53,58 @@ Láminas:
 - «Mundo vivo» y «Personajes» ya se guardan y llegan a la escena (`stats().motion`), pero no tienen efecto visible hasta F10b y F10c. `setMotionOverride({lift})` (DEV) solo se guarda; lo lee F10b.
 - El seguimiento de 8 s ya existía (`MANUAL_MS`); F10a lo cubre con `f10a.follow`. Una tecla corta el seguimiento pendiente y no lo vuelve a armar hasta el siguiente cambio de foco.
 - Pendiente: aprobación visual de las láminas (Alejo).
+
+## F10b · Mundo vivo
+
+Sin commit al escribir esto. Cambios: las islas flotan como grupo (`floatLift`: ±0,3, período 6–10 s y fase propios por id, cuantizado a 12 pasos/s; `islandLift` da 0 exacto sin ambiente, con movimiento reducido o con «Mundo vivo» apagado); el uniform `islandLift` resta la elevación de `voxelWorld` antes de `hashCell`, del agua y del grano de la neblina, así las texturas no cambian al flotar; puentes, faroles, paquetes, pulso, cubo rojo de trabajo, etiquetas, picking y cámara de sombra (pasos de 1/64) siguen a su isla (`routeLift` lineal entre los dos extremos, reconstruido a la cadencia del ambiente); viento en el vértice para `leaves, cherry, goldleaf, moss, hedge, flowers, wheat` por celda entera (`voxelWind` 0,08, período 2,6 s, sin tocar la sombra); `ui/src/scene/voxel-life.ts`: rocío de cascadas (emisores = caras inferiores de agua/espuma/neblina sin nada debajo, ≤6 por isla, 12 gotas, caída de 14 en 2,4 s, sin rocío en islas `far`) y 8 nubes bajas de 16–24 cubos que derivan con el viento con el techo ≥4 bajo el fondo más bajo. Todo cuelga de `phase` en el `ambientLive` existente: ningún bucle nuevo. Con «Mundo vivo» apagado las nubes quedan quietas pero a la vista y el rocío se apaga.
+
+### Criterios
+
+| AC | Resultado |
+|----|-----------|
+| AC1 | `npm run typecheck && npm run build` → `exit=0` |
+| AC2 | `test:world`, `test:chat`, `test:kit`, `test:citadel`, `test:roles`, `test:motion` (10 `CHECK`): sin `FAIL` ni `SUITE_FAIL`. `test:ambient` en tres tandas (F9, F10a, F10b): 24 `CHECK … ok` (11 + 7 + 6), `ambient.on` **+312** cuadros/30 s (igual que F9/F10a) |
+| AC3 | dos corridas `--fase f10b`: `exit=0`, `overlap=0` en las 4 poses, hashes iguales entre sí (distintos de F10a: las islas flotan en la captura estática) |
+| AC4 | `CHECK ambient.reduced ok` (+0) y `CHECK f10.reduced ok`: +0 cuadros en 30 s, `live` todo en false, `lifts` todos 0 (no hay hundidos hasta F10d), `wind=0`, `spray.count=0`. Personajes y `relay` llegan con F10c/d |
+| AC5 | `grep EffectComposer…` → `n=1`; `grep -l "qa-ambient|__aoScene|qa-motion|setMotionOverride" dist/assets/*.js` → `n=1` |
+| AC6 | `TOKENS ok`, `STYLE ok`, `CONTRAST ok` |
+| AC7 | `voxel-life.ts` e `index.ts` sin otra geometría que `BoxGeometry(1, 1, 1)` (la vida usa la del índice) → `n=1` |
+| AC8 | `--pose hero --at 80000` → `accentPct=0.000`; `--at 45000` → `accentPct=0.001`; `CHECK palette.nored ok (1/3 módulos)`: los colores de `voxel-life` son blancos y cian |
+| AC9 | `--fixture lod --pose overview,hero` → `exit=0`; tabla abajo |
+| AC16 | `CHECK f10b.float ok` (`--fixture lod`, 12 islas: el guion de islas termina con 4): en 10 s cada `|lift|` ≤ 0,3, recorrido **0,59–0,60** por isla, signos mezclados; `world:false` → todos 0. `test:motion` `float.period` (6,02–9,67 s, 12 fases y períodos distintos) y `float.lift` |
+| AC17 | `CHECK f10b.bridges ok`: 12 rutas en 3 instantes, `ends` = reposo + `lift` de su isla (±1e-3) y `offsets` lineales; `test:motion` `route.lift` |
+| AC18 | `CHECK f10b.texture ok`: `island-close`, `labels=0`, `motion=world0`, ambiente quieto; `setMotionOverride({lift:0.25})` + `nudge(0.25)` → **0,030 %** de píxeles con diferencia >8 |
+| AC19 | `CHECK f10b.wind ok`: `wind` 0,08 → 0 (`world:false`) → 0 (ambiente apagado); reducido 0 en `f10.reduced`; `test:motion` `wind.kinds` = `leaves, cherry, goldleaf, moss, hedge, flowers, wheat` |
+| AC20 | `CHECK f10b.spray ok`: `hero`, Main 5 emisores y 60 gotas, ninguna por encima de su emisor; `world:false` → 0; `--fixture lod --pose overview`: 12 islas `far` sin gotas |
+| AC21 | `CHECK f10b.puffs ok`: 8 grupos, la x media deriva **7,8** en 10 s con mundo vivo y 0 sin él; techo **6,5** bajo el fondo más bajo |
+| AC22 | dos corridas `--fase f10b --pose island-close --frames 8 --step 250`: mismo hash `6de6788025d3…`; copia en `/mnt/project-files/visual/f10b-seq.png` |
+
+### Capturas (1280×800, reloj falso, `--at 45000`)
+
+| Pose | sha256 (dos corridas) | overlap |
+|------|------------------------|---------|
+| hero | `55e101a3240a…` | 0 |
+| overview | `6da9c9949508…` | 0 |
+| main-close | `69534d199708…` | 0 |
+| island-close | `115892cc20ae…` | 0 |
+
+Láminas:
+- `f10b-island-close-seq.png` (AC22): `sha256=6de6788025d362fd…`, igual en dos corridas.
+- Lámina del mundo para Alejo, `/mnt/project-files/visual/f10b-world-sheet.png`: `--pose main-close --at 120000 --frames 9 --step 400`, `sha256=f7f4aa42972c3659…`, igual en dos corridas. Se ve la flotación (1–2 px por segundo a esta distancia, sin saltos), el rocío bajo las cascadas de Main y de Architect y las nubes bajas pasando por debajo; el viento solo se nota de cerca (0,08 de bloque, a propósito suave).
+
+### Medición (informativa, 0029)
+
+| Pose (`--fixture lod`) | F9 | F10a | F10b |
+|------------------------|----|------|------|
+| overview | `tris=121857 calls=21` | `tris=121857 calls=21` | `tris=124449 calls=23 workerMs=854 frames=1 lod=0/6/6` |
+| hero | `tris=383953 calls=21` | `tris=383953 calls=21` | `tris=386833 calls=23 workerMs=795 frames=1 lod=1/11/0` |
+
+`ambient.on`: +312 cuadros en 30 s (igual que F9 y F10a): la flotación, el viento, el rocío y las nubes dibujan dentro del bucle del ambiente. Las dos llamadas nuevas son las dos `InstancedMesh` de `voxel-life`; los puentes y el cubo de trabajo se reconstruyen en cada cuadro del ambiente (costo informado, decisión 3).
+
+### Notas y desvíos
+- Viento en `voxelSurface.w < 3` (near y mid): el plan dice `w==1 (near/mid)`, pero mid tiene cubos de 2; se siguió la intención (near/mid). Amplitud 0,08 en vez de 0,06: a 0,06 no se ve ni en `island-close`.
+- Gancho DEV nuevo `__aoScene.nudge(dy)` (mueve cámara y objetivo sin salir de la pose de captura), necesario para AC18. `stats().routes[i]` suma `rest` y `offsets`; `stats().spray.islands[i].above` cuenta gotas por encima de su emisor.
+- `islandBox`/`hitIsland` no cambiaron (`voxel-camera.ts` fuera de la lista): `index.ts` les pasa la isla con el centro elevado.
+- `f10b.float` corre sobre `--fixture lod` porque el guion de islas termina con 4 islas y el criterio pide 7.
+- Previo a F10b: con `--frames` los primeros cuadros tras el salto (sin asentar: vuelo o construcción) no siempre son deterministas; `--pose main-close --at 45000 --frames 3` también difiere entre corridas en `4b19d50` (1 de 3). Por eso la lámina del mundo se tomó a `--at 120000`.
+- Pendiente: aprobación visual de las láminas (Alejo).

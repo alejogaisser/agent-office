@@ -83,6 +83,57 @@ check("orbit.angle", () => {
   return "3°/s";
 });
 
+// F10b · AC16: the float. Ids of `--fixture lod` (Main and its 11 role islands).
+const lodIds = ["main", ...["software-architect", "software-engineer", "software-test-engineer", "software-debugger",
+  "software-docs-writer", "Explore", "general-purpose", "product-spec", "game-programmer", "software-security-reviewer",
+  "content-writer"].map((role) => `role:${role}`)];
+
+check("float.period", () => {
+  const periods = lodIds.map((id) => motion.floatPeriod(id));
+  ok(periods.every((p) => p >= 6 && p <= 10), `periodos fuera de [6, 10]: ${periods.map((p) => p.toFixed(2)).join(", ")}`);
+  const phases = lodIds.map((id) => motion.hash01(id + "φ").toFixed(4));
+  ok(new Set(phases).size === lodIds.length, `fases repetidas: ${phases.join(", ")}`);
+  ok(new Set(periods.map((p) => p.toFixed(4))).size === lodIds.length, "periodos repetidos");
+  return `${Math.min(...periods).toFixed(2)}–${Math.max(...periods).toFixed(2)} s`;
+});
+
+check("float.lift", () => {
+  for (const id of lodIds) {
+    let min = Infinity, max = -Infinity;
+    for (let t = 0; t <= 10; t += 1 / 12) {
+      const y = motion.islandLift(id, motion.quantize(t + 1e-9), true);
+      ok(Math.abs(y) <= motion.FLOAT_AMPLITUDE + 1e-6, `${id} lift=${y} a t=${t}`);
+      min = Math.min(min, y);
+      max = Math.max(max, y);
+    }
+    ok(max - min >= 0.2, `${id} recorrió ${(max - min).toFixed(3)} en 10 s`);
+  }
+  // Off is exactly 0 at any phase (phase is 0 without the ambient, and floatLift(0) is not 0).
+  ok(lodIds.every((id) => motion.islandLift(id, 0, false) === 0 && motion.islandLift(id, 37.5, false) === 0), "apagado no da 0");
+  ok(lodIds.some((id) => motion.floatLift(id, 0) !== 0), "floatLift(0) es 0 para todas: el caso «apagado» no se distingue");
+  const signs = lodIds.slice(0, 7).map((id) => Math.sign(motion.floatLift(id, 45)));
+  ok(signs.includes(1) && signs.includes(-1), `mismo signo en las 7 primeras a 45 s: ${signs.join(",")}`);
+});
+
+check("route.lift", () => {
+  const n = 9, from = 0.21, to = -0.17;
+  const values = Array.from({ length: n }, (_, i) => motion.routeLift(i, n, from, to));
+  ok(Math.abs(values[0] - from) < 1e-9 && Math.abs(values[n - 1] - to) < 1e-9, `extremos ${values[0]}, ${values[n - 1]}`);
+  for (let i = 1; i < n - 1; i++) {
+    ok(Math.abs(values[i] - (from + (to - from) * i / (n - 1))) < 1e-9, `punto ${i} no interpola: ${values[i]}`);
+  }
+  ok(motion.routeLift(0, 1, 0.1, 0.2) === 0.1, "ruta de un punto");
+});
+
+check("wind.kinds", () => {
+  const kinds = motion.WIND_KINDS.join(", ");
+  ok(kinds === "leaves, cherry, goldleaf, moss, hedge, flowers, wheat", kinds);
+  ok(motion.WIND_AMPLITUDE > 0 && motion.WIND_AMPLITUDE <= 0.15, `amplitud ${motion.WIND_AMPLITUDE}`);
+  ok(Math.abs(motion.windSway(3, 4, 1.3)) <= motion.WIND_AMPLITUDE + 1e-9, "sway pasa la amplitud");
+  ok(motion.windSway(0, 0, 0) === 0 && motion.windSway(1, 0, 0) !== motion.windSway(0, 3, 0), "sway no depende de la celda");
+  return kinds;
+});
+
 // AC8: no colour of the animation modules is red (hue in [330°, 20°] with saturation ≥ 0.35). Modules that do not
 // exist yet (F10b–d) are skipped and counted.
 check("palette.nored", () => {

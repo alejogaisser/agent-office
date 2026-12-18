@@ -41,7 +41,7 @@ export function islandMeshes(scene: Scene, surfaces: ReturnType<typeof islandSur
   function createParts(shapes: BufferGeometry[], top: number, flat: boolean) {
     const uniforms: IslandUniforms = {
       cut: { value: top }, tint: { value: working }, dormant: { value: false },
-      flat: { value: flat }, fade: { value: 1 }, outgoing: { value: false },
+      flat: { value: flat }, fade: { value: 1 }, outgoing: { value: false }, islandLift: { value: 0 },
     };
     const group = new Group();
     shapes.forEach((shape, i) => {
@@ -69,7 +69,7 @@ export function islandMeshes(scene: Scene, surfaces: ReturnType<typeof islandSur
       group.add(level.group);
     }
     return { id: recipe.id, group, levels, current: undefined as number | undefined, outgoing: null as number | null,
-      started: 0, blend: 1, pixels: 0 };
+      started: 0, blend: 1, pixels: 0, lift: 0 };
   }
 
   function disposeGroup(group: Group): void {
@@ -130,6 +130,7 @@ export function islandMeshes(scene: Scene, surfaces: ReturnType<typeof islandSur
         const previous = instances.get(id);
         if (previous?.id === island.recipe.id) {
           previous.group.position.copy(island.center);
+          previous.group.position.y += previous.lift;
           continue;
         }
         remove(id);
@@ -148,6 +149,19 @@ export function islandMeshes(scene: Scene, surfaces: ReturnType<typeof islandSur
         uniforms.dormant.value = off;
         uniforms.tint.value = off ? dormant : working;
       }
+    },
+    /** F10b: floats the whole island (shadows, rays and picking follow); the uniform keeps its textures in place. */
+    setLift(id: string, y: number, center: { y: number }) {
+      const instance = instances.get(id);
+      if (!instance || instance.lift === y) return;
+      instance.lift = y;
+      instance.group.position.y = center.y + y;
+      for (const { uniforms } of instance.levels) uniforms.islandLift.value = y;
+    },
+    /** Current detail level of an island (near, mid or far); `undefined` before its first draw. */
+    level(id: string): (typeof steps)[number] | undefined {
+      const current = instances.get(id)?.current;
+      return current === undefined ? undefined : steps[current];
     },
     update(id: string, pixels: number, now: number, animate: boolean, shadow: boolean) {
       const instance = instances.get(id)!;

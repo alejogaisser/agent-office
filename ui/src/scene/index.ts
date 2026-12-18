@@ -28,7 +28,8 @@ import { applyAtmosphere } from "./voxel-atmosphere";
 import { getAtmosphere, onAtmosphere, setAtmosphere, type AtmosphereId } from "../atmosphere";
 import { islandSurfaces } from "./voxel-surfaces";
 import { getMotion, onMotion, setMotion, type MotionPrefs } from "../motion-prefs";
-import { autoOrbitAngle, quantize } from "./voxel-motion";
+import { autoOrbitAngle, islandLift, quantize, routeLift, WIND_AMPLITUDE } from "./voxel-motion";
+import { createLife } from "./voxel-life";
 
 const BUILD = 860;
 const TRAVEL = 630;
@@ -193,7 +194,10 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     ? roleParam as RecipeId : undefined;
   const preview = previewSeed !== undefined || previewKit || previewRole !== undefined;
   const aoStrength = import.meta.env.DEV && captureParams?.get("qa-ao") === "0" ? 0 : 1;
-  const meshes = islandMeshes(scene, islandSurfaces(materials, phase, aoStrength, glow));
+  // F10b: the leaves' sway amplitude (0 stills them), set every frame from «Mundo vivo» and the ambient.
+  const wind = { value: 0 };
+  const meshes = islandMeshes(scene, islandSurfaces(materials, phase, aoStrength, glow, wind));
+  const life = createLife(scene, geometry);
   // After islandSurfaces read the base emissive intensities: the theme scales the shared materials.
   let atmosphere = getAtmosphere();
   const atmosphereTargets = { scene, hemisphere, sun: sunlight, renderer, sky, glow, materials, baseEmissive };
@@ -252,6 +256,14 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   let shadowFocus: Island | undefined;
   let shadowRadius = 0;
   let lodMoving = false;
+  // F10b: each island's float this frame, the lift the shadow camera was placed with, and the bridges' rest heights.
+  const lifts = new Map<string, number>();
+  let shadowLift = 0;
+  const routeRest = new WeakMap<Route, number[]>();
+  const liftOf = (id: string) => lifts.get(id) ?? 0;
+  /** The island as drawn: its center raised by its float (picking, labels, boxes). */
+  const raised = (island: Island): Island => ({ ...island, center: island.center.clone().setY(island.center.y + liftOf(island.model.agentId)) });
+  const liftedBox = (island: Island) => islandBox(island).translate(new Vector3(0, liftOf(island.model.agentId), 0));
 
   function showLabel(agent: IslandModel): void {
     let label = labels.get(agent.agentId);
@@ -441,14 +453,14 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       root.style.visibility = "hidden";
       if (!labelsVisible || (island.building !== null && performance.now() - island.building < BUILD * 0.6)) continue;
       const labelClearance = import.meta.env.DEV && preview ? 5 : 1.15;
-      const anchor = new Vector3(island.center.x, island.recipe.top + labelClearance, island.center.z);
+      const anchor = new Vector3(island.center.x, island.recipe.top + labelClearance + liftOf(island.model.agentId), island.center.z);
       project.copy(anchor).project(camera);
       if (Math.abs(project.x) > 0.96 || Math.abs(project.y) > 0.95 || Math.abs(project.z) > 1) continue;
       const direction = anchor.sub(camera.position);
       const distance = direction.length();
       const ray = new Ray(camera.position, direction.normalize());
       if ([...islands.values()].some((other) => other !== island
-        && hitIsland(ray, other, distance, islandCut(other, performance.now())) < distance)) {
+        && hitIsland(ray, raised(other), distance, islandCut(other, performance.now())) < distance)) {
         hiddenLabels++;
         continue;
       }
@@ -567,7 +579,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     let nearest = Infinity;
     let picked: Island | undefined;
     for (const island of islands.values()) {
-      const hit = hitIsland(picker.ray, island, nearest, islandCut(island, performance.now()));
+      const hit = hitIsland(picker.ray, raised(island), nearest, islandCut(island, performance.now()));
       if (hit < nearest) {
         nearest = hit;
         picked = island;
@@ -793,7 +805,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
         labelsDirty = true;
       }
       if (island.model.mark === "work" && progress > 0.76) {
-        push({ x: 0, y: top + 0.14, z: 0, kind: "work", size: 0.54 }, island.center.x, 0, island.center.z);
+        push({ x: 0, y: top + 0.14, z: 0, kind: "work", size: 0.54 }, island.center.x, liftOf(island.model.agentId), island.center.z);
         visibleWork++;
       }
     }
@@ -819,11 +831,14 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
         }
       }
     }
-    if (focused !== shadowFocus) {
+    // F10b (decision 4): the shadow camera follows the focus island's float in steps of 1/64 block.
+    const focusLift = focused ? liftOf(focused.model.agentId) : 0;
+    if (focused !== shadowFocus || Math.abs(focusLift - shadowLift) >= 1 / 64) {
       shadowFocus = focused;
+      shadowLift = focusLift;
       if (focused) {
         const { halfX, halfZ, top, bottom } = focused.recipe;
-        const center = focused.center.clone().setY((top + bottom) * 0.5);
+        const center = focused.center.clone().setY((top + bottom) * 0.5 + focusLift);
         const extent = Math.hypot(halfX, (top - bottom) * 0.5, halfZ);
         shadowRadius = extent * 1.2;
         const distance = extent * 2 + 10;
@@ -898,7 +913,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       for (let side = -r; side <= r; side += 2) {
         for (const [x, z] of [[side, r], [side, -r], [r, side], [-r, side]]) {
           if (Math.abs(x) + Math.abs(z) > r * 1.55) continue;
-          push({ x, y: 1.15, z, kind: "packet", size }, island.center.x, 0, island.center.z, color);
+          push({ x, y: 1.15, z, kind: "packet", size }, island.center.x, liftOf(id), island.center.z, color);
         }
       }
     }
@@ -927,20 +942,29 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     const started = measureBuild ? performance.now() : 0;
     const animated = ambient && fps > 0 && !reduced.matches;
     const moving = cameraFrame(now);
+    // F10b: the living world hangs off the same phase as the water (12 steps per second, 0 without the ambient).
+    const t = animated ? quantize(now / 1000) : 0;
+    const worldLive = animated && motion.world;
+    if (floatIslands(t, worldLive)) {
+      worldDirty = labelsDirty = true;
+    }
+    wind.value = worldLive ? WIND_AMPLITUDE : 0;
     updateDetail(now);
     const building = [...islands.values()].some((island) => island.building !== null);
     if (treeDirty || building) renderer.shadowMap.needsUpdate = true;
     const shouldAnimate = queued.length > 0 || pulsesUntil.size > 0 || building;
     const reload = worldDirty || building;
+    if (reload) liftRoutes();
     if (reload) assemble(now);
     if (shouldAnimate || batch.get("packet")?.count) updateEffects(now);
     if (reload || shouldAnimate) drawLinks(now, reload);
     voxels = (trace ? trace.core.count + trace.plate.count + trace.leaf.count : 0)
       + [...batch.values()].reduce((total, mesh) => total + mesh.count, 0)
       + [...islands.values()].reduce((total, island) => total + island.recipe.blocks.length / 4, 0);
+    life.update(t, lifts, meshes.level, worldLive);
     if (labelsDirty || building) placeLabels();
     // F10a: 12 steps per second, so the fake clock's ±3 ms between runs lands on the same frame (motion sheets).
-    phase.value = animated ? quantize(now / 1000) : 0;
+    phase.value = t;
     beam.setTime(phase.value);
     renderer.info.reset();
     const beforeSubmit = measureBuild ? performance.now() : 0;
@@ -968,6 +992,33 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       if (ambientLive) waits.push(Math.max(4, 1000 / fps - 3));
       if (pulsesUntil.size) waits.push(Math.max(4, Math.min(...Array.from(pulsesUntil.values(), ({ end }) => end)) - now + 1));
       if (waits.length) schedule(Math.min(...waits));
+    }
+  }
+
+  /** Sets every island's float for `t`; true if any moved. DEV `setMotionOverride({lift})` holds them all at one value. */
+  function floatIslands(t: number, live: boolean): boolean {
+    let changed = false;
+    for (const id of lifts.keys()) if (!islands.has(id)) lifts.delete(id);
+    for (const [id, island] of islands) {
+      const y = (import.meta.env.DEV ? motionOverride.lift : undefined) ?? islandLift(id, t, live);
+      if (lifts.get(id) === y) continue;
+      lifts.set(id, y);
+      meshes.setLift(id, y, island.center);
+      changed = true;
+    }
+    return changed;
+  }
+
+  /** Bridges bend with their two islands: each point rises by `routeLift` over its rest height. */
+  function liftRoutes(): void {
+    for (const route of routes.values()) {
+      let rest = routeRest.get(route);
+      if (!rest) {
+        rest = route.points.map((point) => point.y);
+        routeRest.set(route, rest);
+      }
+      const from = liftOf(route.from), to = liftOf(route.to), n = route.points.length;
+      route.points.forEach((point, i) => { point.y = rest[i] + routeLift(i, n, from, to); });
     }
   }
 
@@ -1035,6 +1086,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     if (geometryChanged) {
       rebuildRoutes();
       meshes.reconcile(islands);
+      life.setRecipes([...islands].map(([id, { recipe, center }]) => ({ id, recipe, center })));
       worldDirty = treeDirty = true;
       measureBuild = true;
     }
@@ -1217,6 +1269,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       sky.dispose();
       worker?.terminate();
       meshes.dispose();
+      life.dispose();
     }
   });
   if (debug) initVoxelDebug(debug, api, () => voxelDiagnostics(api));
@@ -1359,9 +1412,15 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       focus: api.focus,
       relay: api.relay,
       setMotion,
-      // F10b reads `lift` (the islands' elevation); F10a only keeps it.
+      // F10b: `lift` holds every island at that elevation, whatever the switches say (texture check).
       setMotionOverride(next: { lift?: number }) {
         motionOverride = { ...next };
+        schedule();
+      },
+      /** Moves the camera and its target `dy` up without leaving the capture pose. */
+      nudge(dy: number) {
+        applyPose({ target: orbit.target.clone().setY(orbit.target.y + dy),
+          offset: camera.position.clone().sub(orbit.target) });
         schedule();
       },
       orbit(deg: number) {
@@ -1413,7 +1472,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
         mainScreen: (() => {
           const main = islands.get(model?.main.agentId ?? "");
           if (!main) return undefined;
-          const b = islandBox(main);
+          const b = liftedBox(main);
           const xs: number[] = [], ys: number[] = [];
           for (const x of [b.min.x, b.max.x]) for (const y of [b.min.y, b.max.y]) for (const z of [b.min.z, b.max.z]) {
             const p = new Vector3(x, y, z).project(camera);
@@ -1428,7 +1487,15 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
           bottom: island.recipe.bottom, top: island.recipe.top,
         })),
         activeRelay,
-        routes: diagnosticRoutes,
+        routes: diagnosticRoutes.map((diagnostic) => {
+          const route = routes.get(routeKey(diagnostic.from, diagnostic.to));
+          const rest = route && routeRest.get(route);
+          return !route ? diagnostic : { ...diagnostic, ends: [route.points[0].y, route.points.at(-1)!.y],
+            rest: rest ? [rest[0], rest.at(-1)!] : null, offsets: rest ? route.points.map((p, i) => p.y - rest[i]) : null };
+        }),
+        lifts: Object.fromEntries(lifts),
+        wind: wind.value,
+        ...life.stats(),
         accentPct: voxels ? visibleWork / voxels * 100 : 0,
         overlap,
         camera: {
@@ -1438,7 +1505,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
           elevation: MathUtils.radToDeg(Math.asin((camera.position.y - orbit.target.y) / orbit.getDistance())),
           azimuth: MathUtils.radToDeg(Math.atan2(camera.position.x - orbit.target.x, camera.position.z - orbit.target.z)),
           distance: orbit.getDistance(),
-          colliding: [...islands.values()].filter((island) => islandBox(island).containsPoint(camera.position)).length,
+          colliding: [...islands.values()].filter((island) => liftedBox(island).containsPoint(camera.position)).length,
           flying: !!flight,
           coasting: orbitMoving,
         },

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // F9: the ambient at rest, the rest criterion of F1 (redefined) and the sky theme, on `vite dev` with a fake clock.
-// F10: the animation cases, `f10a.*` (camera, switches) and `f10.reduced`; later sessions add `f10b.*`…`f10d.*`.
+// F10: the animation cases, `f10a.*` (camera, switches), `f10b.*` (living world) and `f10.reduced`; later sessions add
+// `f10c.*` and `f10d.*`.
 //
 //   node scripts/test-ambient.mjs [case,case]        (or `npm run test:ambient [case,case]` from ui/)
 //
@@ -89,7 +90,7 @@ const expect = (cond, why) => { if (!cond) throw new Check(why); };
  * Opens the islands fixture in a fresh context and returns once the scene settled after the script. With `at` (ms of
  * the fixture script) it stops there instead, without waiting for the scene to settle.
  */
-async function open(browser, { query = "", reducedMotion = "no-preference", init, at } = {}) {
+async function open(browser, { query = "", reducedMotion = "no-preference", init, at, fixture = "islas" } = {}) {
   const context = await browser.newContext({
     viewport: { width: 640, height: 400 }, deviceScaleFactor: 1, timezoneId: "UTC", locale: "es-AR", reducedMotion,
   });
@@ -102,7 +103,7 @@ async function open(browser, { query = "", reducedMotion = "no-preference", init
   });
   await page.clock.install({ time: T0 });
   await page.clock.pauseAt(T0 + 1000);
-  await page.goto(`${base}/?fixture=islas${query}`);
+  await page.goto(`${base}/?fixture=${fixture}${query}`);
   const deadline = Date.now() + 60000;
   for (;;) {
     const ready = await page.evaluate(() => {
@@ -617,7 +618,163 @@ const cases = {
       return "defaults";
     } finally { await context.close(); }
   },
-  // AC4 (F10a part): everything on, reduced motion, nothing moves. F10b–d add lifts, wind, agents and events.
+  // F10b · AC16: every island floats within ±0.3 on its own beat; «Mundo vivo» off sets them all to 0.
+  async "f10b.float"(browser) {
+    // The islands script ends with 4 islands; `--fixture lod` has 12 (the criterion asks for 7 or more).
+    const { context, page } = await open(browser, { fixture: "lod", at: 3000 });
+    try {
+      const seen = new Map();
+      let mixed = false, ids = [];
+      for (let t = 0; t <= 10000; t += 500) {
+        const { lifts } = await stats(page);
+        ids = Object.keys(lifts);
+        for (const [id, y] of Object.entries(lifts)) {
+          expect(Math.abs(y) <= 0.3 + 1e-6, `${id} lift=${y}`);
+          const range = seen.get(id) ?? { min: Infinity, max: -Infinity };
+          seen.set(id, { min: Math.min(range.min, y), max: Math.max(range.max, y) });
+        }
+        const signs = Object.values(lifts).map(Math.sign);
+        mixed ||= signs.includes(1) && signs.includes(-1);
+        await page.clock.runFor(500);
+      }
+      expect(ids.length >= 7, `solo ${ids.length} islas`);
+      for (const [id, { min, max }] of seen) expect(max - min >= 0.2, `${id} recorrió ${(max - min).toFixed(3)} en 10 s`);
+      expect(mixed, "nunca hubo dos islas con signo distinto");
+      await page.evaluate(() => window.__aoScene.setMotion({ world: false }));
+      await page.clock.runFor(500);
+      const off = Object.values((await stats(page)).lifts);
+      expect(off.every((y) => y === 0), `con world:false lifts=${off.join(",")}`);
+      const ranges = [...seen.values()].map(({ min, max }) => max - min);
+      return `${ids.length} islas, recorrido ${Math.min(...ranges).toFixed(2)}–${Math.max(...ranges).toFixed(2)}`;
+    } finally { await context.close(); }
+  },
+  // AC17: each bridge's ends ride on their islands and the points between interpolate linearly.
+  async "f10b.bridges"(browser) {
+    const { context, page } = await open(browser);
+    try {
+      let checked = 0, moved = 0;
+      for (let k = 0; k < 3; k++) {
+        await page.clock.runFor(1700);
+        const s = await stats(page);
+        expect(s.routes.length > 0, "sin rutas");
+        for (const route of s.routes) {
+          const from = s.lifts[route.from], to = s.lifts[route.to];
+          expect(route.ends && route.rest && route.offsets, `${route.from}→${route.to} sin ends/rest/offsets`);
+          expect(Math.abs(route.ends[0] - (route.rest[0] + from)) <= 1e-3, `${route.from}→${route.to} ends[0]=${route.ends[0]} (esperado ${route.rest[0] + from})`);
+          expect(Math.abs(route.ends[1] - (route.rest[1] + to)) <= 1e-3, `${route.from}→${route.to} ends[1]=${route.ends[1]} (esperado ${route.rest[1] + to})`);
+          const n = route.offsets.length;
+          route.offsets.forEach((o, i) => {
+            const want = from + (to - from) * i / (n - 1);
+            expect(Math.abs(o - want) <= 1e-3, `${route.from}→${route.to} punto ${i}: ${o} (esperado ${want})`);
+          });
+          moved = Math.max(moved, Math.abs(from), Math.abs(to));
+          checked++;
+        }
+      }
+      expect(moved > 0.05, "las islas no se elevaron durante la prueba");
+      return `${checked} rutas comprobadas`;
+    } finally { await context.close(); }
+  },
+  // AC18: raising everything 0.25 with the camera keeps the textures: ≤0.5 % of pixels differ by more than 8.
+  async "f10b.texture"(browser) {
+    const { context, page } = await open(browser, { query: "&labels=0&motion=world0&pose=island-close&qa-ambient=0" });
+    try {
+      // Ambient off: the water and lanterns stand still between the two captures.
+      await page.evaluate(() => window.__aoScene.setAmbient(12, false));
+      await page.clock.runFor(1000);
+      const a = (await page.screenshot({ animations: "disabled" })).toString("base64");
+      await page.evaluate(() => { window.__aoScene.setMotionOverride({ lift: 0.25 }); window.__aoScene.nudge(0.25); });
+      await page.clock.runFor(1000);
+      const s = await stats(page);
+      expect(Object.values(s.lifts).every((y) => y === 0.25), `lifts=${JSON.stringify(s.lifts)}`);
+      const b = (await page.screenshot({ animations: "disabled" })).toString("base64");
+      const diff = await page.evaluate(async ([x, y]) => {
+        const pixels = async (b64) => {
+          const bitmap = await createImageBitmap(await (await fetch(`data:image/png;base64,${b64}`)).blob());
+          const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+          const ctx = canvas.getContext("2d");
+          ctx.drawImage(bitmap, 0, 0);
+          return ctx.getImageData(0, 0, bitmap.width, bitmap.height).data;
+        };
+        const [p, q] = await Promise.all([pixels(x), pixels(y)]);
+        let changed = 0;
+        for (let i = 0; i < p.length; i += 4) {
+          if (Math.abs(p[i] - q[i]) > 8 || Math.abs(p[i + 1] - q[i + 1]) > 8 || Math.abs(p[i + 2] - q[i + 2]) > 8) changed++;
+        }
+        return changed / (p.length / 4);
+      }, [a, b]);
+      expect(diff <= 0.005, `${(diff * 100).toFixed(2)} % de píxeles distintos (máx. 0,5 %)`);
+      return `${(diff * 100).toFixed(3)} % distintos`;
+    } finally { await context.close(); }
+  },
+  // AC19: wind only with «Mundo vivo» and the ambient.
+  async "f10b.wind"(browser) {
+    const { context, page } = await open(browser);
+    try {
+      const on = (await stats(page)).wind;
+      expect(on > 0, `wind=${on} con mundo vivo`);
+      await page.evaluate(() => window.__aoScene.setMotion({ world: false }));
+      await page.clock.runFor(500);
+      const off = (await stats(page)).wind;
+      expect(off === 0, `wind=${off} con world:false`);
+      await page.evaluate(() => { window.__aoScene.setMotion({ world: true }); window.__aoScene.setAmbient(12, false); });
+      await page.clock.runFor(500);
+      const still = (await stats(page)).wind;
+      expect(still === 0, `wind=${still} con el ambiente apagado`);
+      return `wind ${on} → 0 → 0`;
+    } finally { await context.close(); }
+  },
+  // AC20: spray falls under Main's waterfalls in hero; none with world off nor on far islands.
+  async "f10b.spray"(browser) {
+    let note = "";
+    {
+      const { context, page } = await open(browser, { query: "&pose=hero" });
+      try {
+        let s = await stats(page);
+        const main = s.spray.islands.find((i) => i.id === "main");
+        expect(s.spray.count > 0, "spray.count=0");
+        expect(main && main.drops > 0, `Main sin gotas (${JSON.stringify(s.spray.islands)})`);
+        expect(main.above === 0, `${main.above} gotas por encima de su emisor`);
+        await page.evaluate(() => window.__aoScene.setMotion({ world: false }));
+        await page.clock.runFor(500);
+        s = await stats(page);
+        expect(s.spray.count === 0, `world:false spray.count=${s.spray.count}`);
+        note = `Main ${main.emitters} emisores, ${main.drops} gotas`;
+      } finally { await context.close(); }
+    }
+    const { context, page } = await open(browser, { fixture: "lod", query: "&pose=overview", at: 3000 });
+    try {
+      await page.clock.runFor(3000);
+      const s = await stats(page);
+      const far = s.details.filter((d) => d.level === "far").map((d) => d.id);
+      expect(far.length > 0, `sin islas far (${JSON.stringify(s.lod)})`);
+      const wet = s.spray.islands.filter((i) => far.includes(i.id)).map((i) => i.id);
+      expect(!wet.length, `gotas en islas far: ${wet.join(",")}`);
+      return `${note}; ${far.length} islas far sin gotas`;
+    } finally { await context.close(); }
+  },
+  // AC21: low cloud groups drift under the islands with «Mundo vivo» and hold still without it.
+  async "f10b.puffs"(browser) {
+    const { context, page } = await open(browser);
+    try {
+      let s = await stats(page);
+      expect(s.puffs.count >= 6, `puffs.count=${s.puffs.count}`);
+      expect(s.puffs.top <= s.puffs.minBottom - 4 + 1e-6, `techo ${s.puffs.top} (fondo ${s.puffs.minBottom})`);
+      const x0 = s.puffs.meanX;
+      await page.clock.runFor(10000);
+      s = await stats(page);
+      const drift = s.puffs.meanX - x0;
+      expect(Math.abs(drift) > 0.5, `la x media cambió ${drift.toFixed(3)} en 10 s`);
+      await page.evaluate(() => window.__aoScene.setMotion({ world: false }));
+      await page.clock.runFor(500);
+      const x1 = (await stats(page)).puffs.meanX;
+      await page.clock.runFor(10000);
+      const x2 = (await stats(page)).puffs.meanX;
+      expect(x1 === x2, `sin mundo vivo la x media cambió ${x2 - x1}`);
+      return `${s.puffs.count} grupos, deriva ${drift.toFixed(1)} en 10 s, techo ${(s.puffs.minBottom - s.puffs.top).toFixed(1)} bajo el fondo`;
+    } finally { await context.close(); }
+  },
+  // AC4: everything on, reduced motion, nothing moves.
   async "f10.reduced"(browser) {
     const { context, page } = await open(browser, { reducedMotion: "reduce", init: allOn });
     try {
@@ -626,7 +783,11 @@ const cases = {
       expect(d === 0, `frames +${d} con movimiento reducido`);
       expect(JSON.stringify(s.motion.live) === '{"world":false,"agents":false,"autoOrbit":false}', `live=${JSON.stringify(s.motion.live)}`);
       expect(s.motion.prefs.autoOrbit === true, "no cargó las preferencias encendidas");
-      return "frames +0, live todo en false";
+      // F10b: no float (no island is sunk until F10d), no wind, no spray.
+      expect(Object.values(s.lifts).every((y) => y === 0), `lifts=${JSON.stringify(s.lifts)}`);
+      expect(s.wind === 0, `wind=${s.wind}`);
+      expect(s.spray.count === 0, `spray.count=${s.spray.count}`);
+      return "frames +0, live todo en false, lifts 0, wind 0";
     } finally { await context.close(); }
   },
 };
