@@ -148,3 +148,85 @@ Capturas en `/mnt/project-files/visual/fixes/`: `fixesb-before-*.png` y `fixesb-
 - Desvío de la regla de la decisión 4: el tramo vertical cruza bins (ver arriba). Sin él, `lod.silhouette` falla en radar far.
 - `lod.silhouette` cuenta las celdas de silueta cercanas desde los quads de la malla sólida near (las mismas celdas no líquidas con y≥1, reconstruidas como pide el paso 9) y las del nivel desde sus quads sólidos y líquidos. El denominador es frente + lado (Main 4398); difiere del 2365 de la medición de planificación, que no dejó la definición exacta.
 - `waterFog` quedó en 0,15 y no en 0,35 (ver tabla del paso 8).
+
+## fixes-c · Puentes colgantes de Main y tinte del agua al atardecer
+
+Sin commit al escribir esto (base `5872b68`, fixes-b). Cambios:
+- `scripts/test-citadel.mjs`: el bundle suma `voxel-camera.ts`, `recipeFromBlocks` y `PerspectiveCamera`/`Vector3`. `bridge.visible` (paso 10): pose `fitPerspective(islandBounds(Main sola en el origen), OVERVIEW_DIRECTION, 1280/800, alto ≥ 680, sin orador, close)` + `keepCameraClear`, como `aim()`; una celda del puente cuenta si su centro cae en el frustum y el primer bloque que cruza el rayo cámara→centro (recorrido de grilla Amanatides–Woo sobre la grilla horneada) es del mismo puente. Imprime conteos, caja proyectada (centros visibles, en px a 1280×800) y la pose. `bridge.suspension` (paso 12): 2 pilones por puente que suben ≥10 sobre su tablero en piedra clara (`smoothstone`/`chiseled`/`plaster`) con farol en cada pierna, 2 cables que unen las puntas de las piernas (conexos por caras, comba ≥2 bajo la cuerda), péndolas cada ≤3 celdas por cable cuyo pie es una celda de tablero, escalón, baranda o pasamanos del mismo puente, y ningún código fuera de los que la ciudadela ya usa o de su paleta de kit (`citadelKitCodes`, sin rojo).
+- `scripts/citadel/compose.mjs`: `suspend()` arma en cada cabecera un pilón portal (dos piernas en las filas exteriores del tablero, bandas de `smoothstone`/`plaster`/`chiseled`, tapa `chiseled`, farol arriba, viga `chiseled` dos celdas bajo la tapa), dos cables `wire` con comba 3 entre las tapas y péndolas `wire` hasta el tablero; todo conexo por caras (cada escalón del cable lleva su celda de relleno, como el pasamanos del colgante). `backstay()` ata el pilón de Main del puente de piedra al techo de la galería que tiene detrás (corre en +x y baja una celda cada tres hasta apoyarse; si no se ancla en 10 celdas, la composición falla). Puente de piedra: piernas en el borde de Main (`x=−26`, filas 28 y 32, sube 17: tapa en y=16, sobre el techo de la galería en 13/14) y en la última celda del tablero junto al satélite (`x=−32`, sube 12: tapa en y=7), péndola en `x=−29`; el tramo alto de la baranda escalonada (las dos piezas que tocaban y≥0) se quita y lo reemplazan cable y péndolas. Colgante: los postes de anclaje (roble, 3 de alto) pasan a ser las piernas de los pilones (Main `x=27/28`, peñón `x=37/39`, filas −32 y −29, sube 12), péndolas en `x=30, 33, 36` sobre el pasamanos. `features.bridges.*` suma `pylons`, `cables`, `hangers`, `backstays`. Exporta `citadelKitCodes`.
+- `ui/src/scene/baked/roles/observatorio.rle`: rehorneado con `node scripts/bake-islands.mjs --roles` (único `.rle` que cambia; 172 551 → 172 783 bloques, grilla igual 96×130×80; `citadel sha256` `4c0ba373…` → `78ea3e96…`).
+- Agua (desvío previsto en la decisión 5): `Atmosphere.waterTint` (día `[1, 1, 1]`, atardecer `[1, 1.03, 0.94]`), uniform global `voxelWaterTint` en `voxel-surfaces.ts` que multiplica el color iluminado del agua justo antes de su niebla (`x * 1.0` es exacto: el día no cambia), `applyAtmosphere` lo fija e `index.ts` lo comparte como `waterFog`.
+
+### Línea base (paso 11, antes de tocar `compose.mjs`)
+
+`bridge.visible stone main-close=15 hero=12 bbox=26x19 rope main-close=63 hero=65 bbox=38x33 pose main-close=170.61,148.55,218.73 hero=200.22,173.99,256.69`. El colgante ya pasaba los mínimos absolutos (60/40), así que sus umbrales quedan en 2× base: **126** en `main-close` y **130** en `hero`; el de piedra queda en los absolutos **60** y **40**. Caja ≥ 40×24 para los dos.
+
+### Criterios
+
+| AC | Resultado |
+|----|-----------|
+| AC1 | `cd ui && npm run typecheck && npm run build; echo "exit=$?"` → **PASS** `exit=0` (`index` 691,80 kB, `baked-island` 447,09 kB, `voxel-mesh.worker` 528,99 kB) |
+| AC2 | **PASS** en una sola corrida completa del bucle del plan: `test:world` 9, `test:chat` 6, `test:kit` 60, `test:citadel` 27 (25 + `bridge.suspension` + `bridge.visible`), `test:roles` 104, `test:ambient` 36/36 (`ambient.on` +312 cuadros/30 s, igual que antes), `test:motion` 17, `test:scene` 20 `CHECK … ok`; ninguna línea `FAIL` ni `SUITE_FAIL` |
+| AC3 | `node scripts/capture-web.mjs --fase fixesc` ×2 → **PASS**: `exit=0` las dos, `overlap=0` y `boot=worker` en las 4 poses, mismos hashes entre corridas (tabla abajo) |
+| AC4 | **PASS**: `grep -lE "qa-worker\|qaFail\|__aoScene\|qa-ambient" dist/assets/*.js` → `n=1`; `grep -l "No se pudo preparar el mundo" dist/assets/*.js \| wc -l` → `1` |
+| AC5 | **PASS**: `TOKENS ok`, `STYLE ok`, `CONTRAST ok` |
+| AC6 | `--fase fixesc --fixture lod --pose overview,hero` → `exit=0`; tabla de medición abajo |
+| AC15 (re-medido tras el rehorneado) | **PASS**: recorte `(738,520)–(750,620)` de `main-close`, sigue sobre la cascada (verificado a ojo; la pose no cambia, `cam=` igual): día **`hue=186.2`** (`waterFog=1`, igual que fixes-b), atardecer **`hue=186.5`** (`waterFog=0.15`, `waterTint=[1,1.03,0.94]`; con el rehorneado y sin tinte daba 192,8°). Margen al tope de 193°: 6,5° |
+| AC17 | **PASS** `npm run -s test:citadel \| grep -E "bridge\|floating\|spires\|baked"`: `baked.matches`, `bridge.stone`, `bridge.rope`, `bridge.suspension`, `bridge.visible`, `spires`, `floating` ok. Los pilones no se registran en `features.spires` (`spires` igual que antes) |
+| AC18 | **PASS** `bridge.visible stone main-close=107 hero=106 bbox=43x74 rope main-close=187 hero=189 bbox=43x69` y `CHECK bridge.visible ok`. Piedra: 107 ≥ 60, 106 ≥ 40 (base 15/12, ×7 y ×9); colgante: 187 ≥ 126, 189 ≥ 130 (base 63/65, ×3); cajas 43×74 y 43×69 ≥ 40×24 |
+| AC19 | **PASS**: `capture-web --fase fixesc --pose main-close,hero` da `cam=170.61,148.55,218.73` y `cam=200.22,173.99,256.69`; `bridge.visible` imprime `pose main-close=170.61,148.55,218.73 hero=200.22,173.99,256.69`: diferencia 0,00 en cada eje |
+| AC20 | **PASS**: `node scripts/bake-islands.mjs --roles --check; echo exit=$?` → `exit=0`; `roles sha256=f47f4835c599c8cf2fe294674156cd58aac7e96ee233db8e7eaae9f21f91cc24` (= AC12) |
+| AC21 | Anotación abajo; **queda para la aprobación de Alejo** |
+
+### Capturas deterministas (AC3: 1280×800, reloj falso, `--at 45000`)
+
+| Pose | sha256 fixes-c (corridas 1 y 2) | fixes-b | tris fixes-b → fixes-c | overlap | boot | cam |
+|------|----------------------------------|---------|------------------------|---------|------|-----|
+| hero | `d3a14c542079f85fc3b4e5a16d74b9aaf412d7a12975eb79b27ab324650986d4` | `c28001894c00…` | 337415 → 340759 | 0 | worker | 200.22,173.99,256.69 |
+| overview | `7f429fed96139d9901ed9f411f945fab47a3deeea5883da00db6d0aa8946b1ee` | `4226a8d6a276…` | 100323 → 101091 | 0 | worker | 272.67,213.54,299.93 |
+| main-close | `006e7d5fbd2ab72e5386dfc6179f95dcc9331ab5d2d10d8084e24768a2a4786c` | `33e25f933a2b…` | 337415 → 340759 | 0 | worker | 170.61,148.55,218.73 |
+| island-close | `5609b582d6f44122ede0f5e7b504ebce323dd094c8d106b3c8df58f87d19629c` | `5609b582d6f4…` (igual) | 83219 → 83603 | 0 | worker | -27.86,80.56,110.31 |
+
+Atardecer: `main-close` `7e9beef1280c35895d5307e22d4e1a158c2aa0d8d33bb8cf772c0c9ef335fbed`, `hero` `405ea38d80d128381dec2616815712d3d021ac1c9b6b362295b2a5f9d037eff7` (`waterFog=0.15`).
+
+Qué hashes cambian y por qué:
+- `hero`, `overview` y `main-close` de día cambian **solo por el rehorneado de Main** (pilones, cables, péndolas, tirantes; +232 bloques, `mainTris` 157 306). El tinte del agua no los toca: las 4 poses de día capturadas con el `.rle` nuevo justo antes y justo después de agregar `waterTint` dan los mismos cuatro hashes de la tabla (misma comprobación que AC16, ahora para el tinte).
+- `island-close` no cambia de imagen (`5609b582…`, igual a fixes-b): Main no entra en cuadro. Sus `tris` suben 384 porque cuentan la malla de Main aunque no se vea.
+- Atardecer: `main-close` cambia por el rehorneado (`8adeafdaaea8…` con el `.rle` nuevo sin tinte) y luego por el tinte (`7e9beef1280c…`).
+- Las copias en `/mnt/project-files/visual/fixes/` tienen otros bytes porque ese almacenamiento vuelve a codificar los PNG; los píxeles son idénticos (comparado con PIL).
+
+### Medición (AC6, informativa, 0029)
+
+| Pose (`--fixture lod`) | F10d | fixes-b | fixes-c |
+|------------------------|------|---------|---------|
+| overview | `tris=125769 calls=24 workerMs=724 lod=0/6/6` | `tris=127531 calls=24 workerMs=758.3` | `tris=128299 calls=24 workerMs=747.1 lod=0/6/6 boot=worker waterFog=1` (sha256 `ba7017e5c766…`) |
+| hero | `tris=389389 calls=24 workerMs=672 lod=1/11/0` | `tris=390237 calls=24 workerMs=722.2` | `tris=393581 calls=24 workerMs=746.5 lod=1/11/0 boot=worker waterFog=1` (sha256 `58f666c4b285…`) |
+
++0,6 % de triángulos en overview y +0,9 % en hero (Main near pasa de 155 634 a ~157 300); las llamadas no cambian. `workerMs` en las capturas de AC3: 804–953 ms.
+
+### Lectura humana (AC21, para Alejo)
+
+`capture-web --fase fixesc --pose main-close,hero`, de día y `--sky atardecer`, antes (fixes-b) y después. Puente de piedra a la izquierda de Main (entre la columnata del satélite y la galería), colgante a la derecha (hacia la atalaya del peñón).
+
+| Puente · pose | Antes | Después |
+|---------------|-------|---------|
+| Piedra · `main-close` | casi nada: el borde de la escalera asoma entre la columnata y la galería | se ven los dos pilones claros con sus faroles (el de Main por encima del techo de la galería, el del satélite junto a la columnata), el cable oscuro con su comba entre ellos y el tirante sobre la galería; el tablero (la escalera) sigue tapado por el borde de Main, como anticipaba la decisión 6 |
+| Piedra · `hero` | igual que arriba, más chico | pilones, faroles y cable legibles; tablero tapado |
+| Colgante · `main-close` | un trozo de tablero de roble y la cuerda, oscuros, al pie de la atalaya | portal de piedra clara con dos faroles en cada cabecera, cables con comba y péndolas verticales: se lee como puente colgante; se ve un tramo del tablero bajo las péndolas |
+| Colgante · `hero` | apenas una mancha oscura | igual que en `main-close`, el portal del peñón se recorta contra la atalaya |
+| Atardecer (las dos poses) | — | igual de legible: los faroles brillan (`glow` 1,8) y la piedra clara toma el tono cálido; el `wire` queda oscuro contra el cielo violeta |
+
+Observación: el `wire` de cables y péndolas es oscuro (`#6f7885`) y, visto en diagonal, las dos filas de cables con sus péndolas se leen como una celosía más que como dos líneas; la lectura la sostienen los pilones claros y los faroles. Si Alejo lo quiere más liviano, el siguiente paso es un cable más claro (otro material de la paleta) o péndolas cada 3 solo en una fila.
+
+Capturas en `/mnt/project-files/visual/fixes/`: `fixesc-before-*.png` y `fixesc-after-*.png` (4 poses de día, `atardecer-main-close`, `atardecer-hero`), `fixesc-{main-close,hero,atardecer-main-close,atardecer-hero}-before-after.png` (antes arriba, después abajo), `fixesc-zoom-[atardecer-]{main-close,hero}-{stone,rope}.png` (×4, antes a la izquierda, después a la derecha) y `fixesc-step-pretint-atardecer-main-close.png` (rehorneado, sin tinte: 192,8°).
+
+### Agua (desvío de la decisión 5)
+
+Con el rehorneado el recorte seguía en 192,8° al atardecer (0,2° de margen) y fixes-b ya había medido 191,7° con `waterFog=0`: la luz del atardecer, no la niebla, es la que corre el tono. Se aplicó el respaldo de la decisión 5: `waterTint` por atmósfera. Con el promedio RGB del recorte `(0.178, 0.448, 0.522)` se buscó un tinte que bajara a ~185° sin oscurecer: `[1, 1.03, 0.94]` (predicho 185,5°, medido **186,5°**). La cascada sigue turquesa, apenas más verde (`fixesc-zoom-atardecer-main-close-*.png` y `fixesc-step-pretint-…` para comparar). De día el uniform vale `(1,1,1)` y la multiplicación es exacta: hashes de día iguales antes y después del tinte.
+
+### Notas y desvíos
+- `y0` (≤12 bloques en y=0 fuera de las rocas) ya estaba en 12, todos de los puentes (pasamanos de alambre del colgante y la baranda alta de la escalera de piedra). Una péndola que baja a un tablero bajo y=0 cruza ese plano, así que: las péndolas del colgante van en `x=30, 33, 36` (30 y 36 ya contaban), la baranda escalonada de piedra se conserva solo donde queda bajo y=0 y la pierna del satélite queda sobre la última celda del tablero. Resultado: `y0 outsideRocks=12`, sin cambiar la prueba.
+- Pierna del satélite fuera de la roca (desvío del paso 12, «sobre roca»): en la fila 32 el borde del satélite (`x=−33`) tiene la base, el capitel y el anillo de una columna de la columnata; la pierna va en `x=−32`, la celda del tablero pegada a la roca. La del lado de Main va en el borde (`x=−26`), sobre roca.
+- `backstay` solo en el puente de piedra: en ese lado la caja proyectada de piedra quedaba en 31–34 px (el puente entero ocupa ~7 celdas en el eje horizontal de pantalla) y el tirante sobre la galería la lleva a 43 px. Detrás del pilón del colgante no hay galería y el suelo queda demasiado abajo para anclarlo.
+- El pilón de Main del puente de piedra sube 17 en vez de 12 para que su tapa pase el techo de la galería (y=13, almenas en 14) que lo tapaba desde +x+z.
+- `bridge.visible` y `bridge.suspension` quedaron como los dejó la corrida anterior para `bridge.visible` (revisado: pose idéntica a la de la captura, AC19); `bridge.suspension` es nuevo.

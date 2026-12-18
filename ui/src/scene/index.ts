@@ -215,7 +215,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   // F10b: the leaves' sway amplitude (0 stills them), set every frame from «Mundo vivo» and the ambient.
   const wind = { value: 0 };
   const waterFog = { value: 1 };
-  const meshes = islandMeshes(scene, islandSurfaces(materials, phase, aoStrength, glow, wind, waterFog));
+  const waterTint = { value: new Vector3(1, 1, 1) };
+  const meshes = islandMeshes(scene, islandSurfaces(materials, phase, aoStrength, glow, wind, waterFog, waterTint));
   const life = createLife(scene, geometry);
   // F10c: one cube character per visible island.
   const agents = createAgents(scene, geometry);
@@ -225,7 +226,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   let eventsActive = 0;
   // After islandSurfaces read the base emissive intensities: the theme scales the shared materials.
   let atmosphere = getAtmosphere();
-  const atmosphereTargets = { scene, hemisphere, sun: sunlight, renderer, sky, glow, waterFog, materials, baseEmissive };
+  const atmosphereTargets = { scene, hemisphere, sun: sunlight, renderer, sky, glow, waterFog, waterTint, materials,
+    baseEmissive };
   applyAtmosphere(atmosphere, atmosphereTargets);
   onAtmosphere((id) => {
     atmosphere = id;

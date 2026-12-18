@@ -1,6 +1,6 @@
 import {
   Color, DataArrayTexture, FrontSide, MeshDepthMaterial, MeshStandardMaterial, NearestFilter, RGBADepthPacking,
-  NearestMipmapLinearFilter, RGBAFormat, SRGBColorSpace,
+  NearestMipmapLinearFilter, RGBAFormat, SRGBColorSpace, Vector3,
 } from "three";
 import { mistStarts, tileVariants, voxelKinds, voxelTile, type VoxelKind } from "./voxel-materials";
 import { WIND_KINDS, WIND_PERIOD } from "./voxel-motion";
@@ -81,7 +81,7 @@ export function islandDepthMaterial(state: IslandUniforms): MeshDepthMaterial {
 
 export function islandSurfaces(sources: Map<VoxelKind, MeshStandardMaterial>, time: { value: number }, aoStrength = 1,
   glow: { value: number } = { value: 1 }, wind: { value: number } = { value: 0 },
-  waterFog: { value: number } = { value: 1 }) {
+  waterFog: { value: number } = { value: 1 }, waterTint: { value: Vector3 } = { value: new Vector3(1, 1, 1) }) {
   // F10b: leaves and crops sway as whole cells (every face of a block moves alike), near and mid detail only.
   const windy = WIND_KINDS.map((kind) => `abs(voxelSurface.x - ${index(kind)}.0) < 0.5`).join(" || ");
   const materials = voxelKinds.map((kind) => sources.get(kind)!);
@@ -170,7 +170,8 @@ export function islandSurfaces(sources: Map<VoxelKind, MeshStandardMaterial>, ti
           voxelNormals: { value: normals }, voxelParams: { value: params }, islandCut: state.cut,
           islandTint: state.tint, islandDormant: state.dormant, voxelAoStrength: { value: aoStrength },
           islandFlat: state.flat, islandFade: state.fade, islandOutgoing: state.outgoing, voxelMean: { value: mean },
-          voxelGlow: glow, islandLift: state.islandLift, voxelWind: wind, voxelWaterFog: waterFog });
+          voxelGlow: glow, islandLift: state.islandLift, voxelWind: wind, voxelWaterFog: waterFog,
+          voxelWaterTint: waterTint });
         shader.vertexShader = vertex + shader.vertexShader.replace("#include <begin_vertex>", `
           #include <begin_vertex>
           islandY = position.y;
@@ -212,6 +213,7 @@ export function islandSurfaces(sources: Map<VoxelKind, MeshStandardMaterial>, ti
           uniform float voxelAoStrength;
           uniform float voxelGlow;
           uniform float voxelWaterFog;
+          uniform vec3 voxelWaterTint;
         ` + shader.fragmentShader.replace("#include <map_fragment>", `
           ${applyCut}
           if (islandFade < 1.0) {
@@ -256,8 +258,10 @@ export function islandSurfaces(sources: Map<VoxelKind, MeshStandardMaterial>, ti
           `);
         // fixes-b: the water takes only part of the fog (Atmosphere.waterFog), so the falls keep their hue at dusk.
         // At 1 it is three's fog_fragment unchanged (fogFactor * 1.0 is exact): the day theme draws the same pixels.
+        // fixes-c: before the fog, Atmosphere.waterTint multiplies the lit color (x * 1.0 is exact too).
         if (liquid) {
           shader.fragmentShader = shader.fragmentShader.replace("#include <fog_fragment>", `
+            gl_FragColor.rgb *= voxelWaterTint;
             #ifdef USE_FOG
               #ifdef FOG_EXP2
                 float fogFactor = 1.0 - exp( - fogDensity * fogDensity * vFogDepth * vFogDepth );

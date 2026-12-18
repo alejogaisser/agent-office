@@ -17,6 +17,8 @@ const kitCode = {
   mossy: m.mossy, shale: m.shalework, slate: m.slatework, copper: m.copper, oak: m.oak, gold: m.gold,
   glazed: m.glazed, window: m.window, wire: m.wire, lantern: m.lantern, plaster: m.plaster, roof: m.roof,
 };
+/** fixes-c: the citadel's architecture palette (none red), for test-citadel's bridge.suspension. */
+export const citadelKitCodes = Object.freeze([...new Set(Object.values(kitCode))]);
 
 export function bakeMainIsland(seed) {
   if (!Number.isInteger(seed) || seed < 1 || seed > 0xffffffff) {
@@ -266,6 +268,112 @@ export function bakeMainIsland(seed) {
     stairs.push({ from: [roofStair.from - 1, T1_TOP + 1, A.z0 - 2], to: [roofStair.x, A.roof + 1, A.z0], entry });
   }
 
+  // ---------- fixes-c: suspension rig for a bridge ----------
+  // The overview cameras look from +x+z and Main's rim hides both decks, so each bridge gets a pylon at each head that
+  // rises `rise` cells over its deck (light stone in bands, a lantern on each leg), a portal beam across the deck, two
+  // `wire` cables that sag between the leg tops (one per rail row) and hangers down to the deck or rail. Every cell is
+  // 6-connected (steps get a filler cell, like the rope rail) and goes into bridge.cells; pylons, cables, hangers and
+  // backstays are listed for test-citadel (bridge.suspension, bridge.visible).
+  // The stone bridge's Main pylon rises higher so its cap clears the gallery roof next to it (y = 13, merlons at 14).
+  const PYLON_RISE = 12, MAIN_RISE = 17, CABLE_SAG = 3;
+  function rigger(bridge) {
+    const own = new Set();
+    // A cable may cross its own portal beam (skewed heads): that cell stays beam.
+    const add = (x, y, z, value) => {
+      const index = gridIndex(grid, x, y, z);
+      if (value === m.wire && own.has(index)) return false;
+      const current = get(x, y, z);
+      if (current && !vegetation.has(current)) throw new Error(`citadel: el puente colgante choca en ${x},${y},${z} (${current})`);
+      own.add(index);
+      set(x, y, z, value);
+      bridge.cells.push([x, y, z]);
+      return true;
+    };
+    // A wire through consecutive columns [x, y, fixed] in row z; `fixed` ends are existing blocks (a leg cap, an
+    // anchor). A step of dy gets |dy| filler cells on the side that is not fixed, so the wire stays face-connected.
+    // Its cell list keeps a crossed beam cell, so the list alone is connected.
+    const wire = (z, cols) => {
+      const cells = [];
+      const put = (x, y) => { add(x, y, z, m.wire); cells.push([x, y, z]); };
+      cols.forEach(([x, y, fixed], i) => {
+        if (!fixed) put(x, y);
+        if (!i) return;
+        const [px, py, pFixed] = cols[i - 1];
+        if (y < py) for (let k = y + 1; k <= py; k++) fixed ? put(px, k - 1) : put(x, k);
+        if (y > py) for (let k = py + 1; k <= y; k++) pFixed ? put(x, k - 1) : put(px, k);
+      });
+      return cells;
+    };
+    return { add, wire };
+  }
+  function suspend(bridge, heads, hangerXs) {
+    const { add, wire } = rigger(bridge);
+    bridge.pylons = heads.map(({ legs, deck, rise = PYLON_RISE }) => {
+      const top = deck + rise;
+      for (const [x, z, ground] of legs) {
+        for (let y = ground + 1; y <= top; y++) {
+          const k = y - ground - 1;
+          add(x, y, z, k < 2 ? m.smoothstone : y === top || k % 3 === 2 ? m.chiseled : m.plaster);
+        }
+        add(x, top + 1, z, m.lantern);
+        claim(x, z);
+      }
+      // Portal beam between the two legs, two cells under their caps (a 4-connected line in x-z).
+      const [[ax, az], [bx, bz]] = legs;
+      for (let x = ax, z = az; ;) {
+        if (z !== bz) z += Math.sign(bz - z); else x += Math.sign(bx - x);
+        if (x === bx && z === bz) break;
+        add(x, top - 2, z, m.chiseled);
+      }
+      return { legs: legs.map(([x, z]) => [x, z]), deck, top, lanterns: legs.map(([x, z]) => [x, top + 1, z]) };
+    });
+    bridge.cables = [];
+    bridge.hangers = [];
+    bridge.backstays = [];
+    for (let side = 0; side < 2; side++) {
+      const [ax, z] = heads[0].legs[side], [bx, bz] = heads[1].legs[side];
+      if (bz !== z) throw new Error(`citadel: cable fuera de fila (${z} / ${bz})`);
+      const ya = bridge.pylons[0].top, yb = bridge.pylons[1].top, dir = Math.sign(bx - ax), span = Math.abs(bx - ax);
+      const cols = [[ax, ya, true]];
+      for (let i = 1; i < span; i++) {
+        const t = i / span;
+        cols.push([ax + dir * i, Math.round(ya + (yb - ya) * t - CABLE_SAG * 4 * t * (1 - t)), false]);
+      }
+      cols.push([bx, yb, true]);
+      const cells = wire(z, cols);
+      bridge.cables.push({ z, from: [ax, ya], to: [bx, yb], cells });
+      for (const hx of hangerXs) {
+        const cableY = Math.min(...cells.filter(([x]) => x === hx).map(([, y]) => y));
+        const hanger = [];
+        let y = cableY - 1;
+        for (; !get(hx, y, z); y--) {
+          if (cableY - y > 24) throw new Error(`citadel: péndola sin tablero en ${hx},${z}`);
+          add(hx, y, z, m.wire); hanger.push([hx, y, z]);
+        }
+        bridge.hangers.push({ x: hx, z, top: cableY, bottom: y, cells: hanger });
+      }
+    }
+  }
+  // Backstays: from each leg cap of a pylon, a wire that runs `out` (+1 or -1 in x, away from the gap) and drops one
+  // cell every three until it rests on a block or meets one (within 10 cells, or it is not built). Run after the
+  // galleries, whose roofs they land on.
+  function backstay(bridge, head, out) {
+    const { wire } = rigger(bridge);
+    const { legs, top } = bridge.pylons[head];
+    for (const [x0, z] of legs) {
+      const cols = [[x0, top, true]];
+      let anchored = false;
+      for (let k = 1; k <= 10 && !anchored; k++) {
+        const x = x0 + out * k, y = top - Math.floor(k / 3);
+        const current = get(x, y, z);
+        anchored = Boolean(current && !vegetation.has(current)) || Boolean(get(x, y - 1, z));
+        cols.push([x, y, Boolean(current && !vegetation.has(current))]);
+      }
+      if (!anchored) throw new Error(`citadel: tirante sin anclaje desde ${x0},${top},${z}`);
+      bridge.backstays.push({ z, from: [x0, top], cells: wire(z, cols) });
+    }
+  }
+
   // ---------- satellite: floor, colonnade and stone bridge ----------
   const satCells = [];
   for (let z = GRID.minZ; z < GRID.minZ + GRID.depth; z++) for (let x = GRID.minX; x < GRID.minX + GRID.width; x++) {
@@ -322,9 +430,12 @@ export function bakeMainIsland(seed) {
     for (let x = xs + 1; x < xe - rise; x++) for (const z of rows) {
       if (!get(x, -5, z)) { set(x, -5, z, m.smoothstone); stone.cells.push([x, -5, z]); }
     }
-    // Stepped balustrade: one railing piece per pair of treads.
+    // Stepped balustrade: one railing piece per pair of treads, only where it stays under y = 0 (fixes-c: higher up
+    // the suspension hangers take its place, so the y = 0 plane outside the rocks does not fill up).
+    const railHeight = kit.bounds(kit.railing({ length: 2 })).height;
     for (let x = xe - rise; x < xe; x += 2) {
       const treadY = Math.min(-1, x + 1 - xe);
+      if (treadY + railHeight >= 0) continue;
       for (const z of [zc - 2, zc + 2]) {
         stone.pieces.push(place(kit.railing({ length: 2, post: "chiseled", rail: "smoothstone", baluster: "wire" }),
           { x, y: treadY + 1, z, rotation: 0 }, { allowOverlap: true }));
@@ -339,6 +450,12 @@ export function bakeMainIsland(seed) {
     // Vines that would hang only from the arch go.
     for (const [x, y, z] of underEntry.cells) for (let k = y - 1; vegetation.has(get(x, k, z)); k--) set(x, k, z, m.air);
     for (const p of stone.pieces) stone.cells.push(...p.cells);
+    // Pylons at the outer deck rows: on the rim of Main, and on the last deck cell by the satellite (its rock edge on
+    // row zc + 2 holds the base, capital and ring of a colonnade column). One hanger halfway, 3 cells from each leg.
+    suspend(stone, [
+      { legs: [[xe, zc - 2, surface(xe, zc - 2)], [xe, zc + 2, surface(xe, zc + 2)]], deck: -1, rise: MAIN_RISE },
+      { legs: [[xs + 1, zc - 2, SATELLITE.top], [xs + 1, zc + 2, SATELLITE.top]], deck: SATELLITE.top },
+    ], [xe - 3]);
     stone.from = [xe + 2, 1, zc];
     stone.to = [xs - 1, SATELLITE.top + 1, zc];
     stone.ends = { main: xe, satellite: xs, rows };
@@ -404,15 +521,21 @@ export function bakeMainIsland(seed) {
           add(hx, Math.min(profile[i - 1], y) + 2, z, m.wire);
         }
       }
-      // Anchor posts on both rocks.
-      // Anchor posts stand on rock: the last Main column and the first pinnacle column of this row.
+    }
+    // fixes-c: the anchor posts became pylons. They stand on rock: the last Main column and the first pinnacle column
+    // of each rail row; hangers every 3 from the Main leg of the first row.
+    const anchors = [z0 - 1, z0 + 2].map((z) => {
       let ax = xe, px = xp;
       while (!isMain(ax, z) && ax > xe - 6) ax--;
       while (rockAt(px, z) !== ROCK.pinnacle && px < xp + 6) px++;
-      for (const [x, y] of [[ax, surface(ax, z)], [px, PINNACLE.top]]) {
-        add(x, y + 1, z, m.oak); add(x, y + 2, z, m.oak); add(x, y + 3, z, m.lantern);
-      }
-    }
+      return { z, ax, px };
+    });
+    const hang = [];
+    for (let x = anchors[0].ax + 3; x < Math.min(...anchors.map((a) => a.px)); x += 3) hang.push(x);
+    suspend(rope, [
+      { legs: anchors.map(({ z, ax }) => [ax, z, surface(ax, z)]), deck: profile[0] },
+      { legs: anchors.map(({ z, px }) => [px, z, PINNACLE.top]), deck: profile[n - 1] },
+    ], hang);
     rope.from = [xe - 2, 1, z0];
     rope.to = [xp + 1, PINNACLE.top + 1, z0];
     rope.ends = { main: [xe + 1, profile[0]], pinnacle: [xe + n, profile[n - 1]], rows };
@@ -454,6 +577,9 @@ export function bakeMainIsland(seed) {
     gallery(SATELLITE.z - 1, features.bridges.stone.ends.main + 2, 1),
     gallery(PINNACLE.z + 2, features.bridges.rope.ends.main[0] - 3, -1),
   ];
+  // fixes-c: the stone bridge's Main pylon ties back onto the gallery roof behind it (the rope bridge has open
+  // ground behind its pylon, too far down for a backstay).
+  backstay(features.bridges.stone, 0, 1);
 
   // ---------- canals, fountains and waterfalls ----------
   function fountain(cx, cz, r) {

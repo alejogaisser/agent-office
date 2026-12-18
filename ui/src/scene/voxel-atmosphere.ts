@@ -1,4 +1,4 @@
-import { FogExp2, type DirectionalLight, type HemisphereLight, type MeshStandardMaterial, type Scene, type WebGLRenderer } from "three";
+import { FogExp2, type DirectionalLight, type Vector3, type HemisphereLight, type MeshStandardMaterial, type Scene, type WebGLRenderer } from "three";
 import type { AtmosphereId } from "../atmosphere";
 import type { VoxelKind } from "./voxel-materials";
 import type { VoxelSky } from "./voxel-sky";
@@ -30,6 +30,8 @@ export interface Atmosphere {
   glow: number;
   /** fixes-b: share of the fog the water takes (1 = all of it, as the rest of the scene). */
   waterFog: number;
+  /** fixes-c: multiplies the lit water color, per channel, before its fog (1,1,1 = unchanged: the day theme). */
+  waterTint: [number, number, number];
 }
 
 // The fog is the horizon by construction, so far islands melt into the sky line.
@@ -57,6 +59,7 @@ export const ATMOSPHERES: Record<AtmosphereId, Atmosphere> = {
     exposure: 1.0,
     glow: 1.0,
     waterFog: 1,
+    waterTint: [1, 1, 1],
   },
   atardecer: {
     sky: {
@@ -78,6 +81,9 @@ export const ATMOSPHERES: Record<AtmosphereId, Atmosphere> = {
     exposure: 1.16,
     glow: 1.8,
     waterFog: 0.15,
+    // fixes-c (decision 5 fallback): the dusk light alone turns the falls bluer (191.7° with waterFog 0); a touch
+    // less blue and a hair more green brings them back to the day's turquoise (~185°) at the same brightness.
+    waterTint: [1, 1.03, 0.94],
   },
 };
 
@@ -91,6 +97,7 @@ export function applyAtmosphere(id: AtmosphereId, t: {
   sky: VoxelSky;
   glow: { value: number };
   waterFog: { value: number };
+  waterTint: { value: Vector3 };
   materials: Map<VoxelKind, MeshStandardMaterial>;
   baseEmissive: Map<VoxelKind, number>;
 }): void {
@@ -110,6 +117,7 @@ export function applyAtmosphere(id: AtmosphereId, t: {
   t.sky.setTheme(a.sky);
   t.glow.value = a.glow;
   t.waterFog.value = a.waterFog;
+  t.waterTint.value.set(...a.waterTint);
   for (const [kind, material] of t.materials) {
     if (unthemed.has(kind)) continue;
     material.emissiveIntensity = (t.baseEmissive.get(kind) ?? 0) * a.glow;
