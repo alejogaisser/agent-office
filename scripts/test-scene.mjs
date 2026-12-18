@@ -230,6 +230,66 @@ check("batch.guard", () => {
   }
 });
 
+// --- fixes-b: thin pieces survive the coarse levels (meshCoarse, decision 4) ---
+/** Integer cells a mesh covers, rebuilt from its quads: face center − normal·scale/2, scale = surfaces[3]. */
+function meshCells(mesh, visit) {
+  const { positions, normals, surfaces } = mesh;
+  for (let first = 0; first < positions.length / 3; first += 4) {
+    const center = [0, 1, 2].map((axis) => (positions[first * 3 + axis] + positions[first * 3 + 3 + axis]
+      + positions[first * 3 + 6 + axis] + positions[first * 3 + 9 + axis]) / 4);
+    const scale = surfaces[first * 4 + 3];
+    const [x, y, z] = center.map((c, axis) => c - normals[first * 3 + axis] * scale / 2);
+    const lo = (c) => Math.round(c - (scale - 1) / 2);
+    for (let dy = 0; dy < scale; dy++) for (let dz = 0; dz < scale; dz++) for (let dx = 0; dx < scale; dx++) {
+      visit(lo(x) + dx, lo(y) + dy, lo(z) + dz);
+    }
+  }
+}
+/** Front (x,y) and side (z,y) silhouettes of the cells with y ≥ 1, as "u,y" keys, and the top cell. */
+function silhouette(meshes) {
+  const front = new Set(), side = new Set();
+  let top = -Infinity;
+  for (const mesh of meshes) meshCells(mesh, (x, y, z) => {
+    top = Math.max(top, y);
+    if (y < 1) return;
+    front.add(`${x},${y}`);
+    side.add(`${z},${y}`);
+  });
+  return { front, side, top };
+}
+const lost = (near, level) => [...near].filter((key) => {
+  const [u, y] = key.split(",").map(Number);
+  return !(level.has(`${u - 1},${y}`) || level.has(`${u},${y}`) || level.has(`${u + 1},${y}`));
+}).length;
+const triangles = ({ solid, liquid }) => (solid.indices.length + liquid.indices.length) / 3;
+
+check("lod.silhouette", () => {
+  const notes = [], problems = [];
+  for (const recipe of "recipes" in batch ? batch.recipes : []) {
+    const near = silhouette([recipe.solid]);
+    const total = near.front.size + near.side.size;
+    const levels = recipe.detail.map((level, i) => {
+      const step = i === 0 ? 2 : 4;
+      const coarse = silhouette([level.solid, level.liquid]);
+      const missing = lost(near.front, coarse.front) + lost(near.side, coarse.side);
+      const share = missing / total;
+      if (share > 0.005) problems.push(`${recipe.id} ${step === 2 ? "mid" : "far"} pierde ${missing}/${total}`);
+      if (coarse.top < near.top - step) problems.push(`${recipe.id} ${step === 2 ? "mid" : "far"} tope ${coarse.top} < ${near.top}−${step}`);
+      return `${missing}`;
+    });
+    notes.push(`${recipe.id} ${levels.join("/")} de ${total}`);
+  }
+  ok(notes.length === 8, `${notes.length} recetas`);
+  ok(!problems.length, problems.join("; "));
+  return `perdidas mid/far: ${notes.join(", ")}`;
+});
+
+check("lod.cost", () => {
+  ok("recipes" in batch, "sin lote");
+  return `tris near/mid/far: ${batch.recipes.map((recipe) =>
+    `${recipe.id} ${triangles(recipe)}/${triangles(recipe.detail[0])}/${triangles(recipe.detail[1])}`).join(", ")}`;
+});
+
 // --- layout and routes (voxel-layout.ts), with the real recipes ---
 const model = (agentId, parentId) => ({ agentId, parentId, roleKey: "", name: agentId, mark: "work", statusText: "",
   timeText: "", tokensText: "", startedAt: 0 });

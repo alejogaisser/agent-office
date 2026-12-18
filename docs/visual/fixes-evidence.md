@@ -54,3 +54,97 @@ Sin commit al escribir esto. Cambios:
 - Las vistas DEV de vista previa (`island=test`, `kit=1`, `island=role`) no usan el fallback (arman una receta especial): si el worker falla van directo al aviso `failed`, con el detalle del error en una segunda línea (antes era un `<p role="alert">` solo en DEV).
 - `test-ambient`: los casos de fallback esperan en tiempo real tras `runFor(3000)` a que termine el `import()` del chunk (es asíncrono de verdad, no del reloj falso). La línea base de `lod` sale de un `open()` normal, medido una vez y compartido por los cuatro casos.
 - Pendiente: nada de fixes-a para Alejo (el aviso no se ve en las capturas normales).
+
+## fixes-b · LOD fino y cascada al atardecer
+
+Sin commit al escribir esto (base `519e16c`, fixes-a). Cambios:
+- `voxel-atmosphere.ts`: `Atmosphere.waterFog` (día `1`, atardecer `0.15`) y `applyAtmosphere` lo fija en el uniform compartido.
+- `voxel-surfaces.ts`: uniform global `voxelWaterFog` (como `voxelWind`); en los líquidos `#include <fog_fragment>` se reemplaza por la misma mezcla de three con `fogFactor * voxelWaterFog` (con 1 es exacto: día idéntico); cache key `-fixes`.
+- `index.ts`: `waterFog` compartido entre `islandSurfaces` y `applyAtmosphere`; `stats().waterFog`. `capture-web.mjs`: `waterFog=` en la métrica.
+- `voxel-mesh.ts`: `meshCoarse` conserva bajo el umbral los bins con una pieza fina sobre la terraza (`thinBins`, decisión 4): entre sus celdas con y≥1, un tramo recto de ⌈paso/2⌉ celdas (mid: cualquier celda; far: 2 seguidas). La panza (y<1) no cambia.
+- `scripts/test-scene.mjs`: `lod.silhouette` y `lod.cost` (20 casos en total).
+
+### Criterios
+
+| AC | Resultado |
+|----|-----------|
+| AC1 | `cd ui && npm run typecheck && npm run build; echo "exit=$?"` → **PASS** `exit=0` (`index` 691,55 kB, `baked-island` 445,62 kB, `voxel-mesh.worker` 527,53 kB) |
+| AC2 | **PASS** (con una repetición). `test:world` 9, `test:chat` 6, `test:kit` 60, `test:citadel` 25, `test:roles` 104, `test:motion` 17, `test:scene` 20 `CHECK … ok`; `test:ambient` 35/36 en la corrida completa: `ambient.on` falló con «Execution context was destroyed… navigation» porque edité un comentario de `voxel-mesh.ts` con la corrida en marcha y Vite recargó la página; repetido solo (`npm run test:ambient ambient.on`): `CHECK ambient.on ok (frames +312 en 30 s)`, igual a F10/fixes-a. Los otros 35 (incluidos los 4 `fixes.worker-*`) ok en la corrida completa. AC1 y `test:scene` se repitieron tras ese cambio de comentario: `exit=0`, 20 ok |
+| AC3 | `node scripts/capture-web.mjs --fase fixesb` ×2 → **PASS**: `exit=0` las dos, `overlap=0` y `boot=worker` en las 4 poses, mismos hashes entre corridas (tabla abajo). Cambian respecto de fixes-a por el LOD medio (ver AC16) |
+| AC4 | **PASS**: `grep -lE "qa-worker\|qaFail\|__aoScene\|qa-ambient" dist/assets/*.js` → `n=1`; `grep -l "No se pudo preparar el mundo" dist/assets/*.js \| wc -l` → `1` |
+| AC5 | **PASS**: `TOKENS ok`, `STYLE ok`, `CONTRAST ok` |
+| AC6 | `--fase fixesb --fixture lod --pose overview,hero` → `exit=0`; tabla de medición abajo |
+| AC13 | **PASS** `CHECK lod.silhouette ok`: pérdida mid/far **0/0** en las 8 recetas (Main de 4398 celdas de silueta, estudio 1003, taller 1379, banco 834, radar 665, archivo 1035, puesto 1215, refugio 670); topes ≥ tope cercano − paso. En la base la misma prueba da `FAIL`: far pierde Main 90/4398 (2,0 %), estudio 34/1003 (3,4 %), taller 18, banco 6, radar 11, archivo 6, puesto 35 (2,9 %), refugio 8; y mid también pasa el 0,5 % en las islas chicas (radar 11/665, archivo 10, puesto 9, refugio 5). `lod.cost` en la tabla abajo |
+| AC14 | Capturas `--fixture lod --pose overview` antes/después: anotación isla por isla abajo; **queda para la aprobación de Alejo** |
+| AC15 | **PASS**: recorte `(738,520)–(750,620)` de `main-close` (sigue sobre la cascada, verificado a ojo): día `hue=186.2` (`waterFog=1`), atardecer **`hue=192.8`** (`waterFog=0.15`; base 200,8°) |
+| AC16 | **PASS**: las 4 poses de día con `--fase fixesb` justo después del paso 8 (antes del paso 9) dan los mismos `sha256` que antes del paso 8 (= fixes-a / F10d): `0dd4f83a…`, `41758fd0…`, `3c747528…`, `16427cf8…` |
+
+### Agua (paso 8)
+
+Barrido de `waterFog` al atardecer, `main-close`, mismo recorte:
+
+| waterFog | hue | sha256 |
+|----------|-----|--------|
+| 1 (base) | 200,8 | `902f0cd3061f…` |
+| 0,35 (valor inicial del plan) | 194,4 | `8b57a2f90af1…` |
+| **0,15** (elegido) | **192,8** | `dbce5f81e0f4…` (antes del paso 9), `274d2073d1aa…` (con el paso 9) |
+| 0 | 191,7 | `00e6c261fc30…` |
+
+Con 0 el tono ya queda bajo 193°, así que no hizo falta `waterTint` (decisión 5). Ojo: la niebla explica solo ~9° del corrimiento; el resto (~5,5° sobre el día) viene de la luz del atardecer (sol `#ffbc7a`, hemisferio), y 192,8° deja apenas 0,2° de margen al tope del AC. Si el rehorneado de Main en fixes-c mueve el recorte, bajar `waterFog` da como mucho ~1°; para más margen haría falta el `waterTint` de la decisión 5.
+
+### LOD (paso 9) y desvío de la regla
+
+La regla tal cual la decisión 4 («tramo dentro del bin») dejaba `FAIL` a radar: far perdía 4/665 (0,6 %). Las 4 celdas son puntas de pino nevado (`snow` en y=8 e y=12, sobre `pine` en y=7/11): el tramo vertical de 2 cruza el borde de bin de far (y=8 e y=12 son múltiplos de 4), así que la punta queda sola en su bin. **Desvío:** el tramo en y puede cruzar al bin de arriba o de abajo (en x y z sigue dentro del bin). Con eso las 8 recetas pierden 0 celdas en mid y en far, a costo casi igual que la regla estricta (Main far 7860 → 7884).
+
+`lod.cost` (triángulos near/mid/far, informativo):
+
+| Receta | base mid/far | fixes-b mid/far | Δ mid / far |
+|--------|--------------|-----------------|-------------|
+| observatorio (Main) | 35878 / 7664 | 36554 / 7884 | +1,9 % / +2,9 % |
+| estudio | 5992 / 1278 | 6168 / 1348 | +2,9 % / +5,5 % |
+| taller | 9996 / 1976 | 10020 / 2068 | +0,2 % / +4,7 % |
+| banco | 5832 / 1346 | 6060 / 1326 | +3,9 % / −1,5 % |
+| radar | 3788 / 916 | 3844 / 952 | +1,5 % / +3,9 % |
+| archivo | 7432 / 1712 | 7652 / 1764 | +3,0 % / +3,0 % |
+| puesto | 8380 / 1532 | 8376 / 1692 | −0,0 % / +10,4 % |
+| refugio | 3936 / 936 | 3860 / 996 | −1,9 % / +6,4 % |
+
+(near sin cambios: Main 155634. Algunos niveles bajan porque un bin nuevo culla caras de sus vecinos.)
+
+### Capturas deterministas (AC3: 1280×800, reloj falso, `--at 45000`)
+
+| Pose | sha256 fixes-b (corridas 1 y 2) | fixes-a | tris fixes-a → fixes-b | overlap | boot | cam |
+|------|----------------------------------|---------|------------------------|---------|------|-----|
+| hero | `c28001894c00621ff08300d21bb678fd657b3e0607740494e9c44edcc43b0304` | `0dd4f83a4bce…` | 336987 → 337415 | 0 | worker | 200.22,173.99,256.69 |
+| overview | `4226a8d6a276d4b1ac61ba15de505c89a8f561842d03f3f4da0fc746e7f53996` | `41758fd01b73…` | 98555 → 100323 | 0 | worker | 272.67,213.54,299.93 |
+| main-close | `33e25f933a2be106e623a59e08ec1edcb50943c1ab12b7d9fa8290ec378d8fd6` | `3c74752894fb…` | 336987 → 337415 | 0 | worker | 170.61,148.55,218.73 |
+| island-close | `5609b582d6f44122ede0f5e7b504ebce323dd094c8d106b3c8df58f87d19629c` | `16427cf8bc03…` | 82291 → 83219 | 0 | worker | -27.86,80.56,110.31 |
+
+Por qué cambian los cuatro hashes de día: el agua no los toca (AC16), pero las 3 islas hijas de la escena de día se dibujan en LOD medio (`lod=1/3/0`) y el paso 9 suma en mid los bins con alguna celda sobre la terraza; los `tris` de cada pose suben en lo mismo que sumaron sus islas mid. Ninguna pose de día usa far. `waterFog=1` en las cuatro. Atardecer `main-close`: `274d2073d1aa9f9fac5c0658fb2570e381a6526806f1c74e636e9c8cda060baa` (`waterFog=0.15`).
+
+### Medición (AC6, informativa, 0029)
+
+| Pose (`--fixture lod`) | F10d | fixes-a | fixes-b |
+|------------------------|------|---------|---------|
+| overview | `tris=125769 calls=24 workerMs=724 lod=0/6/6` | `tris=125769 calls=24 workerMs=685.0` | `tris=127531 calls=24 workerMs=758.3 lod=0/6/6 boot=worker waterFog=1` (sha256 `609014aff86c…`) |
+| hero | `tris=389389 calls=24 workerMs=672 lod=1/11/0` | `tris=389389 calls=24 workerMs=711.7` | `tris=390237 calls=24 workerMs=722.2 lod=1/11/0 boot=worker waterFog=1` (sha256 `d8f186b0576b…`) |
+
++1,4 % de triángulos en overview y +0,2 % en hero; las llamadas no cambian. `batch.roles` en Node: 1108 ms (antes 911–996; mismo equipo de 4 núcleos, dentro del ruido de la corrida con otras pruebas).
+
+### Silueta a la vista (AC14, para Alejo)
+
+`--fase fixesb --fixture lod --pose overview`, antes (`62640baf1045…`, base) y después (`609014aff86c…`). Roles → receta: architect → estudio, test-engineer → banco, debugger y security-reviewer → radar.
+
+| Isla | Antes | Después |
+|------|-------|---------|
+| Main (aguja central y agujas de las torres) | agujas turquesa visibles, una sola con remate dorado | mismas agujas y ahora con los remates dorados de 6+ torres |
+| estudio (aguja) | torre gris rematada en plano, sin aguja | torre con la punta dorada encima |
+| radar ×2 (mástil) | mástil visible, horquilla del plato incompleta | mástil y horquilla de dos puntas completa; las puntas nevadas de los pinos suman bloques blancos (la isla se ve algo más blanca y cúbica: el «engorde» de plantas finas que anticipaba el plan) |
+| banco (aspas) | aspas blancas visibles en cruz | aspas iguales y el eje con su remate dorado |
+
+Capturas en `/mnt/project-files/visual/fixes/`: `fixesb-before-*.png` y `fixesb-after-*.png` (las 4 poses de día, `atardecer-main-close`, `lod-overview`, `lod-hero`), `fixesb-lod-overview-before-after.png` (antes arriba, después abajo), `fixesb-lod-overview-zoom-{main,left,center,right,bottom,banco}.png` (antes a la izquierda, después a la derecha, ×2–×3) y `fixesb-step8-waterfog015-atardecer-main-close.png` (agua sola, antes del paso 9).
+
+### Notas y desvíos
+- Desvío de la regla de la decisión 4: el tramo vertical cruza bins (ver arriba). Sin él, `lod.silhouette` falla en radar far.
+- `lod.silhouette` cuenta las celdas de silueta cercanas desde los quads de la malla sólida near (las mismas celdas no líquidas con y≥1, reconstruidas como pide el paso 9) y las del nivel desde sus quads sólidos y líquidos. El denominador es frente + lado (Main 4398); difiere del 2365 de la medición de planificación, que no dejó la definición exacta.
+- `waterFog` quedó en 0,15 y no en 0,35 (ver tabla del paso 8).

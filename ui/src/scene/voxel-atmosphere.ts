@@ -28,6 +28,8 @@ export interface Atmosphere {
   exposure: number;
   /** Multiplies the emissive blocks (lanterns, windows, glazed, amethyst, gold), not the work beat nor packets. */
   glow: number;
+  /** fixes-b: share of the fog the water takes (1 = all of it, as the rest of the scene). */
+  waterFog: number;
 }
 
 // The fog is the horizon by construction, so far islands melt into the sky line.
@@ -54,6 +56,7 @@ export const ATMOSPHERES: Record<AtmosphereId, Atmosphere> = {
     sun: { color: "#fff0d8", intensity: 3.4 },
     exposure: 1.0,
     glow: 1.0,
+    waterFog: 1,
   },
   atardecer: {
     sky: {
@@ -74,6 +77,7 @@ export const ATMOSPHERES: Record<AtmosphereId, Atmosphere> = {
     sun: { color: "#ffbc7a", intensity: 4.3 },
     exposure: 1.16,
     glow: 1.8,
+    waterFog: 0.15,
   },
 };
 
@@ -86,6 +90,7 @@ export function applyAtmosphere(id: AtmosphereId, t: {
   renderer: WebGLRenderer;
   sky: VoxelSky;
   glow: { value: number };
+  waterFog: { value: number };
   materials: Map<VoxelKind, MeshStandardMaterial>;
   baseEmissive: Map<VoxelKind, number>;
 }): void {
@@ -104,6 +109,7 @@ export function applyAtmosphere(id: AtmosphereId, t: {
   t.renderer.toneMappingExposure = a.exposure;
   t.sky.setTheme(a.sky);
   t.glow.value = a.glow;
+  t.waterFog.value = a.waterFog;
   for (const [kind, material] of t.materials) {
     if (unthemed.has(kind)) continue;
     material.emissiveIntensity = (t.baseEmissive.get(kind) ?? 0) * a.glow;
