@@ -261,7 +261,9 @@ async function capturePage(page, pose, errors) {
     ? ` vac4=${mainHeight}/${Math.max(...otherHeights)}=${(mainHeight / Math.max(...otherHeights)).toFixed(2)}` : "";
   const screen = s.mainScreen ? ` mainScreen=${s.mainScreen.join(",")}` : "";
   const lodStats = s.lod ? ` lod=${s.lod.near}/${s.lod.mid}/${s.lod.far} shadow=${s.shadow?.id ?? ""}` : "";
-  console.log(`${captureName}-${pose} ${rel} sha256=${sha} tris=${s.tris} calls=${s.calls} voxels=${s.voxels} islands=${s.islands} labels=${labels} overlap=${s.overlap} atmosphere=${s.atmosphere} accentPct=${(s.accentPct ?? 0).toFixed(3)} ambientLive=${s.ambientLive} frames=${s.frames} fit=${s.fit} buildMs=0.0(reloj congelado)${meshStats}${vac4}${screen}${lodStats}${previewStats}${kitStats}`);
+  // F10c: each drawn character's state and height on screen (px), e.g. `agents=main:walk:13.8`.
+  const agentStats = s.agents?.length ? ` agents=${s.agents.map((a) => `${a.id}:${a.state}${a.bang ? "!" : ""}:${a.screenPx.toFixed(1)}`).join(",")}` : "";
+  console.log(`${captureName}-${pose} ${rel} sha256=${sha} tris=${s.tris} calls=${s.calls} voxels=${s.voxels} islands=${s.islands} labels=${labels} overlap=${s.overlap} atmosphere=${s.atmosphere} accentPct=${(s.accentPct ?? 0).toFixed(3)} ambientLive=${s.ambientLive} frames=${s.frames} fit=${s.fit} buildMs=0.0(reloj congelado)${meshStats}${vac4}${screen}${lodStats}${agentStats}${previewStats}${kitStats}`);
   return { code: 0 };
 }
 

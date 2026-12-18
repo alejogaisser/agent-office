@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // F10: pure tests of the animation (no browser). Bundles ui/src/motion-prefs.ts and ui/src/scene/voxel-motion.ts with
 // Vite's esbuild (as test-roles.mjs) and checks them; later sessions add their cases here (float.*, route.lift,
-// spots.edge, sink.*). Output: `CHECK <name> ok` or `FAIL <name>: <why>`; exit 1 if any fails.
+// spots.edge, sink.*). F10c adds the agents' pure parts (voxel-agents.ts, three bundled in). Output: `CHECK <name> ok` or `FAIL <name>: <why>`; exit 1 if any fails.
 //
 //   node scripts/test-motion.mjs        (or `npm run test:motion` from ui/)
 import { createRequire } from "node:module";
@@ -37,6 +37,10 @@ const entry = join(dir, "entry.ts");
 writeFileSync(entry, [
   `export * from ${JSON.stringify(join(root, "ui/src/scene/voxel-motion.ts"))};`,
   `export { parseMotion, parseMotionQuery, MOTION_DEFAULTS } from ${JSON.stringify(join(root, "ui/src/motion-prefs.ts"))};`,
+  `export * from ${JSON.stringify(join(root, "ui/src/scene/voxel-agents.ts"))};`,
+  `export { meshRecipeData } from ${JSON.stringify(join(root, "ui/src/scene/voxel-mesh.ts"))};`,
+  `export { recipeFromBlocks } from ${JSON.stringify(join(root, "ui/src/scene/voxel-recipes.ts"))};`,
+  `export { voxelKinds } from ${JSON.stringify(join(root, "ui/src/scene/voxel-materials.ts"))};`,
 ].join("\n"));
 const out = join(dir, "motion.mjs");
 // motion-prefs.ts reads storage and the query at load: stub the browser globals it touches.
@@ -134,26 +138,107 @@ check("wind.kinds", () => {
   return kinds;
 });
 
+// F10c · AC26 and decision 8: the agents' spots, loop and state, on synthetic recipes.
+const synthetic = (kind, half = 4, layers = 5) => {
+  const blocks = [];
+  for (let x = -half; x <= half; x++) for (let z = -half; z <= half; z++) for (let y = -layers; y < 0; y++) {
+    blocks.push({ x, y, z, kind: y === -1 ? kind : "earth" });
+  }
+  return motion.meshRecipeData(motion.recipeFromBlocks("refugio", blocks), motion.voxelKinds);
+};
+
+check("spots.edge", () => {
+  // No walkable top (leaves only): one spot on top of the middle column, and the character stands still there.
+  const recipe = synthetic("leaves");
+  const { cells, spots } = motion.agentSpots(recipe, 7);
+  ok(spots.length === 1, `${spots.length} puestos`);
+  ok(spots[0].x === 0 && spots[0].z === 0 && spots[0].y === recipe.top, `puesto ${JSON.stringify(spots[0])} (tope ${recipe.top})`);
+  const loop = motion.walkLoop(cells, spots, 7);
+  const poses = [0, 3.5, 11, 47.25].map((t) => {
+    const sample = motion.loopSample(loop, t, true);
+    ok(!sample.moving && sample.x === 0 && sample.z === 0 && sample.y === recipe.top, `t=${t} ${JSON.stringify(sample)}`);
+    return JSON.stringify(motion.agentPose(motion.AGENT_STYLES.refugio,
+      { state: "walk", bang: false, sample, t, live: true, seed: 7, roams: false }).parts);
+  });
+  ok(new Set(poses).size === 1, "con un puesto la pose cambia con el tiempo");
+  return "1 puesto en el tope central, quieto";
+});
+
+check("spots.walk", () => {
+  // A flat 9x9 grass top: up to 4 distinct spots on it, and the loop never leaves the walkable cells.
+  const recipe = synthetic("grass");
+  const { cells, spots } = motion.agentSpots(recipe, 3);
+  ok(cells.size === 81, `${cells.size} celdas caminables (esperado 81)`);
+  ok(spots.length >= 2 && spots.length <= motion.MAX_SPOTS, `${spots.length} puestos`);
+  ok(new Set(spots.map((s) => `${s.x},${s.z}`)).size === spots.length, "puestos repetidos");
+  const loop = motion.walkLoop(cells, spots, 3);
+  ok(loop.period > 0, `periodo ${loop.period}`);
+  let moving = 0, travelled = 0, last = null;
+  for (let t = 0; t < loop.period; t += 1 / 12) {
+    const s = motion.loopSample(loop, motion.quantize(t + 1e-9), true);
+    ok(cells.has(`${Math.round(s.x)},${Math.round(s.z)}`), `t=${t.toFixed(2)} fuera de las celdas: ${s.x},${s.z}`);
+    if (s.moving) moving++;
+    if (last) travelled += Math.hypot(s.x - last.x, s.z - last.z);
+    last = s;
+  }
+  ok(moving > 0, "nunca camina");
+  const speed = travelled / (moving / 12);
+  ok(Math.abs(speed - motion.AGENT_SPEED) < 0.15, `velocidad ${speed.toFixed(2)} celdas/s`);
+  const still = motion.loopSample(loop, 12.5, false);
+  ok(still.x === spots[0].x && still.z === spots[0].z && !still.moving, "apagado no queda en el primer puesto");
+  return `${spots.length} puestos, periodo ${loop.period.toFixed(1)} s, ${speed.toFixed(2)} celdas/s`;
+});
+
+check("agents.state", () => {
+  const cases = [
+    [{ mark: "work", statusText: "En ejecución" }, "walk", false],
+    [{ mark: "wait", statusText: "En espera" }, "sit", true],
+    [{ mark: "wait", statusText: "Inactivo" }, "sit", false],
+    [{ mark: "wait", statusText: "Con error" }, "sit", false],
+    [{ mark: "done", statusText: "Terminó" }, "sleep", false],
+  ];
+  for (const [model, state, bang] of cases) {
+    const got = motion.agentState(model);
+    ok(got.state === state && got.bang === bang, `${JSON.stringify(model)} → ${JSON.stringify(got)}`);
+  }
+  // The bouncing «!» takes several heights while live and holds one when still.
+  const sample = { x: 0, y: 0, z: 0, heading: 0, moving: false, travelled: 0 };
+  const style = motion.AGENT_STYLES.observatorio;
+  const heights = new Set([0, 0.25, 0.5, 0.75].map((t) => motion.agentPose(style, { state: "sit", bang: true, sample, t, live: true, seed: 1 }).bangY));
+  const held = new Set([0, 0.25, 0.5].map((t) => motion.agentPose(style, { state: "sit", bang: true, sample, t, live: false, seed: 1 }).bangY));
+  ok(heights.size >= 2 && held.size === 1, `«!» vivo ${heights.size} alturas, quieto ${held.size}`);
+  return `${cases.length} casos`;
+});
+
 // AC8: no colour of the animation modules is red (hue in [330°, 20°] with saturation ≥ 0.35). Modules that do not
 // exist yet (F10b–d) are skipped and counted.
+function isRed(hex) {
+  const [r, g, b] = [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255);
+  const max = Math.max(r, g, b), min = Math.min(r, g, b), d = max - min;
+  const l = (max + min) / 2;
+  const s = d === 0 ? 0 : d / (1 - Math.abs(2 * l - 1));
+  let h = 0;
+  if (d) h = max === r ? 60 * (((g - b) / d) % 6) : max === g ? 60 * ((b - r) / d + 2) : 60 * ((r - g) / d + 4);
+  h = (h + 360) % 360;
+  return (h >= 330 || h <= 20) && s >= 0.35;
+}
+
 check("palette.nored", () => {
   const files = ["voxel-life.ts", "voxel-agents.ts", "voxel-events.ts"].map((f) => join(root, "ui/src/scene", f));
   const present = files.filter((f) => existsSync(f));
   const reds = [];
   for (const file of present) {
     for (const [, hex] of readFileSync(file, "utf8").matchAll(/(?:0x|#)([0-9a-fA-F]{6})\b/g)) {
-      const [r, g, b] = [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255);
-      const max = Math.max(r, g, b), min = Math.min(r, g, b), d = max - min;
-      const l = (max + min) / 2;
-      const s = d === 0 ? 0 : d / (1 - Math.abs(2 * l - 1));
-      let h = 0;
-      if (d) h = max === r ? 60 * (((g - b) / d) % 6) : max === g ? 60 * ((b - r) / d + 2) : 60 * ((r - g) / d + 4);
-      h = (h + 360) % 360;
-      if ((h >= 330 || h <= 20) && s >= 0.35) reds.push(`${file.split("/").pop()} #${hex}`);
+      if (isRed(hex)) reds.push(`${file.split("/").pop()} #${hex}`);
     }
   }
+  // The characters' tones as the scene uses them (every style, skin and hair).
+  for (const tone of motion.AGENT_TONES) {
+    const hex = tone.toString(16).padStart(6, "0");
+    if (isRed(hex)) reds.push(`AGENT_TONES #${hex}`);
+  }
   ok(!reds.length, `rojos: ${reds.join(", ")}`);
-  return `${present.length}/${files.length} módulos`;
+  return `${present.length}/${files.length} módulos, ${motion.AGENT_TONES.length} tonos de personajes`;
 });
 
 process.exit(failed ? 1 : 0);

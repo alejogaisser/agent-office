@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // F9: the ambient at rest, the rest criterion of F1 (redefined) and the sky theme, on `vite dev` with a fake clock.
 // F10: the animation cases, `f10a.*` (camera, switches), `f10b.*` (living world) and `f10.reduced`; later sessions add
-// `f10c.*` and `f10d.*`.
+// `f10d.*`; F10c adds `f10c.*` (characters).
 //
 //   node scripts/test-ambient.mjs [case,case]        (or `npm run test:ambient [case,case]` from ui/)
 //
@@ -774,6 +774,134 @@ const cases = {
       return `${s.puffs.count} grupos, deriva ${drift.toFixed(1)} en 10 s, techo ${(s.puffs.minBottom - s.puffs.top).toFixed(1)} bajo el fondo`;
     } finally { await context.close(); }
   },
+  // F10c · AC23: one character per island at near or mid detail (none still building), none on far islands.
+  async "f10c.count"(browser) {
+    let note = "";
+    {
+      const { context, page } = await open(browser);
+      try {
+        const s = await stats(page);
+        const shown = s.details.filter((d) => d.level !== "far").map((d) => d.id).sort();
+        const drawn = s.agents.map((a) => a.id).sort();
+        expect(shown.length > 0, "sin islas near/mid");
+        expect(JSON.stringify(drawn) === JSON.stringify(shown), `personajes ${drawn.join(",")} ≠ islas near/mid ${shown.join(",")}`);
+        note = `${drawn.length} personajes en ${s.details.length} islas`;
+      } finally { await context.close(); }
+    }
+    const { context, page } = await open(browser, { fixture: "lod", query: "&pose=overview", at: 3000 });
+    try {
+      await page.clock.runFor(3000);
+      const s = await stats(page);
+      const far = s.details.filter((d) => d.level === "far").map((d) => d.id);
+      const near = s.details.filter((d) => d.level !== "far").map((d) => d.id).sort();
+      expect(far.length > 0, `sin islas far (${JSON.stringify(s.lod)})`);
+      const onFar = s.agents.filter((a) => far.includes(a.id)).map((a) => a.id);
+      expect(!onFar.length, `personajes en islas far: ${onFar.join(",")}`);
+      expect(JSON.stringify(s.agents.map((a) => a.id).sort()) === JSON.stringify(near), `lod: ${s.agents.length} personajes, ${near.length} near/mid`);
+      return `${note}; lod overview: ${far.length} far, ${s.agents.length} personajes`;
+    } finally { await context.close(); }
+  },
+  // AC24: work walks (≥1 block in 5 s, always on walkable cells); «En espera» sits with a bouncing «!»; done sleeps;
+  // «Inactivo» (the paused session's Main) sits without «!».
+  async "f10c.states"(browser) {
+    let note = "";
+    {
+      // main-close: every island at near or mid detail (in the 640x400 overview the satellites are far, no character).
+      // Opened at 43 000 so the camera and the detail levels settle before 45 000.
+      const { context, page } = await open(browser, { at: 43000, query: "&pose=main-close" });
+      try {
+        await page.clock.runFor(2100);
+        let s = await stats(page);
+        // At 640x400 some islands are far (no character, AC23): every working island with a character is checked.
+        const far = s.details.filter((d) => d.level === "far").map((d) => d.id);
+        const working = s.cuts.filter((c) => c.mark === "work" && !far.includes(c.id)).map((c) => c.id);
+        expect(working.length > 0, `sin islas trabajando a la vista a 45 000 (far: ${far.join(",")})`);
+        const path = new Map(working.map((id) => [id, 0]));
+        let last = new Map(s.agents.map((a) => [a.id, a]));
+        // 45 000 → 50 000 (Coder finishes at 50 232).
+        for (let k = 0; k < 20; k++) {
+          await page.clock.runFor(245);
+          s = await stats(page);
+          for (const id of working) {
+            const agent = s.agents.find((a) => a.id === id);
+            expect(agent, `${id} sin personaje`);
+            expect(agent.state === "walk", `${id} state=${agent.state}`);
+            expect(agent.walkable, `${id} fuera de sus celdas caminables (${agent.cell})`);
+            const before = last.get(id);
+            path.set(id, path.get(id) + Math.hypot(agent.position[0] - before.position[0], agent.position[2] - before.position[2]));
+          }
+          last = new Map(s.agents.map((a) => [a.id, a]));
+        }
+        for (const [id, d] of path) expect(d >= 1, `${id} caminó ${d.toFixed(2)} en 5 s`);
+        note = `45 000: ${working.length} caminan ${Math.min(...path.values()).toFixed(1)}–${Math.max(...path.values()).toFixed(1)} en 5 s`;
+      } finally { await context.close(); }
+    }
+    // island-close: the focus is Architect (near), Main stays at mid detail.
+    const { context, page } = await open(browser, { at: 65000, query: "&pose=island-close" });
+    try {
+      await page.clock.runFor(2500);
+      let s = await stats(page);
+      const main = s.agents.find((a) => a.id === "main");
+      expect(main && main.state === "sit" && main.bang, `Main ${JSON.stringify(main && { state: main.state, bang: main.bang })}`);
+      const heights = new Set();
+      for (let k = 0; k < 20; k++) {
+        await page.clock.runFor(100);
+        heights.add((await stats(page)).agents.find((a) => a.id === "main").bangY.toFixed(3));
+      }
+      expect(heights.size >= 2, `la y del «!» tomó ${heights.size} valores en 2 s`);
+      const architect = s.agents.find((a) => a.id.includes("architect"));
+      expect(architect && architect.state === "sleep" && !architect.bang, `Architect ${JSON.stringify(architect && architect.state)}`);
+      // The paused session's Main is «Inactivo»: sits, no «!».
+      // The question's options cover the hotbar: click through the DOM.
+      await page.evaluate(() => document.querySelector(".voxel-slot--pause").click());
+      await page.clock.runFor(300);
+      await page.evaluate(() => document.querySelector(".voxel-paused__select").click());
+      await page.clock.runFor(4000);
+      s = await stats(page);
+      const idle = s.agents.find((a) => a.id === "main");
+      const text = await page.evaluate(() => window.__ao.world()?.main?.statusText);
+      expect(text === "Inactivo", `Main de la sesión en pausa: «${text}»`);
+      expect(idle && idle.state === "sit" && !idle.bang && idle.bangY === null, `Inactivo ${JSON.stringify(idle && { state: idle.state, bang: idle.bang })}`);
+      return `${note}; 65 000: Main sit con «!» (${heights.size} alturas en 2 s), Architect sleep; Inactivo sit sin «!»`;
+    } finally { await context.close(); }
+  },
+  // AC27: «Personajes» off stills the characters but keeps them drawn, «!» included.
+  async "f10c.toggle"(browser) {
+    let note = "";
+    {
+      const { context, page } = await open(browser, { at: 45000, query: "&pose=main-close" });
+      try {
+        await page.clock.runFor(3000);
+        await page.evaluate(() => window.__aoScene.setMotion({ agents: false }));
+        await page.clock.runFor(500);
+        const a = (await stats(page)).agents;
+        await page.clock.runFor(5000);
+        const s = await stats(page);
+        expect(s.motion.live.agents === false, `live.agents=${s.motion.live.agents}`);
+        expect(a.length > 0 && s.agents.length === a.length, `personajes ${a.length} → ${s.agents.length}`);
+        expect(a.some((x) => x.state === "walk"), "ningún caminante para quietar");
+        // Positions without the island float (world stays on): x and z exactly, y minus the lift.
+        for (const before of a) {
+          const after = s.agents.find((x) => x.id === before.id);
+          expect(after && after.position[0] === before.position[0] && after.position[2] === before.position[2], `${before.id} se movió`);
+          expect(!after.moving, `${before.id} moving=true con agents:false`);
+        }
+        note = `${a.length} personajes quietos 5 s`;
+      } finally { await context.close(); }
+    }
+    const { context, page } = await open(browser, { at: 65000 });
+    try {
+      await page.evaluate(() => window.__aoScene.setMotion({ agents: false }));
+      await page.clock.runFor(500);
+      const before = (await stats(page)).agents.find((x) => x.id === "main");
+      await page.clock.runFor(2000);
+      const after = (await stats(page)).agents.find((x) => x.id === "main");
+      expect(before.bang && after.bang && after.bangY !== null, "sin «!» con agents:false");
+      const lift = (await stats(page)).lifts.main;
+      expect(Math.abs((after.bangY - after.position[1]) - (before.bangY - before.position[1])) < 1e-9, `el «!» rebota con agents:false (lift ${lift})`);
+      return `${note}; «!» visible y quieto`;
+    } finally { await context.close(); }
+  },
   // AC4: everything on, reduced motion, nothing moves.
   async "f10.reduced"(browser) {
     const { context, page } = await open(browser, { reducedMotion: "reduce", init: allOn });
@@ -787,7 +915,13 @@ const cases = {
       expect(Object.values(s.lifts).every((y) => y === 0), `lifts=${JSON.stringify(s.lifts)}`);
       expect(s.wind === 0, `wind=${s.wind}`);
       expect(s.spray.count === 0, `spray.count=${s.spray.count}`);
-      return "frames +0, live todo en false, lifts 0, wind 0";
+      // F10c: the characters are drawn and stand still: same positions at t and t+10 s.
+      await page.clock.runFor(10000);
+      const later = await stats(page);
+      expect(s.agents.length > 0, "sin personajes");
+      expect(JSON.stringify(later.agents.map((a) => [a.id, a.position, a.bangY])) === JSON.stringify(s.agents.map((a) => [a.id, a.position, a.bangY])),
+        "los personajes se movieron con movimiento reducido");
+      return `frames +0, live todo en false, lifts 0, wind 0, ${s.agents.length} personajes quietos`;
     } finally { await context.close(); }
   },
 };

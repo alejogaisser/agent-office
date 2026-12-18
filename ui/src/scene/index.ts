@@ -30,6 +30,7 @@ import { islandSurfaces } from "./voxel-surfaces";
 import { getMotion, onMotion, setMotion, type MotionPrefs } from "../motion-prefs";
 import { autoOrbitAngle, islandLift, quantize, routeLift, WIND_AMPLITUDE } from "./voxel-motion";
 import { createLife } from "./voxel-life";
+import { createAgents } from "./voxel-agents";
 
 const BUILD = 860;
 const TRAVEL = 630;
@@ -198,6 +199,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   const wind = { value: 0 };
   const meshes = islandMeshes(scene, islandSurfaces(materials, phase, aoStrength, glow, wind));
   const life = createLife(scene, geometry);
+  // F10c: one cube character per visible island.
+  const agents = createAgents(scene, geometry);
   // After islandSurfaces read the base emissive intensities: the theme scales the shared materials.
   let atmosphere = getAtmosphere();
   const atmosphereTargets = { scene, hemisphere, sun: sunlight, renderer, sky, glow, materials, baseEmissive };
@@ -962,6 +965,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       + [...batch.values()].reduce((total, mesh) => total + mesh.count, 0)
       + [...islands.values()].reduce((total, island) => total + island.recipe.blocks.length / 4, 0);
     life.update(t, lifts, meshes.level, worldLive);
+    agents.update([...islands].map(([id, { model: agent, recipe, center, building }]) => ({ id, model: agent, recipe, center, building })),
+      lifts, meshes.level, t, animated && motion.agents);
     if (labelsDirty || building) placeLabels();
     // F10a: 12 steps per second, so the fake clock's ±3 ms between runs lands on the same frame (motion sheets).
     phase.value = t;
@@ -1270,6 +1275,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       worker?.terminate();
       meshes.dispose();
       life.dispose();
+      agents.dispose();
     }
   });
   if (debug) initVoxelDebug(debug, api, () => voxelDiagnostics(api));
@@ -1496,6 +1502,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
         lifts: Object.fromEntries(lifts),
         wind: wind.value,
         ...life.stats(),
+        agents: agents.stats(camera, height),
         accentPct: voxels ? visibleWork / voxels * 100 : 0,
         overlap,
         camera: {

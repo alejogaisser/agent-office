@@ -108,3 +108,64 @@ Láminas:
 - `f10b.float` corre sobre `--fixture lod` porque el guion de islas termina con 4 islas y el criterio pide 7.
 - Previo a F10b: con `--frames` los primeros cuadros tras el salto (sin asentar: vuelo o construcción) no siempre son deterministas; `--pose main-close --at 45000 --frames 3` también difiere entre corridas en `4b19d50` (1 de 3). Por eso la lámina del mundo se tomó a `--at 120000`.
 - Pendiente: aprobación visual de las láminas (Alejo).
+
+## F10c · Agentes
+
+Sin commit al escribir esto. Cambios: `ui/src/scene/voxel-agents.ts`, un personaje de cubos por isla visible en **una sola** `InstancedMesh` de `BoxGeometry(1, 1, 1)` (~22 cubos por personaje: piernas con zapatos, torso con franja, brazos con manos, cabeza cúbica con ojos, pelo, sombrero o herramienta por rol, «!» de 2 cubos, «z» de 3), `AGENT_SCALE = 2` (≈3,6 bloques con sombrero). La pose es función pura de `phase` (12 pasos/s): `agentState(model)` → `agentSpots(recipe)` → `walkLoop` → `loopSample(t)` → `agentPose(...)`. Estados: `work` → camina entre puestos (1,2 bloques/s, paso visible: piernas ±0,6 rad por zancada de 0,55, brazos opuestos, rebote) y en cada puesto «trabaja» 2–4 s (brazo que martilla); «En espera» → sentado con «!» amarillo que rebota y saluda con el brazo; otra espera («Inactivo», «Con error») → sentado y respirando; `done` → duerme boca arriba con tres «z» que suben. Sin personaje en islas `far`, antes del primer dibujo ni mientras se construyen. Siguen la flotación de F10b (`lifts`) y, en detalle `mid`, se paran sobre los cubos de 2 (`coarseRaise`). «Personajes» apagado, ambiente apagado o movimiento reducido: pose quieta (el caminante de pie en su primer puesto, el «!» y las «z» quietos) pero dibujada. Todo dentro del `ambientLive` existente: ningún bucle nuevo.
+
+Aspecto por rol (receta de la isla), sin rojo: Main corona dorada y túnica violeta; Architect casco amarillo, camisa azul y plano enrollado; Coder gorra azul, camisa naranja y llave; Tester gorra verde y tablilla; Debugger gorro cian con auriculares; Docs boina y libro; Explore sombrero de explorador y catalejo; el resto capucha gris. Piel y pelo por semilla del id (4 tonos cada uno).
+
+Puestos (decisión 7, con dos ajustes para que se vean): celdas con tope de tierra, piedra o madera, 4 de aire encima y 3 bloques debajo (suelo, no techo), la más alta por columna, componente 4-vecina con |Δh| ≤ 1. De las componentes de ≥8 celdas gana la que tiene **más celdas abiertas** (nada sube por encima de ~37° en 7–8 de 8 direcciones hasta 6 celdas; si ninguna isla tiene 8, se baja a 7, 6, 5), no la más cercana al centro: en Main la más cercana era una terraza entre torres y en Coder un callejón, y el personaje no se veía. El primer puesto es la celda abierta más cercana al centro, los demás (hasta 4, a ≤12 pasos) por muestreo del más lejano con semilla, sólo celdas abiertas mientras haya; caminos BFS. El que duerme se acuesta en el primer puesto (o la celda más central) con lugar para el cuerpo a lo largo de un eje.
+
+### Criterios
+
+| AC | Resultado |
+|----|-----------|
+| AC1 | `npm run typecheck && npm run build` → `exit=0` |
+| AC2 | `test:world` (9), `test:chat` (6), `test:kit` (60), `test:citadel` (25), `test:roles` (104), `test:motion` (13 `CHECK`, +3 de F10c): sin `FAIL` ni `SUITE_FAIL`. `test:ambient` en cuatro tandas (F9, F10a, F10b, F10c + `f10.reduced`), `exit=0` las cuatro: 27 `CHECK … ok` (11 + 7 + 6 + 3), `ambient.on` **+312** cuadros/30 s (igual que F9–F10b) |
+| AC3 | dos corridas `--fase f10c`: `exit=0`, `overlap=0` en las 4 poses, hashes iguales (tabla abajo) |
+| AC4 | `CHECK ambient.reduced ok` (+0) y `CHECK f10.reduced ok`: +0 cuadros, `live` todo en false, `lifts` 0, `wind` 0, rocío 0 y **los personajes en la misma posición (y el «!») en t y t+10 s**. `relay`/`events.active` llegan con F10d |
+| AC5 | `grep EffectComposer…` → `n=1`; `grep -l "qa-ambient|__aoScene|qa-motion|setMotionOverride" dist/assets/*.js` → `n=1` |
+| AC6 | `TOKENS ok`, `STYLE ok`, `CONTRAST ok` |
+| AC7 | `voxel-life.ts`, `voxel-agents.ts`, `index.ts`: ninguna geometría salvo `BoxGeometry(1, 1, 1)` (los personajes usan la del índice) → `n=1` |
+| AC8 | `--pose hero --at 80000` → `accentPct=0.000`; `--at 45000` → `accentPct=0.001` (los personajes no cuentan en `visibleWork`); `CHECK palette.nored ok (2/3 módulos, 52 tonos de personajes)`: además de los hex del archivo, el caso recorre `AGENT_TONES` (todos los estilos, pieles y pelos) |
+| AC9 | `--fixture lod --pose overview,hero` → `exit=0`; tabla abajo |
+| AC23 | `CHECK f10c.count ok`: guion de islas asentado (640×400) 1 personaje = 1 isla near/mid de 4; `--fixture lod --pose overview`: 12 islas `far`, 0 personajes. `stats().agents` lista sólo los dibujados (`visible` siempre true) |
+| AC24 | `CHECK f10c.states ok`: `main-close`, de 45 000 a 50 000 las 2 islas `work` a la vista (en 640×400 las demás son `far`) tienen `walk`, recorren **3,0–5,8** bloques y en cada muestra su celda es de su componente caminable (`walkable`; los puestos están en `spots`); a 65 000 (`island-close`) Main `sit` con `bang=true` y la y del «!» toma **20** valores en 2 s, Architect `sleep`; eligiendo en la barra la sesión en pausa (su Main dice «Inactivo») queda `sit` sin «!» |
+| AC25 | `capture-web --fase f10c --pose main-close`: `agents=main:walk:13.6` (≥12 px; alto pies→sombrero) y el personaje se ve sobre Main (lámina de personajes, fila 1). La métrica `agents=` es nueva en la línea de `capture-web` |
+| AC26 | `CHECK spots.edge ok`: receta sintética de hojas (sin celdas caminables) → 1 puesto en el tope central sin excepción; con 1 puesto el personaje queda parado (misma posición y misma pose en t = 0; 3,5; 11; 47,25). `CHECK spots.walk ok`: plataforma de pasto 9×9 → 4 puestos, el lazo nunca sale de las celdas, **1,19** bloques/s. `CHECK agents.state ok`: work/«En espera»/«Inactivo»/«Con error»/done → walk/sit!/sit/sit/sleep |
+| AC27 | `CHECK f10c.toggle ok`: con `agents:false`, 2 personajes con x y z idénticas en t y t+5 s y `moving=false`; a 65 000 el «!» sigue dibujado y quieto respecto del personaje |
+| AC28 | `--fase f10c --pose main-close --at 45000 --frames 8 --step 250`: tres variantes entre corridas: `sha256=3d22af512520859d0c9496330cc7fe4e732de495bc4afeac0fed189cb81c9e01` (≥5 veces), `bcf3b07feac5…` (≥4) y `b93d0b621846…` (1); hubo pares seguidos iguales y distintos. Sólo difieren los cuadros 00–04 (las islas todavía se construyen tras el salto); 05–07 iguales siempre. Es el defecto previo anotado en F10b (`--at 45000 --frames 3` ya difería en `4b19d50`); no viene de los personajes, que dependen sólo de `phase`. Copia (variante `3d22…`) en `/mnt/project-files/visual/f10c-seq.png`. **Parcial** |
+
+### Capturas (1280×800, reloj falso, `--at 45000`)
+
+| Pose | sha256 (dos corridas) | overlap | personajes (`agents=`) |
+|------|------------------------|---------|------------------------|
+| hero | `bdc89043ec2a…` | 0 | main walk 11,5 px, architect sleep 3,6, coder walk 12,9, tester walk 12,8 |
+| overview | `83a35067b27b…` | 0 | 9,2 / 3,0 / 10,1 / 10,1 |
+| main-close | `8c447e32bbe5…` | 0 | 13,6 / 4,2 / 15,6 / 15,5 |
+| island-close | `662bceff89d8…` | 0 | 36,9 / 10,5 / 155,7 / 116,6 |
+
+(El que duerme mide poco en alto porque está acostado.)
+
+Láminas:
+- Pedidas para revisar: `--pose island-close --at 120000 --frames 9 --step 250` (`3129e5b81ffa…`, igual en dos corridas) y `--pose main-close --at 120000 …`: a 120 000 sólo Main espera (sentado con «!») y los demás duermen; a la escala de la lámina (426×266) los personajes miden 4–5 px, así que se revisaron recortados a tamaño real.
+- Lámina de personajes para Alejo, `/mnt/project-files/visual/f10c-agents-sheet.png` (recortes de 56×56 px de capturas a 1280×800, ampliados ×5, 6 cuadros por fila): Main caminando (45 000, cada 250 ms, se ve el paso alternado), Coder en su puesto martillando (41 000, cada 400 ms; asoma tras un farol), Main sentado con «!» que rebota (65 000) y Architect dormido con las «z» subiendo (65 000, `island-close`). Armada con un script temporal fuera del repo (mismo método que `--frames`).
+
+### Medición (informativa, 0029)
+
+| Pose (`--fixture lod`) | F9 | F10b | F10c |
+|------------------------|----|------|------|
+| overview | `tris=121857 calls=21` | `tris=124449 calls=23` | `tris=125769 calls=24 workerMs=788 frames=1 lod=0/6/6` |
+| hero | `tris=383953 calls=21` | `tris=386833 calls=23` | `tris=389389 calls=24 workerMs=976 frames=1 lod=1/11/0` |
+
+Una llamada más (la `InstancedMesh` de personajes) y ~12 triángulos por cubo. `ambient.on`: +312 cuadros en 30 s, igual que antes: los personajes se mueven dentro del bucle del ambiente. Los puestos se calculan una vez por isla y receta (Main, la más grande, recorre sus bloques una vez).
+
+### Notas y desvíos
+- «Esperando respuesta» sigue saliendo de `statusText === "En espera"` (`WAITING_TEXT`), sin tocar `view-models.ts` (respuesta de Alejo).
+- Elección de la componente por celdas abiertas en vez de «la más cercana al centro» (ver arriba) y los 3 bloques de suelo y 4 de aire (el plan pedía 2 de aire): con 2 de aire y sin «abierto» los personajes caían en techos, chimeneas, terrazas entre torres y bajo copas de árboles. `pine` (hojas de pino) y `terracotta`/`brick` (techos) no son caminables.
+- Islas muy construidas (Coder): sólo tienen calles entre casas; el personaje se ve en su jardín pero a ratos camina detrás de los techos según el ángulo. La isla de Explore es un bosque: sus únicas celdas abiertas son un saliente de 8 celdas en el borde.
+- Una isla `work` con un solo puesto queda parada sin el gesto de martillar (AC26 «quieto parado»).
+- `stats().agents[i]` suma `cell`, `walkable`, `spots`, `bangY`, `moving` y `screen` (caja en pantalla) a lo que pedía el plan; `capture-web` imprime `agents=<id>:<estado>[!]:<px>` (AC25 «en la métrica»).
+- `f10c.states` y `f10c.toggle` usan las poses `main-close`/`island-close` porque en el overview de 640×400 las islas satélite son `far` (sin personaje, AC23).
+- Pendiente: aprobación visual de las láminas (Alejo).
