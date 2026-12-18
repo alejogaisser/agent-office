@@ -2,8 +2,12 @@
 // Deterministic screenshots of the island scene, from `vite dev`, for the agent (and humans) to look at.
 //
 //   node scripts/capture-web.mjs --fase f<n> [--pose hero,overview,main-close,island-close] [--at 45000]
-//     [--island-test 1 | --fixture lod | --kit 1 | --role <id>] [--labels 0]
+//     [--island-test 1 | --fixture lod | --kit 1 | --role <id>] [--labels 0] [--sky dia|atardecer] [--ambient 1]
 //
+// F9: `--sky atardecer` loads the sunset theme (`&sky=atardecer`) and writes <fase>-atardecer-<pose>.png; the default
+// is the day theme (`--sky dia`, plain names). The capture passes `qa-ambient=0` so the scene draws nothing at rest
+// (cheaper, same pixels: `phase` still follows the fake clock); `--ambient 1` drops it. The metrics line adds
+// `atmosphere`, `accentPct` and `ambientLive`.
 // F8: `--role <id>` loads the isolated role view (`island=role&role=<id>&labels=0`, one island in Main's slot, no labels)
 // and writes <fase>-role-<id>-<pose>.png. `--labels 0` hides the labels in any mode and adds the suffix `-nolabels`.
 // Method: Playwright with a fake clock (page.clock): install, pauseAt, fastForward to --at ms of the fixture script,
@@ -31,7 +35,7 @@ const PORT = 5173;
 const base = `http://localhost:${PORT}`;
 const T0 = Date.parse("2026-12-17T12:00:00Z");
 const ROLES = ["estudio", "taller", "banco", "radar", "archivo", "puesto", "refugio"];
-const USAGE = "uso: node scripts/capture-web.mjs --fase f<n> [--pose hero,overview,main-close,island-close] [--at 45000] [--island-test 1 | --fixture lod | --kit 1 | --role <id>] [--labels 0]";
+const USAGE = "uso: node scripts/capture-web.mjs --fase f<n> [--pose hero,overview,main-close,island-close] [--at 45000] [--island-test 1 | --fixture lod | --kit 1 | --role <id>] [--labels 0] [--sky dia|atardecer] [--ambient 1]";
 
 function usage(msg) {
   if (msg) process.stderr.write(`${msg}\n`);
@@ -41,7 +45,7 @@ function usage(msg) {
 
 // --- arguments (validated before opening anything) ---
 const argv = process.argv.slice(2);
-const known = new Set(["--fase", "--pose", "--at", "--island-test", "--fixture", "--kit", "--role", "--labels"]);
+const known = new Set(["--fase", "--pose", "--at", "--island-test", "--fixture", "--kit", "--role", "--labels", "--sky", "--ambient"]);
 const values = new Map();
 for (let i = 0; i < argv.length; i++) {
   if (!known.has(argv[i])) usage(`argumento desconocido: ${argv[i]}`);
@@ -75,8 +79,13 @@ if (role !== undefined && (testSeed !== undefined || values.has("--fixture") || 
 const labelsValue = values.get("--labels");
 if (labelsValue !== undefined && labelsValue !== "0") usage("--labels admite solo el valor 0");
 const noLabels = labelsValue === "0" || role !== undefined;
-const baseName = role !== undefined ? `${fase}-role-${role}` : kit ? `${fase}-kit`
-  : testSeed === undefined ? fase : `${fase}-test${testSeed === "1" ? "" : `-${testSeed}`}`;
+const sky = values.get("--sky") ?? "dia";
+if (!["dia", "atardecer"].includes(sky)) usage(`--sky admite dia o atardecer (recibido ${sky})`);
+const ambientValue = values.get("--ambient");
+if (ambientValue !== undefined && ambientValue !== "1") usage("--ambient admite solo el valor 1");
+const skyTag = sky === "atardecer" ? "-atardecer" : "";
+const baseName = (role !== undefined ? `${fase}-role-${role}` : kit ? `${fase}-kit`
+  : testSeed === undefined ? fase : `${fase}-test${testSeed === "1" ? "" : `-${testSeed}`}`) + skyTag;
 const captureName = labelsValue === "0" && role === undefined ? `${baseName}-nolabels` : baseName;
 const poses = (values.get("--pose") ?? (testSeed || kit || role ? (role ? "main-close" : "hero") : POSES.join(","))).split(",").filter(Boolean);
 if (!poses.length) usage("--pose vacía");
@@ -177,7 +186,7 @@ async function capturePage(page, pose, errors) {
   await page.clock.install({ time: T0 });
   await page.clock.pauseAt(T0 + 1000);
   const source = role ? `island=role&role=${role}` : kit ? "kit=1" : testSeed ? `island=test&seed=${testSeed}` : `fixture=${fixture}`;
-  await page.goto(`${base}/?${source}${noLabels ? "&labels=0" : ""}&pose=${pose}`);
+  await page.goto(`${base}/?${source}${noLabels ? "&labels=0" : ""}&pose=${pose}&sky=${sky}${ambientValue === "1" ? "" : "&qa-ambient=0"}`);
   // Real-time polling from Node: waitForFunction would use the fake requestAnimationFrame.
   const deadline = Date.now() + 30000;
   for (;;) {
@@ -213,7 +222,7 @@ async function capturePage(page, pose, errors) {
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, `${captureName}-${pose}.png`);
   fs.writeFileSync(file, png);
-  if (pose === "hero" && !testSeed && !kit && !role && !noLabels) fs.writeFileSync(path.join(dir, `${fase}.png`), png);
+  if (pose === "hero" && !testSeed && !kit && !role && !noLabels && sky === "dia") fs.writeFileSync(path.join(dir, `${fase}.png`), png);
   const sha = crypto.createHash("sha256").update(png).digest("hex");
   const rel = path.relative(repo, file).split(path.sep).join("/");
   const meshStats = s.mainTriangles === undefined ? "" : ` mainTris=${s.mainTriangles} workerMs=${s.workerMs.toFixed(1)}`;
@@ -225,7 +234,7 @@ async function capturePage(page, pose, errors) {
     ? ` vac4=${mainHeight}/${Math.max(...otherHeights)}=${(mainHeight / Math.max(...otherHeights)).toFixed(2)}` : "";
   const screen = s.mainScreen ? ` mainScreen=${s.mainScreen.join(",")}` : "";
   const lodStats = s.lod ? ` lod=${s.lod.near}/${s.lod.mid}/${s.lod.far} shadow=${s.shadow?.id ?? ""}` : "";
-  console.log(`${captureName}-${pose} ${rel} sha256=${sha} tris=${s.tris} calls=${s.calls} voxels=${s.voxels} islands=${s.islands} labels=${labels} overlap=${s.overlap} frames=${s.frames} fit=${s.fit} buildMs=0.0(reloj congelado)${meshStats}${vac4}${screen}${lodStats}${previewStats}${kitStats}`);
+  console.log(`${captureName}-${pose} ${rel} sha256=${sha} tris=${s.tris} calls=${s.calls} voxels=${s.voxels} islands=${s.islands} labels=${labels} overlap=${s.overlap} atmosphere=${s.atmosphere} accentPct=${(s.accentPct ?? 0).toFixed(3)} ambientLive=${s.ambientLive} frames=${s.frames} fit=${s.fit} buildMs=0.0(reloj congelado)${meshStats}${vac4}${screen}${lodStats}${previewStats}${kitStats}`);
   return { code: 0 };
 }
 

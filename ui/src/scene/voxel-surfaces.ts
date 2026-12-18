@@ -76,7 +76,8 @@ export function islandDepthMaterial(state: IslandUniforms): MeshDepthMaterial {
   return material;
 }
 
-export function islandSurfaces(sources: Map<VoxelKind, MeshStandardMaterial>, time: { value: number }, aoStrength = 1) {
+export function islandSurfaces(sources: Map<VoxelKind, MeshStandardMaterial>, time: { value: number }, aoStrength = 1,
+  glow: { value: number } = { value: 1 }) {
   const materials = voxelKinds.map((kind) => sources.get(kind)!);
   const tiles = voxelKinds.flatMap((kind) => Array.from({ length: tileVariants }, (_, variant) => voxelTile(kind, variant)));
   const colors = textureArray(tiles.map((tile) => tile.color));
@@ -133,7 +134,7 @@ export function islandSurfaces(sources: Map<VoxelKind, MeshStandardMaterial>, ti
       vec3 cell = floor((voxelWorld + vec3(0.007)) * 32.0);
       float grain = fract(sin(dot(cell, vec3(12.9898, 78.233, 37.719))) * 43758.5453);
       if (grain > coverage) discard;
-      texel = mix(vec3(0.68, 0.84, 0.98), texel, smoothstep(0.04, 0.92, coverage));
+      texel = mix(vec3(0.72, 0.95, 0.94), texel, smoothstep(0.04, 0.92, coverage));
     }
   `;
   const waterEmission = `
@@ -145,8 +146,8 @@ export function islandSurfaces(sources: Map<VoxelKind, MeshStandardMaterial>, ti
     float streak = (1.0 - waterTop) * smoothstep(0.75, 1.0, sin(floor(waterSpan * 16.0) * 0.9 + floor(waterFall.y * 16.0) * 0.25));
     float mistBrightness = surface.w < 0.0 ? 1.0 : mix(0.35, 1.0, coverage);
     totalEmissiveRadiance += islandFlat ? texel * 0.12 : (texel * (0.12 + 0.26 * edge)
-      + vec3(0.66, 0.88, 1.0) * (0.28 * glint * (1.0 - 0.35 * waterTop))
-      + vec3(0.85, 0.95, 1.0) * (0.22 * streak)) * mistBrightness;
+      + vec3(0.70, 1.0, 0.95) * (0.28 * glint * (1.0 - 0.35 * waterTop))
+      + vec3(0.86, 1.0, 0.97) * (0.22 * streak)) * mistBrightness;
   `;
   return {
     create(state: IslandUniforms, liquid: boolean): MeshStandardMaterial {
@@ -154,12 +155,13 @@ export function islandSurfaces(sources: Map<VoxelKind, MeshStandardMaterial>, ti
         normalMap: liquid ? null : normalMap, emissive: 0xffffff, emissiveIntensity: liquid ? 0 : 1,
         shadowSide: FrontSide,
       });
-      material.customProgramCacheKey = () => liquid ? "voxel-island-liquid" : "voxel-island-solid";
+      material.customProgramCacheKey = () => liquid ? "voxel-island-liquid-f9" : "voxel-island-solid-f9";
       material.onBeforeCompile = (shader) => {
         Object.assign(shader.uniforms, { voxelTime: time, voxelColors: { value: colors },
           voxelNormals: { value: normals }, voxelParams: { value: params }, islandCut: state.cut,
           islandTint: state.tint, islandDormant: state.dormant, voxelAoStrength: { value: aoStrength },
-          islandFlat: state.flat, islandFade: state.fade, islandOutgoing: state.outgoing, voxelMean: { value: mean } });
+          islandFlat: state.flat, islandFade: state.fade, islandOutgoing: state.outgoing, voxelMean: { value: mean },
+          voxelGlow: glow });
         shader.vertexShader = vertex + shader.vertexShader.replace("#include <begin_vertex>", `
           #include <begin_vertex>
           islandY = position.y;
@@ -193,6 +195,7 @@ export function islandSurfaces(sources: Map<VoxelKind, MeshStandardMaterial>, ti
           uniform float islandFade;
           uniform bool islandOutgoing;
           uniform float voxelAoStrength;
+          uniform float voxelGlow;
         ` + shader.fragmentShader.replace("#include <map_fragment>", `
           ${applyCut}
           if (islandFade < 1.0) {
@@ -218,8 +221,15 @@ export function islandSurfaces(sources: Map<VoxelKind, MeshStandardMaterial>, ti
             }
           `)
           .replace("#include <emissivemap_fragment>", liquid ? waterEmission : `
-            float glow = layer == ${index("amethyst")}.0 ? 0.88 + 0.16 * sin(voxelTime * 2.2) : 1.0;
-            totalEmissiveRadiance *= texel * (surface.z * glow);
+            // Stepped at 12 per second like the water, so a capture clock 1 ms off draws the same pixels.
+            float glow = layer == ${index("amethyst")}.0 ? 0.88 + 0.16 * sin(floor(voxelTime * 12.0) / 12.0 * 2.2) : 1.0;
+            // F9: lanterns and windows flicker in steps, each block on its own beat; still at voxelTime 0.
+            float flicker = float((voxelHash >> 3u) % 97u) / 97.0;
+            float beat = fract(sin(floor(voxelTime * 6.0) * 12.9898 + flicker * 78.233) * 43758.5453);
+            float lit = voxelTime == 0.0 ? 1.0 : beat;
+            if (layer == ${index("lantern")}.0) glow = 0.90 + 0.10 * lit;
+            else if (layer == ${index("window")}.0) glow = 0.96 + 0.04 * lit;
+            totalEmissiveRadiance *= texel * (surface.z * glow * voxelGlow);
           `).replace("#include <aomap_fragment>", `
             #include <aomap_fragment>
             float contact = mix(1.0, voxelAO, voxelAoStrength);
