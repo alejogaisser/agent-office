@@ -358,3 +358,89 @@ Pendiente: AC27 (4 PNG de puentes), AC31 (`capture-window.ps1 -Compare/-DiffOut`
 ### AC1, AC4, AC5
 
 `npm run typecheck && npm run build` → `exit=0`; ganchos DEV (`qa-worker|qaFail|__aoScene|qa-ambient|qa-stage|qa-prefetch`) en `dist`: `n=1` (ninguno); «No se pudo preparar el mundo» en 1 archivo; `check-tokens`: `TOKENS ok`, `STYLE ok`, `CONTRAST ok`.
+
+## fixes-e · QA en release (Windows, Intel Arc 140T)
+
+Commit probado `2352635`. Release: `npm.cmd --prefix ui run build` y CLI local de Tauri `build --no-bundle` (config con `beforeBuildCommand` vacío), 6 min 49 s de compilación. SHA-256 de `target/release/agent-office.exe`: `18fefe1873898ab9b5ad93dd0703454dbd37d9e45ec7e4ce37ae481bd275960b`. Ventana 1670×940 lógicos al 150 % (2505×1410 px), WebView2 por `--remote-debugging-port` (Playwright `connectOverCDP`, igual que F11) solo para abrir Opciones, mover la cámara, F3/F4 y leer el texto de F3. Las capturas son `scripts/capture-window.ps1 -PrintWindow` (Windows PowerShell 5.1: en esta máquina no hay `pwsh`). Evidencia local en `target/qa-visual/fixes-e/` (no está en el repo): `driver.cjs`, `boot.ps1`, `run-islas.sh`, `captures.jsonl`, `islas{1,2,3}-adds.json`.
+
+### Re-chequeo barato (web/Node)
+
+`npm run typecheck` sin errores; `npm run build` ok; `test:scene` 4,3 s con los 25 `CHECK` (`water.*`, `stage.plan`, `stage.cost` incluidos); `rg` de V-AC1 sin salida (`rg=1`); `test:ambient f10b.water-off,f10d.relay-new` ok en 97 s (`relay-new`: llega a 1280 ms, despega a 160 ms con el puente a 7/33, completo a 832 ms, `relayTimes` 1283 ms). `f10b.spray` suelto, 3 veces: `CHECK f10b.spray ok` las 3 (el FAIL intermitente de la suite completa no se reprodujo; sin causa).
+
+**AC35 falla en esta máquina:** `node scripts/measure-adds.mjs 3` da `exit=1` en dos ejecuciones seguidas (`measure-adds.log`, `measure-adds-2.log`). `MAIN build max` 8,5 y 7,7 ms (ok), pero `ALL build max` 51,3 y 44,8 ms: el **cuarto cuadro** del alta de Architect (29–30 ms) y de Engineer (40–51 ms) en las 3 corridas; el de Tester no (≤4,3). Con `qa-stage=all` (alta en 1 cuadro) `ALL build max`=9,9 y no hay cuarto cuadro; con `speed=1` el pico se repite (29,9 ms). El pico es del último cuadro del alta por tramos (cuando la isla ya está completa y se dibuja), con `bytes=0 tasks=0`. En el release no se vio: el alta de Architect tuvo 3 cuadros y `build` máx 10,6–12,7 ms.
+
+### AC27 · puentes en release
+
+Los 4 PNG: `puentes-{hero,main-close}-{dia,atardecer}.png` (2505×1410), más `zoom-piedra-*.png` y `zoom-colgante-*.png`. Fixture `lod` de F11 (12 islas), pose armada como `native.cjs` de F11 (`Home`; hero: `ArrowLeft`×2 y `=`×2; main-close: doble clic bajo la etiqueta de Main y `=`×3).
+
+| Captura | `hash` (inicio) | nearBlack / accent / otherHue / cyan (%) |
+|---|---|---|
+| hero día | `b639487d58f2…` | 6,023 / 0,061 / 2,059 / 0,090 |
+| main-close día | `d1ac75d21726…` | 4,585 / 0,147 / 12,384 / 0,366 |
+| hero atardecer | `c599aa96310e…` | 6,023 / 0,289 / 8,668 / 0,035 |
+| main-close atardecer | `373b8bbec59b…` | 4,582 / 2,658 / 17,984 / 0,194 |
+
+Columna «release» de la tabla de AC21 (lectura del tester, para Alejo):
+
+| Puente · pose | release |
+|---|---|
+| Piedra · `main-close` | pilones claros con sus faroles y el cable oscuro entre ellos se leen; el tablero (escalera) sigue tapado por el borde de Main |
+| Piedra · `hero` | demasiado chico: se adivina el pilón con farol, el cable no se distingue; tablero tapado |
+| Colgante · `main-close` | se lee el portal de piedra con sus faroles en la cabecera de la atalaya; los cables con comba y las péndolas **no** se distinguen a este zoom y no se ve tablero |
+| Colgante · `hero` | solo una mancha oscura del portal |
+| Atardecer | igual que de día; los faroles brillan, la piedra toma el tono cálido |
+
+Pasa el criterio (4 PNG, líneas JSON, columna). Queda la aprobación de Alejo.
+
+### AC31 · agua quieta en release
+
+Recorte F11 `1450,900,135,435` (el de `animation-diff.py`, píxeles físicos sobre 2505×1410). Subrecorte `<agua>` **`1516,1060,20,180`**: solo cascada bajo el borde de Main, sin farol, ventana ni haz (`zoom-watercrop.png`). Pose: `Home`, doble clic bajo la etiqueta de Main, `=`×3, F4 (etiquetas ocultas), 2,5 s de asentado; los tres interruptores apagados (`aria-pressed=false` los tres). B a 3 s de A.
+
+| Condición | Recorte F11 `changedPx` | `<agua>` `changedPx` |
+|---|---:|---:|
+| 3 interruptores apagados | **193** (frente a 28.511 en F11) | **0** (`347cc28f…` las dos) |
+| «Mundo vivo» encendido | 57.161 | 3.568 |
+| Movimiento reducido (WebView2 `prefers-reduced-motion`), interruptores apagados | **0** | **0** |
+| Movimiento reducido con «Mundo vivo» encendido | **0** | **0** |
+| `-Compare` de un PNG contra sí mismo (`-Out` = `-Compare`) | **0** | — |
+
+El `diff` del recorte F11 apagado (`ac31-diff-off-B-f11.png`): los 193 px son un solo bloque de 12×18 px en la esquina superior izquierda del recorte, donde está el farol; la cascada no aparece. Observación: el «contra sí mismo» es vacuo (el script guarda el PNG antes de compararlo); el control con la ventana quieta (reducido) da 0 sobre capturas independientes. Pasa.
+
+### AC36 · alta de Main en release (3 arranques, perfil vacío)
+
+Cada arranque con `AGENT_OFFICE_CLAUDE_DIR`, `APPDATA`, `LOCALAPPDATA` y carpeta de WebView2 nuevos, F3 abierto antes del simulador y `scripts/simulate.mjs --scenario islas --phase-seconds 10 --repeat`. La línea F3 se leyó cada 120 ms por CDP (ventana 1200×760 lógicos, como F11) y se capturó `islasN-alta-main.png` con `capture-window.ps1` en cuanto apareció `alta main…`.
+
+| Alta (3 cuadros cada una) | `build` por alta, máx (ms) | `total` por cuadro (ms) |
+|---|---|---|
+| Main, arranque 1 | 6,1 | 8,7 · 1,3 · 5,9 |
+| Main, arranque 2 | 6,3 | 8,9 · 1,1 · 6,8 |
+| Main, arranque 3 | 7,1 | 10,0 · 0,9 · 6,2 |
+| Architect (1/2/3) | 12,0 / 12,7 / 10,6 | 16,3 · 2,6 · 4,5 / 17,1 · 2,0 · 3,9 / 13,9 · 2,0 · 5,1 |
+| Coder (1/2/3) | 5,4 / 7,4 / 4,5 | 7,3 · 1,8 · 3,4 / 9,2 · 1,9 · 3,9 / 5,8 · 1,6 · 4,8 |
+| Tester (1/2/3) | 3,9 / 5,5 / 4,1 | 5,4 · 5,3 · 2,8 / 7,6 · 1,4 · 3,1 / 6,0 · 3,1 · 3,2 |
+
+Main: todos los cuadros con `build` ≤ 16,0 y `total` ≤ 16,0 (peor 10,0 ms; F11: 71,7 ms). **Pasa.** Informativo: el primer cuadro de Architect pasó de 16,0 ms de `total` en 2 de 3 arranques (16,3 y 17,1; `build` ≤ 12,7), no es parte del criterio. Con el fixture `lod` (las 12 islas en una sola alta al arrancar) el alta única dio `build` máx 24,1 y `total` máx 29,5 ms en 8 cuadros (informativo).
+
+Recursos (`measure-resources.ps1 -ProcessId <pid> -Seconds 60 -SampleMemory`, informativos; la instancia de F11 de otro agente seguía abierta durante la medición):
+
+| Condición · 60 s | CPU | RAM privada final / pico |
+|---|---:|---:|
+| Escenario `islas`, arranque 1 | 2,66 % | 746,7 / 816,1 MB |
+| Escenario `islas`, arranque 2 (con screencast CDP) | 5,52 % | 812,8 / 855,8 MB |
+| Escenario `islas`, arranque 3 | 2,67 % | 776,5 / 859,9 MB |
+| Reposo (arranque 3, tras 100 s de escenario) | 0,18 % | 742,0 / 786,8 MB |
+
+F11 (12 islas `lod`): 922,6 MB y 1,67 % en reposo (otra escena). VRAM en reposo (contadores `GPU Process Memory` del árbol, 20 s): memoria compartida 263,7 MB, comprometida total 493,8 MB; la dedicada marca 0 en esta GPU integrada.
+
+### AC40 · relevos en release
+
+Línea F3 `relevos nuevos` tras la primera delegación a Architect, Coder y Tester (alta del paquete a pulso, misma definición que F11):
+
+| Arranque | Architect | Coder | Tester | `existentes` (info) |
+|---|---:|---:|---:|---|
+| 1 | 1.276 | 1.290 | 1.285 | 1.129 · 1.138 · 1.138 |
+| 2 | 1.292 | 1.292 | 1.288 | 1.138 · 1.138 · 1.138 |
+| 3 | 1.282 | 1.286 | 1.285 | 1.136 · 1.136 · 1.136 |
+| F11 (`Main → Architect/Coder`, `Coder → Tester`) | 1.998,1 | 2.026,3 | 2.013,6 | 1.100–1.158 |
+
+Los 9 valores son ≤ 1.450 ms (máx 1.292). **Pasa.** «Pájaro despega antes de que el puente esté completo»: en release no hay `relayTimes` por cuadro; se registró un screencast CDP del primer relevo (arranque 2, `islas2-sc/`, `sc-zoom.png`): la isla aparece, el puente se ve a medias y el mensajero ya está sobre él (cuadros `f045`–`f081`), antes de completarse. Es cualitativo; la medición numérica (despega a 160 ms, puente completo a 832 ms) sigue siendo la de headless (AC39).
