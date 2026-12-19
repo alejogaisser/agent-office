@@ -1,28 +1,21 @@
-import type { VoxelKind } from "./voxel-materials";
 import type { MeshedRecipe } from "./voxel-mesh";
-import { recipeIds, type RecipeId } from "./voxel-recipes";
 import type { IslandMetrics } from "./baked/grid.mjs";
-import { loadRoleGrid, meshRoleIsland } from "./baked-island";
+import { loadRoleGrid } from "./baked-island";
+import { buildRoleBatch, meshRoleIsland, meshTransferables, type MeshBatch, type MeshRequest } from "./voxel-mesh-batch";
 import type { KitCatalogMetrics } from "../dev/kit-catalog";
 
-export interface MeshRequest {
-  kinds: VoxelKind[];
-  previewSeed?: string;
-  previewKit?: boolean;
-  previewRole?: RecipeId;
-}
+export type { MeshBatch, MeshRequest } from "./voxel-mesh-batch";
 
-export type MeshBatch = { error: string } | {
-  recipes: MeshedRecipe[];
-  durationMs: number;
-  elapsedMs: number;
-  previewMetrics?: IslandMetrics;
-  kitMetrics?: KitCatalogMetrics;
-};
-
-self.onmessage = async ({ data: { kinds, previewSeed, previewKit, previewRole } }: MessageEvent<MeshRequest>) => {
+self.onmessage = async ({ data }: MessageEvent<MeshRequest>) => {
+  const { kinds, previewSeed, previewKit, previewRole } = data;
   const start = performance.now();
   try {
+    // DEV only (the property is read inside the DEV guard so production keeps no trace of it).
+    if (import.meta.env.DEV && data.qaFail === "error") throw new Error("Falla de prueba del worker (qa-worker)");
+    if (import.meta.env.DEV && data.qaFail === "garbage") {
+      self.postMessage({ nope: 1 });
+      return;
+    }
     let recipes: MeshedRecipe[];
     let previewMetrics: IslandMetrics | undefined;
     let kitMetrics: KitCatalogMetrics | undefined;
@@ -40,15 +33,13 @@ self.onmessage = async ({ data: { kinds, previewSeed, previewKit, previewRole } 
       recipes = [preview.recipe];
       previewMetrics = preview.metrics;
     } else {
-      recipes = recipeIds.map((id) => meshRoleIsland(id, loadRoleGrid(id), kinds));
+      const batch = buildRoleBatch(kinds, loadRoleGrid);
+      self.postMessage(batch, { transfer: meshTransferables(batch) });
+      return;
     }
-    const buffers = recipes.flatMap(({ blocks, solid, liquid, detail }) => [
-      blocks.buffer, ...[{ solid, liquid }, ...detail].flatMap((level) =>
-        [level.solid, level.liquid].flatMap((part) => Object.values(part).map((attribute) => attribute.buffer))),
-    ]);
     const end = performance.now();
     const result: MeshBatch = { recipes, durationMs: end - start, elapsedMs: end - start, previewMetrics, kitMetrics };
-    self.postMessage(result, { transfer: buffers });
+    self.postMessage(result, { transfer: meshTransferables(result) });
   } catch (error) {
     const result: MeshBatch = { error: error instanceof Error ? error.message : String(error) };
     self.postMessage(result);

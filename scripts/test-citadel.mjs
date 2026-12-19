@@ -7,7 +7,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { bakeMainIsland } from "./citadel/compose.mjs";
+import { bakeMainIsland, citadelKitCodes } from "./citadel/compose.mjs";
 import * as measure from "./citadel/measure.mjs";
 import {
   architecture, cellAt, decodeGrid, encodeGrid, gridIndex, material as m, materialKind, measureGrid, occupiedCells,
@@ -41,6 +41,9 @@ const entry = join(dir, "entry.ts");
 writeFileSync(entry, [
   `export { makeIsland, recipeIds } from ${JSON.stringify(join(root, "ui/src/scene/voxel-recipes.ts"))};`,
   `export { voxelKinds } from ${JSON.stringify(join(root, "ui/src/scene/voxel-materials.ts"))};`,
+  `export { recipeFromBlocks } from ${JSON.stringify(join(root, "ui/src/scene/voxel-recipes.ts"))};`,
+  `export { FIELD_OF_VIEW, OVERVIEW_DIRECTION, fitPerspective, islandBounds, keepCameraClear } from ${JSON.stringify(join(root, "ui/src/scene/voxel-camera.ts"))};`,
+  `export { PerspectiveCamera, Vector3 } from "three";`,
 ].join("\n"));
 const out = join(dir, "scene.mjs");
 await esbuild.build({ entryPoints: [entry], bundle: true, format: "esm", platform: "neutral", outfile: out, logLevel: "error",
@@ -205,6 +208,143 @@ check("bridge.rope", () => {
   for (const [x, y, z] of b.posts) {
     ok(at(x, y - 1, z) === m.oak && at(x, y + 1, z) === m.wire, `poste ${x},${y},${z} sin tablero o cuerda`);
   }
+});
+
+// Fixes-c: both bridges hang from two pylons. Each pylon rises >= 10 over its deck with a lantern on every leg cap;
+// two cables join the leg caps (face-connected, sag >= 2 under the chord); hangers every <= 3 cells along each cable
+// reach a deck or rail cell of the same bridge; every bridge code is one the citadel already uses or one of its kit
+// palette (compose.mjs `kitCode`, none red), with light stone for the pylons.
+check("bridge.suspension", () => {
+  const index = (x, y, z) => gridIndex(grid, x, y, z);
+  const bridgeCells = new Set(bridgeIndex);
+  const citadelCodes = new Set();
+  grid.cells.forEach((v, i) => { if (v && !bridgeCells.has(i)) citadelCodes.add(v); });
+  for (const v of citadelKitCodes) citadelCodes.add(v);
+  const pylonCodes = new Set([m.smoothstone, m.chiseled, m.plaster]);
+  for (const [name, b] of Object.entries(features.bridges)) {
+    ok(b.pylons?.length === 2, `${name}: ${b.pylons?.length ?? 0} pilones`);
+    for (const p of b.pylons) {
+      ok(p.top - p.deck >= 10, `${name}: pilón a ${p.top - p.deck} sobre el tablero`);
+      for (const [x, z] of p.legs) {
+        for (let y = p.deck + 1; y <= p.top; y++) ok(pylonCodes.has(at(x, y, z)), `${name}: pierna ${x},${z} sin piedra clara en y=${y}`);
+        ok(at(x, p.top + 1, z) === m.lantern, `${name}: pierna ${x},${z} sin farol arriba`);
+      }
+    }
+    ok(b.cables?.length === 2, `${name}: ${b.cables?.length ?? 0} cables`);
+    const deckCells = new Set(b.cells.map(([x, y, z]) => index(x, y, z)));
+    for (const c of b.cables) {
+      for (const [x, y, z] of c.cells) ok([m.wire, m.chiseled].includes(at(x, y, z)), `${name}: cable sin wire en ${x},${y},${z}`);
+      // Face-connected from one leg cap to the other through the cable's own cells.
+      const [ax, ay] = c.from, [bx, by] = c.to;
+      const cells = new Set(c.cells.map(([x, y, z]) => index(x, y, z)));
+      const goal = index(bx, by, c.z);
+      const seen = new Set([index(ax, ay, c.z)]);
+      const stack = [[ax, ay, c.z]];
+      let joined = false;
+      while (stack.length && !joined) {
+        const [x, y, z] = stack.pop();
+        for (const [dx, dy, dz] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) {
+          const i = index(x + dx, y + dy, z + dz);
+          if (i === goal) joined = true;
+          if (seen.has(i) || !cells.has(i)) continue;
+          seen.add(i);
+          stack.push([x + dx, y + dy, z + dz]);
+        }
+      }
+      ok(joined, `${name}: el cable de la fila ${c.z} no une las puntas`);
+      const low = new Map();
+      for (const [x, y] of c.cells) low.set(x, Math.min(low.get(x) ?? Infinity, y));
+      const sag = Math.max(...[...low].map(([x, y]) => ay + (by - ay) * (x - ax) / (bx - ax) - y));
+      ok(sag >= 2, `${name}: comba ${sag.toFixed(2)} en la fila ${c.z}`);
+      const stops = [ax, ...b.hangers.filter((h) => h.z === c.z).map((h) => h.x), bx].sort((p, q) => p - q);
+      const gap = Math.max(...stops.slice(1).map((x, i) => x - stops[i]));
+      ok(gap <= 3, `${name}: péndolas cada ${gap} en la fila ${c.z}`);
+    }
+    for (const h of b.hangers) {
+      ok(h.cells.length >= 1 && low(b, h) === h.top, `${name}: péndola ${h.x},${h.z} no cuelga del cable`);
+      for (let y = h.bottom + 1; y < h.top; y++) ok(at(h.x, y, h.z) === m.wire, `${name}: péndola ${h.x},${h.z} cortada en y=${y}`);
+      // The foot is a deck, stair, railing or rail cell of this bridge (not a cable).
+      const foot = index(h.x, h.bottom, h.z);
+      const onCable = b.cables.some((c) => c.cells.some(([x, y, z]) => index(x, y, z) === foot));
+      ok(at(h.x, h.bottom, h.z) && deckCells.has(foot) && !onCable, `${name}: péndola ${h.x},${h.z} no llega al tablero`);
+    }
+    const codes = new Set(b.cells.map(([x, y, z]) => at(x, y, z)).filter(Boolean));
+    const fresh = [...codes].filter((v) => !citadelCodes.has(v));
+    ok(!fresh.length, `${name}: materiales nuevos ${fresh.map((v) => materialKind[v]).join(",")}`);
+  }
+  function low(b, h) {
+    const c = b.cables.find((cable) => cable.z === h.z);
+    return Math.min(...c.cells.filter(([x]) => x === h.x).map(([, y]) => y));
+  }
+});
+
+// Fixes-c: how much of each bridge the camera sees at main-close and hero. Same pose as aim() (fitPerspective on
+// islandBounds of Main alone at the origin, OVERVIEW_DIRECTION, 1280x800, `close` only at main-close, then
+// keepCameraClear); a cell counts when its centre is in the frustum and the first block a grid walk (Amanatides-Woo)
+// meets on the ray from the camera to that centre belongs to the same bridge. Base = the bridges before fixes-c.
+const BRIDGE_BASE = { stone: { "main-close": 15, hero: 12 }, rope: { "main-close": 63, hero: 65 } };
+const VIEW = { width: 1280, height: 800 };
+function firstHit(from, to) {
+  const o = [from.x + 0.5, from.y + 0.5, from.z + 0.5], d = [to.x - from.x, to.y - from.y, to.z - from.z];
+  const cell = o.map(Math.floor), goal = [to.x, to.y, to.z].map(Math.round);
+  const step = d.map(Math.sign), delta = d.map((v) => (v ? Math.abs(1 / v) : Infinity));
+  const next = o.map((v, i) => (step[i] > 0 ? (cell[i] + 1 - v) / d[i] : step[i] < 0 ? (cell[i] - v) / d[i] : Infinity));
+  for (let k = 0; k < 8192; k++) {
+    if (at(cell[0], cell[1], cell[2])) return gridIndex(grid, cell[0], cell[1], cell[2]);
+    if (cell.every((v, i) => v === goal[i])) return -1;
+    const axis = next[0] < next[1] ? (next[0] < next[2] ? 0 : 2) : (next[1] < next[2] ? 1 : 2);
+    if (next[axis] > 1.01) return -1;
+    cell[axis] += step[axis];
+    next[axis] += delta[axis];
+  }
+  return -1;
+}
+const mainIsland = {
+  center: new scene.Vector3(0, 0, 0),
+  recipe: scene.recipeFromBlocks("observatorio", occupiedCells(grid).map(({ x, y, z, value }) => ({ x, y, z, kind: materialKind[value] }))),
+};
+function bridgePose(close) {
+  const to = scene.fitPerspective(scene.islandBounds(mainIsland), scene.OVERVIEW_DIRECTION, VIEW.width / VIEW.height, VIEW.height >= 680,
+    undefined, close);
+  const camera = new scene.PerspectiveCamera(scene.FIELD_OF_VIEW, VIEW.width / VIEW.height, 0.5, 2400);
+  camera.position.copy(to.target).add(to.offset);
+  scene.keepCameraClear(camera.position, to.target, [mainIsland]);
+  camera.lookAt(to.target);
+  camera.updateMatrixWorld();
+  return camera;
+}
+check("bridge.visible", () => {
+  const poses = { "main-close": bridgePose(true), hero: bridgePose(false) };
+  const report = [], errors = [];
+  for (const [name, bridge] of Object.entries(features.bridges)) {
+    const own = new Set(bridge.cells.map(([x, y, z]) => gridIndex(grid, x, y, z)).filter((i) => i >= 0 && grid.cells[i]));
+    const counts = {};
+    let box = null;
+    for (const [pose, camera] of Object.entries(poses)) {
+      let n = 0;
+      const lo = [Infinity, Infinity], hi = [-Infinity, -Infinity];
+      for (const index of own) {
+        const x = grid.minX + (index % grid.width), z = grid.minZ + (Math.floor(index / grid.width) % grid.depth);
+        const y = grid.minY + Math.floor(index / (grid.width * grid.depth));
+        const centre = new scene.Vector3(x, y, z);
+        const ndc = centre.clone().project(camera);
+        if (Math.abs(ndc.x) > 1 || Math.abs(ndc.y) > 1 || Math.abs(ndc.z) > 1) continue;
+        if (!own.has(firstHit(camera.position, centre))) continue;
+        n++;
+        const px = [(ndc.x + 1) / 2 * VIEW.width, (1 - ndc.y) / 2 * VIEW.height];
+        for (const i of [0, 1]) { lo[i] = Math.min(lo[i], px[i]); hi[i] = Math.max(hi[i], px[i]); }
+      }
+      counts[pose] = n;
+      if (pose === "main-close") box = n ? [Math.round(hi[0] - lo[0]), Math.round(hi[1] - lo[1])] : [0, 0];
+    }
+    report.push(`${name} main-close=${counts["main-close"]} hero=${counts.hero} bbox=${box[0]}x${box[1]}`);
+    const need = { "main-close": Math.max(60, 2 * BRIDGE_BASE[name]["main-close"]), hero: Math.max(40, 2 * BRIDGE_BASE[name].hero) };
+    for (const pose of Object.keys(need)) if (counts[pose] < need[pose]) errors.push(`${name} ${pose} ${counts[pose]} < ${need[pose]}`);
+    if (box[0] < 40 || box[1] < 24) errors.push(`${name} caja ${box[0]}x${box[1]} < 40x24`);
+  }
+  const at2 = (v) => [v.x, v.y, v.z].map((c) => c.toFixed(2)).join(",");
+  console.log(`bridge.visible ${report.join(" ")} pose main-close=${at2(poses["main-close"].position)} hero=${at2(poses.hero.position)}`);
+  ok(!errors.length, errors.join("; "));
 });
 
 check("spires", () => {

@@ -15,7 +15,8 @@
     "test:roles": "node ../scripts/test-roles.mjs",
     "test:ambient": "node ../scripts/test-ambient.mjs",
     "test:motion": "node ../scripts/test-motion.mjs",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "test:scene": "node ../scripts/test-scene.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.0.0",

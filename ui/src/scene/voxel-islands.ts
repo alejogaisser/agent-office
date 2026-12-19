@@ -1,6 +1,6 @@
-import { BufferAttribute, BufferGeometry, Color, Group, Mesh, type Scene } from "three";
+import { BufferAttribute, BufferGeometry, Color, Group, Mesh, MeshBasicMaterial, Scene } from "three";
 import type { Island } from "./voxel-layout";
-import type { MeshLevel, RecipeMesh } from "./voxel-mesh";
+import type { MeshLevel, MeshedRecipe, RecipeMesh } from "./voxel-mesh";
 import type { RecipeId } from "./voxel-recipes";
 import { islandDepthMaterial, islandSurfaces, type IslandUniforms } from "./voxel-surfaces";
 
@@ -10,24 +10,100 @@ const working = new Color(1, 1, 1);
 const dormant = new Color(0.43, 0.46, 0.53);
 /** F10d: the tints a sink fades between, `#rrggbb` as `tint(id)` gives them. */
 export const TINTS = { working: `#${working.getHexString()}`, dormant: `#${dormant.getHexString()}` };
+interface StageIo {
+  render(scene: Scene): void;
+  /** Compiles the group's programs; `null` means they are ready now. */
+  compile(group: Group): Promise<unknown> | null;
+}
 type Part = Mesh<BufferGeometry, ReturnType<ReturnType<typeof islandSurfaces>["create"]>>;
 
-function geometryFor(mesh: RecipeMesh): BufferGeometry {
+// fixes-e · Staged upload. In three r170 a buffer goes to the GPU when a visible mesh that owns its BufferAttribute is
+// projected (ARRAY_BUFFER) or drawn (the index). A new island would upload ~10 MB in its first frame, so its arrays are
+// queued and sent a few MB per frame through one step geometry that borrows the attributes of the real ones.
+
+/** Bytes of buffers sent to the GPU per frame (at least one task per frame). */
+export const STAGE_BYTES = 4 * 1024 * 1024;
+const stageNames = ["position", "normal", "uv", "voxelSurface", "voxelOcclusion", "index"] as const;
+export type StageName = (typeof stageNames)[number];
+const stageFields = {
+  position: "positions", normal: "normals", uv: "uvs", voxelSurface: "surfaces", voxelOcclusion: "occlusion",
+  index: "indices",
+} as const satisfies Record<StageName, keyof RecipeMesh>;
+
+export type StageTask =
+  | { kind: "compile"; id: string }
+  | { kind: "upload"; recipe: RecipeId; level: 0 | 1 | 2; part: 0 | 1; name: StageName; array: ArrayBufferView; bytes: number };
+
+type Meshed = Pick<MeshedRecipe, "id" | "solid" | "liquid" | "detail">;
+const levelsOf = (recipe: Meshed): MeshLevel[] => [recipe, ...recipe.detail];
+
+/**
+ * The uploads a recipe needs, near → mid → far, solid → liquid, `position` first in each part. Skips parts with no
+ * triangles, empty arrays and arrays `uploaded` already reports (Main's, sent at boot by `prime`).
+ */
+export function stageTasks(recipe: Meshed, uploaded: (array: ArrayBufferView) => boolean): StageTask[] {
+  const tasks: StageTask[] = [];
+  const seen = new Set<ArrayBufferView>();
+  levelsOf(recipe).forEach((level, l) => {
+    [level.solid, level.liquid].forEach((mesh, p) => {
+      if (!mesh.indices.length) return;
+      for (const name of stageNames) {
+        const array: ArrayBufferView = mesh[stageFields[name]];
+        if (!array.byteLength || seen.has(array) || uploaded(array)) continue;
+        seen.add(array);
+        tasks.push({ kind: "upload", recipe: recipe.id, level: l as 0 | 1 | 2, part: p as 0 | 1, name, array,
+          bytes: array.byteLength });
+      }
+    });
+  });
+  return tasks;
+}
+
+/**
+ * Takes tasks off the front of `queue` while their bytes stay within `budget`, and at least one. `compile` tasks and
+ * the uploads `done` reports cost nothing (the done ones are dropped, not returned).
+ */
+export function takeStage(queue: StageTask[], budget: number, done: (task: StageTask) => boolean = () => false): StageTask[] {
+  const taken: StageTask[] = [];
+  let bytes = 0;
+  while (queue.length) {
+    const task = queue[0];
+    if (task.kind === "upload" && done(task)) {
+      queue.shift();
+      continue;
+    }
+    const cost = task.kind === "upload" ? task.bytes : 0;
+    if (taken.length && bytes + cost > budget) break;
+    queue.shift();
+    taken.push(task);
+    bytes += cost;
+  }
+  return taken;
+}
+
+const attributeSizes: Record<StageName, number> = { position: 3, normal: 3, uv: 2, voxelSurface: 4, voxelOcclusion: 1, index: 1 };
+
+function arraysOf(mesh: RecipeMesh): ArrayBufferView[] {
+  return stageNames.map((name) => mesh[stageFields[name]]);
+}
+
+function geometryFor(mesh: RecipeMesh, attributeOf: WeakMap<ArrayBufferView, BufferAttribute>): BufferGeometry {
   const geometry = new BufferGeometry();
-  geometry.setAttribute("position", new BufferAttribute(mesh.positions, 3));
-  geometry.setAttribute("normal", new BufferAttribute(mesh.normals, 3));
-  geometry.setAttribute("uv", new BufferAttribute(mesh.uvs, 2));
-  geometry.setAttribute("voxelSurface", new BufferAttribute(mesh.surfaces, 4));
-  geometry.setAttribute("voxelOcclusion", new BufferAttribute(mesh.occlusion, 1));
-  geometry.setIndex(new BufferAttribute(mesh.indices, 1));
+  for (const name of stageNames) {
+    const array = mesh[stageFields[name]];
+    const attribute = new BufferAttribute(array, attributeSizes[name]);
+    attributeOf.set(array, attribute);
+    if (name === "index") geometry.setIndex(attribute);
+    else geometry.setAttribute(name, attribute);
+  }
   return geometry;
 }
 
-function levelShapes({ solid, liquid }: MeshLevel): BufferGeometry[] {
-  return [geometryFor(solid), geometryFor(liquid)];
+function levelShapes({ solid, liquid }: MeshLevel, attributeOf: WeakMap<ArrayBufferView, BufferAttribute>): BufferGeometry[] {
+  return [geometryFor(solid, attributeOf), geometryFor(liquid, attributeOf)];
 }
 
-function detailFor(pixels: number, previous: number | undefined): number {
+export function detailFor(pixels: number, previous: number | undefined): number {
   if (previous === 0 && pixels >= 280) return 0;
   if (pixels >= 325) return 0;
   if (previous === 2 && pixels < 140) return 2;
@@ -35,10 +111,57 @@ function detailFor(pixels: number, previous: number | undefined): number {
   return 1;
 }
 
+/** The level `update()` draws: a close view (`shadow`, the shadow focus) spends full geometry, the rest never does. */
+export function pickDetail(pixels: number, previous: number | undefined, shadow: boolean): number {
+  return Math.max(shadow ? 0 : 1, detailFor(pixels, previous));
+}
+
+export interface StageStats {
+  pending: number;
+  hidden: string[];
+  uploadedBytes: number;
+  last: { tasks: number; bytes: number };
+}
+
 export function islandMeshes(scene: Scene, surfaces: ReturnType<typeof islandSurfaces>) {
   const geometry = new Map<RecipeId, BufferGeometry[][]>();
   const instances = new Map<string, ReturnType<typeof createInstance>>();
   let primer: ReturnType<typeof createParts> | undefined;
+  // fixes-e: the staged upload. `attributeOf` maps each mesh array to the BufferAttribute three keys its GPU buffer on.
+  const attributeOf = new WeakMap<ArrayBufferView, BufferAttribute>();
+  const uploaded = new WeakSet<ArrayBufferView>();
+  const known = new Map<RecipeId, Meshed>();
+  const urgent: StageTask[] = [];
+  const background: StageTask[] = [];
+  const prefetched = new Set<RecipeId>();
+  const shown = new Set<string>();
+  const stageScene = new Scene();
+  const stageGeometry = new BufferGeometry();
+  const stageMaterial = new MeshBasicMaterial({ colorWrite: false, depthWrite: false, depthTest: false });
+  const stageMesh = new Mesh(stageGeometry, stageMaterial);
+  stageMesh.frustumCulled = false;
+  stageGeometry.setDrawRange(0, 3);
+  stageScene.add(stageMesh);
+  let stageLoaded = false;
+  let uploadedBytes = 0;
+  let last = { tasks: 0, bytes: 0 };
+
+  const isUploaded = (array: ArrayBufferView) => uploaded.has(array);
+  function markUploaded(array: ArrayBufferView): void {
+    if (uploaded.has(array)) return;
+    uploaded.add(array);
+    uploadedBytes += array.byteLength;
+  }
+  const taskDone = (task: StageTask) => task.kind === "upload" && uploaded.has(task.array);
+  const recipeUp = (recipe: Meshed) => stageTasks(recipe, isUploaded).length === 0;
+  const shapesOf = (recipe: Meshed): BufferGeometry[][] => {
+    let shapes = geometry.get(recipe.id);
+    if (!shapes) {
+      shapes = levelsOf(recipe).map((level) => levelShapes(level, attributeOf));
+      geometry.set(recipe.id, shapes);
+    }
+    return shapes;
+  };
 
   function createParts(shapes: BufferGeometry[], top: number, flat: boolean) {
     const uniforms: IslandUniforms = {
@@ -59,19 +182,15 @@ export function islandMeshes(scene: Scene, surfaces: ReturnType<typeof islandSur
   }
 
   function createInstance(recipe: Island["recipe"]) {
-    let shapes = geometry.get(recipe.id);
-    if (!shapes) {
-      shapes = [recipe, ...recipe.detail].map(levelShapes);
-      geometry.set(recipe.id, shapes);
-    }
+    const shapes = shapesOf(recipe);
     const group = new Group();
     const levels = shapes.map((shape, i) => createParts(shape, recipe.top, i === 2));
     for (const level of levels) {
       level.group.visible = false;
       group.add(level.group);
     }
-    return { id: recipe.id, group, levels, current: undefined as number | undefined, outgoing: null as number | null,
-      started: 0, blend: 1, pixels: 0, lift: 0 };
+    return { id: recipe.id, recipe: recipe as Meshed, group, levels, current: undefined as number | undefined,
+      outgoing: null as number | null, started: 0, blend: 1, pixels: 0, lift: 0, compiled: false, waited: 0 };
   }
 
   function disposeGroup(group: Group): void {
@@ -89,6 +208,36 @@ export function islandMeshes(scene: Scene, surfaces: ReturnType<typeof islandSur
     if (!instance) return;
     disposeGroup(instance.group);
     instances.delete(id);
+    shown.delete(id);
+    for (let i = urgent.length - 1; i >= 0; i--) {
+      const task = urgent[i];
+      if (task.kind === "compile" && task.id === id) urgent.splice(i, 1);
+    }
+  }
+
+  /** Sends one array to the GPU: the step geometry borrows it (plus `position`, or the index) and draws 3 vertices. */
+  function upload(task: Extract<StageTask, { kind: "upload" }>, io: StageIo): void {
+    const recipe = known.get(task.recipe);
+    if (!recipe) return;
+    const shapes = shapesOf(recipe);
+    const part = shapes[task.level][task.part];
+    const attribute = attributeOf.get(task.array)!;
+    for (const name of stageNames) if (name !== "index") stageGeometry.deleteAttribute(name);
+    stageGeometry.setIndex(null);
+    stageGeometry.setAttribute("position", part.getAttribute("position"));
+    if (task.name === "index") stageGeometry.setIndex(attribute);
+    else if (task.name !== "position") stageGeometry.setAttribute(task.name, attribute);
+    stageLoaded = true;
+    io.render(stageScene);
+    markUploaded(task.array);
+  }
+
+  function releaseStage(): void {
+    if (!stageLoaded) return;
+    // Never `dispose()` the step geometry: that would delete the GPU buffers of every attribute it borrowed.
+    for (const name of stageNames) if (name !== "index") stageGeometry.deleteAttribute(name);
+    stageGeometry.setIndex(null);
+    stageLoaded = false;
   }
 
   function attached(group: Group, run: () => void): void {
@@ -106,8 +255,9 @@ export function islandMeshes(scene: Scene, surfaces: ReturnType<typeof islandSur
       attached(primer.group, compile);
     },
     prime(recipe: Island["recipe"], draw: () => void) {
-      const shapes = [recipe, ...recipe.detail].map(levelShapes);
+      const shapes = levelsOf(recipe).map((level) => levelShapes(level, attributeOf));
       geometry.set(recipe.id, shapes);
+      known.set(recipe.id, recipe);
       primer ??= createParts(shapes[0], recipe.top, false);
       primer.uniforms.cut.value = recipe.top;
       for (const [index, child] of primer.group.children.entries()) {
@@ -125,6 +275,9 @@ export function islandMeshes(scene: Scene, surfaces: ReturnType<typeof islandSur
           for (const shape of level) shape.setDrawRange(0, Infinity);
         }
       }
+      for (const level of levelsOf(recipe)) for (const mesh of [level.solid, level.liquid]) {
+        if (mesh.indices.length) for (const array of arraysOf(mesh)) markUploaded(array);
+      }
     },
     reconcile(islands: Map<string, Island>) {
       for (const id of instances.keys()) if (!islands.has(id)) remove(id);
@@ -139,10 +292,61 @@ export function islandMeshes(scene: Scene, surfaces: ReturnType<typeof islandSur
         const instance = createInstance(island.recipe);
         instance.group.name = "island:" + id;
         instance.group.position.copy(island.center);
-        scene.add(instance.group);
+        // fixes-e: the group joins the scene when its program and buffers are ready (`stage`), not here.
+        known.set(island.recipe.id, island.recipe);
         instances.set(id, instance);
+        urgent.push({ kind: "compile", id }, ...stageTasks(island.recipe, isUploaded));
       }
     },
+    /** Queues the uploads of these recipes behind everything an island is waiting for (the boot preload). */
+    prefetch(recipes: Iterable<Island["recipe"]>) {
+      for (const recipe of recipes) {
+        if (prefetched.has(recipe.id)) continue;
+        prefetched.add(recipe.id);
+        known.set(recipe.id, recipe);
+        background.push(...stageTasks(recipe, isUploaded));
+      }
+    },
+    /**
+     * One frame of the staged upload: takes up to `budget` bytes (and at least one task) off the queue, urgent first,
+     * then adds to the scene every island whose program is compiled and whose recipe is up.
+     */
+    stage(budget: number, io: StageIo): { tasks: number; bytes: number; promoted: number } {
+      let bytes = 0, count = 0, promoted = 0;
+      for (const task of takeStage(urgent.length ? urgent : background, budget, taskDone)) {
+        count++;
+        if (task.kind === "compile") {
+          const instance = instances.get(task.id);
+          if (!instance) continue;
+          const wait = io.compile(instance.group);
+          if (wait === null) instance.compiled = true;
+          else void wait.then(() => { instance.compiled = true; }, () => { instance.compiled = true; });
+        } else {
+          upload(task, io);
+          bytes += task.bytes;
+        }
+      }
+      for (const [id, instance] of instances) {
+        if (shown.has(id) || !instance.compiled || !recipeUp(instance.recipe)) continue;
+        // One frame of grace after the last upload or compile (the driver may still be copying); not with `budget` ∞.
+        if (budget !== Infinity && instance.waited++ < 1) continue;
+        scene.add(instance.group);
+        shown.add(id);
+        promoted++;
+      }
+      if (!urgent.length && !background.length) releaseStage();
+      last = { tasks: count, bytes };
+      return { tasks: count, bytes, promoted };
+    },
+    /** True once the island is in the scene (program compiled, every buffer up). */
+    ready: (id: string) => shown.has(id),
+    /** Queued tasks plus islands still waiting to be shown: more frames are needed while it is above 0. */
+    pending: () => urgent.length + background.length + instances.size - shown.size,
+    stageStats(): StageStats {
+      return { pending: urgent.length + background.length, hidden: [...instances.keys()].filter((id) => !shown.has(id)),
+        uploadedBytes, last };
+    },
+    get stageScene() { return stageScene; },
     /** F10d: `dim` 0..1 fades the tint from working to dormant (the sink); windows go dark from halfway. */
     apply(island: Island, cut: number, dim = island.model.mark === "done" ? 1 : 0) {
       const { levels } = instances.get(island.model.agentId)!;
@@ -172,7 +376,7 @@ export function islandMeshes(scene: Scene, surfaces: ReturnType<typeof islandSur
       if (instance.outgoing !== null && (!animate || now - instance.started >= blendMs)) instance.outgoing = null;
       if (instance.outgoing === null) {
         // A close view spends full geometry on its focus island.
-        const next = Math.max(shadow ? 0 : 1, detailFor(pixels, previous));
+        const next = pickDetail(pixels, previous, shadow);
         instance.current = next;
         if (animate && previous !== undefined && previous !== next) {
           instance.outgoing = previous;
@@ -217,6 +421,8 @@ export function islandMeshes(scene: Scene, surfaces: ReturnType<typeof islandSur
     dispose() {
       for (const id of instances.keys()) remove(id);
       if (primer) disposeGroup(primer.group);
+      releaseStage();
+      stageMaterial.dispose();
       for (const levels of geometry.values()) for (const shapes of levels) for (const shape of shapes) shape.dispose();
       surfaces.dispose();
     },

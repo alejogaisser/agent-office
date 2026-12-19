@@ -1,10 +1,13 @@
 #!/usr/bin/env node
 // Deterministic screenshots of the island scene, from `vite dev`, for the agent (and humans) to look at.
 //
-//   node scripts/capture-web.mjs --fase f<n> [--pose hero,overview,main-close,island-close] [--at 45000]
+//   node scripts/capture-web.mjs --fase f<n>|fixes[a-z] [--pose hero,overview,main-close,island-close] [--at 45000]
 //     [--island-test 1 | --fixture lod | --kit 1 | --role <id>] [--labels 0] [--sky dia|atardecer] [--ambient 1]
 //     [--frames N --step ms] [--motion world=0,agents=0,orbit=1]
 //
+// fixes-a: `--fase fixes[a-z]?` is accepted too; the metrics line adds `boot=<source>` (worker, main or the failed state:
+// a silent main-thread fallback must not pass for a good capture) and `cam=x,y,z` (the camera position, 2 decimals).
+// fixes-b: the metrics line adds `waterFog=` (the share of the fog the water takes: 1 by day, less at dusk).
 // F10a: `--frames N` (1..60, one pose only) takes N frames from --at every `--step` ms (1..5000, default 250) without
 // waiting for the scene to settle and with the ambient on (no `qa-ambient=0`), writes <name>-<pose>-seq-NN.png and a
 // contact sheet <name>-<pose>-seq.png (cells of 426x266, 3 columns up to 6 frames, else 4), assembled in the same
@@ -40,7 +43,7 @@ const PORT = 5173;
 const base = `http://localhost:${PORT}`;
 const T0 = Date.parse("2026-12-17T12:00:00Z");
 const ROLES = ["estudio", "taller", "banco", "radar", "archivo", "puesto", "refugio"];
-const USAGE = "uso: node scripts/capture-web.mjs --fase f<n> [--pose hero,overview,main-close,island-close] [--at 45000] [--island-test 1 | --fixture lod | --kit 1 | --role <id>] [--labels 0] [--sky dia|atardecer] [--ambient 1] [--frames 1..60 --step 1..5000] [--motion world=0,agents=0,orbit=1]";
+const USAGE = "uso: node scripts/capture-web.mjs --fase f<n>|fixes[a-z] [--pose hero,overview,main-close,island-close] [--at 45000] [--island-test 1 | --fixture lod | --kit 1 | --role <id>] [--labels 0] [--sky dia|atardecer] [--ambient 1] [--frames 1..60 --step 1..5000] [--motion world=0,agents=0,orbit=1] [--stage all]";
 const CELL = { width: 426, height: 266 };
 /** F10d: `--frames` plays this many ms before --at on the fake clock instead of jumping (see capturePage). */
 const LEAD = 12000;
@@ -55,7 +58,7 @@ function usage(msg) {
 
 // --- arguments (validated before opening anything) ---
 const argv = process.argv.slice(2);
-const known = new Set(["--fase", "--pose", "--at", "--island-test", "--fixture", "--kit", "--role", "--labels", "--sky", "--ambient", "--frames", "--step", "--motion"]);
+const known = new Set(["--fase", "--pose", "--at", "--island-test", "--fixture", "--kit", "--role", "--labels", "--sky", "--ambient", "--frames", "--step", "--motion", "--stage"]);
 const values = new Map();
 for (let i = 0; i < argv.length; i++) {
   if (!known.has(argv[i])) usage(`argumento desconocido: ${argv[i]}`);
@@ -65,7 +68,7 @@ for (let i = 0; i < argv.length; i++) {
   i++;
 }
 const fase = values.get("--fase");
-if (!fase || !/^f\d+[a-z]?$/.test(fase)) usage("--fase es obligatoria y tiene la forma f<n>, por ejemplo f0");
+if (!fase || !/^(f\d+[a-z]?|fixes[a-z]?)$/.test(fase)) usage("--fase es obligatoria y tiene la forma f<n> o fixes<x>, por ejemplo f0 o fixesa");
 const atText = values.get("--at") ?? "45000";
 if (!/^\d+$/.test(atText)) usage("--at es un entero de milisegundos >= 0");
 const at = Number(atText);
@@ -96,7 +99,11 @@ if (ambientValue !== undefined && ambientValue !== "1") usage("--ambient admite 
 const skyTag = sky === "atardecer" ? "-atardecer" : "";
 const baseName = (role !== undefined ? `${fase}-role-${role}` : kit ? `${fase}-kit`
   : testSeed === undefined ? fase : `${fase}-test${testSeed === "1" ? "" : `-${testSeed}`}`) + skyTag;
-const captureName = labelsValue === "0" && role === undefined ? `${baseName}-nolabels` : baseName;
+// fixes-e: `--stage all` uploads every island in one frame (`&qa-stage=all`, the fixes-d behavior), name suffix `-stageall`.
+const stageValue = values.get("--stage");
+if (stageValue !== undefined && stageValue !== "all") usage("--stage admite solo el valor all");
+const stageTag = stageValue === "all" ? "-stageall" : "";
+const captureName = (labelsValue === "0" && role === undefined ? `${baseName}-nolabels` : baseName) + stageTag;
 const poses = (values.get("--pose") ?? (testSeed || kit || role ? (role ? "main-close" : "hero") : POSES.join(","))).split(",").filter(Boolean);
 if (!poses.length) usage("--pose vacía");
 const framesText = values.get("--frames");
@@ -231,7 +238,7 @@ async function capturePage(page, pose, errors) {
   }
   const source = role ? `island=role&role=${role}` : kit ? "kit=1" : testSeed ? `island=test&seed=${testSeed}` : `fixture=${fixture}`;
   const restOff = ambientValue === "1" || frames > 0 ? "" : "&qa-ambient=0";
-  await page.goto(`${base}/?${source}${noLabels ? "&labels=0" : ""}&pose=${pose}&sky=${sky}${restOff}${motionQuery}`);
+  await page.goto(`${base}/?${source}${noLabels ? "&labels=0" : ""}&pose=${pose}&sky=${sky}${restOff}${motionQuery}${stageValue === "all" ? "&qa-stage=all" : ""}`);
   // Real-time polling from Node: waitForFunction would use the fake requestAnimationFrame.
   const deadline = Date.now() + 30000;
   for (;;) {
@@ -288,8 +295,11 @@ async function capturePage(page, pose, errors) {
   const screen = s.mainScreen ? ` mainScreen=${s.mainScreen.join(",")}` : "";
   const lodStats = s.lod ? ` lod=${s.lod.near}/${s.lod.mid}/${s.lod.far} shadow=${s.shadow?.id ?? ""}` : "";
   // F10c: each drawn character's state and height on screen (px), e.g. `agents=main:walk:13.8`.
+  const bootStats = ` boot=${s.boot ? s.boot.source ?? s.boot.state : "?"}`;
+  const camStats = s.camera ? ` cam=${s.camera.position.map((v) => v.toFixed(2)).join(",")}` : "";
+  const fogStats = s.waterFog === undefined ? "" : ` waterFog=${s.waterFog}`;
   const agentStats = s.agents?.length ? ` agents=${s.agents.map((a) => `${a.id}:${a.state}${a.bang ? "!" : ""}:${a.screenPx.toFixed(1)}`).join(",")}` : "";
-  console.log(`${captureName}-${pose} ${rel} sha256=${sha} tris=${s.tris} calls=${s.calls} voxels=${s.voxels} islands=${s.islands} labels=${labels} overlap=${s.overlap} atmosphere=${s.atmosphere} accentPct=${(s.accentPct ?? 0).toFixed(3)} ambientLive=${s.ambientLive} frames=${s.frames} fit=${s.fit} buildMs=0.0(reloj congelado)${meshStats}${vac4}${screen}${lodStats}${agentStats}${previewStats}${kitStats}`);
+  console.log(`${captureName}-${pose} ${rel} sha256=${sha} tris=${s.tris} calls=${s.calls} voxels=${s.voxels} islands=${s.islands} labels=${labels} overlap=${s.overlap} atmosphere=${s.atmosphere} accentPct=${(s.accentPct ?? 0).toFixed(3)} ambientLive=${s.ambientLive} frames=${s.frames} fit=${s.fit} buildMs=0.0(reloj congelado)${bootStats}${camStats}${fogStats}${meshStats}${vac4}${screen}${lodStats}${agentStats}${previewStats}${kitStats}`);
   return { code: 0 };
 }
 

@@ -1,6 +1,6 @@
 import {
   Color, DataArrayTexture, FrontSide, MeshDepthMaterial, MeshStandardMaterial, NearestFilter, RGBADepthPacking,
-  NearestMipmapLinearFilter, RGBAFormat, SRGBColorSpace,
+  NearestMipmapLinearFilter, RGBAFormat, SRGBColorSpace, Vector3, type Texture,
 } from "three";
 import { mistStarts, tileVariants, voxelKinds, voxelTile, type VoxelKind } from "./voxel-materials";
 import { WIND_KINDS, WIND_PERIOD } from "./voxel-motion";
@@ -80,7 +80,9 @@ export function islandDepthMaterial(state: IslandUniforms): MeshDepthMaterial {
 }
 
 export function islandSurfaces(sources: Map<VoxelKind, MeshStandardMaterial>, time: { value: number }, aoStrength = 1,
-  glow: { value: number } = { value: 1 }, wind: { value: number } = { value: 0 }) {
+  glow: { value: number } = { value: 1 }, wind: { value: number } = { value: 0 },
+  waterFog: { value: number } = { value: 1 }, waterTint: { value: Vector3 } = { value: new Vector3(1, 1, 1) },
+  flow: { value: number } = time) {
   // F10b: leaves and crops sway as whole cells (every face of a block moves alike), near and mid detail only.
   const windy = WIND_KINDS.map((kind) => `abs(voxelSurface.x - ${index(kind)}.0) < 0.5`).join(" || ");
   const materials = voxelKinds.map((kind) => sources.get(kind)!);
@@ -158,18 +160,25 @@ export function islandSurfaces(sources: Map<VoxelKind, MeshStandardMaterial>, ti
       + vec3(0.86, 1.0, 0.97) * (0.22 * streak)) * mistBrightness;
   `;
   return {
+    /** fixes-e: the two texture arrays, so the boot can upload them (`initTexture`) before any island needs them. */
+    textures(): Texture[] {
+      return [colors, normals];
+    },
     create(state: IslandUniforms, liquid: boolean): MeshStandardMaterial {
       const material = new MeshStandardMaterial({
         normalMap: liquid ? null : normalMap, emissive: 0xffffff, emissiveIntensity: liquid ? 0 : 1,
         shadowSide: FrontSide,
       });
-      material.customProgramCacheKey = () => liquid ? "voxel-island-liquid-f10" : "voxel-island-solid-f10";
+      material.customProgramCacheKey = () => liquid ? "voxel-island-liquid-fixes" : "voxel-island-solid-fixes";
       material.onBeforeCompile = (shader) => {
-        Object.assign(shader.uniforms, { voxelTime: time, voxelColors: { value: colors },
+        // fixes-d: liquids read `voxelTime` from `flow` («Mundo vivo»: still at 0 with it off); nothing else in them
+        // depends on the time (no lantern or wind in water), so the solids keep the ambient clock.
+        Object.assign(shader.uniforms, { voxelTime: liquid ? flow : time, voxelColors: { value: colors },
           voxelNormals: { value: normals }, voxelParams: { value: params }, islandCut: state.cut,
           islandTint: state.tint, islandDormant: state.dormant, voxelAoStrength: { value: aoStrength },
           islandFlat: state.flat, islandFade: state.fade, islandOutgoing: state.outgoing, voxelMean: { value: mean },
-          voxelGlow: glow, islandLift: state.islandLift, voxelWind: wind });
+          voxelGlow: glow, islandLift: state.islandLift, voxelWind: wind, voxelWaterFog: waterFog,
+          voxelWaterTint: waterTint });
         shader.vertexShader = vertex + shader.vertexShader.replace("#include <begin_vertex>", `
           #include <begin_vertex>
           islandY = position.y;
@@ -210,6 +219,8 @@ export function islandSurfaces(sources: Map<VoxelKind, MeshStandardMaterial>, ti
           uniform bool islandOutgoing;
           uniform float voxelAoStrength;
           uniform float voxelGlow;
+          uniform float voxelWaterFog;
+          uniform vec3 voxelWaterTint;
         ` + shader.fragmentShader.replace("#include <map_fragment>", `
           ${applyCut}
           if (islandFade < 1.0) {
@@ -252,6 +263,22 @@ export function islandSurfaces(sources: Map<VoxelKind, MeshStandardMaterial>, ti
             reflectedLight.directSpecular *= contact;
             reflectedLight.indirectSpecular *= contact;
           `);
+        // fixes-b: the water takes only part of the fog (Atmosphere.waterFog), so the falls keep their hue at dusk.
+        // At 1 it is three's fog_fragment unchanged (fogFactor * 1.0 is exact): the day theme draws the same pixels.
+        // fixes-c: before the fog, Atmosphere.waterTint multiplies the lit color (x * 1.0 is exact too).
+        if (liquid) {
+          shader.fragmentShader = shader.fragmentShader.replace("#include <fog_fragment>", `
+            gl_FragColor.rgb *= voxelWaterTint;
+            #ifdef USE_FOG
+              #ifdef FOG_EXP2
+                float fogFactor = 1.0 - exp( - fogDensity * fogDensity * vFogDepth * vFogDepth );
+              #else
+                float fogFactor = smoothstep( fogNear, fogFar, vFogDepth );
+              #endif
+              gl_FragColor.rgb = mix( gl_FragColor.rgb, fogColor, fogFactor * voxelWaterFog );
+            #endif
+          `);
+        }
       };
       return material;
     },

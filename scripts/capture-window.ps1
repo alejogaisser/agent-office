@@ -23,6 +23,11 @@
   "WxH" in logical client-area pixels. Omit it to keep the current window size.
 .PARAMETER Out
   PNG path (default: capture-<yyyyMMdd-HHmmss>.png in the current folder).
+.PARAMETER Compare
+  PNG of an earlier capture of the same crop. Counts the pixels where any of B, G or R differs and adds
+  `changedPx` and `compare` (the reference path) to the JSON; a different size throws. Only printed when asked for.
+.PARAMETER DiffOut
+  With -Compare, writes the change mask: changed pixels white, the rest grey at 25 % of their brightness.
 .PARAMETER PrintWindow
   Use PrintWindow (flags 2|1) instead of CopyFromScreen, so the window can be covered or behind another one.
 .EXAMPLE
@@ -36,6 +41,8 @@ param(
   [string]$Crop,
   [ValidatePattern('^[1-9][0-9]*[xX][1-9][0-9]*$')][string]$Size,
   [string]$Out,
+  [string]$Compare,
+  [string]$DiffOut,
   [switch]$PrintWindow
 )
 
@@ -125,6 +132,37 @@ public static class AoCapture {
     return bmp;
   }
 
+  /** Pixels where B, G or R differ; with `mask` the change mask (white = changed, rest grey at 25 %). */
+  public static long Diff(Bitmap a, Bitmap b, Bitmap mask) {
+    if (a.Width != b.Width || a.Height != b.Height)
+      throw new InvalidOperationException("Compare: sizes differ (" + a.Width + "x" + a.Height + " against " + b.Width + "x" + b.Height + ").");
+    if (object.ReferenceEquals(a, b)) b = (Bitmap)a.Clone();
+    int w = a.Width, h = a.Height;
+    Rectangle all = new Rectangle(0, 0, w, h);
+    BitmapData da = a.LockBits(all, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+    BitmapData db = b.LockBits(all, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+    byte[] pa = new byte[Math.Abs(da.Stride) * h], pb = new byte[pa.Length];
+    Marshal.Copy(da.Scan0, pa, 0, pa.Length); Marshal.Copy(db.Scan0, pb, 0, pb.Length);
+    a.UnlockBits(da); b.UnlockBits(db);
+    byte[] pm = new byte[pa.Length];
+    long changed = 0;
+    for (int y = 0; y < h; y++) {
+      for (int x = 0; x < w; x++) {
+        int i = y * da.Stride + x * 4;
+        bool diff = pa[i] != pb[i] || pa[i + 1] != pb[i + 1] || pa[i + 2] != pb[i + 2];
+        byte v = diff ? (byte)255 : (byte)((pa[i] + pa[i + 1] + pa[i + 2]) / 3 / 4);
+        pm[i] = v; pm[i + 1] = v; pm[i + 2] = v; pm[i + 3] = 255;
+        if (diff) changed++;
+      }
+    }
+    if (mask != null) {
+      BitmapData dm = mask.LockBits(all, ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
+      Marshal.Copy(pm, 0, dm.Scan0, pm.Length);
+      mask.UnlockBits(dm);
+    }
+    return changed;
+  }
+
   public static string Stats(Bitmap bmp, out double nearBlack, out double accent, out double other, out double cyan, out string hash) {
     int w = bmp.Width, h = bmp.Height;
     BitmapData d = bmp.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
@@ -209,7 +247,17 @@ $bmp.Save($outPath, [System.Drawing.Imaging.ImageFormat]::Png)
 [double]$nb = 0; [double]$ac = 0; [double]$ot = 0; [double]$cy = 0; [string]$hash = ""
 [void][AoCapture]::Stats($bmp, [ref]$nb, [ref]$ac, [ref]$ot, [ref]$cy, [ref]$hash)
 
-[ordered]@{
+$compareResult = $null
+if ($Compare) {
+  $reference = [System.Drawing.Bitmap]::new([System.IO.Path]::GetFullPath($Compare))
+  $mask = $null
+  if ($DiffOut) { $mask = [System.Drawing.Bitmap]::new($bmp.Width, $bmp.Height, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb) }
+  $changed = [AoCapture]::Diff($bmp, $reference, $mask)
+  if ($mask) { $mask.Save([System.IO.Path]::GetFullPath($DiffOut), [System.Drawing.Imaging.ImageFormat]::Png) }
+  $compareResult = [ordered]@{ changedPx = $changed; compare = [System.IO.Path]::GetFullPath($Compare) }
+}
+
+$result = [ordered]@{
   width = $bmp.Width
   height = $bmp.Height
   nearBlackPct = [Math]::Round($nb, 3)
@@ -218,4 +266,6 @@ $bmp.Save($outPath, [System.Drawing.Imaging.ImageFormat]::Png)
   cyanPct = [Math]::Round($cy, 3)
   hash = $hash
   out = $outPath
-} | ConvertTo-Json -Compress
+}
+if ($compareResult) { foreach ($key in $compareResult.Keys) { $result[$key] = $compareResult[$key] } }
+$result | ConvertTo-Json -Compress

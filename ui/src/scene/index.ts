@@ -5,16 +5,16 @@ import {
 } from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import {
-  FIELD_OF_VIEW, fitPerspective, hitIsland, islandBox, keepCameraClear, MAX_DISTANCE, MAX_ELEVATION,
+  FIELD_OF_VIEW, fitPerspective, hitIsland, islandBounds, islandBox, keepCameraClear, MAX_DISTANCE, MAX_ELEVATION,
   MIN_DISTANCE, MIN_ELEVATION, OVERVIEW_DIRECTION, type CameraPose,
 } from "./voxel-camera";
 import type { IslandModel, WorldModel } from "../view-models";
 import type { CreateWorld, RelayEvent, WorldApi } from "../world-api";
 import { createVoxelBeam, type VoxelBeamStrip } from "./voxel-beam";
 import { initVoxelDebug } from "./voxel-debug";
-import { islandMeshes, TINTS } from "./voxel-islands";
+import { islandMeshes, STAGE_BYTES, TINTS, type StageStats } from "./voxel-islands";
 import type { MeshedRecipe } from "./voxel-mesh";
-import type { MeshBatch, MeshRequest } from "./voxel-mesh.worker";
+import { buildRoleBatch, isMeshBatch, type MeshBatch, type MeshRequest } from "./voxel-mesh-batch";
 import type { IslandMetrics } from "./baked/grid.mjs";
 import type { KitCatalogMetrics } from "../dev/kit-catalog";
 import {
@@ -30,7 +30,7 @@ import { islandSurfaces } from "./voxel-surfaces";
 import { getMotion, onMotion, setMotion, type MotionPrefs } from "../motion-prefs";
 import {
   autoOrbitAngle, eventProgress, islandLift, markDim, markEvent, markLift, markMoving, quantize, routeLift, TRAVEL_MS,
-  WIND_AMPLITUDE, type MarkState,
+  worldClocks, type MarkState,
 } from "./voxel-motion";
 import { createLife } from "./voxel-life";
 import { createAgents } from "./voxel-agents";
@@ -39,6 +39,12 @@ import { createEvents } from "./voxel-events";
 const BUILD = 860;
 // F10d: a messenger bird carries the packet (630 ms was a blur for a bird).
 const TRAVEL = TRAVEL_MS;
+// fixes-d: on a bridge still being built the bird takes off this long after the build starts (V-AC6: ≤1.45 s; F11
+// measured ~2.0 s waiting for the whole BUILD). It flies at 1/TRAVEL of the bridge per ms and the build grows at
+// 1/BUILD, faster, so the bird never passes the bridge's tip, and the bridge is whole (BUILD) before the landing.
+// fixes-e: 150 (was 250). It lands LAUNCH + TRAVEL = 1250 ms after the packet plus the 1/12 s step (≈1.284 s in headless,
+// ≈1.32 s in release, F11 measured ~30 ms more there): ~130 ms under 1.45 s. It takes off with the bridge at 6/33.
+const LAUNCH = 150;
 const PULSE = 610;
 /** F10d: frame wait while an event runs (60 fps). */
 const EVENT_WAIT = 1000 / 60 - 3;
@@ -48,6 +54,16 @@ const MANUAL_MS = 8000;
 const AUTO_IDLE_MS = 15000;
 const clamp = (n: number) => Math.min(1, Math.max(0, n));
 const statusSymbol = { work: "●", wait: "○", done: "✓" } as const;
+// fixes-a: a worker that does not answer by then is dropped and the world is built on the main thread.
+const BOOT_TIMEOUT_MS = 15000;
+
+interface BootStatus {
+  state: "loading" | "fallback" | "ready" | "failed";
+  source: "worker" | "main" | null;
+  attempts: number;
+  timeoutMs: number;
+  error: string;
+}
 
 interface Relay {
   from: string;
@@ -56,6 +72,17 @@ interface Relay {
   start: number;
   outbound: boolean;
   arrived: boolean;
+  /** fixes-e: `performance.now()` when the packet was created, and whether it goes to a new island. */
+  created: number;
+  fresh: boolean;
+}
+
+/** fixes-e: the cost of one island add, frame by frame; the top-level numbers are the maximum over the frames. */
+interface AddFrame {
+  stageMs: number; buildMs: number; submitMs: number; totalMs: number; bytes: number; tasks: number; intervalMs: number;
+}
+interface AddRecord {
+  ids: string[]; layoutMs: number; stageMs: number; buildMs: number; submitMs: number; totalMs: number; frames: AddFrame[];
 }
 
 interface Diagnostics {
@@ -84,16 +111,16 @@ interface Diagnostics {
   tris: number;
   lod: { near: number; mid: number; far: number };
   workerMs: number;
+  /** fixes-e: the last island add, the last three relays to a new and to an existing island, and the staged upload. */
+  adds: AddRecord | null;
+  relays: { fresh: number[]; existing: number[] };
+  staging: StageStats;
 }
 
-const controls = new WeakMap<WorldApi, { diagnostics(): Diagnostics; zoom(value: number): void }>();
+const controls = new WeakMap<WorldApi, { diagnostics(): Diagnostics }>();
 
 export function voxelDiagnostics(world: WorldApi): Diagnostics | undefined {
   return controls.get(world)?.diagnostics();
-}
-
-export function setVoxelDetail(world: WorldApi, zoom: number): void {
-  controls.get(world)?.zoom(zoom);
 }
 
 interface Label {
@@ -170,7 +197,10 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   const materials = new Map(voxelKinds.map((kind) => [kind, voxelMaterial(kind, phase)]));
   const baseEmissive = new Map(voxelKinds.map((kind) => [kind, materials.get(kind)!.emissiveIntensity]));
   const glow = { value: 1 };
-  const sky = createVoxelSky(sunDirection, phase);
+  // fixes-d: the clock of «Mundo vivo» (water, waterfalls and the sky's clouds): `phase` while it is live, 0 when not,
+  // so the falls stand still in one pose (like the low clouds at t = 0) with the switch off. F11 found them flowing.
+  const worldPhase = { value: 0 };
+  const sky = createVoxelSky(sunDirection, worldPhase);
   scene.add(sky.mesh);
   const batch = new Map<VoxelKind, InstancedMesh>();
   const bucket = new Map<VoxelKind, { block: Block; x: number; y: number; z: number; color: Color }[]>();
@@ -204,7 +234,10 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   const aoStrength = import.meta.env.DEV && captureParams?.get("qa-ao") === "0" ? 0 : 1;
   // F10b: the leaves' sway amplitude (0 stills them), set every frame from «Mundo vivo» and the ambient.
   const wind = { value: 0 };
-  const meshes = islandMeshes(scene, islandSurfaces(materials, phase, aoStrength, glow, wind));
+  const waterFog = { value: 1 };
+  const waterTint = { value: new Vector3(1, 1, 1) };
+  const surfaces = islandSurfaces(materials, phase, aoStrength, glow, wind, waterFog, waterTint, worldPhase);
+  const meshes = islandMeshes(scene, surfaces);
   const life = createLife(scene, geometry);
   // F10c: one cube character per visible island.
   const agents = createAgents(scene, geometry);
@@ -214,7 +247,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   let eventsActive = 0;
   // After islandSurfaces read the base emissive intensities: the theme scales the shared materials.
   let atmosphere = getAtmosphere();
-  const atmosphereTargets = { scene, hemisphere, sun: sunlight, renderer, sky, glow, materials, baseEmissive };
+  const atmosphereTargets = { scene, hemisphere, sun: sunlight, renderer, sky, glow, waterFog, waterTint, materials,
+    baseEmissive };
   applyAtmosphere(atmosphere, atmosphereTargets);
   onAtmosphere((id) => {
     atmosphere = id;
@@ -232,8 +266,29 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   let precompileMs = 0, warmupMs = 0;
   let graphicsReadyMs = 0;
   let worker: Worker | undefined;
-  const measuredAdds: { ids: string[]; layoutMs: number; buildMs: number; submitMs: number; totalMs: number }[] = [];
-  let addedBeforeDraw: string[] = [];
+  // fixes-a: the mesh boot. `attempts` tags each try so a late answer from an older worker is ignored.
+  const bootStatus: BootStatus = {
+    state: "loading", source: null, attempts: 0, timeoutMs: BOOT_TIMEOUT_MS, error: "",
+  };
+  let bootTimer = 0;
+  let bootNotice: HTMLElement | null = null;
+  // While the meshes are not ready, the last world and focus survive a failure for «Reintentar».
+  let latestWorld: WorldModel | null | undefined;
+  let latestFocus: string | null | undefined;
+  // DEV: `?qa-worker=error|hang|garbage|fail-once` breaks the boot on purpose (fixes.worker-* in test-ambient).
+  const qaWorker = import.meta.env.DEV ? captureParams?.get("qa-worker") ?? null : null;
+  // fixes-e: DEV `?qa-stage=all` uploads everything in one frame (the fixes-d behavior, for the hash bisection) and
+  // `?qa-prefetch=0` skips the boot preload (so the staged upload of a new island can be watched).
+  const qaStageAll = import.meta.env.DEV && captureParams?.get("qa-stage") === "all";
+  const qaPrefetch = !(import.meta.env.DEV && captureParams?.get("qa-prefetch") === "0");
+  const measuredAdds: AddRecord[] = [];
+  // fixes-e: the add being measured (production too, for F3): its ids, and one entry per frame until all are shown.
+  let currentAdd: { ids: string[]; layoutMs: number; frames: AddFrame[] } | null = null;
+  let lastAdd: AddRecord | null = null;
+  let lastDrawAt = 0;
+  const hiddenSeen = new Set<string>(), walkReady = new Set<string>();
+  const relayTimes: { fresh: number[]; existing: number[] } = { fresh: [], existing: [] };
+  let clocks = worldClocks(0, false, { world: true, agents: true });
   const routes = new Map<string, Route>();
   const labels = new Map<string, Label>();
   const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
@@ -246,7 +301,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   let fps = 12, ambient = true, minimized = false;
   let labelsVisible = !(import.meta.env.DEV && captureParams?.get("labels") === "0");
   let worldDirty = true, treeDirty = true, labelsDirty = true;
-  let zoom = 1, packets = 0, pulses = 0, expansions = 0, calls = 0, voxels = 0, frames = 0, buildMs = 0, overlap = 0;
+  let packets = 0, pulses = 0, expansions = 0, calls = 0, voxels = 0, frames = 0, buildMs = 0, overlap = 0;
   let layoutMs = 0, hiddenLabels = 0;
   let measureBuild = false;
   let mode: "overview" | "manual" | "island" = "overview";
@@ -278,6 +333,10 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   /** The island as drawn: its center raised by its float (picking, labels, boxes). */
   const raised = (island: Island): Island => ({ ...island, center: island.center.clone().setY(island.center.y + liftOf(island.model.agentId)) });
   const liftedBox = (island: Island) => islandBox(island).translate(new Vector3(0, liftOf(island.model.agentId), 0));
+  // fixes-e: an island is shown once its buffers are up and its program compiled; until then it has no character,
+  // spray, label, work cube, pulse ring or picking, and it does not hide anything.
+  const shown = (island: Island) => meshes.ready(island.model.agentId);
+  const shownLevel = (id: string): "near" | "mid" | "far" | undefined => meshes.ready(id) ? meshes.level(id) : "far";
 
   function showLabel(agent: IslandModel): void {
     let label = labels.get(agent.agentId);
@@ -361,13 +420,6 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       : { from, to, start: performance.now() };
     if (!flight) applyPose(to);
     schedule();
-  }
-
-  function islandBounds(island: Island): Vector3[] {
-    const y = island.recipe;
-    const c = island.center;
-    return [-y.halfX, y.halfX].flatMap((x) => [-y.halfZ, y.halfZ].flatMap((z) =>
-      [y.bottom, y.top + 2].map((yy) => new Vector3(c.x + x, yy, c.z + z))));
   }
 
   function terraceGap(): number | null {
@@ -465,7 +517,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       const label = labels.get(island.model.agentId)!;
       const { root } = label;
       root.style.visibility = "hidden";
-      if (!labelsVisible || (island.building !== null && performance.now() - island.building < BUILD * 0.6)) continue;
+      if (!labelsVisible || !shown(island) || (island.building !== null && performance.now() - island.building < BUILD * 0.6)) continue;
       const labelClearance = import.meta.env.DEV && preview ? 5 : 1.15;
       const anchor = new Vector3(island.center.x, island.recipe.top + labelClearance + liftOf(island.model.agentId), island.center.z);
       project.copy(anchor).project(camera);
@@ -473,7 +525,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       const direction = anchor.sub(camera.position);
       const distance = direction.length();
       const ray = new Ray(camera.position, direction.normalize());
-      if ([...islands.values()].some((other) => other !== island
+      if ([...islands.values()].some((other) => other !== island && shown(other)
         && hitIsland(ray, raised(other), distance, islandCut(other, performance.now())) < distance)) {
         hiddenLabels++;
         continue;
@@ -593,6 +645,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     let nearest = Infinity;
     let picked: Island | undefined;
     for (const island of islands.values()) {
+      if (!shown(island)) continue;
       const hit = hitIsland(picker.ray, raised(island), nearest, islandCut(island, performance.now()));
       if (hit < nearest) {
         nearest = hit;
@@ -818,7 +871,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
         island.building = null;
         labelsDirty = true;
       }
-      if (island.model.mark === "work" && progress > 0.76) {
+      if (island.model.mark === "work" && progress > 0.76 && shown(island)) {
         push({ x: 0, y: top + 0.14, z: 0, kind: "work", size: 0.54 }, island.center.x, liftOf(island.model.agentId), island.center.z);
         visibleWork++;
       }
@@ -896,6 +949,9 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       // F10d: the packet rides a messenger bird (voxel-events.ts); here only its arrival.
       if (travel >= 1 && !item.arrived) {
         item.arrived = true;
+        const times = item.fresh ? relayTimes.fresh : relayTimes.existing;
+        times.push(performance.now() - item.created);
+        if (times.length > 3) times.shift();
         pulses++;
         pulsesUntil.set(to, { end: now + PULSE, outbound: item.outbound });
         // A returned packet lands with sparkles at the bridge's end, on the exact arrival time.
@@ -910,6 +966,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
         pulsesUntil.delete(id);
         continue;
       }
+      if (!shown(island)) continue;
       activePulse = id;
       activePulseTone = outbound ? "gold" : "violet";
       const r = island.recipe.radius - 2;
@@ -925,6 +982,23 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     for (let i = queued.length - 1; i >= 0; i--) if (queued[i].arrived) queued.splice(i, 1);
 
     upload("packet");
+  }
+
+  /** Adds one frame to the add being measured; closes it (last frame = the first with every island drawn). */
+  function recordAddFrame(frame: AddFrame, layout: number, complete: boolean): void {
+    const add = currentAdd!;
+    add.layoutMs += layout;
+    add.frames.push(frame);
+    if (add.frames.length > 120) add.frames.shift();
+    if (!complete) return;
+    const most = (pick: (frame: AddFrame) => number) => Math.max(...add.frames.map(pick));
+    lastAdd = { ids: add.ids, layoutMs: add.layoutMs, stageMs: most((f) => f.stageMs), buildMs: most((f) => f.buildMs),
+      submitMs: most((f) => f.submitMs), totalMs: most((f) => f.totalMs), frames: add.frames };
+    if (import.meta.env.DEV) {
+      measuredAdds.push(lastAdd);
+      if (measuredAdds.length > 128) measuredAdds.shift();
+    }
+    currentAdd = null;
   }
 
   function schedule(delay = 0): void {
@@ -944,16 +1018,39 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   function draw(now: number): void {
     raf = 0;
     if (minimized || document.hidden) return;
-    const started = measureBuild ? performance.now() : 0;
+    const measuring = measureBuild || currentAdd !== null;
+    const started = performance.now();
+    const interval = lastDrawAt ? started - lastDrawAt : 0;
+    lastDrawAt = started;
     const animated = ambient && fps > 0 && !reduced.matches;
     const moving = cameraFrame(now);
+    // fixes-e: a slice of the staged upload (buffers and programs of the islands still hidden), before anything draws.
+    const staged = meshes.stage(qaStageAll ? Infinity : STAGE_BYTES, {
+      render: (stageScene) => withPixel(() => renderer.render(stageScene, camera)),
+      compile: (group) => qaStageAll ? (renderer.compile(group, camera, scene), null) : renderer.compileAsync(group, camera, scene),
+    });
+    const stageMs = measuring ? performance.now() - started : 0;
+    if (staged.promoted) worldDirty = labelsDirty = true;
+    // fixes-e: an island's walk (its spots and loop, 4–16 ms) is worked out from its second hidden frame, one step per frame,
+    // so its first visible frame does not pay for it.
+    for (const [id, island] of islands) {
+      if (meshes.ready(id) || walkReady.has(id)) continue;
+      if (!hiddenSeen.has(id)) hiddenSeen.add(id);
+      else {
+        if (agents.prepareStep(id, island.recipe)) walkReady.add(id);
+        break;
+      }
+    }
+    const addShown = currentAdd?.ids.every((id) => !islands.has(id) || meshes.ready(id)) ?? false;
     // F10b: the living world hangs off the same phase as the water (12 steps per second, 0 without the ambient).
-    const t = animated ? quantize(now / 1000) : 0;
-    const worldLive = animated && motion.world;
+    // fixes-e: worldClocks() says what each switch stops.
+    clocks = worldClocks(now, animated, motion);
+    const t = clocks.phase;
+    const worldLive = clocks.live;
     if (floatIslands(t, worldLive, now)) {
       worldDirty = labelsDirty = true;
     }
-    wind.value = worldLive ? WIND_AMPLITUDE : 0;
+    wind.value = clocks.wind;
     updateDetail(now);
     const building = [...islands.values()].some((island) => island.building !== null);
     if (treeDirty || building) renderer.shadowMap.needsUpdate = true;
@@ -970,33 +1067,36 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     voxels = (trace ? trace.core.count + trace.plate.count + trace.leaf.count : 0)
       + [...batch.values()].reduce((total, mesh) => total + mesh.count, 0)
       + [...islands.values()].reduce((total, island) => total + island.recipe.blocks.length / 4, 0);
-    life.update(t, lifts, meshes.level, worldLive);
+    life.update(t, lifts, shownLevel, worldLive);
     agents.update([...islands].map(([id, { model: agent, recipe, center, building }]) => ({ id, model: agent, recipe, center, building })),
-      lifts, meshes.level, t, animated && motion.agents);
+      lifts, shownLevel, t, clocks.agents);
     if (labelsDirty || building) placeLabels();
     // F10a: 12 steps per second, so the fake clock's ±3 ms between runs lands on the same frame (motion sheets).
     phase.value = t;
+    worldPhase.value = clocks.world;
     beam.setTime(phase.value);
     renderer.info.reset();
-    const beforeSubmit = measureBuild ? performance.now() : 0;
+    const beforeSubmit = measuring ? performance.now() : 0;
     renderer.render(scene, camera);
-    if (measureBuild) {
-      buildMs = layoutMs + beforeSubmit - started;
-      if (import.meta.env.DEV && addedBeforeDraw.length) {
-        const submitMs = performance.now() - beforeSubmit;
-        measuredAdds.push({ ids: addedBeforeDraw, layoutMs, buildMs, submitMs, totalMs: buildMs + submitMs });
-        if (measuredAdds.length > 128) measuredAdds.shift();
-        addedBeforeDraw = [];
-      }
+    if (measuring) {
+      const submitMs = performance.now() - beforeSubmit;
+      const layout = layoutMs;
+      const build = layout + beforeSubmit - started - stageMs;
       layoutMs = 0;
-      measureBuild = false;
+      if (measureBuild) {
+        buildMs = build;
+        measureBuild = false;
+      }
+      if (currentAdd) recordAddFrame({ stageMs, buildMs: build, submitMs, totalMs: stageMs + build + submitMs,
+        bytes: staged.bytes, tasks: staged.tasks, intervalMs: interval }, layout, addShown);
     }
     calls = renderer.info.render.calls;
     frames++;
     treeDirty = false;
     // D12: the ambient (water, flicker, amethyst, beat, clouds) keeps drawing at rest at the Options cadence.
     ambientLive = animated && restAmbient && meshReady && islands.size > 0;
-    if (moving || lodMoving) schedule();
+    // fixes-e: the staged upload needs frames even at rest and with reduced motion.
+    if (moving || lodMoving || meshes.pending() > 0) schedule();
     else {
       const waits: number[] = [];
       if (animated && shouldAnimate) waits.push(Math.max(4, 1000 / Math.max(12, fps) - 3));
@@ -1055,6 +1155,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
 
   function setWorld(next: WorldModel | null): void {
     if (!meshReady) {
+      latestWorld = next;
       if (!meshError) pending.push(() => setWorld(next));
       return;
     }
@@ -1102,7 +1203,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       const recipe = recipes.get(recipeId(agent.roleKey, agent.agentId === "main"))!;
       const island = createIsland(islands, agent, recipe, started);
       islands.set(agent.agentId, island);
-      if (import.meta.env.DEV && !prior) addedBeforeDraw.push(agent.agentId);
+      if (!prior) (currentAdd ??= { ids: [], layoutMs: 0, frames: [] }).ids.push(agent.agentId);
       geometryChanged ||= !prior || prior.recipe !== island.recipe || prior.model.parentId !== agent.parentId;
       marksChanged ||= prior?.model.mark !== agent.mark;
       showLabel(agent);
@@ -1156,11 +1257,11 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       }
     }
     if (animated) {
-      const start = Math.max(now, route.building === null ? now : route.building + BUILD);
+      const start = Math.max(now, route.building === null ? now : route.building + LAUNCH);
       queued.push({
         from: event.fromAgentId, to: event.toAgentId, path: route,
         outbound: spawn,
-        start, arrived: false,
+        start, arrived: false, created: now, fresh: expanding,
       });
       events.messenger({ from: event.fromAgentId, to: event.toAgentId, points: route.points,
         reverse: event.fromAgentId !== route.from, start, outbound: spawn });
@@ -1236,6 +1337,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     relay,
     focus(id) {
       if (!meshReady) {
+        latestFocus = id;
         if (!meshError) pending.push(() => api.focus(id));
         return;
       }
@@ -1286,18 +1388,10 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       tris: renderer.info.render.triangles,
       workerMs,
       lod: meshes.stats().lod,
+      adds: lastAdd,
+      relays: relayTimes,
+      staging: meshes.stageStats(),
     }),
-    zoom(value) {
-      if (!Number.isFinite(value)) return;
-      const next = Math.min(2.5, Math.max(0.66, value));
-      if (next === zoom) return;
-      const offset = camera.position.clone().sub(orbit.target);
-      offset.setLength(MathUtils.clamp(offset.length() * zoom / next, MIN_DISTANCE, orbit.maxDistance));
-      zoom = next;
-      manualInput();
-      applyPose({ target: orbit.target.clone(), offset });
-      schedule();
-    },
   });
   window.addEventListener("pagehide", (event) => {
     if (!event.persisted) {
@@ -1349,15 +1443,175 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   function failedMesh(error: string): void {
     meshError = error;
     pending.length = 0;
+    window.clearTimeout(bootTimer);
     worker?.terminate();
-    if (import.meta.env.DEV && preview) {
-      const message = document.createElement("p");
-      message.className = "voxel-empty";
-      message.setAttribute("role", "alert");
-      message.textContent = error;
-      overlay.append(message);
-    }
+    worker = undefined;
+    bootStatus.state = "failed";
+    bootStatus.error = error;
+    showBootNotice("failed", import.meta.env.DEV && preview ? error : undefined);
     console.error("No se pudieron preparar las mallas de las islas", error);
+  }
+
+  /** The boot notice, in the `.voxel-empty` style: `fallback` is a status, `failed` an alert with «Reintentar». */
+  function showBootNotice(kind: "fallback" | "failed", detail?: string): void {
+    bootNotice?.remove();
+    const notice = document.createElement("div");
+    notice.className = "voxel-empty";
+    notice.dataset.boot = kind;
+    notice.setAttribute("role", kind === "failed" ? "alert" : "status");
+    const text = document.createElement("p");
+    text.textContent = kind === "failed" ? "No se pudo preparar el mundo."
+      : "El mundo tarda más de lo normal; lo preparo de otra forma…";
+    notice.append(text);
+    if (detail) {
+      const extra = document.createElement("p");
+      extra.textContent = detail;
+      notice.append(extra);
+    }
+    if (kind === "failed") {
+      const retry = document.createElement("button");
+      retry.type = "button";
+      retry.className = "btn";
+      retry.textContent = "Reintentar";
+      retry.addEventListener("click", () => {
+        if (bootStatus.state !== "failed") return;
+        // The relays of the failed boot are gone; the last world and focus come back.
+        if (latestWorld !== undefined) {
+          const world = latestWorld;
+          pending.push(() => setWorld(world));
+        }
+        if (latestFocus !== undefined) {
+          const id = latestFocus;
+          pending.push(() => api.focus(id));
+        }
+        boot();
+      });
+      notice.append(retry);
+    }
+    overlay.append(notice);
+    bootNotice = notice;
+  }
+
+  function hideBootNotice(): void {
+    bootNotice?.remove();
+    bootNotice = null;
+  }
+
+  /** Hands a batch (from the worker or the main thread) to the scene, the same way for both. */
+  function finishBoot(data: Exclude<MeshBatch, { error: string }>, source: "worker" | "main", bootStart: number): void {
+    const started = performance.now();
+    for (const recipe of data.recipes) recipes.set(recipe.id, recipe);
+    handoffMs = performance.now() - started;
+    workerMs = data.durationMs;
+    workerElapsedMs = data.elapsedMs;
+    if (import.meta.env.DEV) {
+      previewMetrics = data.previewMetrics;
+      kitMetrics = data.kitMetrics;
+    }
+    try {
+      const beforeWarmup = performance.now();
+      prepareGraphics(recipes.get("observatorio")!);
+      // fixes-d: Main's walk (~100 ms) is worked out here, not on its first add (F11 measured a 71.7 ms hitch).
+      agents.prepare("main", recipes.get("observatorio")!);
+      // fixes-e: the other recipes' walkable cells (~25 ms each) here too, not on the first frame of an add.
+      for (const recipe of recipes.values()) agents.warm(recipe);
+      uploadTextures();
+      // fixes-e: the other recipes go up a few MB per frame behind whatever an island is waiting for; Main is up already.
+      if (!qaStageAll && qaPrefetch) meshes.prefetch(recipes.values());
+      warmupMs = performance.now() - beforeWarmup;
+    } catch (error) {
+      failedMesh(String(error));
+      return;
+    }
+    graphicsReadyMs = performance.now() - bootStart;
+    // `error` keeps why the worker was dropped when the main thread built the world.
+    bootStatus.state = "ready";
+    bootStatus.source = source;
+    hideBootNotice();
+    meshReady = true;
+    for (const run of pending.splice(0)) run();
+    schedule();
+  }
+
+  /** The worker failed, answered garbage or timed out: show the notice, let it paint, then mesh here. */
+  async function fallBackToMain(reason: string, attempt: number, bootStart: number): Promise<void> {
+    window.clearTimeout(bootTimer);
+    worker?.terminate();
+    worker = undefined;
+    console.warn("El worker de mallas falló; armo el mundo en el hilo principal", reason);
+    // The DEV previews mesh one special recipe the fallback does not know.
+    if (import.meta.env.DEV && preview) {
+      failedMesh(reason);
+      return;
+    }
+    bootStatus.state = "fallback";
+    bootStatus.error = reason;
+    showBootNotice("fallback");
+    await new Promise((resolve) => window.setTimeout(resolve, 0));
+    if (attempt !== bootStatus.attempts) return;
+    try {
+      if (import.meta.env.DEV && qaWorker === "fail-once" && attempt === 1) {
+        throw new Error("Falla de prueba del fallback (qa-worker)");
+      }
+      const { loadRoleGrid } = await import("./baked-island");
+      if (attempt !== bootStatus.attempts) return;
+      const batch = buildRoleBatch(voxelKinds, loadRoleGrid);
+      if ("error" in batch) throw new Error(batch.error);
+      finishBoot(batch, "main", bootStart);
+    } catch (error) {
+      failedMesh(error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  /** Starts (or restarts, from «Reintentar») the mesh boot: worker first, with a timeout, then the main thread. */
+  function boot(): void {
+    const attempt = ++bootStatus.attempts;
+    bootStatus.state = "loading";
+    bootStatus.source = null;
+    bootStatus.error = "";
+    meshError = "";
+    hideBootNotice();
+    window.clearTimeout(bootTimer);
+    worker?.terminate();
+    const bootStart = performance.now();
+    const fail = (reason: string) => {
+      if (attempt !== bootStatus.attempts || bootStatus.state !== "loading") return;
+      void fallBackToMain(reason, attempt, bootStart);
+    };
+    try {
+      const current = new Worker(new URL("./voxel-mesh.worker.ts", import.meta.url), { type: "module" });
+      worker = current;
+      current.onmessage = ({ data }: MessageEvent<unknown>) => {
+        if (attempt !== bootStatus.attempts || bootStatus.state !== "loading") return;
+        if (!isMeshBatch(data)) {
+          fail("Respuesta del worker ilegible");
+          return;
+        }
+        if ("error" in data) {
+          fail(data.error);
+          return;
+        }
+        window.clearTimeout(bootTimer);
+        current.terminate();
+        worker = undefined;
+        finishBoot(data, "worker", bootStart);
+      };
+      current.onerror = (event) => {
+        event.preventDefault();
+        fail(event.message || "Error del worker de mallas");
+      };
+      current.onmessageerror = () => fail("Respuesta del worker ilegible");
+      const request: MeshRequest = { kinds: voxelKinds, previewSeed, previewKit, previewRole };
+      if (import.meta.env.DEV && (qaWorker === "error" || (qaWorker === "fail-once" && attempt === 1))) {
+        request.qaFail = "error";
+      }
+      if (import.meta.env.DEV && qaWorker === "garbage") request.qaFail = "garbage";
+      // DEV `hang`: the request is never sent, so only the timeout can end the wait.
+      if (!(import.meta.env.DEV && qaWorker === "hang")) current.postMessage(request);
+      bootTimer = window.setTimeout(() => fail(`El worker no respondió en ${BOOT_TIMEOUT_MS / 1000} s`), BOOT_TIMEOUT_MS);
+    } catch (error) {
+      fail(error instanceof Error ? error.message : String(error));
+    }
   }
 
   function withGraphicsSamples(run: () => void): void {
@@ -1382,9 +1636,11 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     }
   }
 
-  function prepareGraphics(main: MeshedRecipe): void {
-    // Exercise the production variants on a single pixel of the real framebuffer.
-    // A render target would use a different color-space/tone-mapping variant.
+  /**
+   * Runs `run` with the real framebuffer cut down to one pixel, so the production program variants and the buffers
+   * can be exercised without painting. A render target would use a different color-space/tone-mapping variant.
+   */
+  function withPixel(run: () => void): void {
     const scissor = renderer.getScissor(new Vector4());
     const scissorTest = renderer.getScissorTest();
     const oldShadowUpdate = renderer.shadowMap.needsUpdate;
@@ -1392,7 +1648,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       renderer.setScissor(0, 0, 1, 1);
       renderer.setScissorTest(true);
       renderer.shadowMap.needsUpdate = true;
-      withGraphicsSamples(() => meshes.prime(main, () => renderer.render(scene, camera)));
+      run();
     } finally {
       renderer.setScissor(scissor);
       renderer.setScissorTest(scissorTest);
@@ -1400,43 +1656,26 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     }
   }
 
+  function prepareGraphics(main: MeshedRecipe): void {
+    withPixel(() => withGraphicsSamples(() => meshes.prime(main, () => renderer.render(scene, camera))));
+  }
+
+  /** fixes-e: uploads the textures the islands and the cubes read, so no first draw pays for them. */
+  function uploadTextures(): void {
+    const textures = [...surfaces.textures()];
+    for (const material of materials.values()) {
+      for (const texture of [material.map, material.normalMap, material.emissiveMap]) if (texture) textures.push(texture);
+    }
+    for (const texture of new Set(textures)) renderer.initTexture(texture);
+  }
+
+  boot();
   try {
-    const bootStart = performance.now();
-    worker = new Worker(new URL("./voxel-mesh.worker.ts", import.meta.url), { type: "module" });
-    worker.onmessage = ({ data }: MessageEvent<MeshBatch>) => {
-      if ("error" in data) {
-        failedMesh(data.error);
-        return;
-      }
-      const started = performance.now();
-      for (const recipe of data.recipes) recipes.set(recipe.id, recipe);
-      handoffMs = performance.now() - started;
-      workerMs = data.durationMs;
-      workerElapsedMs = data.elapsedMs;
-      if (import.meta.env.DEV) {
-        previewMetrics = data.previewMetrics;
-        kitMetrics = data.kitMetrics;
-      }
-      worker?.terminate();
-      try {
-        const beforeWarmup = performance.now();
-        prepareGraphics(recipes.get("observatorio")!);
-        warmupMs = performance.now() - beforeWarmup;
-      } catch (error) {
-        failedMesh(String(error));
-        return;
-      }
-      graphicsReadyMs = performance.now() - bootStart;
-      meshReady = true;
-      for (const run of pending.splice(0)) run();
-    };
-    worker.onerror = (event) => failedMesh(event.message);
-    worker.onmessageerror = () => failedMesh("Respuesta del worker ilegible");
-    const request: MeshRequest = { kinds: voxelKinds, previewSeed, previewKit, previewRole };
-    worker.postMessage(request);
     // Start the links while the worker generates recipes, before any draw waits for them.
     const beforeCompile = performance.now();
     withGraphicsSamples(() => meshes.precompile(geometry, () => renderer.compile(scene, camera)));
+    // fixes-e: the step scene's one program, so the first staged upload does not compile.
+    renderer.compile(meshes.stageScene, camera);
     precompileMs = performance.now() - beforeCompile;
   } catch (error) {
     failedMesh(String(error));
@@ -1485,9 +1724,11 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
         atmosphere,
         fog: `#${(scene.fog as FogExp2).color.getHexString()}`,
         glow: glow.value,
+        waterFog: waterFog.value,
         tris: renderer.info.render.triangles,
         meshReady,
         meshError,
+        boot: { ...bootStatus },
         previewMetrics,
         previewRole,
         kit: kitMetrics,
@@ -1507,6 +1748,9 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
           return main ? (main.solid.indices.length + main.liquid.indices.length) / 3 : 0;
         })(),
         adds: measuredAdds,
+        relayTimes,
+        staging: meshes.stageStats(),
+        clocks: { phase: clocks.phase, world: clocks.world, wind: clocks.wind },
         heights: [...islands].map(([id, i]) => ({ id, recipeId: i.recipe.id, height: i.recipe.top - i.recipe.bottom })),
         mainScreen: (() => {
           const main = islands.get(model?.main.agentId ?? "");
@@ -1553,7 +1797,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
           flying: !!flight,
           coasting: orbitMoving,
         },
-        settled: meshReady && !flight && !orbitMoving && !lodMoving && queued.length === 0 && pulsesUntil.size === 0
+        settled: meshReady && meshes.pending() === 0 && !flight && !orbitMoving && !lodMoving && queued.length === 0 && pulsesUntil.size === 0
           && eventsActive === 0 && !events.busy()
           && ![...islands.values()].some((island) => island.building !== null)
           && ![...routes.values()].some((route) => route.building !== null),

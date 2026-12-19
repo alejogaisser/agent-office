@@ -1,0 +1,5 @@
+# 0031. Arranque del mundo: si el worker de mallas falla, fallback en el hilo principal y «Reintentar»
+- Date: 2026-12-18
+- Status: accepted
+- Decision: si el worker de mallas falla, responde algo ilegible o no contesta en 15 s (`BOOT_TIMEOUT_MS`), el mundo se arma en el hilo principal (`import()` de `baked-island` y el mismo `buildRoleBatch`) con un aviso visible (`.voxel-empty[data-boot="fallback"]`, `role="status"`); si eso también falla, aviso `data-boot="failed"` con `role="alert"`, «No se pudo preparar el mundo.» y un botón «Reintentar». Nunca pantalla vacía. Un contador de intentos ignora las respuestas tardías, el aviso no usa rojo y `stats().boot` (más `boot=` en la métrica de `capture-web`) dice qué camino se usó.
+- Reason: la revisión de F10 encontró que un worker caído o colgado dejaba la app en blanco y el error solo se veía en DEV. Reintentar el worker no sirve si falla por CSP o memoria, y recargar pierde la sesión en pantalla; congelar ~1 s el hilo una vez es mejor que nada. Plan `docs/visual/fixes-plan.md` (decisiones 1–3), evidencia `docs/visual/fixes-evidence.md` (fixes-a, AC7–AC10).

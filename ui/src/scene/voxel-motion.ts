@@ -45,6 +45,19 @@ export function islandLift(id: string, t: number, live: boolean, event = 0): num
   return (live ? floatLift(id, t) : 0) + event;
 }
 
+/**
+ * fixes-e: the clocks of one frame, the single place that says what «Mundo vivo» and «Personajes» stop. `phase` is the
+ * ambient clock (lanterns, windows, amethyst, the work cube); `world` the clock of the water and the sky's clouds
+ * (0 with the world off, so the falls stand in one pose); `wind` the leaves' sway; `live` the float, the spray and the
+ * wind; `agents` the characters.
+ */
+export function worldClocks(now: number, animated: boolean, prefs: { world: boolean; agents: boolean }):
+  { phase: number; world: number; wind: number; live: boolean; agents: boolean } {
+  const phase = animated ? quantize(now / 1000) : 0;
+  const live = animated && prefs.world;
+  return { phase, world: live ? phase : 0, wind: live ? WIND_AMPLITUDE : 0, live, agents: animated && prefs.agents };
+}
+
 /** Lift of point `i` of `n` on a bridge between two islands: linear from one end's lift to the other's. */
 export function routeLift(i: number, n: number, liftFrom: number, liftTo: number): number {
   return n <= 1 ? liftFrom : liftFrom + (liftTo - liftFrom) * (i / (n - 1));

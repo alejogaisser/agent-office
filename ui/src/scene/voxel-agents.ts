@@ -194,8 +194,17 @@ export function walkPath(cells: Map<string, Cell>, a: Cell, b: Cell): Cell[] {
  * seed breaks ties and spreads islands apart. No walkable cell: one spot on top of the column closest to the middle,
  * so the character stands there.
  */
+// fixes-e: the walkable cells depend only on the recipe (25 ms for a role island, 136 ms for Main) and nothing
+// changes them afterwards, so they are worked out once per recipe (`warm`, at boot) and not on an island's first frame.
+const cellCache = new WeakMap<object, ReturnType<typeof walkableCells>>();
+function cachedCells(recipe: Pick<MeshedRecipe, "blocks" | "solid">): ReturnType<typeof walkableCells> {
+  let cells = cellCache.get(recipe);
+  if (!cells) cellCache.set(recipe, cells = walkableCells(recipe));
+  return cells;
+}
+
 export function agentSpots(recipe: Pick<MeshedRecipe, "blocks" | "solid" | "top">, seed = 0) {
-  const cells = walkableCells(recipe);
+  const cells = cachedCells(recipe);
   if (!cells.size) {
     let best: Cell = { x: 0, z: 0, y: recipe.top }, bestDistance = Infinity;
     const { blocks } = recipe;
@@ -526,17 +535,55 @@ export function createAgents(scene: Scene, geometry: BufferGeometry) {
     return next;
   }
 
+  // fixes-d: the walk of an island is a pure function of its id and recipe, kept per recipe so it is computed once.
+  // Main's (3 000 walkable cells) cost ~100 ms on the main thread; `prepare` runs it during boot instead of on its add.
+  const prepared = new WeakMap<MeshedRecipe, Map<string, Walker>>();
+  const halves = new Map<string, { recipe: MeshedRecipe; seed: number; cells: ReturnType<typeof agentSpots>["cells"]; spots: Cell[] }>();
+  function prepare(id: string, recipe: MeshedRecipe, half?: { seed: number; cells: ReturnType<typeof agentSpots>["cells"]; spots: Cell[] }): Walker {
+    const byId = prepared.get(recipe) ?? prepared.set(recipe, new Map()).get(recipe)!;
+    const known = byId.get(id);
+    if (known) return known;
+    const seed = half?.seed ?? Math.floor(hash01(id) * 1e6);
+    const { cells, spots } = half ?? agentSpots(recipe, seed);
+    const next = { recipe, cells, spots, loop: walkLoop(cells, spots, seed), seed, rest: restSpot(cells, spots) };
+    byId.set(id, next);
+    return next;
+  }
+
   function walker(island: AgentIsland): Walker {
     const known = walkers.get(island.id);
     if (known && known.recipe === island.recipe) return known;
-    const seed = Math.floor(hash01(island.id) * 1e6);
-    const { cells, spots } = agentSpots(island.recipe, seed);
-    const next = { recipe: island.recipe, cells, spots, loop: walkLoop(cells, spots, seed), seed, rest: restSpot(cells, spots) };
+    const next = prepare(island.id, island.recipe);
     walkers.set(island.id, next);
     return next;
   }
 
   return {
+    /** fixes-d: computes the walk of island `id` ahead of its first draw (boot warm-up). */
+    prepare(id: string, recipe: MeshedRecipe): void {
+      prepare(id, recipe);
+    },
+    /**
+     * fixes-e: the same as `prepare`, in two steps so a frame pays for one (spots ~9 ms, then loop and rest ~5 ms).
+     * Returns true when the walk is complete.
+     */
+    prepareStep(id: string, recipe: MeshedRecipe): boolean {
+      const byId = prepared.get(recipe) ?? prepared.set(recipe, new Map()).get(recipe)!;
+      if (byId.has(id)) return true;
+      const half = halves.get(id);
+      if (!half || half.recipe !== recipe) {
+        const seed = Math.floor(hash01(id) * 1e6);
+        halves.set(id, { recipe, seed, ...agentSpots(recipe, seed) });
+        return false;
+      }
+      prepare(id, recipe, half);
+      halves.delete(id);
+      return true;
+    },
+    /** fixes-e: the recipe's walkable cells, ahead of any island that uses it (boot). */
+    warm(recipe: MeshedRecipe): void {
+      cachedCells(recipe);
+    },
     /**
      * Places every character at `t` (quantized seconds). Islands at far detail, not drawn yet or still being built
      * get none. `live` false («Personajes» off, no ambient, reduced motion) holds still poses, still drawn.

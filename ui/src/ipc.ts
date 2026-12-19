@@ -3,7 +3,7 @@ import type { QuotaUpdate } from "./types";
 import type { OptionsStatus } from "./types"; // S8
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { listen as tauriListen, type UnlistenFn } from "@tauri-apps/api/event";
-import type { Catalog, Delta, Snapshot, StoryView, TimelineView, UsageStatus } from "./types";
+import type { Delta, Snapshot, StoryView } from "./types";
 
 // Fase 1: in DEV only, `?fixture=islas` swaps the host for a scripted fake (dev/fixture.ts). In production the
 // condition is a constant false, so the dynamic import and the script are dropped from the bundle.
@@ -25,20 +25,8 @@ export function getSnapshot(): Promise<Snapshot> {
   return invoke<Snapshot>("get_snapshot");
 }
 
-export function getCatalog(): Promise<Catalog> {
-  return invoke<Catalog>("get_catalog");
-}
-
 export function getAmbientFps(): Promise<number> {
   return invoke<number>("get_ambient_fps");
-}
-
-export function getStaleAfterMinutes(): Promise<number> {
-  return invoke<number>("get_stale_after_minutes");
-}
-
-export function getFinishedMaxMinutes(): Promise<number> {
-  return invoke<number>("get_finished_max_minutes");
 }
 
 export type FocusResult = "focused" | "refused" | "notFound";
@@ -71,16 +59,6 @@ export function onNotifyClick(cb: (sessionId: string | null) => void): Promise<U
   return listen<{ sessionId: string | null }>("office://notify-click", (e) => cb(e.payload?.sessionId ?? null));
 }
 
-// graphics: local clock override for visual tests.
-export function getGraphicsTestHour(): Promise<string | null> {
-  return invoke<string | null>("get_graphics_test_hour");
-}
-
-/** «Qué pasó» of one session, built by the core from memory (null when unknown). */
-export function getTimeline(sessionId: string): Promise<TimelineView | null> {
-  return invoke<TimelineView | null>("get_timeline", { sessionId });
-}
-
 /** Fase 1: «Dar por terminada». False when the core refused (it works or waits on a question or permission) or the id is unknown. */
 export function dismissSession(sessionId: string): Promise<boolean> {
   return invoke<boolean>("dismiss_session", { sessionId });
@@ -96,10 +74,6 @@ export type UsageAction = "card" | "pill" | "marker" | "tab" | "goto-claude";
 /** Notes an intentional action in the usage log (ids only, never text). Never rejects. */
 export function usageMark(what: UsageAction, sessionId?: string | null, tab?: string): Promise<void> {
   return invoke<void>("usage_mark", { what, sessionId: sessionId ?? null, tab: tab ?? null }).catch(() => {});
-}
-
-export function getUsageStatus(): Promise<UsageStatus> {
-  return invoke<UsageStatus>("get_usage_status");
 }
 
 // codex: listen first, then ask for the current quota state.
@@ -123,11 +97,6 @@ export function getOptionsStatus(): Promise<OptionsStatus> {
 
 export function onOptionsChanged(cb: () => void): Promise<UnlistenFn> {
   return listen("office://options-changed", () => cb());
-}
-
-// codex: resolve flow for a selected session on the host.
-export function getSessionFlow(sessionId: string): Promise<import("./types").SessionFlow | null> {
-  return invoke("get_session_flow", { sessionId });
 }
 
 // S13: opt-in control. Commands reject with an `OptinError` object when they cannot write.

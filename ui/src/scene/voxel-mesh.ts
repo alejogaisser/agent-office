@@ -1,6 +1,6 @@
 import { BoxGeometry } from "three";
 import type { VoxelKind } from "./voxel-materials";
-import { makeIsland, type Block, type RecipeId } from "./voxel-recipes";
+import { makeIsland, type Block } from "./voxel-recipes";
 
 export interface RecipeMesh {
   positions: Float32Array<ArrayBuffer>;
@@ -108,10 +108,6 @@ export function meshBlocks(blocks: Block[], kinds: VoxelKind[], halfX: number, h
     terraceEnd: Math.max(0, terraceEnd), solid: packMesh(solid), liquid: packMesh(liquid) };
 }
 
-export function meshRecipe(id: RecipeId, kinds: VoxelKind[]): MeshedRecipe {
-  return meshRecipeData(makeIsland(id), kinds);
-}
-
 export function meshRecipeData({ blocks, ...bounds }: ReturnType<typeof makeIsland>, kinds: VoxelKind[]): MeshedRecipe {
   const near = meshBlocks(blocks, kinds, bounds.halfX, bounds.halfZ);
   return {
@@ -138,10 +134,11 @@ function meshCoarse(blocks: Block[], kinds: VoxelKind[], bounds: Bounds, step: n
     count[bin]++;
     weighted[bin * kinds.length + kindIndex.get(kind)!]++;
   }
+  const thin = thinBins(blocks, bounds, step, (x, y, z) => (y * depth + z) * width + x, minX, minY, minZ);
   const coarse: Block[] = [];
   const half = (step - 1) * 0.5;
   for (let bin = 0; bin < count.length; bin++) {
-    if (count[bin] < (step === 2 ? 2 : 5)) continue;
+    if (count[bin] < (step === 2 ? 2 : 5) && !thin.has(bin)) continue;
     const start = bin * kinds.length;
     let winner = 0;
     for (let i = 1; i < kinds.length; i++) if (weighted[start + i] > weighted[start + winner]) winner = i;
@@ -153,4 +150,39 @@ function meshCoarse(blocks: Block[], kinds: VoxelKind[], bounds: Bounds, step: n
   }
   const { solid, liquid } = meshBlocks(coarse, kinds, bounds.halfX + step, bounds.halfZ + step, step);
   return { solid, liquid };
+}
+
+/**
+ * fixes-b (decision 4): sparse bins that still hold a thin piece above the terrace, kept by meshCoarse below its
+ * threshold. A bin qualifies when, among its cells with y ≥ 1, a straight run of ⌈step/2⌉ cells in x, y or z starts
+ * in it (mid: any cell; far: two in a row). Runs in x and z stay inside the bin; a vertical run may cross into the bin
+ * above or below. Spires, masts and blades survive; the belly (y < 1) does not change.
+ */
+function thinBins(blocks: Block[], bounds: Bounds, step: number,
+  binOf: (x: number, y: number, z: number) => number, minX: number, minY: number, minZ: number): Set<number> {
+  const run = Math.ceil(step / 2);
+  const offsetX = Math.ceil(bounds.halfX) + 1, offsetZ = Math.ceil(bounds.halfZ) + 1;
+  const spanX = 2 * offsetX + 1, spanZ = 2 * offsetZ + 1;
+  const cell = (x: number, y: number, z: number) => ((y * spanZ) + z + offsetZ) * spanX + x + offsetX;
+  const raised = new Set<number>();
+  for (const { x, y, z } of blocks) if (y >= 1) raised.add(cell(x, y, z));
+  const thin = new Set<number>();
+  // Vertical runs cross bins: a spire or tree tip cut by a bin boundary keeps its top (radar lost 4/665 otherwise).
+  const axes: [number, number, number][] = [[1, 0, 0], [0, 0, 1], [0, 1, 0], [0, -1, 0]];
+  for (const { x, y, z } of blocks) {
+    if (y < 1) continue;
+    const ix = Math.floor(x / step), iy = Math.floor(y / step), iz = Math.floor(z / step);
+    const bin = binOf(ix - minX, iy - minY, iz - minZ);
+    if (thin.has(bin)) continue;
+    const straight = axes.some(([dx, dy, dz]) => {
+      for (let i = 1; i < run; i++) {
+        const nx = x + dx * i, ny = y + dy * i, nz = z + dz * i;
+        if (Math.floor(nx / step) !== ix || (!dy && Math.floor(ny / step) !== iy) || Math.floor(nz / step) !== iz) return false;
+        if (!raised.has(cell(nx, ny, nz))) return false;
+      }
+      return true;
+    });
+    if (straight) thin.add(bin);
+  }
+  return thin;
 }

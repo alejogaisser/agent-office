@@ -11,7 +11,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { bakeRoleIsland, ROLE_PROFILES } from "./islands/index.mjs";
 import * as measure from "./islands/measure.mjs";
-import { decodeGrid, encodeGrid, material as m, materialKind, occupiedCells } from "../ui/src/scene/baked/grid.mjs";
+import { decodeGrid, encodeGrid, material as m, materialKind } from "../ui/src/scene/baked/grid.mjs";
 import { composedRoles } from "../ui/src/scene/baked/roles.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -39,7 +39,7 @@ try {
 const dir = mkdtempSync(join(tmpdir(), "test-roles-"));
 const entry = join(dir, "entry.ts");
 writeFileSync(entry, [
-  `export { makeIsland, recipeIds } from ${JSON.stringify(join(root, "ui/src/scene/voxel-recipes.ts"))};`,
+  `export { recipeIds } from ${JSON.stringify(join(root, "ui/src/scene/voxel-recipes.ts"))};`,
   `export { voxelKinds, voxelTile } from ${JSON.stringify(join(root, "ui/src/scene/voxel-materials.ts"))};`,
 ].join("\n"));
 const out = join(dir, "scene.mjs");
@@ -262,16 +262,10 @@ check("textures", () => {
 
 check("vac4", () => {
   const main = measure.heights(decodeGrid(rleOf("observatorio"))).height;
+  // Every non-Main recipe is a composed role (fixes-a dropped the dead branch for the old procedural recipes).
   const others = scene.recipeIds.filter((id) => id !== "observatorio").map((id) => {
-    const roleGrid = decodeGrid(rleOf(id));
-    if (composedRoles.includes(id)) return measure.heights(roleGrid).height;
-    const island = scene.makeIsland(id);
-    let top = -Infinity, bottom = Infinity;
-    for (const { x, y, z } of occupiedCells(roleGrid)) {
-      if (y < 1 || Math.abs(x) >= island.halfX || Math.abs(z) >= island.halfZ) { top = Math.max(top, y); bottom = Math.min(bottom, y); }
-    }
-    for (const { y } of island.blocks) if (y > 0) { top = Math.max(top, y); bottom = Math.min(bottom, y); }
-    return top - bottom + 1;
+    ok(composedRoles.includes(id), `${id} no es un rol compuesto`);
+    return measure.heights(decodeGrid(rleOf(id))).height;
   });
   const ratio = main / Math.max(...others);
   console.log(`vac4 main=${main} others=${Math.max(...others)} ratio=${ratio.toFixed(2)}`);

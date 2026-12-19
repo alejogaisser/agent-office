@@ -217,54 +217,6 @@ export interface StoryView {
   partial: boolean;
 }
 
-export interface Rect {
-  x: number;
-  z: number;
-  w: number;
-  d: number;
-}
-
-export type CellKind = "boss" | "role" | "other" | "stairs" | "lounge";
-
-export interface Cell {
-  key: string;
-  label: string;
-  kind: CellKind;
-  rect: Rect;
-  door: [number, number];
-  doorNode: number;
-  /** x, z, rotY: the desk center; rotY points to the door wall. */
-  desks: [number, number, number][];
-  standing: [number, number][];
-}
-
-export interface FloorPlan {
-  width: number;
-  depth: number;
-  cells: Cell[];
-  corridors: Rect[];
-  nodes: [number, number][];
-  edges: [number, number][];
-}
-
-export interface RoomSpec {
-  key: string;
-  label: string;
-  color: string;
-}
-
-export interface TeamSpec {
-  key: string;
-  label: string;
-  floor: number;
-  rooms: RoomSpec[];
-  plan: FloorPlan;
-}
-
-export interface Catalog {
-  teams: TeamSpec[];
-}
-
 export const WORKING: ReadonlySet<Activity> = new Set<Activity>([
   "thinking",
   "writing",
@@ -275,28 +227,6 @@ export const WORKING: ReadonlySet<Activity> = new Set<Activity>([
   "planning",
   "tool",
 ]);
-
-export type TimelineKind = "spawn" | "report" | "file" | "command" | "error" | "limit" | "compact";
-
-export interface TimelineEntry {
-  ts: number;
-  kind: TimelineKind;
-  agentId: string;
-  agent: string;
-  summary: string;
-  /** Limit only: when the limit frees up (epoch ms). */
-  resetsAt: number | null;
-  isNew: boolean;
-}
-
-export interface TimelineView {
-  sessionId: string;
-  /** Newest first. */
-  entries: TimelineEntry[];
-  /** Set when the history does not reach back to the start (epoch ms). */
-  partialSince: number | null;
-  newSince: number | null;
-}
 
 export interface UsageStatus {
   enabled: boolean;
@@ -347,33 +277,6 @@ export interface FlowCosts {
   launched: number;
   startupTenths: number;
   byModel: Record<string, number>;
-}
-
-export interface FlowCauses {
-  startupTenths: number;
-  rewriteTenths: number;
-  growthTenths: number;
-  cacheReadTenths: number;
-  outputTenths: number;
-  countedTenths: number;
-  byModel: Record<string, number>;
-  rewrites: { at: number; pauseMs: number; tokens: number }[];
-}
-
-export interface SessionFlow {
-  summary: FlowCosts;
-  countedTenths: number;
-  messageQuarters: number;
-  agents: { role: string; causes: FlowCauses | null }[];
-  edges: {
-    kind: "launch" | "message" | "report";
-    from: number;
-    to: number | null;
-    at: number;
-    tokenQuarters: number | null;
-    pending: boolean;
-  }[];
-  partial: boolean;
 }
 
 // S8: read-only «Opciones» (mirrors src-tauri/src/options.rs, serde camelCase).
