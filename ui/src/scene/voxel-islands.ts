@@ -10,6 +10,7 @@ function geometryFor(mesh: RecipeMesh): BufferGeometry {
   geometry.setAttribute("normal", new BufferAttribute(mesh.normals, 3));
   geometry.setAttribute("uv", new BufferAttribute(mesh.uvs, 2));
   geometry.setAttribute("voxelSurface", new BufferAttribute(mesh.surfaces, 4));
+  geometry.setAttribute("voxelOcclusion", new BufferAttribute(mesh.occlusion, 1));
   geometry.setIndex(new BufferAttribute(mesh.indices, 1));
   return geometry;
 }

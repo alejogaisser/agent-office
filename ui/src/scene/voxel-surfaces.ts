@@ -1,8 +1,8 @@
 import {
   Color, DataArrayTexture, FrontSide, MeshDepthMaterial, MeshStandardMaterial, NearestFilter, RGBADepthPacking,
-  RGBAFormat, SRGBColorSpace, type DataTexture, type Texture,
+  NearestMipmapLinearFilter, RGBAFormat, SRGBColorSpace,
 } from "three";
-import { mistStarts, voxelKinds, type VoxelKind } from "./voxel-materials";
+import { mistStarts, tileVariants, voxelKinds, voxelTile, type VoxelKind } from "./voxel-materials";
 
 export interface IslandUniforms {
   cut: { value: number };
@@ -14,21 +14,30 @@ const side = 16;
 const layerBytes = side * side * 4;
 const index = (kind: VoxelKind) => voxelKinds.indexOf(kind);
 
-function textureArray(layers: (Texture | null)[]): DataArrayTexture {
+function textureArray(layers: (Uint8Array | null)[]): DataArrayTexture {
   const data = new Uint8Array(layerBytes * layers.length);
   layers.forEach((layer, i) => {
-    if (layer) data.set((layer as DataTexture).image.data, i * layerBytes);
+    if (layer) data.set(layer, i * layerBytes);
   });
   const texture = new DataArrayTexture(data, side, side, layers.length);
   texture.format = RGBAFormat;
-  texture.minFilter = texture.magFilter = NearestFilter;
-  texture.generateMipmaps = false;
+  texture.minFilter = NearestMipmapLinearFilter;
+  texture.magFilter = NearestFilter;
+  texture.generateMipmaps = true;
   texture.needsUpdate = true;
   return texture;
 }
 
 const declareCut = "varying float islandY;";
 const applyCut = "if (islandY > islandCut) discard;";
+const cubeCoordinates = `
+  vec3 localCubePoint(vec3 normal, vec2 uv) {
+    vec2 face = uv - 0.5;
+    if (normal.x != 0.0) return vec3(normal.x * 0.5, face.y, -normal.x * face.x);
+    if (normal.y != 0.0) return vec3(face.x, normal.y * 0.5, -normal.y * face.y);
+    return vec3(normal.z * face.x, face.y, normal.z * 0.5);
+  }
+`;
 
 export function islandDepthMaterial(state: IslandUniforms): MeshDepthMaterial {
   const material = new MeshDepthMaterial({ depthPacking: RGBADepthPacking });
@@ -39,16 +48,12 @@ export function islandDepthMaterial(state: IslandUniforms): MeshDepthMaterial {
       flat varying float cubeHalf;
       flat varying float depthScale;
     `;
-    shader.vertexShader = shadowVaryings + "attribute vec4 voxelSurface;\n" +
+    shader.vertexShader = shadowVaryings + cubeCoordinates + "attribute vec4 voxelSurface;\n" +
       shader.vertexShader.replace("#include <begin_vertex>", `
         #include <begin_vertex>
         islandY = position.y;
-        vec2 face = uv - 0.5;
         cubeHalf = 0.5 * voxelSurface.w;
-        if (normal.x != 0.0) cubePoint = vec3(normal.x * 0.5, face.y, -normal.x * face.x);
-        else if (normal.y != 0.0) cubePoint = vec3(face.x, normal.y * 0.5, -normal.y * face.y);
-        else cubePoint = vec3(normal.z * face.x, face.y, normal.z * 0.5);
-        cubePoint *= voxelSurface.w;
+        cubePoint = localCubePoint(normal, uv) * voxelSurface.w;
         depthScale = -0.5 * projectionMatrix[2][2];
       `);
     // F1 rendered each closed cube's back faces into the directional shadow map.
@@ -68,23 +73,35 @@ export function islandDepthMaterial(state: IslandUniforms): MeshDepthMaterial {
   return material;
 }
 
-export function islandSurfaces(sources: Map<VoxelKind, MeshStandardMaterial>, time: { value: number }) {
+export function islandSurfaces(sources: Map<VoxelKind, MeshStandardMaterial>, time: { value: number }, aoStrength = 1) {
   const materials = voxelKinds.map((kind) => sources.get(kind)!);
-  const colors = textureArray(materials.map((material) => material.map));
+  const tiles = voxelKinds.flatMap((kind) => Array.from({ length: tileVariants }, (_, variant) => voxelTile(kind, variant)));
+  const colors = textureArray(tiles.map((tile) => tile.color));
   colors.colorSpace = SRGBColorSpace;
-  const normals = textureArray(materials.map((material) => material.normalMap));
+  const normals = textureArray(tiles.map((tile) => tile.relief));
   const normalMap = sources.get("shale")!.normalMap;
   const params = new Float32Array(voxelKinds.length * 4);
   materials.forEach(({ roughness, metalness, emissiveIntensity }, i) =>
     params.set([roughness, metalness, emissiveIntensity, mistStarts.get(voxelKinds[i]) ?? -1], i * 4));
   const vertex = `
     attribute vec4 voxelSurface;
+    attribute float voxelOcclusion;
     flat varying vec2 voxelLayerShade;
+    flat varying highp uint voxelHash;
+    varying float voxelAO;
     varying vec2 voxelUv;
     varying vec3 voxelWorld;
     flat varying vec3 voxelFace;
     varying float voxelLocalHeight;
     ${declareCut}
+    ${cubeCoordinates}
+    uint hashCell(ivec3 cell) {
+      uvec3 p = uvec3(cell);
+      uint h = (p.x * 0x8da6b343u) ^ (p.y * 0xd8163841u) ^ (p.z * 0xcb1ab31fu);
+      h = (h ^ (h >> 16u)) * 0x7feb352du;
+      h = (h ^ (h >> 15u)) * 0x846ca68bu;
+      return h ^ (h >> 16u);
+    }
   `;
   const water = `
     float waterStep = floor(voxelTime * 12.0) / 16.0;
@@ -92,8 +109,9 @@ export function islandSurfaces(sources: Map<VoxelKind, MeshStandardMaterial>, ti
     float waterSpan = mix(voxelWorld.x, voxelWorld.z, step(0.5, voxelFace.x));
     vec2 waterFall = vec2(waterSpan * 1.35, voxelWorld.y + waterStep * 1.3);
     vec2 waterPool = voxelWorld.xz * 0.75 + vec2(waterStep * 0.35, -waterStep * 0.55);
-    vec2 waterUv = fract((floor(mix(waterFall, waterPool, waterTop) * 16.0) + 0.5) / 16.0);
-    vec3 texel = texture(voxelColors, vec3(waterUv, layer)).rgb;
+    vec2 waterCoords = mix(waterFall, waterPool, waterTop);
+    vec2 waterUv = fract((floor(waterCoords * 16.0) + 0.5) / 16.0);
+    vec3 texel = textureGrad(voxelColors, vec3(waterUv, tileLayer), dFdx(waterCoords), dFdy(waterCoords)).rgb;
     float coverage = 1.0;
     if (surface.w >= 0.0) {
       coverage = surface.w + clamp(voxelLocalHeight, 0.0, 1.0) / 3.0;
@@ -125,7 +143,7 @@ export function islandSurfaces(sources: Map<VoxelKind, MeshStandardMaterial>, ti
       material.onBeforeCompile = (shader) => {
         Object.assign(shader.uniforms, { voxelTime: time, voxelColors: { value: colors },
           voxelNormals: { value: normals }, voxelParams: { value: params }, islandCut: state.cut,
-          islandTint: state.tint, islandDormant: state.dormant });
+          islandTint: state.tint, islandDormant: state.dormant, voxelAoStrength: { value: aoStrength } });
         shader.vertexShader = vertex + shader.vertexShader.replace("#include <begin_vertex>", `
           #include <begin_vertex>
           islandY = position.y;
@@ -134,10 +152,15 @@ export function islandSurfaces(sources: Map<VoxelKind, MeshStandardMaterial>, ti
           voxelFace = abs(normal);
           voxelLocalHeight = voxelSurface.z + 0.5;
           voxelWorld = (modelMatrix * vec4(position, 1.0)).xyz;
+          vec3 worldCenter = voxelWorld - mat3(modelMatrix) * localCubePoint(normal, uv) * voxelSurface.w;
+          voxelHash = hashCell(ivec3(floor(worldCenter + 0.5)));
+          voxelAO = 0.58 + 0.14 * voxelOcclusion;
         `);
         shader.fragmentShader = `
           ${declareCut}
           flat varying vec2 voxelLayerShade;
+          flat varying highp uint voxelHash;
+          varying float voxelAO;
           varying vec2 voxelUv;
           varying vec3 voxelWorld;
           flat varying vec3 voxelFace;
@@ -149,22 +172,32 @@ export function islandSurfaces(sources: Map<VoxelKind, MeshStandardMaterial>, ti
           uniform float islandCut;
           uniform vec3 islandTint;
           uniform bool islandDormant;
+          uniform float voxelAoStrength;
         ` + shader.fragmentShader.replace("#include <map_fragment>", `
           ${applyCut}
           float layer = voxelLayerShade.x;
           if (islandDormant && (layer == ${index("window")}.0 || layer == ${index("lantern")}.0)) layer = ${index("darkwindow")}.0;
           vec4 surface = voxelParams[int(layer)];
-          ${liquid ? water : "vec3 texel = texture(voxelColors, vec3(voxelUv, layer)).rgb;"}
-          diffuseColor.rgb *= texel * (islandTint * voxelLayerShade.y);
+          float tileLayer = layer * ${tileVariants}.0 + float(voxelHash % ${tileVariants}u);
+          float tone = 1.0 + (float((voxelHash >> 8u) & 255u) / 255.0 - 0.5) * 0.08;
+          ${liquid ? water : "vec3 texel = texture(voxelColors, vec3(voxelUv, tileLayer)).rgb;"}
+          diffuseColor.rgb *= texel * (islandTint * voxelLayerShade.y * tone);
         `).replace("#include <roughnessmap_fragment>", "float roughnessFactor = surface.x;")
           .replace("#include <metalnessmap_fragment>", "float metalnessFactor = surface.y;")
           .replace("#include <normal_fragment_maps>", liquid ? "" : `
-            vec4 relief = texture(voxelNormals, vec3(vNormalMapUv, layer));
+            vec4 relief = texture(voxelNormals, vec3(vNormalMapUv, tileLayer));
             if (relief.a > 0.0) normal = normalize(tbn * (relief.xyz * 2.0 - 1.0));
           `)
           .replace("#include <emissivemap_fragment>", liquid ? waterEmission : `
             float glow = layer == ${index("amethyst")}.0 ? 0.88 + 0.16 * sin(voxelTime * 2.2) : 1.0;
             totalEmissiveRadiance *= texel * (surface.z * glow);
+          `).replace("#include <aomap_fragment>", `
+            #include <aomap_fragment>
+            float contact = mix(1.0, voxelAO, voxelAoStrength);
+            reflectedLight.directDiffuse *= contact;
+            reflectedLight.indirectDiffuse *= contact;
+            reflectedLight.directSpecular *= contact;
+            reflectedLight.indirectSpecular *= contact;
           `);
       };
       return material;

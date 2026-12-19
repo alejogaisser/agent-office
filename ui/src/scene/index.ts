@@ -120,7 +120,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   let skyDirty = true;
   scene.fog = new FogExp2(0x4a4878, 0.0020);
   scene.add(new HemisphereLight(0xc2d2ff, 0x615585, 1.05));
-  const sunDirection = new Vector3(-55, 36, 73);
+  const sunDirection = new Vector3(-55, Math.hypot(55, 73), 73);
   const sunlight = new DirectionalLight(0xffbc7a, 4.3);
   sunlight.position.copy(sunDirection);
   sunlight.castShadow = true;
@@ -168,7 +168,9 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   const matrix = new Matrix4();
   const project = new Vector3();
   const islands = new Map<string, Island>();
-  const meshes = islandMeshes(scene, islandSurfaces(materials, phase));
+  const captureParams = import.meta.env.DEV ? new URLSearchParams(location.search) : null;
+  const aoStrength = import.meta.env.DEV && captureParams?.get("qa-ao") === "0" ? 0 : 1;
+  const meshes = islandMeshes(scene, islandSurfaces(materials, phase, aoStrength));
   const recipes = new Map<RecipeId, MeshedRecipe>();
   const pending: (() => void)[] = [];
   let meshReady = false, meshError = "", workerMs = 0, handoffMs = 0;
@@ -195,7 +197,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   let selectedIsland: string | null = null;
   let flight: { from: CameraPose; to: CameraPose; start: number } | null = null;
   let lastInput = -Infinity, dragging = false, updatingOrbit = false, orbitMoving = false, followTimer = 0;
-  const pose = import.meta.env.DEV ? new URLSearchParams(location.search).get("pose") : null;
+  const pose = captureParams?.get("pose") ?? null;
   let useCapturePose = import.meta.env.DEV && pose !== null
     && ["hero", "overview", "main-close", "island-close"].includes(pose);
   orbit.enableDamping = !reduced.matches;
@@ -986,6 +988,9 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.25));
     renderer.setSize(width, height, false);
     camera.aspect = width / height;
+    if (import.meta.env.DEV && pose === "overview" && captureParams?.get("qa-shift") === "1") {
+      camera.setViewOffset(width, height, 1, 0, width, height);
+    }
     camera.updateProjectionMatrix();
     aim(true, true);
     schedule();
