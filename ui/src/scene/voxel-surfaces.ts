@@ -3,6 +3,7 @@ import {
   NearestMipmapLinearFilter, RGBAFormat, SRGBColorSpace,
 } from "three";
 import { mistStarts, tileVariants, voxelKinds, voxelTile, type VoxelKind } from "./voxel-materials";
+import { WIND_KINDS, WIND_PERIOD } from "./voxel-motion";
 
 export interface IslandUniforms {
   cut: { value: number };
@@ -11,6 +12,8 @@ export interface IslandUniforms {
   flat: { value: boolean };
   fade: { value: number };
   outgoing: { value: boolean };
+  /** F10b: the island group's float (its y offset), subtracted from world coordinates so textures stay put. */
+  islandLift: { value: number };
 }
 
 const side = 16;
@@ -77,7 +80,9 @@ export function islandDepthMaterial(state: IslandUniforms): MeshDepthMaterial {
 }
 
 export function islandSurfaces(sources: Map<VoxelKind, MeshStandardMaterial>, time: { value: number }, aoStrength = 1,
-  glow: { value: number } = { value: 1 }) {
+  glow: { value: number } = { value: 1 }, wind: { value: number } = { value: 0 }) {
+  // F10b: leaves and crops sway as whole cells (every face of a block moves alike), near and mid detail only.
+  const windy = WIND_KINDS.map((kind) => `abs(voxelSurface.x - ${index(kind)}.0) < 0.5`).join(" || ");
   const materials = voxelKinds.map((kind) => sources.get(kind)!);
   const tiles = voxelKinds.flatMap((kind) => Array.from({ length: tileVariants }, (_, variant) => voxelTile(kind, variant)));
   const colors = textureArray(tiles.map((tile) => tile.color));
@@ -108,6 +113,9 @@ export function islandSurfaces(sources: Map<VoxelKind, MeshStandardMaterial>, ti
     varying vec3 voxelWorld;
     flat varying vec3 voxelFace;
     varying float voxelLocalHeight;
+    uniform float islandLift;
+    uniform float voxelWind;
+    uniform float voxelTime;
     ${declareCut}
     ${cubeCoordinates}
     uint hashCell(ivec3 cell) {
@@ -155,13 +163,13 @@ export function islandSurfaces(sources: Map<VoxelKind, MeshStandardMaterial>, ti
         normalMap: liquid ? null : normalMap, emissive: 0xffffff, emissiveIntensity: liquid ? 0 : 1,
         shadowSide: FrontSide,
       });
-      material.customProgramCacheKey = () => liquid ? "voxel-island-liquid-f9" : "voxel-island-solid-f9";
+      material.customProgramCacheKey = () => liquid ? "voxel-island-liquid-f10" : "voxel-island-solid-f10";
       material.onBeforeCompile = (shader) => {
         Object.assign(shader.uniforms, { voxelTime: time, voxelColors: { value: colors },
           voxelNormals: { value: normals }, voxelParams: { value: params }, islandCut: state.cut,
           islandTint: state.tint, islandDormant: state.dormant, voxelAoStrength: { value: aoStrength },
           islandFlat: state.flat, islandFade: state.fade, islandOutgoing: state.outgoing, voxelMean: { value: mean },
-          voxelGlow: glow });
+          voxelGlow: glow, islandLift: state.islandLift, voxelWind: wind });
         shader.vertexShader = vertex + shader.vertexShader.replace("#include <begin_vertex>", `
           #include <begin_vertex>
           islandY = position.y;
@@ -169,9 +177,15 @@ export function islandSurfaces(sources: Map<VoxelKind, MeshStandardMaterial>, ti
           voxelUv = uv;
           voxelFace = abs(normal);
           voxelLocalHeight = voxelSurface.z + 0.5;
-          voxelWorld = (modelMatrix * vec4(position, 1.0)).xyz;
+          // F10b: world coordinates at rest height, so the float never changes a tile, a tone or the water.
+          voxelWorld = (modelMatrix * vec4(position, 1.0)).xyz - vec3(0.0, islandLift, 0.0);
           vec3 worldCenter = voxelWorld - mat3(modelMatrix) * localCubePoint(normal, uv) * voxelSurface.w;
           voxelHash = hashCell(ivec3(floor(worldCenter + 0.5)));
+          if (voxelWind > 0.0 && voxelSurface.w < 3.0 && (${windy})) {
+            vec3 windCell = floor(worldCenter + 0.5);
+            float sway = voxelWind * sin(6.2831853 * voxelTime / ${WIND_PERIOD.toFixed(2)} + 0.35 * (windCell.x + windCell.z));
+            transformed.xz += sway * vec2(0.8, 0.6);
+          }
           voxelAO = 0.58 + 0.14 * voxelOcclusion;
         `);
         shader.fragmentShader = `

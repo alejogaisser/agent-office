@@ -12,7 +12,7 @@ import type { IslandModel, WorldModel } from "../view-models";
 import type { CreateWorld, RelayEvent, WorldApi } from "../world-api";
 import { createVoxelBeam, type VoxelBeamStrip } from "./voxel-beam";
 import { initVoxelDebug } from "./voxel-debug";
-import { islandMeshes } from "./voxel-islands";
+import { islandMeshes, TINTS } from "./voxel-islands";
 import type { MeshedRecipe } from "./voxel-mesh";
 import type { MeshBatch, MeshRequest } from "./voxel-mesh.worker";
 import type { IslandMetrics } from "./baked/grid.mjs";
@@ -27,12 +27,25 @@ import { createVoxelSky } from "./voxel-sky";
 import { applyAtmosphere } from "./voxel-atmosphere";
 import { getAtmosphere, onAtmosphere, setAtmosphere, type AtmosphereId } from "../atmosphere";
 import { islandSurfaces } from "./voxel-surfaces";
+import { getMotion, onMotion, setMotion, type MotionPrefs } from "../motion-prefs";
+import {
+  autoOrbitAngle, eventProgress, islandLift, markDim, markEvent, markLift, markMoving, quantize, routeLift, TRAVEL_MS,
+  WIND_AMPLITUDE, type MarkState,
+} from "./voxel-motion";
+import { createLife } from "./voxel-life";
+import { createAgents } from "./voxel-agents";
+import { createEvents } from "./voxel-events";
 
 const BUILD = 860;
-const TRAVEL = 630;
+// F10d: a messenger bird carries the packet (630 ms was a blur for a bird).
+const TRAVEL = TRAVEL_MS;
 const PULSE = 610;
+/** F10d: frame wait while an event runs (60 fps). */
+const EVENT_WAIT = 1000 / 60 - 3;
 const FLIGHT_MS = 800;
 const MANUAL_MS = 8000;
+// F10a: the automatic turn starts after this long without input (when «Giro automático» is on).
+const AUTO_IDLE_MS = 15000;
 const clamp = (n: number) => Math.min(1, Math.max(0, n));
 const statusSymbol = { work: "●", wait: "○", done: "✓" } as const;
 
@@ -147,7 +160,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   orbit.maxDistance = MAX_DISTANCE;
   orbit.minPolarAngle = Math.PI / 2 - MAX_ELEVATION;
   orbit.maxPolarAngle = Math.PI / 2 - MIN_ELEVATION;
-  orbit.dampingFactor = 0.15;
+  // F10a: a longer glide after letting go (0.15 stopped in a few frames).
+  orbit.dampingFactor = 0.06;
   canvas.tabIndex = 0;
   canvas.setAttribute("aria-label", "Cámara de las islas. Flechas para girar, más y menos para acercar o alejar, Inicio para volver.");
   const geometry = new BoxGeometry(1, 1, 1);
@@ -188,7 +202,16 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     ? roleParam as RecipeId : undefined;
   const preview = previewSeed !== undefined || previewKit || previewRole !== undefined;
   const aoStrength = import.meta.env.DEV && captureParams?.get("qa-ao") === "0" ? 0 : 1;
-  const meshes = islandMeshes(scene, islandSurfaces(materials, phase, aoStrength, glow));
+  // F10b: the leaves' sway amplitude (0 stills them), set every frame from «Mundo vivo» and the ambient.
+  const wind = { value: 0 };
+  const meshes = islandMeshes(scene, islandSurfaces(materials, phase, aoStrength, glow, wind));
+  const life = createLife(scene, geometry);
+  // F10c: one cube character per visible island.
+  const agents = createAgents(scene, geometry);
+  // F10d: fixed-length events (rise dust, messenger birds, sparkles) and each island's done state (sink, revive).
+  const events = createEvents(scene, geometry, (id) => islands.get(id));
+  const marks = new Map<string, MarkState>();
+  let eventsActive = 0;
   // After islandSurfaces read the base emissive intensities: the theme scales the shared materials.
   let atmosphere = getAtmosphere();
   const atmosphereTargets = { scene, hemisphere, sun: sunlight, renderer, sky, glow, materials, baseEmissive };
@@ -230,6 +253,11 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   let selectedIsland: string | null = null;
   let flight: { from: CameraPose; to: CameraPose; start: number } | null = null;
   let lastInput = -Infinity, dragging = false, updatingOrbit = false, orbitMoving = false, followTimer = 0;
+  // F10a: the animation switches (motion-prefs.ts); the automatic turn counts its idle time from `orbitArmed`.
+  let motion: MotionPrefs = getMotion();
+  let orbitArmed = performance.now();
+  let autoOrbit: { start: number; azimuth: number } | null = null;
+  let motionOverride: { lift?: number } = {};
   const pose = captureParams?.get("pose") ?? null;
   let useCapturePose = import.meta.env.DEV && pose !== null
     && ["hero", "overview", "main-close", "island-close"].includes(pose);
@@ -242,6 +270,14 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   let shadowFocus: Island | undefined;
   let shadowRadius = 0;
   let lodMoving = false;
+  // F10b: each island's float this frame, the lift the shadow camera was placed with, and the bridges' rest heights.
+  const lifts = new Map<string, number>();
+  let shadowLift = 0;
+  const routeRest = new WeakMap<Route, number[]>();
+  const liftOf = (id: string) => lifts.get(id) ?? 0;
+  /** The island as drawn: its center raised by its float (picking, labels, boxes). */
+  const raised = (island: Island): Island => ({ ...island, center: island.center.clone().setY(island.center.y + liftOf(island.model.agentId)) });
+  const liftedBox = (island: Island) => islandBox(island).translate(new Vector3(0, liftOf(island.model.agentId), 0));
 
   function showLabel(agent: IslandModel): void {
     let label = labels.get(agent.agentId);
@@ -296,7 +332,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     return [...result];
   }
 
-  function aim(snap = false, keepHeading = false): void {
+  /** `user`: a flight the person asked for (double click, Home) also runs with the ambient off. */
+  function aim(snap = false, keepHeading = false, user = false): void {
     if (mode === "manual") return;
     let featured = mode === "island" ? islands.get(selectedIsland ?? "") : undefined;
     let close = mode === "island";
@@ -320,7 +357,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     const from = { target: orbit.target.clone(), offset: camera.position.clone().sub(orbit.target) };
     const same = from.target.distanceToSquared(to.target) + from.offset.distanceToSquared(to.offset) < 1e-5;
     if (same) return;
-    flight = snap || reduced.matches || (!ambient && mode !== "island") ? null
+    flight = snap || reduced.matches || (!ambient && !user) ? null
       : { from, to, start: performance.now() };
     if (!flight) applyPose(to);
     schedule();
@@ -387,7 +424,25 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       syncCamera();
       labelsDirty = true;
     }
+    turnByItself(now);
+    // The automatic turn is continuous: it draws at the ambient cadence, never at 60 fps.
     return !!flight || orbitMoving;
+  }
+
+  function autoOrbitLive(): boolean {
+    return motion.autoOrbit && ambient && fps > 0 && !reduced.matches && restAmbient;
+  }
+
+  function turnByItself(now: number): void {
+    if (!autoOrbitLive() || !ambientLive || flight || dragging || orbitMoving || mode === "island"
+      || (import.meta.env.DEV && useCapturePose) || now - Math.max(lastInput, orbitArmed) < AUTO_IDLE_MS) {
+      autoOrbit = null;
+      return;
+    }
+    const offset = new Spherical().setFromVector3(camera.position.clone().sub(orbit.target));
+    autoOrbit ??= { start: now, azimuth: MathUtils.radToDeg(offset.theta) };
+    offset.theta = MathUtils.degToRad(autoOrbitAngle(autoOrbit.azimuth, quantize((now - autoOrbit.start) / 1000) * 1000));
+    applyPose({ target: orbit.target.clone(), offset: new Vector3().setFromSpherical(offset) });
   }
 
   function placeLabels(): void {
@@ -412,14 +467,14 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       root.style.visibility = "hidden";
       if (!labelsVisible || (island.building !== null && performance.now() - island.building < BUILD * 0.6)) continue;
       const labelClearance = import.meta.env.DEV && preview ? 5 : 1.15;
-      const anchor = new Vector3(island.center.x, island.recipe.top + labelClearance, island.center.z);
+      const anchor = new Vector3(island.center.x, island.recipe.top + labelClearance + liftOf(island.model.agentId), island.center.z);
       project.copy(anchor).project(camera);
       if (Math.abs(project.x) > 0.96 || Math.abs(project.y) > 0.95 || Math.abs(project.z) > 1) continue;
       const direction = anchor.sub(camera.position);
       const distance = direction.length();
       const ray = new Ray(camera.position, direction.normalize());
       if ([...islands.values()].some((other) => other !== island
-        && hitIsland(ray, other, distance, islandCut(other, performance.now())) < distance)) {
+        && hitIsland(ray, raised(other), distance, islandCut(other, performance.now())) < distance)) {
         hiddenLabels++;
         continue;
       }
@@ -484,6 +539,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     lastInput = performance.now();
     mode = "manual";
     flight = null;
+    autoOrbit = null;
     useCapturePose = false;
     cancelFollow();
   }
@@ -512,7 +568,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     manualInput();
     if (event.key === "Home") {
       mode = "overview";
-      aim();
+      aim(false, false, true);
       return;
     }
     const offset = new Spherical().setFromVector3(camera.position.clone().sub(orbit.target));
@@ -537,7 +593,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     let nearest = Infinity;
     let picked: Island | undefined;
     for (const island of islands.values()) {
-      const hit = hitIsland(picker.ray, island, nearest, islandCut(island, performance.now()));
+      const hit = hitIsland(picker.ray, raised(island), nearest, islandCut(island, performance.now()));
       if (hit < nearest) {
         nearest = hit;
         picked = island;
@@ -547,7 +603,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     manualInput();
     mode = "island";
     selectedIsland = picked.model.agentId;
-    aim();
+    aim(false, false, true);
   });
 
   function push(block: Block, x = 0, y = 0, z = 0, color = working): void {
@@ -668,7 +724,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       const transfers = queued.filter((item) => item.path === route).map((item) => ({
         outbound: item.outbound,
         reverse: item.from !== route.from,
-        travel: clamp((now - item.start) / TRAVEL),
+        travel: eventProgress(item.start, now, TRAVEL),
       }));
       const first = transfers[0];
       const idle = route.fixtureOnly ? fixtureLantern : idleLantern;
@@ -757,13 +813,13 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     for (const island of islands.values()) {
       const { top } = island.recipe;
       const progress = island.building === null ? 1 : clamp((now - island.building) / BUILD);
-      meshes.apply(island, islandCut(island, now));
+      meshes.apply(island, islandCut(island, now), markDim(marks.get(island.model.agentId), now));
       if (progress === 1 && island.building !== null) {
         island.building = null;
         labelsDirty = true;
       }
       if (island.model.mark === "work" && progress > 0.76) {
-        push({ x: 0, y: top + 0.14, z: 0, kind: "work", size: 0.54 }, island.center.x, 0, island.center.z);
+        push({ x: 0, y: top + 0.14, z: 0, kind: "work", size: 0.54 }, island.center.x, liftOf(island.model.agentId), island.center.z);
         visibleWork++;
       }
     }
@@ -789,11 +845,14 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
         }
       }
     }
-    if (focused !== shadowFocus) {
+    // F10b (decision 4): the shadow camera follows the focus island's float in steps of 1/64 block.
+    const focusLift = focused ? liftOf(focused.model.agentId) : 0;
+    if (focused !== shadowFocus || Math.abs(focusLift - shadowLift) >= 1 / 64) {
       shadowFocus = focused;
+      shadowLift = focusLift;
       if (focused) {
         const { halfX, halfZ, top, bottom } = focused.recipe;
-        const center = focused.center.clone().setY((top + bottom) * 0.5);
+        const center = focused.center.clone().setY((top + bottom) * 0.5 + focusLift);
         const extent = Math.hypot(halfX, (top - bottom) * 0.5, halfZ);
         shadowRadius = extent * 1.2;
         const distance = extent * 2 + 10;
@@ -828,29 +887,20 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     for (const item of queued) {
       if (now < item.start) continue;
       const { from, to, path } = item;
-      const travel = clamp((now - item.start) / TRAVEL);
+      const travel = eventProgress(item.start, now, TRAVEL);
       const origin = islands.get(from)?.center;
       const destination = islands.get(to)?.center;
       if (!origin || !destination) continue;
       const tone = item.outbound ? "gold" : "violet";
       if (!item.arrived) activeRelay = { from, to, progress: travel, tone };
-      if (travel < 1) {
-        const cells = path.points;
-        if (cells.length > 1) {
-          const k = (from === path.from ? travel : 1 - travel) * (cells.length - 1);
-          project.copy(cells[Math.floor(k)]).lerp(cells[Math.ceil(k)], k % 1);
-        } else {
-          project.copy(origin).lerp(destination, travel);
-        }
-        const offset = queued.indexOf(item) % 3 * 0.45;
-        const y = project.y + 0.12 + offset;
-        const color = item.outbound ? outboundLantern : inboundLantern;
-        push({ x: project.x, y, z: project.z, kind: "packet", size: 0.97 }, 0, 0, 0, color);
-        movingLamps.push({ x: project.x, y, z: project.z });
-      } else if (!item.arrived) {
+      // F10d: the packet rides a messenger bird (voxel-events.ts); here only its arrival.
+      if (travel >= 1 && !item.arrived) {
         item.arrived = true;
         pulses++;
         pulsesUntil.set(to, { end: now + PULSE, outbound: item.outbound });
+        // A returned packet lands with sparkles at the bridge's end, on the exact arrival time.
+        const end = to === path.to ? path.points.at(-1) : path.points[0];
+        if (!item.outbound && end) events.sparkle(to, item.start + TRAVEL, end);
         worldDirty = true;
       }
     }
@@ -868,7 +918,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       for (let side = -r; side <= r; side += 2) {
         for (const [x, z] of [[side, r], [side, -r], [r, side], [-r, side]]) {
           if (Math.abs(x) + Math.abs(z) > r * 1.55) continue;
-          push({ x, y: 1.15, z, kind: "packet", size }, island.center.x, 0, island.center.z, color);
+          push({ x, y: 1.15, z, kind: "packet", size }, island.center.x, liftOf(id), island.center.z, color);
         }
       }
     }
@@ -897,19 +947,35 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     const started = measureBuild ? performance.now() : 0;
     const animated = ambient && fps > 0 && !reduced.matches;
     const moving = cameraFrame(now);
+    // F10b: the living world hangs off the same phase as the water (12 steps per second, 0 without the ambient).
+    const t = animated ? quantize(now / 1000) : 0;
+    const worldLive = animated && motion.world;
+    if (floatIslands(t, worldLive, now)) {
+      worldDirty = labelsDirty = true;
+    }
+    wind.value = worldLive ? WIND_AMPLITUDE : 0;
     updateDetail(now);
     const building = [...islands.values()].some((island) => island.building !== null);
     if (treeDirty || building) renderer.shadowMap.needsUpdate = true;
-    const shouldAnimate = queued.length > 0 || pulsesUntil.size > 0 || building;
+    // F10d: events and sinks draw until they end, then nothing (D12).
+    const marksBusy = [...marks.values()].some((state) => markMoving(state, now));
+    if (marksBusy) worldDirty = true;
+    const shouldAnimate = queued.length > 0 || pulsesUntil.size > 0 || building || events.busy() || marksBusy;
     const reload = worldDirty || building;
+    if (reload) liftRoutes();
     if (reload) assemble(now);
     if (shouldAnimate || batch.get("packet")?.count) updateEffects(now);
     if (reload || shouldAnimate) drawLinks(now, reload);
+    eventsActive = events.update(now, lifts) + [...marks.values()].filter((state) => markMoving(state, now)).length;
     voxels = (trace ? trace.core.count + trace.plate.count + trace.leaf.count : 0)
       + [...batch.values()].reduce((total, mesh) => total + mesh.count, 0)
       + [...islands.values()].reduce((total, island) => total + island.recipe.blocks.length / 4, 0);
+    life.update(t, lifts, meshes.level, worldLive);
+    agents.update([...islands].map(([id, { model: agent, recipe, center, building }]) => ({ id, model: agent, recipe, center, building })),
+      lifts, meshes.level, t, animated && motion.agents);
     if (labelsDirty || building) placeLabels();
-    phase.value = animated ? now / 1000 : 0;
+    // F10a: 12 steps per second, so the fake clock's ±3 ms between runs lands on the same frame (motion sheets).
+    phase.value = t;
     beam.setTime(phase.value);
     renderer.info.reset();
     const beforeSubmit = measureBuild ? performance.now() : 0;
@@ -934,9 +1000,42 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     else {
       const waits: number[] = [];
       if (animated && shouldAnimate) waits.push(Math.max(4, 1000 / Math.max(12, fps) - 3));
+      // F10d: events and sinks draw at 60 fps until they end (D12, decision 9), so each lands on its own length.
+      if (animated && eventsActive > 0) waits.push(EVENT_WAIT);
       if (ambientLive) waits.push(Math.max(4, 1000 / fps - 3));
       if (pulsesUntil.size) waits.push(Math.max(4, Math.min(...Array.from(pulsesUntil.values(), ({ end }) => end)) - now + 1));
       if (waits.length) schedule(Math.min(...waits));
+    }
+  }
+
+  /**
+   * Sets every island's lift for `t` (float) and `now` (F10d rise and sink); true if any moved. DEV
+   * `setMotionOverride({lift})` holds them all at one value.
+   */
+  function floatIslands(t: number, live: boolean, now: number): boolean {
+    let changed = false;
+    for (const id of lifts.keys()) if (!islands.has(id)) lifts.delete(id);
+    for (const [id, island] of islands) {
+      const y = (import.meta.env.DEV ? motionOverride.lift : undefined)
+        ?? islandLift(id, t, live, events.lift(id, now) + markLift(marks.get(id), now));
+      if (lifts.get(id) === y) continue;
+      lifts.set(id, y);
+      meshes.setLift(id, y, island.center);
+      changed = true;
+    }
+    return changed;
+  }
+
+  /** Bridges bend with their two islands: each point rises by `routeLift` over its rest height. */
+  function liftRoutes(): void {
+    for (const route of routes.values()) {
+      let rest = routeRest.get(route);
+      if (!rest) {
+        rest = route.points.map((point) => point.y);
+        routeRest.set(route, rest);
+      }
+      const from = liftOf(route.from), to = liftOf(route.to), n = route.points.length;
+      route.points.forEach((point, i) => { point.y = rest[i] + routeLift(i, n, from, to); });
     }
   }
 
@@ -967,6 +1066,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       routes.clear();
       queued.length = 0;
       pulsesUntil.clear();
+      events.clear();
+      marks.clear();
       focus = null;
       mode = "overview";
       selectedIsland = null;
@@ -980,6 +1081,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     for (const [id, island] of islands) {
       if (desiredIds.has(id)) continue;
       islands.delete(id);
+      marks.delete(id);
       if (island) geometryChanged = true;
     }
     for (const [id, label] of labels) {
@@ -987,12 +1089,16 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       label.root.remove();
       labels.delete(id);
     }
+    const animatedNow = ambient && fps > 0 && !reduced.matches && !minimized;
     const remaining = [...desired];
     // Place first-time descendants after their known parents, even when the backend sends them out of order.
     while (remaining.length) {
       const index = remaining.findIndex((agent) => !agent.parentId || islands.has(agent.parentId) || !desiredIds.has(agent.parentId));
       const [agent] = remaining.splice(Math.max(0, index), 1);
       const prior = islands.get(agent.agentId);
+      // F10d: done → sinks (already done when first seen: sunk, no animation); done → work again: rises back.
+      marks.set(agent.agentId, markEvent(marks.get(agent.agentId), prior ? prior.model.mark === "done" : undefined,
+        agent.mark === "done", started, animatedNow));
       const recipe = recipes.get(recipeId(agent.roleKey, agent.agentId === "main"))!;
       const island = createIsland(islands, agent, recipe, started);
       islands.set(agent.agentId, island);
@@ -1004,6 +1110,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     if (geometryChanged) {
       rebuildRoutes();
       meshes.reconcile(islands);
+      life.setRecipes([...islands].map(([id, { recipe, center }]) => ({ id, recipe, center })));
       worldDirty = treeDirty = true;
       measureBuild = true;
     }
@@ -1043,14 +1150,20 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       expansions++;
       // Once consumed, a repeated event cannot restart the same island during the birth window.
       to.born = -Infinity;
-      if (animated) route.building = to.building = now;
+      if (animated) {
+        route.building = to.building = now;
+        events.rise(event.toAgentId, now);
+      }
     }
     if (animated) {
+      const start = Math.max(now, route.building === null ? now : route.building + BUILD);
       queued.push({
         from: event.fromAgentId, to: event.toAgentId, path: route,
         outbound: spawn,
-        start: Math.max(now, route.building === null ? now : route.building + BUILD), arrived: false,
+        start, arrived: false,
       });
+      events.messenger({ from: event.fromAgentId, to: event.toAgentId, points: route.points,
+        reverse: event.fromAgentId !== route.from, start, outbound: spawn });
     } else {
       pulses++;
       pulsesUntil.set(event.toAgentId, { end: now + PULSE, outbound: spawn });
@@ -1108,6 +1221,13 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     }
     queued.length = 0;
     pulsesUntil.clear();
+    // F10d: every event jumps to its end: no dust, birds or sparkles; sinks and revives at their final depth.
+    events.clear();
+    eventsActive = 0;
+    for (const state of marks.values()) {
+      if (state.doneAt !== null) state.doneAt = -Infinity;
+      if (state.reviveAt !== null) state.reviveAt = -Infinity;
+    }
     worldDirty = treeDirty = true;
   }
 
@@ -1186,6 +1306,9 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       sky.dispose();
       worker?.terminate();
       meshes.dispose();
+      life.dispose();
+      agents.dispose();
+      events.dispose();
     }
   });
   if (debug) initVoxelDebug(debug, api, () => voxelDiagnostics(api));
@@ -1199,7 +1322,14 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden) schedule();
   });
+  onMotion((prefs) => {
+    if (prefs.autoOrbit && !motion.autoOrbit) orbitArmed = performance.now();
+    motion = prefs;
+    if (!motion.autoOrbit) autoOrbit = null;
+    schedule();
+  });
   reduced.addEventListener("change", () => {
+    autoOrbit = null;
     if (reduced.matches) {
       completeMotion();
       applyPose(flight?.to ?? { target: orbit.target.clone(), offset: camera.position.clone().sub(orbit.target) });
@@ -1318,6 +1448,20 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       setAmbient: api.setAmbient,
       setMinimized: api.setMinimized,
       setAtmosphere,
+      focus: api.focus,
+      relay: api.relay,
+      setMotion,
+      // F10b: `lift` holds every island at that elevation, whatever the switches say (texture check).
+      setMotionOverride(next: { lift?: number }) {
+        motionOverride = { ...next };
+        schedule();
+      },
+      /** Moves the camera and its target `dy` up without leaving the capture pose. */
+      nudge(dy: number) {
+        applyPose({ target: orbit.target.clone().setY(orbit.target.y + dy),
+          offset: camera.position.clone().sub(orbit.target) });
+        schedule();
+      },
       orbit(deg: number) {
         const offset = camera.position.clone().sub(orbit.target);
         offset.applyAxisAngle(new Vector3(0, 1, 0), MathUtils.degToRad(deg));
@@ -1328,6 +1472,16 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       stats: () => ({
         ...api.debug(),
         ambientLive,
+        motion: {
+          prefs: motion,
+          live: {
+            world: motion.world && ambient && fps > 0 && !reduced.matches,
+            agents: motion.agents && ambient && fps > 0 && !reduced.matches,
+            autoOrbit: autoOrbitLive(),
+          },
+          override: motionOverride,
+          orbiting: autoOrbit !== null,
+        },
         atmosphere,
         fog: `#${(scene.fog as FogExp2).color.getHexString()}`,
         glow: glow.value,
@@ -1357,7 +1511,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
         mainScreen: (() => {
           const main = islands.get(model?.main.agentId ?? "");
           if (!main) return undefined;
-          const b = islandBox(main);
+          const b = liftedBox(main);
           const xs: number[] = [], ys: number[] = [];
           for (const x of [b.min.x, b.max.x]) for (const y of [b.min.y, b.max.y]) for (const z of [b.min.z, b.max.z]) {
             const p = new Vector3(x, y, z).project(camera);
@@ -1368,11 +1522,24 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
           return [r(Math.min(...xs)), r(Math.min(...ys)), r(Math.max(...xs)), r(Math.max(...ys))];
         })(),
         cuts: [...islands].map(([id, island]) => ({
-          id, mark: island.model.mark, dormant: meshes.dormant(id), cut: islandCut(island, performance.now()),
+          id, mark: island.model.mark, dormant: meshes.dormant(id), tint: meshes.tint(id),
+          dim: markDim(marks.get(id), performance.now()), cut: islandCut(island, performance.now()),
           bottom: island.recipe.bottom, top: island.recipe.top,
         })),
         activeRelay,
-        routes: diagnosticRoutes,
+        routes: diagnosticRoutes.map((diagnostic) => {
+          const route = routes.get(routeKey(diagnostic.from, diagnostic.to));
+          const rest = route && routeRest.get(route);
+          return !route ? diagnostic : { ...diagnostic, ends: [route.points[0].y, route.points.at(-1)!.y],
+            rest: rest ? [rest[0], rest.at(-1)!] : null, offsets: rest ? route.points.map((p, i) => p.y - rest[i]) : null };
+        }),
+        lifts: Object.fromEntries(lifts),
+        wind: wind.value,
+        ...life.stats(),
+        agents: agents.stats(camera, height),
+        events: { ...events.stats(), active: eventsActive },
+        tints: TINTS,
+        marks: Object.fromEntries([...marks].map(([id, state]) => [id, { ...state }])),
         accentPct: voxels ? visibleWork / voxels * 100 : 0,
         overlap,
         camera: {
@@ -1382,10 +1549,12 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
           elevation: MathUtils.radToDeg(Math.asin((camera.position.y - orbit.target.y) / orbit.getDistance())),
           azimuth: MathUtils.radToDeg(Math.atan2(camera.position.x - orbit.target.x, camera.position.z - orbit.target.z)),
           distance: orbit.getDistance(),
-          colliding: [...islands.values()].filter((island) => islandBox(island).containsPoint(camera.position)).length,
+          colliding: [...islands.values()].filter((island) => liftedBox(island).containsPoint(camera.position)).length,
           flying: !!flight,
+          coasting: orbitMoving,
         },
         settled: meshReady && !flight && !orbitMoving && !lodMoving && queued.length === 0 && pulsesUntil.size === 0
+          && eventsActive === 0 && !events.busy()
           && ![...islands.values()].some((island) => island.building !== null)
           && ![...routes.values()].some((route) => route.building !== null),
       }),

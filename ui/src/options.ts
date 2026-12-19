@@ -3,6 +3,7 @@ import type { ControlUi } from "./control"; // S13
 import type { OptionsStatus } from "./types";
 import { el, mod, type Mod } from "./ui-kit"; // v3: every card is a module.
 import { ATMOSPHERE_IDS, getAtmosphere, setAtmosphere, type AtmosphereId } from "./atmosphere"; // F9
+import { getMotion, setMotion, type MotionPrefs } from "./motion-prefs"; // F10a
 
 /** A fetch younger than this is reused when the tab is drawn again. */
 const FRESH_MS = 2000;
@@ -134,7 +135,8 @@ export class OptionsTab {
   }
 
   signature(): string {
-    return [this.stamp, this.stale ? 1 : 0, this.reduced.matches ? 1 : 0, this.control.signature(), getAtmosphere()].join("|");
+    return [this.stamp, this.stale ? 1 : 0, this.reduced.matches ? 1 : 0, this.control.signature(), getAtmosphere(),
+      JSON.stringify(getMotion())].join("|");
   }
 
   render(body: HTMLElement): void {
@@ -143,7 +145,7 @@ export class OptionsTab {
       el(
         "p",
         "ointro",
-        "Por defecto Agent Office no escribe nada en tu configuración de Claude. Hay una opción, apagada por defecto, que te muestra qué hace antes de activarse. Las demás tarjetas solo informan, salvo el cielo de Gráficos: los ajustes se cambian en config.json.",
+        "Por defecto Agent Office no escribe nada en tu configuración de Claude. Hay una opción, apagada por defecto, que te muestra qué hace antes de activarse. Las demás tarjetas solo informan, salvo el cielo y la animación de Gráficos: los ajustes se cambian en config.json.",
       ),
       // S13: the one opt-in option; it does not depend on the S8 fetch.
       this.controlCard(),
@@ -358,7 +360,7 @@ export class OptionsTab {
   }
 
   private graficos(s: OptionsStatus): HTMLElement {
-    const m = this.card("graficos", "Gráficos", "Un ajuste");
+    const m = this.card("graficos", "Gráficos", "Cuatro ajustes");
     const c = m.body;
     const { life, text } = lifeState(this.reduced.matches, s.ambientFps);
     const ul = el("ul", "olist");
@@ -381,13 +383,38 @@ export class OptionsTab {
       });
       sky.append(b);
     }
-    ul.append(li, sky);
+    // F10a: three animation switches, also kept on this computer. Off stills the motion, never hides content.
+    const motion = el("li", "omotion");
+    motion.append("Animación: ");
+    const reduced = this.reduced.matches;
+    const prefs = getMotion();
+    const switches: [keyof MotionPrefs, string][] = [["world", "Mundo vivo"], ["agents", "Personajes"], ["autoOrbit", "Giro automático"]];
+    for (const [key, name] of switches) {
+      const b = el("button", "obtn btn", name);
+      b.type = "button";
+      b.dataset.motion = key;
+      b.setAttribute("aria-pressed", String(prefs[key]));
+      if (reduced) b.setAttribute("aria-disabled", "true");
+      b.addEventListener("click", () => {
+        if (this.reduced.matches) return;
+        setMotion({ [key]: !getMotion()[key] });
+        this.invalidate();
+      });
+      motion.append(b);
+    }
+    if (reduced) motion.append(el("span", "omotion-note", "Windows tiene apagados los efectos de animación: los tres quedan quietos."));
+    ul.append(li, sky, motion);
     c.append(
       ul,
       el(
         "p",
         "ohelp",
         "La vida en reposo (el agua que corre, las nubes que pasan, los faroles que titilan) solo corre con la ventana visible; minimizada no dibuja nada. Los traspasos y la cámara siguen a 60 fps. Con ambientFps: 0 la app vuelve al modo de bajo consumo. El cielo se cambia acá y se guarda en esta computadora; lo demás se cambia en config.json.",
+      ),
+      el(
+        "p",
+        "ohelp",
+        "Mundo vivo: las islas flotan, las hojas se mecen, las cascadas caen y pasan nubes por debajo. Personajes: cada agente camina si trabaja, se sienta si espera y duerme si terminó. Giro automático: la cámara gira despacio sola tras 15 segundos sin tocarla; cualquier tecla o arrastre la frena. Apagados, todo queda quieto pero a la vista. Se guardan en esta computadora.",
       ),
     );
     return m.root;
