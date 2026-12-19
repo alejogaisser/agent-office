@@ -164,12 +164,11 @@ pub fn cli_mode() -> Option<i32> {
 
 pub fn run() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![commands::get_snapshot, commands::set_visible, commands::get_ambient_fps, commands::get_catalog, commands::get_finished_max_minutes, commands::focus_claude, commands::sync_window_state, commands::get_graphics_test_hour, commands::get_timeline, commands::dismiss_session, commands::get_story, usage::usage_mark, usage::get_usage_status,
+        .invoke_handler(tauri::generate_handler![commands::get_snapshot, commands::set_visible, commands::get_ambient_fps, commands::focus_claude, commands::sync_window_state, commands::dismiss_session, commands::get_story, usage::usage_mark,
             options::get_options_status,
             // codex: consumption summary for the initial view.
-            commands::get_quota, commands::get_stale_after_minutes,
+            commands::get_quota,
             // codex: bounded detail for the selected session.
-            commands::get_session_flow,
             // S13: opt-in control (open channel, hold and answer questions).
             control::get_control_status, control::control_preview, control::control_enable,
             control::control_undo_preview, control::control_undo, control::control_answer,
@@ -203,7 +202,7 @@ pub fn run() {
             }
             // codex: the quota worker and detail lookup share the configured transcript root.
             let projects = cfg.claude_dir.join("projects");
-            app.manage(commands::QuotaHost::new(threshold, projects.clone()));
+            app.manage(commands::QuotaHost::new(threshold));
             let (tx, rx) = channel();
             if worker::start_quota(app.handle().clone(), projects, threshold, tx.clone()).is_err() {
                 use office_core::quota::{QuotaSnapshot, QuotaStatus};
@@ -220,8 +219,7 @@ pub fn run() {
                 }
             };
             // graphics: opt-in test clock only reads the existing local config.
-            let test_hour_path = cfg.test_hour.as_ref().map(|_| config_path());
-            app.manage(AppState { tx, ambient_fps: cfg.ambient_fps, finished_max_minutes: (cfg.finished_max_ms() / 60_000) as u32, stale_after_minutes: (cfg.stale_after_ms() / 60_000) as u32, test_hour_path });
+            app.manage(AppState { tx, ambient_fps: cfg.ambient_fps });
             let handle = app.handle().clone();
             std::thread::Builder::new()
                 .name("office-worker".into())

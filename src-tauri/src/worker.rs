@@ -5,7 +5,7 @@ use crate::toast;
 use crate::watcher::OfficeWatcher;
 use office_core::notify::{Flush, Notifier};
 use office_core::story::StoryView;
-use office_core::{Config, DismissResult, Dismissals, Delta, Office, Snapshot, SystemProbe, TimelineView};
+use office_core::{Config, DismissResult, Dismissals, Delta, Office, Snapshot, SystemProbe};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
@@ -21,7 +21,6 @@ pub enum WorkerMsg {
     // codex: the quota worker uses the existing native toast thread.
     QuotaAlert(office_core::quota_alert::QuotaNotice),
     Snapshot(Sender<Snapshot>),
-    Timeline { session_id: String, new_since: Option<i64>, reply: Sender<Option<TimelineView>> },
     /// Fase 1: «Dar por terminada». Replies true only when the session was hidden.
     Dismiss { session_id: String, reply: Sender<bool> },
     /// Fase 1: the story of one session (ids and numbers), for the history.
@@ -122,9 +121,6 @@ pub fn run(app: AppHandle, cfg: Config, rx: Receiver<WorkerMsg>, mut watcher: Op
             }
             Ok(WorkerMsg::Snapshot(reply)) => {
                 let _ = reply.send(office.snapshot());
-            }
-            Ok(WorkerMsg::Timeline { session_id, new_since, reply }) => {
-                let _ = reply.send(office.timeline(&session_id, new_since));
             }
             Ok(WorkerMsg::Dismiss { session_id, reply }) => {
                 let (result, delta) = office.dismiss(&session_id, now_ms());

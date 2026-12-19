@@ -220,11 +220,6 @@ pub fn usage_mark(app: AppHandle, what: String, session_id: Option<String>, tab:
     mark(&app, UsageEvent::Action { what, session, tab });
 }
 
-#[tauri::command]
-pub fn get_usage_status(state: tauri::State<'_, UsageHost>) -> UsageStatus {
-    state.status()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
