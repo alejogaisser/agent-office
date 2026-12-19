@@ -65,6 +65,9 @@ interface Diagnostics {
   relay: { from: string; to: string; progress: number; tone: "gold" | "violet" } | null;
   pulse: string | null;
   pulseTone: "gold" | "violet" | null;
+  tris: number;
+  lod: { near: number; mid: number; far: number };
+  workerMs: number;
 }
 
 const controls = new WeakMap<WorldApi, { diagnostics(): Diagnostics; zoom(value: number): void }>();
@@ -176,7 +179,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   const meshes = islandMeshes(scene, islandSurfaces(materials, phase, aoStrength));
   const recipes = new Map<RecipeId, MeshedRecipe>();
   const pending: (() => void)[] = [];
-  let meshReady = false, meshError = "", workerMs = 0, handoffMs = 0;
+  let meshReady = false, meshError = "", workerMs = 0, workerElapsedMs = 0, handoffMs = 0;
   let previewMetrics: IslandMetrics | undefined;
   let precompileMs = 0, warmupMs = 0;
   let graphicsReadyMs = 0;
@@ -210,6 +213,9 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   let activePulseTone: Diagnostics["pulseTone"] = null;
   let diagnosticRoutes: Diagnostics["routes"] = [];
   let visibleWork = 0;
+  let shadowFocus: Island | undefined;
+  let shadowRadius = 0;
+  let lodMoving = false;
 
   function showLabel(agent: IslandModel): void {
     let label = labels.get(agent.agentId);
@@ -250,7 +256,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     if (!model) return [];
     const first = islands.get(model.main.agentId);
     if (!first) return [];
-    if (islands.size <= 6 || (import.meta.env.DEV && useCapturePose && pose === "overview")) {
+    if (islands.size <= 12 || (import.meta.env.DEV && useCapturePose && pose === "overview")) {
       return [...islands.values()];
     }
     const result = new Set<Island>([first]);
@@ -284,6 +290,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       ? camera.position.clone().sub(orbit.target).normalize() : OVERVIEW_DIRECTION;
     const speaker = featured ? undefined : islands.get(focus ?? "")?.center;
     const to = fitPerspective(points, view, camera.aspect, height >= 680, speaker, close);
+    orbit.maxDistance = Math.max(MAX_DISTANCE, to.offset.length(), camera.position.distanceTo(orbit.target));
     const from = { target: orbit.target.clone(), offset: camera.position.clone().sub(orbit.target) };
     const same = from.target.distanceToSquared(to.target) + from.offset.distanceToSquared(to.offset) < 1e-5;
     if (same) return;
@@ -491,7 +498,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     if (["+", "="].includes(event.key)) offset.radius /= 1.12;
     if (["-", "−"].includes(event.key)) offset.radius *= 1.12;
     offset.phi = MathUtils.clamp(offset.phi, orbit.minPolarAngle, orbit.maxPolarAngle);
-    offset.radius = MathUtils.clamp(offset.radius, MIN_DISTANCE, MAX_DISTANCE);
+    offset.radius = MathUtils.clamp(offset.radius, MIN_DISTANCE, orbit.maxDistance);
     applyPose({ target: orbit.target.clone(), offset: new Vector3().setFromSpherical(offset) });
     schedule();
   });
@@ -721,10 +728,6 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     const work = bucket.get("work");
     if (work) work.length = 0;
     visibleWork = 0;
-    const nearestLight = [...islands.values()].find((island) => island.model.agentId === model?.activeAgentId);
-    const lightCenter = nearestLight?.center.clone().multiplyScalar(0.46) ?? new Vector3();
-    sunlight.target.position.copy(lightCenter);
-    sunlight.position.copy(lightCenter).add(sunDirection);
     for (const island of islands.values()) {
       const { top } = island.recipe;
       const progress = island.building === null ? 1 : clamp((now - island.building) / BUILD);
@@ -741,6 +744,52 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
 
     upload("work");
     worldDirty = false;
+  }
+
+  function updateDetail(now: number): void {
+    const main = islands.get(model?.main.agentId ?? "");
+    let focused = (mode === "island" ? islands.get(selectedIsland ?? "") : undefined)
+      ?? islands.get(focus ?? "") ?? main;
+    if (import.meta.env.DEV && useCapturePose) {
+      focused = pose === "island-close" ? [...islands.values()].find((island) => island !== main) ?? main : main;
+    }
+    if (mode === "manual") {
+      let nearest = Infinity;
+      for (const island of islands.values()) {
+        const distance = island.center.distanceToSquared(orbit.target);
+        if (distance < nearest) {
+          nearest = distance;
+          focused = island;
+        }
+      }
+    }
+    if (focused !== shadowFocus) {
+      shadowFocus = focused;
+      if (focused) {
+        const { halfX, halfZ, top, bottom } = focused.recipe;
+        const center = focused.center.clone().setY((top + bottom) * 0.5);
+        const extent = Math.hypot(halfX, (top - bottom) * 0.5, halfZ);
+        shadowRadius = extent * 1.2;
+        const distance = extent * 2 + 10;
+        sunlight.position.copy(sunDirection).setLength(distance).add(center);
+        sunlight.target.position.copy(center);
+        const shadow = sunlight.shadow.camera;
+        shadow.left = shadow.bottom = -shadowRadius;
+        shadow.right = shadow.top = shadowRadius;
+        shadow.near = distance - shadowRadius;
+        shadow.far = distance + shadowRadius;
+        shadow.updateProjectionMatrix();
+      } else shadowRadius = 0;
+      renderer.shadowMap.needsUpdate = true;
+    }
+    const focalPixels = height / (2 * Math.tan(MathUtils.degToRad(camera.fov / 2)));
+    lodMoving = false;
+    for (const [id, island] of islands) {
+      const pixels = focalPixels * Math.max(...island.recipe.footprint) / Math.max(1, island.center.distanceTo(camera.position));
+      const state = meshes.update(id, pixels, now, !reduced.matches, island === focused);
+      lodMoving ||= state.blending;
+      if (state.changedShadow) renderer.shadowMap.needsUpdate = true;
+    }
   }
 
   function updateEffects(now: number): void {
@@ -822,6 +871,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     const started = measureBuild ? performance.now() : 0;
     const animated = ambient && fps > 0 && !reduced.matches;
     const moving = cameraFrame(now);
+    updateDetail(now);
     const building = [...islands.values()].some((island) => island.building !== null);
     if (treeDirty || building) renderer.shadowMap.needsUpdate = true;
     const shouldAnimate = queued.length > 0 || pulsesUntil.size > 0 || building;
@@ -856,7 +906,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     calls = renderer.info.render.calls;
     frames++;
     treeDirty = false;
-    if (moving) schedule();
+    if (moving || lodMoving) schedule();
     else if (animated && shouldAnimate) schedule(Math.max(4, 1000 / Math.max(12, fps) - 3));
     else if (pulsesUntil.size) schedule(Math.max(4, Math.min(...Array.from(pulsesUntil.values(), ({ end }) => end)) - now + 1));
   }
@@ -1084,13 +1134,16 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       relay: activeRelay,
       pulse: activePulse,
       pulseTone: activePulseTone,
+      tris: renderer.info.render.triangles,
+      workerMs,
+      lod: meshes.stats().lod,
     }),
     zoom(value) {
       if (!Number.isFinite(value)) return;
       const next = Math.min(2.5, Math.max(0.66, value));
       if (next === zoom) return;
       const offset = camera.position.clone().sub(orbit.target);
-      offset.setLength(MathUtils.clamp(offset.length() * zoom / next, MIN_DISTANCE, MAX_DISTANCE));
+      offset.setLength(MathUtils.clamp(offset.length() * zoom / next, MIN_DISTANCE, orbit.maxDistance));
       zoom = next;
       manualInput();
       applyPose({ target: orbit.target.clone(), offset });
@@ -1200,6 +1253,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       for (const recipe of data.recipes) recipes.set(recipe.id, recipe);
       handoffMs = performance.now() - started;
       workerMs = data.durationMs;
+      workerElapsedMs = data.elapsedMs;
       if (import.meta.env.DEV) previewMetrics = data.previewMetrics;
       worker?.terminate();
       try {
@@ -1236,6 +1290,11 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
         meshError,
         previewMetrics,
         workerMs,
+        workerElapsedMs,
+        ...meshes.stats(),
+        footprints: [...recipes.values()].map(({ id, footprint }) => ({ id, footprint })),
+        shadow: { id: shadowFocus?.model.agentId, radius: shadowRadius, size: sunlight.shadow.mapSize.x,
+          texel: shadowRadius * 2 / sunlight.shadow.mapSize.x },
         handoffMs,
         precompileMs,
         warmupMs,
@@ -1264,7 +1323,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
           colliding: [...islands.values()].filter((island) => islandBox(island).containsPoint(camera.position)).length,
           flying: !!flight,
         },
-        settled: meshReady && !flight && !orbitMoving && queued.length === 0 && pulsesUntil.size === 0
+        settled: meshReady && !flight && !orbitMoving && !lodMoving && queued.length === 0 && pulsesUntil.size === 0
           && ![...islands.values()].some((island) => island.building !== null)
           && ![...routes.values()].some((route) => route.building !== null),
       }),

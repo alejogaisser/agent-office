@@ -12,12 +12,17 @@ export interface RecipeMesh {
 }
 
 type Bounds = Omit<ReturnType<typeof makeIsland>, "blocks">;
-export interface MeshedRecipe extends Bounds {
+export interface MeshLevel {
+  solid: RecipeMesh;
+  liquid: RecipeMesh;
+}
+
+export interface MeshedRecipe extends Bounds, MeshLevel {
   blocks: Float64Array<ArrayBuffer>;
   terraceStart: number;
   terraceEnd: number;
-  solid: RecipeMesh;
-  liquid: RecipeMesh;
+  detail: [MeshLevel, MeshLevel];
+  footprint: [number, number];
 }
 
 const cube = new BoxGeometry(1, 1, 1);
@@ -41,12 +46,13 @@ function packMesh(mesh: ReturnType<typeof meshBuffer>): RecipeMesh {
   };
 }
 
-export function meshBlocks(blocks: Block[], kinds: VoxelKind[], halfX: number, halfZ: number) {
+export function meshBlocks(blocks: Block[], kinds: VoxelKind[], halfX: number, halfZ: number, step = 1) {
   const layers = new Map(kinds.map((kind, layer) => [kind, layer]));
   // Padding keeps lookup coordinates collision-free when sampling a cell outside a face.
-  const strideZ = 2 * Math.ceil(halfX) + 3;
-  const strideY = strideZ * (2 * Math.ceil(halfZ) + 3);
-  const key = (x: number, y: number, z: number) => x + y * strideY + z * strideZ;
+  const strideZ = 2 * Math.ceil(halfX / step) + 3;
+  const strideY = strideZ * (2 * Math.ceil(halfZ / step) + 3);
+  const key = (x: number, y: number, z: number) =>
+    Math.round(x / step) + Math.round(y / step) * strideY + Math.round(z / step) * strideZ;
   const full = new Map(blocks.filter(({ size }) => size === undefined).map(
     ({ x, y, z, kind }) => [key(x, y, z), kind],
   ));
@@ -58,7 +64,7 @@ export function meshBlocks(blocks: Block[], kinds: VoxelKind[], halfX: number, h
   const packed = new Float64Array(blocks.length * 4);
   let terraceStart = -1, terraceEnd = -1;
   blocks.forEach(({ x, y, z, size, kind, shade }, index) => {
-    const scale = size ?? 1;
+    const scale = size ?? step;
     if (y === 0) {
       if (terraceStart < 0) terraceStart = index * 4;
       terraceEnd = (index + 1) * 4;
@@ -68,7 +74,7 @@ export function meshBlocks(blocks: Block[], kinds: VoxelKind[], halfX: number, h
     const mesh = flowing ? liquid : solid;
     for (let face = 0; face < 24; face += 4) {
       const nx = normals.getX(face), ny = normals.getY(face), nz = normals.getZ(face);
-      const exposedCell = key(x + nx, y + ny, z + nz);
+      const exposedCell = key(x, y, z) + nx + ny * strideY + nz * strideZ;
       const neighbor = size === undefined ? full.get(exposedCell) : undefined;
       // Water does not cast shadows. Keep adjacent solid faces for the depth pass.
       if (neighbor && !isMist(neighbor) && (flowing || !isLiquid(neighbor))) continue;
@@ -107,5 +113,44 @@ export function meshRecipe(id: RecipeId, kinds: VoxelKind[]): MeshedRecipe {
 }
 
 export function meshRecipeData({ blocks, ...bounds }: ReturnType<typeof makeIsland>, kinds: VoxelKind[]): MeshedRecipe {
-  return { ...bounds, ...meshBlocks(blocks, kinds, bounds.halfX, bounds.halfZ) };
+  const near = meshBlocks(blocks, kinds, bounds.halfX, bounds.halfZ);
+  return {
+    ...bounds, ...near,
+    detail: [meshCoarse(blocks, kinds, bounds, 2), meshCoarse(blocks, kinds, bounds, 4)],
+    footprint: [2 * bounds.halfX, 2 * bounds.halfZ],
+  };
+}
+
+function meshCoarse(blocks: Block[], kinds: VoxelKind[], bounds: Bounds, step: number): MeshLevel {
+  const minX = Math.floor(-bounds.halfX / step);
+  const minY = Math.floor(bounds.bottom / step);
+  const minZ = Math.floor(-bounds.halfZ / step);
+  const width = Math.ceil(bounds.halfX / step) - minX + 1;
+  const height = Math.ceil(bounds.top / step) - minY + 1;
+  const depth = Math.ceil(bounds.halfZ / step) - minZ + 1;
+  const bins = width * height * depth;
+  const count = new Uint8Array(bins);
+  const weighted = new Uint8Array(bins * kinds.length);
+  const kindIndex = new Map(kinds.map((kind, i) => [kind, i]));
+  for (const { x, y, z, kind } of blocks) {
+    const ix = Math.floor(x / step) - minX, iy = Math.floor(y / step) - minY, iz = Math.floor(z / step) - minZ;
+    const bin = (iy * depth + iz) * width + ix;
+    count[bin]++;
+    weighted[bin * kinds.length + kindIndex.get(kind)!]++;
+  }
+  const coarse: Block[] = [];
+  const half = (step - 1) * 0.5;
+  for (let bin = 0; bin < count.length; bin++) {
+    if (count[bin] < (step === 2 ? 2 : 5)) continue;
+    const start = bin * kinds.length;
+    let winner = 0;
+    for (let i = 1; i < kinds.length; i++) if (weighted[start + i] > weighted[start + winner]) winner = i;
+    const ix = bin % width, iz = Math.floor(bin / width) % depth, iy = Math.floor(bin / (width * depth));
+    coarse.push({
+      x: (ix + minX) * step + half, y: (iy + minY) * step + half, z: (iz + minZ) * step + half,
+      kind: kinds[winner],
+    });
+  }
+  const { solid, liquid } = meshBlocks(coarse, kinds, bounds.halfX + step, bounds.halfZ + step, step);
+  return { solid, liquid };
 }

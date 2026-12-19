@@ -1967,7 +1967,29 @@ async function islasScenario() {
   await hold(args.hold === true || args.hold === undefined ? Number(args.seconds ?? 600) : Number(args.hold));
 }
 
+async function lodScenario() {
+  const s = makeSession(0, "lod", { display: "Sim LOD 12 islas", startedAgo: 0 });
+  console.log("READY lod");
+  await hold(Number(args["phase-seconds"] ?? 5));
+  const roles = [...ROLES, ["general-purpose", "General"],
+    ["gaisser-agents:product-spec", "Definir producto"], ["gaisser-agents:game-programmer", "Programar"],
+    ["gaisser-agents:software-security-reviewer", "Revisar"], ["gaisser-agents:content-writer", "Escribir"]];
+  for (const [index, role] of roles.entries()) {
+    spawnSub(s, index, { role, background: true, idle: args.idle === true });
+    await sleep(550);
+  }
+  if (args.idle === true) {
+    append(s.main, [endTurn(), stopHook()], "LOD idle");
+    setRegistry(s, "idle");
+  }
+  console.log("EXPECT islands=12");
+  await hold(Number(args.seconds ?? 600));
+}
+
 switch (scenario) {
+  case "lod":
+    await lodScenario();
+    break;
   case "islas":
     await islasScenario();
     break;

@@ -3,36 +3,36 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { parseArgs, isDeepStrictEqual } from "node:util";
 import {
-  cellAt, decodeGrid, encodeGrid, gridIndex, material as m, measureGrid, neighbors,
+  cellAt, decodeGrid, encodeGrid, gridIndex, material as m, measureGrid, neighbors, occupiedCells,
 } from "../ui/src/scene/baked/grid.mjs";
 
 const directory = new URL("../ui/src/scene/baked/", import.meta.url);
 const { values } = parseArgs({
-  options: { seed: { type: "string", default: "1" }, check: { type: "boolean" } },
+  options: { seed: { type: "string", default: "1" }, check: { type: "boolean" }, roles: { type: "boolean" } },
 });
 const seed = Number(values.seed);
 if (!/^[1-9]\d*$/.test(values.seed) || !Number.isInteger(seed) || seed > 0xffffffff) {
   throw new Error("La semilla tiene que ser un entero entre 1 y 4294967295");
 }
 
-function hash(x, z, salt) {
-  let value = seed ^ Math.imul(x, 0x27d4eb2d) ^ Math.imul(z, 0x165667b1) ^ Math.imul(salt, 0x9e3779b1);
-  value = Math.imul(value ^ (value >>> 16), 0x7feb352d);
-  value = Math.imul(value ^ (value >>> 15), 0x846ca68b);
-  return ((value ^ (value >>> 16)) >>> 0) / 0x100000000;
-}
+function generate(seed) {
+  function hash(x, z, salt) {
+    let value = seed ^ Math.imul(x, 0x27d4eb2d) ^ Math.imul(z, 0x165667b1) ^ Math.imul(salt, 0x9e3779b1);
+    value = Math.imul(value ^ (value >>> 16), 0x7feb352d);
+    value = Math.imul(value ^ (value >>> 15), 0x846ca68b);
+    return ((value ^ (value >>> 16)) >>> 0) / 0x100000000;
+  }
 
-function noise(x, z, scale, salt) {
-  const u = x / scale, v = z / scale;
-  const ix = Math.floor(u), iz = Math.floor(v);
-  const blend = (t) => t * t * (3 - 2 * t);
-  const mix = (a, b, t) => a + (b - a) * t;
-  const dx = blend(u - ix), dz = blend(v - iz);
-  return mix(mix(hash(ix, iz, salt), hash(ix + 1, iz, salt), dx),
-    mix(hash(ix, iz + 1, salt), hash(ix + 1, iz + 1, salt), dx), dz);
-}
+  function noise(x, z, scale, salt) {
+    const u = x / scale, v = z / scale;
+    const ix = Math.floor(u), iz = Math.floor(v);
+    const blend = (t) => t * t * (3 - 2 * t);
+    const mix = (a, b, t) => a + (b - a) * t;
+    const dx = blend(u - ix), dz = blend(v - iz);
+    return mix(mix(hash(ix, iz, salt), hash(ix + 1, iz, salt), dx),
+      mix(hash(ix, iz + 1, salt), hash(ix + 1, iz + 1, salt), dx), dz);
+  }
 
-function generate() {
   const grid = { seed, width: 55, height: 47, depth: 51, minX: -27, minY: -27, minZ: -25,
     cells: new Uint8Array(55 * 47 * 51) };
   const columns = new Map();
@@ -148,7 +148,7 @@ function generate() {
   return grid;
 }
 
-const grid = generate();
+const grid = generate(seed);
 const bytes = encodeGrid(grid);
 const decoded = decodeGrid(bytes);
 if (!isDeepStrictEqual(grid, decoded)) throw new Error("El RLE no reconstruye la grilla");
@@ -160,14 +160,41 @@ if (seed === 1 && !(report.ratio >= 1.3 && report.ratio <= 2 && report.drips.len
   throw new Error("La grilla de prueba no cumple los criterios de F4");
 }
 
-const file = new URL(`test-${seed}.rle`, directory);
-const existing = (() => {
-  try { return readFileSync(file); }
-  catch (error) { if (error.code === "ENOENT") return null; throw error; }
-})();
-if (!existing?.equals(bytes)) {
-  if (values.check) throw new Error("El archivo horneado falta o quedó desactualizado");
-  mkdirSync(directory, { recursive: true });
+function writeGrid(file, bytes) {
+  let current;
+  try { current = readFileSync(file); }
+  catch (error) { if (error.code !== "ENOENT") throw error; }
+  if (current?.equals(bytes)) return;
+  if (values.check) throw new Error(`Grilla ausente o desactualizada: ${fileURLToPath(file)}`);
+  mkdirSync(new URL(".", file), { recursive: true });
   writeFileSync(file, bytes);
 }
-console.log(`Grilla horneada en ${fileURLToPath(file)}`);
+
+writeGrid(new URL(`test-${seed}.rle`, directory), bytes);
+if (values.roles) {
+  const profiles = [
+    ["observatorio", 96, 80, 171], ["estudio", 48, 44, 223], ["taller", 56, 46, 277],
+    ["banco", 48, 48, 331], ["radar", 40, 40, 397], ["archivo", 54, 48, 449],
+    ["puesto", 44, 52, 503], ["refugio", 42, 40, 557],
+  ];
+  for (const [role, width, depth, roleSeed] of profiles) {
+    const source = generate(roleSeed);
+    const occupied = occupiedCells(source);
+    const bounds = occupied.reduce(([minX,maxX,minZ,maxZ],{x,z}) =>
+      [Math.min(minX,x),Math.max(maxX,x),Math.min(minZ,z),Math.max(maxZ,z)],
+      [Infinity,-Infinity,Infinity,-Infinity]);
+    const scaled = { seed: roleSeed, width, depth, height: source.height, minX: -width / 2,
+      minY: source.minY, minZ: -depth / 2, cells: new Uint8Array(width * depth * source.height) };
+    const [minX,maxX,minZ,maxZ] = bounds;
+    for (let y = 0; y < scaled.height; y++) for (let z = 0; z < depth; z++) for (let x = 0; x < width; x++) {
+      const oldX = Math.round(minX + (maxX-minX) * x / (width-1));
+      const oldZ = Math.round(minZ + (maxZ-minZ) * z / (depth-1));
+      const value = cellAt(source, oldX, y + source.minY, oldZ);
+      // The existing buildings and trees are layered on this base by the worker.
+      if (value !== m.trunk && value !== m.leaves) scaled.cells[(y * depth + z) * width + x] = value;
+    }
+    const baked = encodeGrid(scaled);
+    writeGrid(new URL(`roles/${role}.rle`, directory), baked);
+    console.log(JSON.stringify({ role, width, depth, bytes: baked.length }));
+  }
+}

@@ -1,8 +1,14 @@
 import { BufferAttribute, BufferGeometry, Color, Group, Mesh, type Scene } from "three";
 import type { Island } from "./voxel-layout";
-import type { RecipeMesh } from "./voxel-mesh";
+import type { MeshLevel, RecipeMesh } from "./voxel-mesh";
 import type { RecipeId } from "./voxel-recipes";
 import { islandDepthMaterial, islandSurfaces, type IslandUniforms } from "./voxel-surfaces";
+
+const steps = ["near", "mid", "far"] as const;
+const blendMs = 190;
+const working = new Color(1, 1, 1);
+const dormant = new Color(0.43, 0.46, 0.53);
+type Part = Mesh<BufferGeometry, ReturnType<ReturnType<typeof islandSurfaces>["create"]>>;
 
 function geometryFor(mesh: RecipeMesh): BufferGeometry {
   const geometry = new BufferGeometry();
@@ -15,19 +21,64 @@ function geometryFor(mesh: RecipeMesh): BufferGeometry {
   return geometry;
 }
 
-const working = new Color(1, 1, 1);
-const dormant = new Color(0.43, 0.46, 0.53);
+function levelShapes({ solid, liquid }: MeshLevel): BufferGeometry[] {
+  return [geometryFor(solid), geometryFor(liquid)];
+}
+
+function detailFor(pixels: number, previous: number | undefined): number {
+  if (previous === 0 && pixels >= 280) return 0;
+  if (pixels >= 325) return 0;
+  if (previous === 2 && pixels < 140) return 2;
+  if (pixels < 112) return 2;
+  return 1;
+}
 
 export function islandMeshes(scene: Scene, surfaces: ReturnType<typeof islandSurfaces>) {
-  const geometry = new Map<RecipeId, BufferGeometry[]>();
-  const instances = new Map<string, { id: RecipeId; group: Group; uniforms: IslandUniforms }>();
+  const geometry = new Map<RecipeId, BufferGeometry[][]>();
+  const instances = new Map<string, ReturnType<typeof createInstance>>();
   let primer: ReturnType<typeof createParts> | undefined;
 
-  function disposeGroup(group: Group): void {
-    for (const mesh of group.children as Mesh<BufferGeometry, ReturnType<typeof surfaces.create>>[]) {
-      mesh.material.dispose();
-      mesh.customDepthMaterial?.dispose();
+  function createParts(shapes: BufferGeometry[], top: number, flat: boolean) {
+    const uniforms: IslandUniforms = {
+      cut: { value: top }, tint: { value: working }, dormant: { value: false },
+      flat: { value: flat }, fade: { value: 1 }, outgoing: { value: false },
+    };
+    const group = new Group();
+    shapes.forEach((shape, i) => {
+      if (!shape.index?.count) return;
+      const liquid = i === 1;
+      const mesh = new Mesh(shape, surfaces.create(uniforms, liquid));
+      mesh.userData.liquid = liquid;
+      mesh.frustumCulled = false;
+      if (!liquid) mesh.customDepthMaterial = islandDepthMaterial(uniforms);
+      group.add(mesh);
+    });
+    return { group, uniforms };
+  }
+
+  function createInstance(recipe: Island["recipe"]) {
+    let shapes = geometry.get(recipe.id);
+    if (!shapes) {
+      shapes = [recipe, ...recipe.detail].map(levelShapes);
+      geometry.set(recipe.id, shapes);
     }
+    const group = new Group();
+    const levels = shapes.map((shape, i) => createParts(shape, recipe.top, i === 2));
+    for (const level of levels) {
+      level.group.visible = false;
+      group.add(level.group);
+    }
+    return { id: recipe.id, group, levels, current: undefined as number | undefined, outgoing: null as number | null,
+      started: 0, blend: 1, pixels: 0 };
+  }
+
+  function disposeGroup(group: Group): void {
+    group.traverse((object) => {
+      if (!(object instanceof Mesh)) return;
+      const part = object as Part;
+      part.material.dispose();
+      part.customDepthMaterial?.dispose();
+    });
     scene.remove(group);
   }
 
@@ -38,34 +89,7 @@ export function islandMeshes(scene: Scene, surfaces: ReturnType<typeof islandSur
     instances.delete(id);
   }
 
-  function shapesFor(recipe: Island["recipe"]): BufferGeometry[] {
-    let shapes = geometry.get(recipe.id);
-    if (!shapes) {
-      shapes = [geometryFor(recipe.solid), geometryFor(recipe.liquid)];
-      geometry.set(recipe.id, shapes);
-    }
-    return shapes;
-  }
-
-  function createParts(shapes: BufferGeometry[], top: number) {
-    const uniforms: IslandUniforms = {
-      cut: { value: top }, tint: { value: working }, dormant: { value: false },
-    };
-    const group = new Group();
-    shapes.forEach((shape, i) => {
-      if (!shape.index?.count) return;
-      const liquid = i === 1;
-      const mesh = new Mesh(shape, surfaces.create(uniforms, liquid));
-      mesh.castShadow = !liquid;
-      mesh.receiveShadow = true;
-      mesh.frustumCulled = false;
-      if (!liquid) mesh.customDepthMaterial = islandDepthMaterial(uniforms);
-      group.add(mesh);
-    });
-    return { group, uniforms };
-  }
-
-  function whileAttached(group: Group, run: () => void): void {
+  function attached(group: Group, run: () => void): void {
     scene.add(group);
     try {
       run();
@@ -76,55 +100,106 @@ export function islandMeshes(scene: Scene, surfaces: ReturnType<typeof islandSur
 
   return {
     precompile(cube: BufferGeometry, compile: () => void) {
-      primer ??= createParts([cube, cube], 0);
-      whileAttached(primer.group, compile);
+      primer ??= createParts([cube, cube], 0, false);
+      attached(primer.group, compile);
     },
     prime(recipe: Island["recipe"], draw: () => void) {
-      // The retained materials keep the shared programs alive across session switches.
-      const shapes = shapesFor(recipe);
-      primer ??= createParts(shapes, recipe.top);
+      const shapes = [recipe, ...recipe.detail].map(levelShapes);
+      geometry.set(recipe.id, shapes);
+      primer ??= createParts(shapes[0], recipe.top, false);
       primer.uniforms.cut.value = recipe.top;
-      primer.group.children.forEach((child, index) => {
-        (child as Mesh).geometry = shapes[index];
-      });
-      for (const shape of shapes) shape.setDrawRange(0, 3);
-      try {
-        whileAttached(primer.group, draw);
-      } finally {
-        for (const shape of shapes) shape.setDrawRange(0, Infinity);
+      for (const [index, child] of primer.group.children.entries()) {
+        const part = child as Part;
+        part.castShadow = index === 0;
+        part.receiveShadow = true;
+      }
+      // Upload Main's three buffers during boot, drawing only one triangle of each.
+      for (const level of shapes) {
+        for (const shape of level) shape.setDrawRange(0, 3);
+        primer.group.children.forEach((child, index) => { (child as Part).geometry = level[index]; });
+        try {
+          attached(primer.group, draw);
+        } finally {
+          for (const shape of level) shape.setDrawRange(0, Infinity);
+        }
       }
     },
     reconcile(islands: Map<string, Island>) {
       for (const id of instances.keys()) if (!islands.has(id)) remove(id);
       for (const [id, island] of islands) {
-        const recipe = island.recipe;
         const previous = instances.get(id);
-        if (previous?.id === recipe.id) {
+        if (previous?.id === island.recipe.id) {
           previous.group.position.copy(island.center);
           continue;
         }
         remove(id);
-        const instance = { id: recipe.id, ...createParts(shapesFor(recipe), recipe.top) };
-        const { group } = instance;
-        group.name = `island:${id}`;
-        group.position.copy(island.center);
-        scene.add(group);
+        const instance = createInstance(island.recipe);
+        instance.group.name = "island:" + id;
+        instance.group.position.copy(island.center);
+        scene.add(instance.group);
         instances.set(id, instance);
       }
     },
     apply(island: Island, cut: number) {
-      const { uniforms } = instances.get(island.model.agentId)!;
+      const { levels } = instances.get(island.model.agentId)!;
       const off = island.model.mark === "done";
-      uniforms.cut.value = cut;
-      uniforms.dormant.value = off;
-      uniforms.tint.value = off ? dormant : working;
+      for (const { uniforms } of levels) {
+        uniforms.cut.value = cut;
+        uniforms.dormant.value = off;
+        uniforms.tint.value = off ? dormant : working;
+      }
+    },
+    update(id: string, pixels: number, now: number, animate: boolean, shadow: boolean) {
+      const instance = instances.get(id)!;
+      instance.pixels = pixels;
+      const previous = instance.current;
+      if (instance.outgoing !== null && (!animate || now - instance.started >= blendMs)) instance.outgoing = null;
+      if (instance.outgoing === null) {
+        // A close view spends full geometry on its focus island.
+        const next = Math.max(shadow ? 0 : 1, detailFor(pixels, previous));
+        instance.current = next;
+        if (animate && previous !== undefined && previous !== next) {
+          instance.outgoing = previous;
+          instance.started = now;
+        }
+      }
+      const outgoing = instance.outgoing;
+      const blend = outgoing === null ? 1 : Math.max(0, Math.min(1, (now - instance.started) / blendMs));
+      instance.blend = blend;
+      // Keep one caster during the crossfade. Both visible levels may receive it.
+      const shadowLevel = outgoing !== null && blend < 0.5 ? outgoing : instance.current;
+      let changedShadow = false;
+      instance.levels.forEach(({ group, uniforms }, index) => {
+        group.visible = index === instance.current || index === outgoing;
+        uniforms.fade.value = blend;
+        uniforms.outgoing.value = index === outgoing;
+        for (const child of group.children) {
+          const part = child as Part;
+          const cast = shadow && index === shadowLevel && !part.userData.liquid;
+          changedShadow ||= part.castShadow !== cast;
+          part.castShadow = cast;
+          part.receiveShadow = shadow;
+        }
+      });
+      return { blending: outgoing !== null, changedShadow };
+    },
+    stats() {
+      const lod = { near: 0, mid: 0, far: 0 };
+      const details = [];
+      for (const [id, instance] of instances) {
+        const level = steps[instance.current ?? 0];
+        lod[level]++;
+        details.push({ id, level, from: instance.outgoing === null ? null : steps[instance.outgoing],
+          blend: instance.blend, pixels: instance.pixels });
+      }
+      return { lod, details };
     },
     builds: () => geometry.size,
-    dormant: (id: string) => instances.get(id)?.uniforms.dormant.value ?? false,
+    dormant: (id: string) => instances.get(id)?.levels[0].uniforms.dormant.value ?? false,
     dispose() {
       for (const id of instances.keys()) remove(id);
       if (primer) disposeGroup(primer.group);
-      for (const shapes of geometry.values()) for (const shape of shapes) shape.dispose();
+      for (const levels of geometry.values()) for (const shapes of levels) for (const shape of shapes) shape.dispose();
       surfaces.dispose();
     },
   };

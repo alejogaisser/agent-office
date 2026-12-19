@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "prebuild": "node ../scripts/bake-islands.mjs",
+    "prebuild": "node ../scripts/bake-islands.mjs --roles",
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
     "test:chat": "node ../scripts/test-chat.mjs",
