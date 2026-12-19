@@ -116,9 +116,6 @@ pub struct Config {
     pub finished_max_minutes: u32,
     #[serde(default)]
     pub notify: NotifyConfig,
-    // graphics: optional clock override in HH:MM.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub test_hour: Option<String>,
     /// Local usage log (no content). On by default; `usageLog: false` turns it off.
     #[serde(default = "d_true")]
     pub usage_log: bool,
@@ -149,7 +146,6 @@ impl Default for Config {
             relay_window_seconds: d_relay(),
             finished_max_minutes: d_finished(),
             notify: NotifyConfig::default(),
-            test_hour: None,
             usage_log: true,
             // codex: quota threshold default.
             quota_alert_threshold: d_quota_alert_threshold(),
