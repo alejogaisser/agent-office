@@ -127,7 +127,7 @@ fn control_hook_output_keeps_every_field_and_replaces_answers() {
     input["answers"] = json!({ "viejo": "x" });
     let out = hook_output(&input, &answers(&[("¿Qué color?", "Verde"), ("¿Qué frutas?", "Pera, Uva")]));
     let h = &out["hookSpecificOutput"];
-    assert_eq!(h["hookEventName"], "PreToolUse");
+    assert_eq!(h["hookEventName"], "PreToolUseX");
     assert_eq!(h["permissionDecision"], "allow");
     let mut expected = input.clone();
     expected["answers"] = json!({ "¿Qué color?": "Verde", "¿Qué frutas?": "Pera, Uva" });
