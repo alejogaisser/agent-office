@@ -56,7 +56,13 @@ writeFileSync(entry, [
   `export { FIELD_OF_VIEW, OVERVIEW_DIRECTION, fitPerspective, hitIsland, islandBox, islandBounds, keepCameraClear } from ${src("voxel-camera.ts")};`,
   `export { recipeIds } from ${src("voxel-recipes.ts")};`,
   `export { voxelKinds } from ${src("voxel-materials.ts")};`,
-  `export { PerspectiveCamera, Ray, Vector3 } from "three";`,
+  `export { islandSurfaces } from ${src("voxel-surfaces.ts")};`,
+  `export { createVoxelSky } from ${src("voxel-sky.ts")};`,
+  `export { createLife } from ${src("voxel-life.ts")};`,
+  `export { WIND_AMPLITUDE, islandLift, quantize, worldClocks } from ${src("voxel-motion.ts")};`,
+  `export { STAGE_BYTES, stageTasks, takeStage } from ${src("voxel-islands.ts")};`,
+  `export { voxelMaterial } from ${src("voxel-materials.ts")};`,
+  `export { BoxGeometry, Color, PerspectiveCamera, Ray, Scene, ShaderLib, Vector3 } from "three";`,
 ].join("\n"));
 const out = join(dir, "scene.mjs");
 await esbuild.build({ entryPoints: [entry], bundle: true, format: "esm", platform: "neutral", outfile: out, logLevel: "error",
@@ -64,6 +70,7 @@ await esbuild.build({ entryPoints: [entry], bundle: true, format: "esm", platfor
 const scene = await import(pathToFileURL(out).href);
 rmSync(dir, { recursive: true, force: true });
 const { Vector3, Ray, PerspectiveCamera, voxelKinds } = scene;
+const { BoxGeometry, Color, Scene, ShaderLib } = scene;
 
 const rlePath = (id) => join(root, `ui/src/scene/baked/roles/${id}.rle`);
 const loadGrid = (id) => decodeGrid(readFileSync(rlePath(id)));
@@ -339,6 +346,101 @@ check("route.ends", () => {
         `${from}→${to}: extremo fuera de ${island.model.agentId}`);
     }
   }
+});
+
+// --- fixes-e: the clocks of «Mundo vivo» and the staged upload ---
+check("water.clock", () => {
+  const phases = new Set();
+  for (const now of [1000, 4321, 9999]) {
+    const off = scene.worldClocks(now, true, { world: false, agents: true });
+    ok(off.world === 0 && off.wind === 0 && off.live === false, `world:false → ${JSON.stringify(off)}`);
+    ok(scene.islandLift("main", off.phase, off.live) === 0, "el flotado no es 0 exacto con world:false");
+    phases.add(off.phase);
+    const on = scene.worldClocks(now, true, { world: true, agents: true });
+    ok(on.world === on.phase && on.live && on.wind === scene.WIND_AMPLITUDE, `world:true → ${JSON.stringify(on)}`);
+  }
+  ok(phases.size === 3, "la fase no cambia con world:false");
+  const still = scene.worldClocks(4321, false, { world: true, agents: true });
+  ok(still.phase === 0 && still.world === 0 && still.wind === 0 && !still.live && !still.agents, JSON.stringify(still));
+});
+
+const time = { value: 0 }, flow = { value: 0 };
+const materials = new Map(voxelKinds.map((kind) => [kind, scene.voxelMaterial(kind, time)]));
+const surfaces = scene.islandSurfaces(materials, time, 1, { value: 1 }, { value: 0 }, { value: 1 }, { value: new Vector3(1, 1, 1) }, flow);
+
+check("water.surfaces", () => {
+  const state = { cut: { value: 0 }, tint: { value: new Color() }, dormant: { value: false }, flat: { value: false },
+    fade: { value: 1 }, outgoing: { value: false }, islandLift: { value: 0 } };
+  for (const liquid of [true, false]) {
+    const stub = { uniforms: {}, vertexShader: ShaderLib.standard.vertexShader, fragmentShader: ShaderLib.standard.fragmentShader };
+    surfaces.create(state, liquid).onBeforeCompile(stub);
+    ok(stub.uniforms.voxelTime === (liquid ? flow : time), `${liquid ? "líquido" : "sólido"}: voxelTime no sigue ${liquid ? "flow" : "time"}`);
+    if (liquid) {
+      const names = new Set([...(stub.vertexShader + stub.fragmentShader).matchAll(/uniform\s+float\s+(\w*ime\w*)/g)].map((m) => m[1]));
+      ok([...names].join() === "voxelTime", `uniforms de tiempo en el agua: ${[...names]}`);
+    }
+  }
+});
+
+check("water.sky", () => {
+  const sky = scene.createVoxelSky(new Vector3(0, 1, 0), flow);
+  ok(sky.mesh.material.uniforms.skyTime === flow, "skyTime no sigue flow");
+});
+
+check("water.life", () => {
+  const recipe = byId.get("observatorio");
+  const life = scene.createLife(new Scene(), new BoxGeometry(1, 1, 1));
+  life.setRecipes([{ id: "main", recipe, center: { x: 0, y: 0, z: 0 } }]);
+  life.update(1, new Map(), () => "near", false);
+  const a = life.stats();
+  life.update(7.5, new Map(), () => "near", false);
+  const b = life.stats();
+  ok(a.spray.count === 0 && b.spray.count === 0 && a.puffs.meanX === b.puffs.meanX, `apagado: gotas ${a.spray.count}/${b.spray.count}, x ${a.puffs.meanX}/${b.puffs.meanX}`);
+  life.update(1, new Map(), () => "near", true);
+  const c = life.stats();
+  life.update(7.5, new Map(), () => "near", true);
+  const d = life.stats();
+  ok(d.spray.count > 0 && c.puffs.meanX !== d.puffs.meanX, `encendido: gotas ${d.spray.count}, x ${c.puffs.meanX}/${d.puffs.meanX}`);
+});
+
+const uploadedNone = () => false;
+check("stage.plan", () => {
+  for (const recipe of batch.recipes) {
+    const tasks = scene.stageTasks(recipe, uploadedNone);
+    const arrays = new Set(tasks.map((t) => t.array));
+    ok(arrays.size === tasks.length, `${recipe.id}: arrays repetidos`);
+    let total = 0;
+    for (const level of [recipe, ...recipe.detail]) for (const mesh of [level.solid, level.liquid]) {
+      if (!mesh.indices.length) continue;
+      for (const array of [mesh.positions, mesh.normals, mesh.uvs, mesh.surfaces, mesh.occlusion, mesh.indices]) {
+        total += array.byteLength;
+        ok(arrays.has(array), `${recipe.id}: falta un array`);
+      }
+    }
+    ok(tasks.reduce((n, t) => n + t.bytes, 0) === total, `${recipe.id}: bytes`);
+    for (const [i, t] of tasks.entries()) {
+      if (t.name === "position") continue;
+      const first = tasks.findIndex((o) => o.level === t.level && o.part === t.part);
+      ok(tasks[first].name === "position" && first < i, `${recipe.id}: position no va primero`);
+    }
+    const queue = [...tasks];
+    while (queue.length) {
+      const taken = scene.takeStage(queue, scene.STAGE_BYTES);
+      ok(taken.length === 1 || taken.reduce((n, t) => n + t.bytes, 0) <= scene.STAGE_BYTES, `${recipe.id}: tanda sobre el presupuesto`);
+    }
+  }
+  const main = batch.recipes.find((r) => r.id === "observatorio");
+  const marked = new WeakSet();
+  for (const task of scene.stageTasks(main, uploadedNone)) marked.add(task.array);
+  ok(scene.stageTasks(main, (a) => marked.has(a)).length === 0, "Main marcado da tareas");
+});
+
+check("stage.cost", () => {
+  return batch.recipes.map((recipe) => {
+    const bytes = scene.stageTasks(recipe, uploadedNone).reduce((n, t) => n + t.bytes, 0);
+    const frames = (() => { const q = scene.stageTasks(recipe, uploadedNone); let n = 0; while (q.length) { scene.takeStage(q, scene.STAGE_BYTES); n++; } return n; })();
+    return recipe.id === "observatorio" ? `${recipe.id} ${(bytes / 1048576).toFixed(1)} MB precargado: 0 tareas de subida` : `${recipe.id} ${(bytes / 1048576).toFixed(1)} MB/${frames} cuadros`;
+  }).join(", ");
 });
 
 // Last of the batch: the transfer empties the original buffers.

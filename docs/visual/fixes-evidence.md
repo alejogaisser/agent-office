@@ -289,3 +289,72 @@ Atardecer `main-close`: `5ab09cb1fc17…` (`waterFog=0.15`); AC15 re-medido: dí
 Por qué cambian: con `qa-ambient=0` la captura asentada es el **último cuadro que pidió alguna animación**. El guion tiene relevos a islas nuevas; con `LAUNCH` cada uno termina 610 ms antes, así que el último cuadro cae ~610 ms antes en el reloj falso (`frames` 170 → 132: 38 cuadros ≈ 633 ms a 60 fps) y con él cambia la fase del ambiente (flotación de las islas, escalón del agua, deriva de las nubes): diferencias en toda la imagen (en `overview` el 80 % de los píxeles igual y la mayoría del resto ±1). Bisección: el estado de trabajo completo con `LAUNCH` → `2c792e78…`; con `createVoxelSky(…, phase)` en vez de `worldPhase` → el mismo `2c792e78…` (el reloj del mundo no cambia nada con el mundo vivo); con el despegue vuelto a `route.building + BUILD` → `7f429fed…`, **el hash de fixes-c**: la cadena borrada, el reloj del mundo y el paseo precalculado no cambian ningún píxel. Las capturas de `--fixture lod` (sin relevos) dan los hashes de fixes-c.
 
 Capturas en `/mnt/project-files/visual/fixes/`: `fixesd-{hero,overview,main-close,island-close,atardecer-main-close}.png` y `fixesd-water-off-on.png`.
+
+## fixes-e · cierre en Windows: agua, alta por tramos, relevo con margen
+
+`BASE_E` = `050fd20` («WIP handoff»). Entorno web: Chromium headless (SwiftShader), reloj falso salvo `measure-adds`. Playwright 1.65.1 (el worktree no lo traía: copiado a `ui/node_modules`, ignorado por git, sin tocar `package.json`). RAM y CPU solo informativos; «Mundo vivo» apagado **no** quieta faroles ni ventanas (decisión 1 de F10, confirmada); la precarga de las 8 recetas en GPU se acepta (VRAM informada, sin límite).
+
+### Cambios
+
+- `voxel-motion.ts`: `worldClocks()` puro (fase, reloj del mundo, viento, `live`, personajes). `index.ts` lo usa en `draw()`; DEV `stats().clocks`.
+- `voxel-islands.ts`: cola de subida por tramos (`STAGE_BYTES` 4 MiB, `stageTasks`, `takeStage`, `prefetch`, `stage`, `ready`, `pending`, `stageStats`, `stageScene`). Una geometría de paso nunca se `dispose()`; los `BufferAttribute` reales se prestan y three sube cada buffer una sola vez. La isla entra a la escena con el programa compilado (`compileAsync`) y todos los buffers arriba, **más un cuadro de gracia** (desvío: sin él la isla quedaba oculta 1 cuadro en SwiftShader y AC33 pide ≥2; con `--stage all` no hay gracia).
+- `index.ts`: `withPixel`, `initTexture` de las texturas, precarga tras el arranque (`qa-prefetch=0` la apaga; `qa-stage=all` sube todo en un cuadro, comportamiento de fixes-d), ocultas = sin personaje, gotas, etiqueta, cubo `work`, anillo de pulso, picking ni oclusión de etiquetas; `settled` exige `pending()===0`; registro por cuadro del alta (`stats().adds`, `lastAdd`), `relayTimes`, `LAUNCH` = 150.
+- `voxel-surfaces.ts`: `textures()`. `voxel-debug.ts`: líneas F3 `alta`, `cuadros total`, `relevos` y `subida`.
+- Scripts: `test-scene.mjs` (`water.*`, `stage.*`), `test-ambient.mjs` (`f10b.water-off` reforzado, `fixes.stage`, `fixes.stage-reduced`, `relayTimes`), `measure-adds.mjs` (por cuadro), `capture-web.mjs` (`--stage all`), `capture-window.ps1` (`-Compare`, `-DiffOut`).
+
+### AC28 · `test:scene` (2,9 s)
+
+`CHECK water.clock ok`, `water.surfaces ok`, `water.sky ok`, `water.life ok`, `stage.plan ok` y los 20 anteriores. `stage.cost`: observatorio 15,4 MB (precargado: 0 tareas de subida), estudio 2,5 MB/1 cuadro, taller 4,4 MB/2, banco 2,5 MB/1, radar 1,6 MB/1, archivo 3,2 MB/1, puesto 3,9 MB/1, refugio 1,7 MB/1.
+
+### AC29/AC30 · agua en navegador y mutaciones
+
+`f10b.water-off ok`: `world:false` igual tras 3 s (+31 cuadros, `clocks.world=0`), `world:true` distinto (+31 cuadros, `clocks.world=144,92`), `lift` fija en 0 (`setMotionOverride`); 101 s reales.
+
+Mutaciones (revertidas; `git diff` sin rastro en esas líneas):
+- (a) `voxelTime: time` para líquidos → `FAIL water.surfaces: líquido: voxelTime no sigue flow`.
+- (b) `worldPhase.value = clocks.phase` → `FAIL f10b.water-off: con world:false el agua cambió en 3 s (31 cuadros, clocks={"phase":140.9…,"world":0,"wind":0}, lift fija)` sobre el recorte 362,273 18×50.
+
+### AC35 · alta por cuadro (`measure-adds.mjs 3`, reloj real, headless, 1280×800)
+
+Antes (BASE_E, una línea por alta, 3 corridas): MAIN `build` máx 6,1 ms, `total` máx 7,2 ms; warmup 175–192 ms. Después (3 corridas): `MAIN frames max=3 build max=6.3 total max=11.4`, `ALL build max=7.0`, warmup 112–184 ms (incluye texturas), subido 35,2 MB.
+
+Alta de Main (corrida 1): f1 build 3,6 stage 2,2 submit 0,6 total 6,4 (solo `compile`); f2 build 0,5 stage 3,7 submit 0,4 total 4,6 (4,16 MB de la precarga en 39 tareas); f3 build 2,2 stage 3,2 submit 0,8 total 6,2. Las otras altas: 2–3 cuadros, `build` máx 7,0, `total` máx 10,3, 0 bytes (ya subidos por la precarga). El headless no mide el costo de la GPU real: el veredicto de AC36 es del release.
+
+### AC32/AC33/AC34 · subida por tramos
+
+`fixes.stage ok (alta oculta 2 cuadros, subido 35.2 MB, pendiente 0)`; `fixes.stage-reduced ok (2 islas pasaron por oculta, completas desde su primer cuadro visible)`.
+
+### AC37 · mismo aspecto final (1280×800, `--at 45000`, 2 corridas iguales)
+
+| Pose | `--fase fixese` (2 corridas) | `--stage all` | `--stage all` + `LAUNCH` 250 | fixes-d re-medido aquí (BASE_E) | frames |
+|------|------|------|------|------|------|
+| hero | `05b52194…` | `05b52194…` | `2baa195b…` | `2baa195b…` | 126 / 126 / 132 / 132 |
+| overview | `0907e6f5…` | `0907e6f5…` | `3460519e…` | `3460519e…` | idem |
+| main-close | `9f937c6c…` | `9f937c6c…` | `3c1e491d…` | `3c1e491d…` | idem |
+| island-close | `962fd196…` | `962fd196…` | `5f856996…` | `5f856996…` | idem |
+
+`overlap=0` y `boot=worker` en las 4 poses. **Desvío:** los hashes de fixes-d anotados en el plan (`b930ef16…`, …) **no** se reproducen en esta máquina/Chromium ni siquiera con el código de BASE_E (worktree temporal de `050fd20`, `--fase fixesd`: `2baa195b…`, …). Con `--stage all` + `LAUNCH` 250 el código nuevo da **exactamente** los hashes del código de BASE_E medidos hoy, así que la subida por tramos no cambia ningún píxel. La diferencia entre la corrida normal y `--stage all` + 250 es solo `LAUNCH` (frames 126 contra 132: el último cuadro que pide animación cae 150 ms antes; fase del agua, flotación y nubes).
+
+### AC38 · cadena muerta
+
+`rg` de geometrías prohibidas: `rg=1` sin salida; referencias: `refs=1`; `git diff --name-status HEAD | grep -c '^D'` = 0. `ls`: existen `ui/src/debug.ts`, `ui/src/scene/{lighting,renderer,tweens}.ts` y `ui/src/tooltip.ts`; el plan escribe `ui/src/scene/tooltip.ts`, que nunca existió (ruta mal escrita, no es un borrado).
+
+### AC39 · relevo en headless
+
+`f10d.relay-new ok`: llega a 1280–1288 ms (umbral 1450 intacto; `grep -c "ms <= 1450"` = 1), despega a 160–168 ms con el puente a 7/33, puente completo a 832–840 ms, `relayTimes.fresh` 1283–1284 ms (a ≤20 ms del muestreado). `f10d.relay-existing`: 1128 ms. `f10d.messenger` y `f10d.end` ok.
+
+### Para el tester en release (AC27, AC31, AC36, AC40)
+
+Pendiente: AC27 (4 PNG de puentes), AC31 (`capture-window.ps1 -Compare/-DiffOut` con el recorte F11 135×435 y el subrecorte de agua), AC36 (3 arranques, línea F3 `alta main…` por cuadro, `measure-resources.ps1`) y AC40 (línea F3 `relevos nuevos`). Si un cuadro del alta de Main pasa de 16 ms: bajar `STAGE_BYTES` a 2 MiB y repetir (regla de 2 ciclos).
+
+### AC37 · `--fixture lod` y AC6 (informativo, 0029)
+
+`--fase fixese --fixture lod --pose overview,hero`: `tris=91755 calls=23` / `tris=237737 calls=23`, `df4ac282…` / `ae449968…`. Con `--stage all` (sin subida por tramos): `e67b1ba7…` / `7e8e8846…`, `tris=128299`/`393581`, `calls=24`, **idénticos** al código de BASE_E medido hoy (`--fase fixesd`: `e67b1ba7…` / `7e8e8846…`). La diferencia del modo normal es solo el último cuadro asentado (`frames` 9 contra 1: los cuadros de la precarga mueven el reloj falso; el cuadro final ya no lleva el pase de sombra, de ahí `tris` y `calls` menores); no cambia ninguna regla de dibujo.
+
+### AC2 · suites
+
+`test:world`, `test:chat`, `test:kit`, `test:citadel`, `test:roles`, `test:motion`, `test:scene`: sin `FAIL`. `test:ambient` completo (~75 min): todos `CHECK … ok` salvo un `FAIL f10b.spray: page.evaluate: TypeError: Cannot read properties of undefined (reading 'stats')` (`__aoScene` indefinido a mitad de la segunda parte, fixture `lod`); el caso suelto da `CHECK f10b.spray ok (Main 5 emisores, 60 gotas; 12 islas far sin gotas)`. Se anota como intermitente, sin causa encontrada (no se repitió en el segundo intento).
+
+### AC1, AC4, AC5
+
+`npm run typecheck && npm run build` → `exit=0`; ganchos DEV (`qa-worker|qaFail|__aoScene|qa-ambient|qa-stage|qa-prefetch`) en `dist`: `n=1` (ninguno); «No se pudo preparar el mundo» en 1 archivo; `check-tokens`: `TOKENS ok`, `STYLE ok`, `CONTRAST ok`.

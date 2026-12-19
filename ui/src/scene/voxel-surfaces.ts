@@ -1,6 +1,6 @@
 import {
   Color, DataArrayTexture, FrontSide, MeshDepthMaterial, MeshStandardMaterial, NearestFilter, RGBADepthPacking,
-  NearestMipmapLinearFilter, RGBAFormat, SRGBColorSpace, Vector3,
+  NearestMipmapLinearFilter, RGBAFormat, SRGBColorSpace, Vector3, type Texture,
 } from "three";
 import { mistStarts, tileVariants, voxelKinds, voxelTile, type VoxelKind } from "./voxel-materials";
 import { WIND_KINDS, WIND_PERIOD } from "./voxel-motion";
@@ -160,6 +160,10 @@ export function islandSurfaces(sources: Map<VoxelKind, MeshStandardMaterial>, ti
       + vec3(0.86, 1.0, 0.97) * (0.22 * streak)) * mistBrightness;
   `;
   return {
+    /** fixes-e: the two texture arrays, so the boot can upload them (`initTexture`) before any island needs them. */
+    textures(): Texture[] {
+      return [colors, normals];
+    },
     create(state: IslandUniforms, liquid: boolean): MeshStandardMaterial {
       const material = new MeshStandardMaterial({
         normalMap: liquid ? null : normalMap, emissive: 0xffffff, emissiveIntensity: liquid ? 0 : 1,

@@ -43,7 +43,7 @@ const PORT = 5173;
 const base = `http://localhost:${PORT}`;
 const T0 = Date.parse("2026-12-17T12:00:00Z");
 const ROLES = ["estudio", "taller", "banco", "radar", "archivo", "puesto", "refugio"];
-const USAGE = "uso: node scripts/capture-web.mjs --fase f<n>|fixes[a-z] [--pose hero,overview,main-close,island-close] [--at 45000] [--island-test 1 | --fixture lod | --kit 1 | --role <id>] [--labels 0] [--sky dia|atardecer] [--ambient 1] [--frames 1..60 --step 1..5000] [--motion world=0,agents=0,orbit=1]";
+const USAGE = "uso: node scripts/capture-web.mjs --fase f<n>|fixes[a-z] [--pose hero,overview,main-close,island-close] [--at 45000] [--island-test 1 | --fixture lod | --kit 1 | --role <id>] [--labels 0] [--sky dia|atardecer] [--ambient 1] [--frames 1..60 --step 1..5000] [--motion world=0,agents=0,orbit=1] [--stage all]";
 const CELL = { width: 426, height: 266 };
 /** F10d: `--frames` plays this many ms before --at on the fake clock instead of jumping (see capturePage). */
 const LEAD = 12000;
@@ -58,7 +58,7 @@ function usage(msg) {
 
 // --- arguments (validated before opening anything) ---
 const argv = process.argv.slice(2);
-const known = new Set(["--fase", "--pose", "--at", "--island-test", "--fixture", "--kit", "--role", "--labels", "--sky", "--ambient", "--frames", "--step", "--motion"]);
+const known = new Set(["--fase", "--pose", "--at", "--island-test", "--fixture", "--kit", "--role", "--labels", "--sky", "--ambient", "--frames", "--step", "--motion", "--stage"]);
 const values = new Map();
 for (let i = 0; i < argv.length; i++) {
   if (!known.has(argv[i])) usage(`argumento desconocido: ${argv[i]}`);
@@ -99,7 +99,11 @@ if (ambientValue !== undefined && ambientValue !== "1") usage("--ambient admite 
 const skyTag = sky === "atardecer" ? "-atardecer" : "";
 const baseName = (role !== undefined ? `${fase}-role-${role}` : kit ? `${fase}-kit`
   : testSeed === undefined ? fase : `${fase}-test${testSeed === "1" ? "" : `-${testSeed}`}`) + skyTag;
-const captureName = labelsValue === "0" && role === undefined ? `${baseName}-nolabels` : baseName;
+// fixes-e: `--stage all` uploads every island in one frame (`&qa-stage=all`, the fixes-d behavior), name suffix `-stageall`.
+const stageValue = values.get("--stage");
+if (stageValue !== undefined && stageValue !== "all") usage("--stage admite solo el valor all");
+const stageTag = stageValue === "all" ? "-stageall" : "";
+const captureName = (labelsValue === "0" && role === undefined ? `${baseName}-nolabels` : baseName) + stageTag;
 const poses = (values.get("--pose") ?? (testSeed || kit || role ? (role ? "main-close" : "hero") : POSES.join(","))).split(",").filter(Boolean);
 if (!poses.length) usage("--pose vacía");
 const framesText = values.get("--frames");
@@ -234,7 +238,7 @@ async function capturePage(page, pose, errors) {
   }
   const source = role ? `island=role&role=${role}` : kit ? "kit=1" : testSeed ? `island=test&seed=${testSeed}` : `fixture=${fixture}`;
   const restOff = ambientValue === "1" || frames > 0 ? "" : "&qa-ambient=0";
-  await page.goto(`${base}/?${source}${noLabels ? "&labels=0" : ""}&pose=${pose}&sky=${sky}${restOff}${motionQuery}`);
+  await page.goto(`${base}/?${source}${noLabels ? "&labels=0" : ""}&pose=${pose}&sky=${sky}${restOff}${motionQuery}${stageValue === "all" ? "&qa-stage=all" : ""}`);
   // Real-time polling from Node: waitForFunction would use the fake requestAnimationFrame.
   const deadline = Date.now() + 30000;
   for (;;) {

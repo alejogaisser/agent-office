@@ -154,3 +154,188 @@ Criterios:
 - AC24: Sin geometría prohibida ni cadena muerta. Check: `rg -n "SphereGeometry|CylinderGeometry|ConeGeometry|TorusGeometry|CapsuleGeometry|ExtrudeGeometry|bevel|EffectComposer|RenderPixelatedPass" ui/src/scene; echo rg=$?` y `rg -n "scene/(office|floorplan|themes|decor|props|walk|person|fibers|marker|labels|floor-occupancy|palette)\b|from \"\./(office|floorplan|themes|decor|props|walk|person|fibers|marker|labels|floor-occupancy|palette)\"" ui scripts -g '!node_modules' -g '!dist'; echo refs=$?`. Pass: `rg=1` sin salida y `refs=1`; AC1 y AC2 pasan.
 - AC25: Relevo a isla nueva ≤1,45 s. Check: `npm run -s test:ambient f10d.relay-new,f10d.relay-existing,f10d.messenger,f10d.end`. Pass: `f10d.relay-new`: paquete creado → llegada ≤1 450 ms (muestras cada 8 ms), puente visto a medio construir con el pájaro en vuelo, el pájaro nunca por delante de la punta (`progress ≤ shown/total`) y el puente completo antes o en la llegada; `f10d.relay-existing`: llegada en [1 100, 1 150] ms; `f10d.messenger` y `f10d.end` ok.
 - AC26: Capturas iguales. Check: AC3 con `--fase fixesd`. Pass: los 4 `sha256` iguales entre corridas e iguales a los de fixes-c (con el mundo vivo encendido `worldPhase` = `phase`, el paseo es el mismo y el relevo no está en la pose asentada); cualquier diferencia se explica.
+
+## fixes-e · cierre en Windows: agua, alta por tramos, relevo con margen
+
+Base `BASE_E` = HEAD de `visual/fixes` al empezar (commit «WIP handoff», se anota su SHA en la evidencia). Comunes AC1–AC6 con `<t>` = `fixese`. Un commit «fixes-e»; el PR único `visual/fixes` → `visual/f10` lo abre main.
+
+### Handoff
+
+#### Goal
+Con «Mundo vivo» apagado el agua queda quieta, y lo prueba un test rápido y el release. Cuando aparece una isla, su subida a la GPU se reparte en varios cuadros y ningún cuadro del alta de Main pasa de 16 ms en release. El pájaro de un relevo a isla nueva aterriza antes de 1.450 ms con margen. Los puentes de Main y la cadena muerta se cierran con evidencia, sin rediseño.
+
+#### Context
+- El worktree `C:\dev\agent-office-fixes` no tiene `ui/node_modules`: hay que correr `cd ui && npm ci` primero. three es **r170** (`ui/node_modules/three/src/constants.js`).
+- **Agua (revisado).** fixes-d cubre todos los relojes que mueven el agua: `voxelTime` de líquidos ← `flow` = `worldPhase` (`voxel-surfaces.ts` l.172, incluido el escalón `waterStep`), gotas `life.update(…, worldLive)`, flotación `islandLift(…, live)` (0 exacto), viento `wind.value` (solo `WIND_KINDS`, ninguno es líquido), nubes del cielo `skyTime` ← `worldPhase`, nubes bajas (`on ? t : 0`). Siguen el reloj del ambiente por diseño (F10, decisión 1 y D12): faroles, ventanas, amatista, el cubo `work` y el brillo del haz (con `strength` 0 no cambia). El recorte de F11 (`target/qa-visual/f11/bug-01-waterfall.png`, 135×435) incluye un farol arriba a la izquierda, así que no puede quedar idéntico píxel a píxel.
+- **Hueco del test.** `f10b.water-off` (recorte 18×50 en 362,273) solo probó que discrimina con un recorte anterior (362,255 18×60). Además, la mitad `world:true` cambia también por la flotación de la isla, así que no prueba el flujo del agua.
+- **Alta.** Hoy `prime()` (`voxel-islands.ts` l.113) sube a la GPU los 3 niveles de Main en el arranque, dibujando 1 triángulo por nivel en el tijeretazo 1×1 de `prepareGraphics`. Las otras 7 recetas suben en el primer cuadro que las dibuja, y sus niveles ocultos recién en el primer cambio de LOD. `reconcile()` agrega el grupo a la escena en el mismo `setWorld`. En r170 no existe una API pública para subir geometría:
+  - Los `ARRAY_BUFFER` suben en `WebGLObjects.update` cuando se proyecta una malla visible (`WebGLRenderer.js` l.1373).
+  - El índice sube en `WebGLBindingStates.setup`, solo si se dibuja (l.804). Sin `position` ni índice, el dibujo vuelve antes (l.800).
+  - `geometry.dispose()` borra los buffers GL de **todos** sus atributos (`WebGLGeometries.js` l.15–21).
+  - `compile(obj, camera, targetScene)` (l.938) prepara programas y no sube buffers. `compileAsync` (l.1034) es `compile` más una espera con `KHR_parallel_shader_compile`, o con `setTimeout(10)` si no lo hay.
+  - `initTexture(tex)` (l.2797).
+- **Medición.** `stats().adds` es solo DEV y mide un único cuadro (`measureBuild`). F3 (`voxel-debug.ts`) muestra solo el `buildMs` del último cuadro. `world-api.ts` no se toca: lo nuevo va por `Diagnostics` (`index.ts` l.76) y `LabelDiagnostics`.
+- **Relevo.** `LAUNCH` = 250 (`index.ts` l.46) da 1.384 ms en headless. En F11, los relevos a islas existentes tardaron en release ~30 ms más que en headless (1.125–1.158 ms contra 1.128). Con 250, el margen en release quedaría en unos 35 ms.
+- **Herramientas Windows.**
+  - `scripts/capture-window.ps1` captura `-Crop x,y,w,h` en píxeles físicos del cliente y `-Size WxH` lógicos, e imprime JSON con `hash` = SHA-256 de los bytes BGRA del recorte.
+  - `scripts/measure-resources.ps1` acepta `-ProcessId|-Name`, `-Seconds` y `-SampleMemory`, e imprime CPU % y RAM privada del árbol.
+  - Procedimiento del release igual que F11 (`f11-report.md`, introducción, hallazgo 2 y «Repetición»): `npm --prefix ui run build`, Tauri `build --no-bundle`, perfil vacío y `node scripts/simulate.mjs --root <dir> --scenario islas --phase-seconds 10 --repeat`.
+
+#### Constraints
+- Las de fixes-a…d siguen vigentes (0026/0028, V-AC5 sin rojo, 0029 informativo, ganchos solo DEV, sin dependencias nuevas). Por pedido de F11, RAM y CPU se informan y no bloquean.
+- No se rediseñan los puentes ni se toca `compose.mjs`/`.rle` (`roles sha256` igual). No se borran `debug.ts`, `tooltip.ts`, `renderer.ts`, `lighting.ts` ni `tweens.ts`.
+- La subida por tramos no cambia el aspecto final ni los tiempos de la obra. El reloj de la obra arranca en `relay` como hoy.
+
+#### Files to touch
+- `ui/src/scene/voxel-motion.ts` (modify): `worldClocks()` puro.
+- `ui/src/scene/voxel-islands.ts` (modify): cola de subida por tramos (`STAGE_BYTES`, `stageTasks`, `takeStage`, `prefetch`, `stage`, `ready`, `pending`, `stageStats`, `stageScene`).
+- `ui/src/scene/voxel-surfaces.ts` (modify): `islandSurfaces(...).textures()`.
+- `ui/src/scene/index.ts` (modify): relojes, subida y su gating, `initTexture`, registro por cuadro del alta, tiempos de relevo, `LAUNCH` = 150 y ganchos DEV `qa-stage` / `qa-prefetch`.
+- `ui/src/scene/voxel-debug.ts` (modify): líneas F3 `alta`, `relevos` y `subida`.
+- `scripts/test-scene.mjs` (modify): `water.*`, `stage.plan`, `stage.cost`.
+- `scripts/test-ambient.mjs` (modify): `f10b.water-off` reforzado, `fixes.stage`, `fixes.stage-reduced`, `relayTimes` en `f10d.relay-new`.
+- `scripts/measure-adds.mjs` (modify): salida por cuadro.
+- `scripts/capture-web.mjs` (modify): `--stage all`.
+- `scripts/capture-window.ps1` (modify): `-Compare <png>` y `-DiffOut <png>`.
+- `docs/visual/fixes-evidence.md` (modify): § fixes-e.
+
+#### Out of scope
+- Parpadeo de faroles y ventanas con «Mundo vivo» apagado (es del ambiente; ver Open questions).
+- Pérdida de contexto WebGL, cadencia en reposo (20 cuadros/s, 28 % de GPU), aviso de isla fuera de cuadro, borrar más código muerto y cable más claro para los puentes.
+
+#### Acceptance criteria
+Release = el ejecutable Tauri de este commit, ventana `-Size 1670x940` y evidencia en `target/qa-visual/fixes-e/`.
+- AC27: Puentes en release (AC21). Check: en release, día y `atardecer`, poses `main-close` y `hero` armadas como en F11 (`main-close-dia.png`, `hero-dia.png`). Se toman con `pwsh scripts/capture-window.ps1 -Size 1670x940 -Out target/qa-visual/fixes-e/puentes-<pose>-<cielo>.png`. Pass: existen los 4 PNG, sus líneas JSON están en la evidencia y la tabla de AC21 suma una columna «release» con pilones, cables y tablero. Queda la aprobación de Alejo; no bloquea el PR.
+- AC28: Test rápido de relojes. Check: `cd ui && time npm run -s test:scene`. Pass: `exit=0`, `real` < 10 s, y `CHECK water.clock ok`, `water.surfaces ok`, `water.sky ok` y `water.life ok` (paso 3), además de los 20 checks anteriores.
+- AC29: Agua en navegador, filtrado. Check: `cd ui && time npm run -s test:ambient f10b.water-off`. Pass: `exit=0` y `real` < 120 s. Imprime `CHECK f10b.water-off ok`, con `clocks.world=0` en la mitad apagada e igualdad tras 3 s con cuadros entre medio. La mitad encendida, con `setMotionOverride({lift:0})`, sale distinta: solo el agua puede cambiar.
+- AC30: El test discrimina. Check: dos mutaciones temporales, sin commit. (a) En `voxel-surfaces.ts`, `voxelTime: time` para los líquidos, y correr `test:scene`. (b) En `index.ts`, `worldPhase.value = clocks.phase`, y correr AC29. Pass: (a) `FAIL water.surfaces` y (b) `FAIL f10b.water-off: con world:false el agua cambió…` sobre el recorte **final** 362,273 18×50. Las dos líneas quedan en la evidencia; después, `git diff --stat` sin cambios en esos dos archivos.
+- AC31: Agua quieta en release. Check: interruptores «Mundo vivo», «Personajes» y «Giro automático» apagados, cara frontal de Main como en `bug-01-waterfall.png`, cámara asentada.
+  - Captura A: `capture-window.ps1 -Crop <F11>` con el recorte de 135×435 de F11 (coordenadas tomadas de la evidencia de F11 o reconstruidas sobre la misma pose; se anotan).
+  - Captura B, 3 s después: igual, más `-Compare A.png -DiffOut diff.png`.
+  - Lo mismo con el subrecorte `<agua>`: solo agua cayendo bajo el borde de Main, ≥20×150 px, sin farol, ventana ni haz; se anotan las coordenadas.
+  - Controles: «Mundo vivo» encendido, y movimiento reducido de Windows.
+  
+  Pass:
+  - `<agua>` apagado: `changedPx=0` (mismo `hash`).
+  - `<agua>` con el mundo vivo: `changedPx>0`.
+  - Recorte F11 con movimiento reducido: `changedPx=0`.
+  - Recorte F11 apagado: `changedPx` se anota frente a 28.511 y el `diff.png` muestra solo bloques de farol o ventana (informativo).
+  - `-Compare` de un PNG contra sí mismo da `changedPx=0`.
+- AC32: Plan de subida (Node). Check: `npm run -s test:scene | grep -E "stage\."`. Pass: `CHECK stage.plan ok` (paso 7). `stage.cost` lista por receta MB y cuadros a `STAGE_BYTES`, y marca Main como «precargado: 0 tareas de subida» (informativo).
+- AC33: Subida por tramos en navegador. Check: `test:ambient fixes.stage`. Pass:
+  - Con `qa-prefetch=0`, la primera isla nueva que no es Main está ≥2 cuadros en `stats().staging.hidden`.
+  - Cada cuadro sube `bytes ≤ STAGE_BYTES`, o una sola tarea.
+  - Mientras está oculta no tiene personaje, gotas, etiqueta visible, cubo `work` ni anillo de pulso.
+  - Queda `ready` ≥1 cuadro antes de que aterrice su pájaro.
+  - Sin `qa-prefetch`, tras asentarse: `staging.pending=0`, `uploadedBytes` = la suma de `stage.cost`, y cada alta posterior queda oculta ≤2 cuadros.
+  - 0 `pageerror`.
+- AC34: Movimiento reducido. Check: `test:ambient fixes.stage-reduced` (`reducedMotion:"reduce"`, `qa-prefetch=0`). Pass: la isla nueva está en `hidden` hasta `ready`, y en **todo** cuadro con ella visible `cuts[id].cut ≥ top` (completa desde su primer cuadro visible). Ningún polvo ni corte.
+- AC35: Alta por cuadro en web. Check: `node scripts/measure-adds.mjs 3`. Pass: `exit=0`; imprime una línea por cuadro de cada alta (`build`, `stage`, `submit`, `total`, `bytes`, `tasks`, `interval`). En las 3 corridas, `MAIN build max` ≤ 16 y `ALL build max` ≤ 16. `total` es informativo (SwiftShader).
+- AC36: Alta de Main en release ≤16 ms por cuadro. Check: 3 arranques del release con perfil vacío y F3 abierto, `simulate.mjs … --scenario islas --phase-seconds 10 --repeat`. Se lee la línea F3 `alta main…` de la primera aparición de Main (captura con `capture-window.ps1`). En paralelo: `pwsh scripts/measure-resources.ps1 -ProcessId <pid> -Seconds 60 -SampleMemory` durante el escenario, y otra vez 60 s en reposo. Pass: en los 3 arranques, todos los cuadros del alta de Main tienen `build` ≤ 16,0 y `total` ≤ 16,0 ms. La tabla por cuadro, las altas de Architect/Coder/Tester y los recursos (frente a F11: 922,6 MB y 1,67 %) quedan en la evidencia, informativos.
+- AC37: Mismo aspecto final. Check: AC3 con `--fase fixese`, dos veces, más una corrida con `--stage all`, y una con `--stage all` y `LAUNCH` puesto temporalmente en 250. Pass: mismos `sha256` entre las dos corridas. `--stage all` + `LAUNCH` 250 da los 4 hashes de fixes-d (`b930ef16…`, `2c792e78…`, `82bc826a…`, `35f10fe0…`). Toda diferencia entre las corridas default y `--stage all` se explica (`frames=` y fase del último cuadro, como en AC26). `--fixture lod` da los hashes de fixes-c/d.
+- AC38: Cadena muerta cerrada. Check: el `rg` de V-AC1 y el de referencias de AC24; `ls ui/src/debug.ts ui/src/scene/{tooltip,renderer,lighting,tweens}.ts; echo ls=$?`; `git diff --name-status $BASE_E..HEAD | grep -c '^D'`. Pass: `rg=1` sin salida, `refs=1`, `ls=0` y `0` borrados en fixes-e.
+- AC39: V-AC6 en headless con margen. Check: `test:ambient f10d.relay-new,f10d.relay-existing,f10d.messenger,f10d.end` y `grep -c "ms <= 1450" scripts/test-ambient.mjs`. Pass:
+  - El grep da `1`: el umbral del check sigue en 1.450.
+  - `f10d.relay-new ok` con `llega a <ms>` ≤ 1.350, `despega a <ms>` menor que `puente completo a <ms>`, y `stats().relayTimes.fresh` a ≤20 ms del valor muestreado.
+  - `relay-existing` en [1.100, 1.150].
+  - `messenger` y `end` ok.
+- AC40: V-AC6 en release. Check: corrida de AC36; línea F3 `relevos nuevos …` tras la primera delegación a Architect, Coder y Tester. Pass: los 3 valores son ≤ 1.450 ms (alta a pulso, misma definición que F11) y se anotan junto a la tabla de F11. `existentes` es informativo.
+
+### Design decisions and trade-offs
+1. **Presupuesto en bytes, no en tiempo.** `STAGE_BYTES` = 4 MiB por cuadro, con al menos una tarea por cuadro. Es determinista: con el reloj falso, `performance.now()` no avanza dentro de un cuadro, y los hashes no pueden depender de la máquina. Se ajusta con AC36: si un cuadro pasa de 16 ms, se baja a 2 MiB y se vuelve a medir.
+2. **Subida por atributo con una geometría de paso.** Una sola `BufferGeometry` de paso en una `stageScene` propia, sin luces ni niebla, con un `MeshBasicMaterial` precompilado. Lleva `position` de la parte más un atributo, o `position` más el índice. Se dibuja con `drawRange(0,3)` en el tijeretazo 1×1. Así sube un buffer por tarea: el mayor de Main es `voxelSurface` near, ~3 MB. Se rechazaron:
+   - Subir por geometría como `prime`: el sólido near de Main supera los 10 MB de una vez.
+   - Solo `compile`: no sube buffers.
+   - Dibujar la escena real en 1×1: los vértices de todas las islas se procesan igual.
+   - Un worker con OffscreenCanvas: otro contexto, sin buffers compartidos.
+   
+   **La geometría de paso nunca se `dispose()`:** borraría los buffers compartidos. Al vaciar la cola se le quitan los atributos.
+3. **Oculta hasta estar arriba; la obra no espera.** El grupo entra a la escena cuando su programa está listo (`compileAsync`) y todos los arrays de sus 3 niveles están subidos. El reloj de la obra, el puente y el pájaro siguen arrancando en `relay`. Lo oculto son los primeros cuadros de la subida, cuando la isla está 18 bloques abajo con el corte en el fondo. Se rechazó demorar la obra: ataría V-AC6 a la GPU.
+4. **Precarga tras el arranque.** `finishBoot` encola con baja prioridad las 8 recetas. Main ya está, por `prime`. Las altas posteriores y los cambios de LOD no suben nada, y un alta queda en «compilar» (≤2 cuadros). Cuesta la VRAM de todos los niveles (`uploadedBytes`, informativo) y unos cuadros después del arranque. Se rechazó precargar todo de una vez en el arranque: una tarea larga.
+5. **Texturas y programas en el arranque:** `initTexture` para `textures()` de las superficies y los `map`/`normalMap`/`emissiveMap` de `materials`. El `compileAsync` del grupo hace que un programa no cacheado no bloquee. Con `qa-stage=all` se usa `compile` síncrono para reproducir fixes-d.
+6. **Relojes puros.** `worldClocks()` concentra la regla de «Mundo vivo» y se prueba en Node. Los faroles siguen el ambiente; el veredicto binario en release usa el subrecorte de agua.
+7. **`LAUNCH` = 150.** Llega a ~1.284 ms en headless y ~1.320 en release: ~130 ms de margen. Despega con el puente en 6/33 (`ceil(33·150/860)`) y nunca lo pasa: el puente avanza a 1/860 por ms y el pájaro a 1/1100, con un adelanto máximo del pájaro de 41,7 ms (3,8 %) por el redondeo, frente al 17 % del puente.
+8. **Medición en producción.** Un registro chico del último alta y de los últimos relevos alimenta F3 (release sin DEV), sin tocar `world-api.ts`.
+
+### Risks and edge cases
+- `dispose()` de la geometría de paso o de un `BufferGeometry` compartido borra buffers en uso. Regla del paso 8; `dispose()` de `islandMeshes` primero vacía la geometría de paso.
+- `compileAsync` sin `KHR_parallel_shader_compile` (SwiftShader) resuelve por `setTimeout(10)`. Con el reloj falso eso pasa en el cuadro siguiente: es determinista.
+- Las consultas de islas ocultas tienen que filtrarse todas: personaje, gotas, etiqueta, `work`, anillo de pulso y picking. AC33 lo verifica.
+- Hashes: `LAUNCH` y los cuadros de la subida pueden correr el último cuadro asentado. AC37 lo separa por bisección. La lámina `--frames` de F10d (AC34 de F10) puede cambiar en el primer cuadro: no es un criterio común, se anota.
+- El primer cuadro visible en release puede seguir caro por algo no cubierto (pasada de sombra, VAO). Por eso `adds.frames` desglosa `stage`, `build` y `submit`. Si AC36 falla con 2 MiB, se frena y se informa con ese desglose (regla de 2 ciclos).
+- Pérdida de contexto: el conjunto `uploaded` queda viejo y la primera pasada sube en un cuadro, como hoy. Fuera de alcance.
+- Archivos que se editan mientras corre una suite: no tocar nada durante `test:ambient` (handoff).
+
+### Ordered steps
+**fixes-e**
+1. `cd ui && npm ci`. Anotar `BASE_E`. Medir el «antes» con `node scripts/measure-adds.mjs 3` y con la línea `buildMs` de F3 en el release (procedimiento de AC36).
+2. `voxel-motion.ts`: `export function worldClocks(now: number, animated: boolean, prefs: { world: boolean; agents: boolean }): { phase: number; world: number; wind: number; live: boolean; agents: boolean }`.
+   - `phase = animated ? quantize(now/1000) : 0`.
+   - `live = animated && prefs.world`.
+   - `world = live ? phase : 0`.
+   - `wind = live ? WIND_AMPLITUDE : 0`.
+   - `agents = animated && prefs.agents`.
+   
+   En `draw()`, reemplaza `t`, `worldLive`, `wind.value` y `worldPhase.value` por sus campos, sin cambio de resultado. DEV `stats().clocks = { phase, world, wind }`.
+3. `test-scene.mjs`: el bundle suma `islandSurfaces` y `voxelMaterial`, `createVoxelSky`, `createLife`, `worldClocks`/`islandLift`/`quantize`/`WIND_AMPLITUDE` y, de three, `ShaderLib`, `Scene` y `BoxGeometry`.
+   - `water.clock`: `now` ∈ {1000, 4321, 9999} con `world:false` da `world=0`, `wind=0`, `live=false`, `phase` distinto en cada `now` e `islandLift("main", phase, live) === 0`. Con `world:true`, `world === phase`. Con `animated:false`, todo en 0.
+   - `water.surfaces`: `create(state, true|false).onBeforeCompile(stub)`, donde `stub = { uniforms:{}, vertexShader: ShaderLib.standard.vertexShader, fragmentShader: ShaderLib.standard.fragmentShader }`. Para líquidos `uniforms.voxelTime === flow`; para sólidos, `=== time`. En el GLSL de líquidos, los `uniform float` cuyo nombre contiene `ime` son solo `voxelTime`.
+   - `water.sky`: `sky.mesh.material.uniforms.skyTime === flow`.
+   - `water.life`: Main en el origen, `update(1,…,"near",false)` y `update(7.5,…,false)` dan `spray.count` 0 y el mismo `puffs.meanX`. Con `on=true`: `spray.count > 0` y `meanX` distinto.
+4. `f10b.water-off`: `setMotionOverride({lift:0})` antes de las dos mitades. Con `world:false` se exige `stats().clocks.world === 0`; con `world:true`, `clocks.world > 0`. Mismo recorte; el mensaje suma `clocks` y `lift fija`. Después se corren las mutaciones de AC30 y se revierten.
+5. `capture-window.ps1`: `-Compare <png>` carga la referencia (tamaño distinto → `throw`) y cuenta los píxeles con algún canal B, G o R distinto. Suma `changedPx` y `compare` al JSON, solo si se pide. `-DiffOut <png>` escribe la máscara (cambiado en blanco, el resto en gris al 25 %).
+6. `voxel-surfaces.ts`: el objeto que devuelve `islandSurfaces` suma `textures(): Texture[]` → `[colors, normals]`.
+7. `voxel-islands.ts`, partes puras, exportadas:
+   - `STAGE_BYTES = 4 * 1024 * 1024`.
+   - `type StageTask = { kind: "compile"; id: string } | { kind: "upload"; recipe: RecipeId; level: 0|1|2; part: 0|1; name: "position"|"normal"|"uv"|"voxelSurface"|"voxelOcclusion"|"index"; array: ArrayBufferView; bytes: number }`.
+   - `stageTasks(recipe, uploaded: (a: ArrayBufferView) => boolean): StageTask[]`: niveles near→mid→far, sólido→líquido; en cada parte `position` primero y después el resto en el orden de `name`. Salta partes con `indices.length` 0 y arrays ya subidos.
+   - `takeStage(queue, budget): StageTask[]`: saca tareas mientras la suma de `bytes` no pase `budget` (las `compile` y las ya subidas cuestan 0) y saca al menos una.
+   - Check `stage.plan` en `test-scene.mjs`, para las 8 recetas:
+     - cada array no vacío de los 3 niveles aparece una sola vez;
+     - en cada parte, `position` va antes que el resto;
+     - la suma de `bytes` es el total de los arrays;
+     - vaciar la cola con `takeStage(…, STAGE_BYTES)` da tandas de ≤ `STAGE_BYTES` bytes o de una sola tarea;
+     - con todos los arrays de Main marcados, Main da 0 tareas.
+   - `stage.cost` imprime por receta los MB y los cuadros que necesita.
+8. `islandMeshes`, parte con estado:
+   - `uploaded = new WeakSet<ArrayBufferView>()`; `prime()` marca los arrays de Main.
+   - `reconcile()` crea la instancia como hoy pero **no** hace `scene.add`. La encola como `{compile,id}` seguida de las subidas de su receta, delante de la precarga y sin repetir arrays. Quitar una isla borra su `compile`.
+   - `prefetch(recipes)` encola las subidas al final.
+   - `stage(budget, io: { render(scene: Scene): void; compile(group: Group): Promise<unknown> | null }): { tasks; bytes }`:
+     - una `compile` llama `io.compile` una sola vez (`null` = listo);
+     - una `upload` arma la geometría de paso (`position` + atributo, o `position` + `setIndex`), `setDrawRange(0,3)`, `io.render(stageScene)` y marca `uploaded`;
+     - al final del paso, toda instancia con el programa listo y su receta subida va a `scene.add` y a `ready`;
+     - con la cola vacía, la geometría de paso suelta sus atributos.
+   - Se suman `ready(id)`, `pending()`, `stageStats()` → `{ pending, hidden: string[], uploadedBytes, last: { tasks, bytes } }` y el getter `stageScene`.
+9. `index.ts`:
+   - `withPixel(run)`: el guardado y restaurado de tijera y `shadowMap.needsUpdate` sale de `prepareGraphics` a esta función.
+   - En el arranque, `renderer.compile(meshes.stageScene, camera)` junto a `precompile`.
+   - `finishBoot`: `initTexture` (paso 5 del diseño) y `meshes.prefetch(recipes.values())`, salvo DEV `qa-prefetch=0` o `qa-stage=all`; después `schedule()`.
+   - `draw()`: después de `cameraFrame`, `meshes.stage(qaStageAll ? Infinity : STAGE_BYTES, { render: (s) => withPixel(() => renderer.render(s, camera)), compile: (g) => qaStageAll ? (renderer.compile(g, camera, scene), null) : renderer.compileAsync(g, camera, scene) })`, antes de `renderer.info.reset()`.
+   - `shown(id) = meshes.ready(id)`. `shownLevel(id) = shown(id) ? meshes.level(id) : "far"` va a `life.update` y `agents.update`, que ya saltan las islas far. `placeLabels`, el cubo `work` de `assemble`, el anillo de `pulsesUntil` y el doble clic saltan las islas `!shown`.
+   - Con `meshes.pending() > 0` se pide `schedule()` inmediato aunque no haya animación (también con movimiento reducido), y `settled` exige `pending() === 0`.
+10. Registro del alta: `setWorld` abre o extiende `currentAdd = { ids, frames: [] }`.
+    - Cada `draw()` con `currentAdd` mide `stageMs`, `buildMs` (el primero suma `layoutMs`), `submitMs`, `totalMs`, `bytes`, `tasks` e `intervalMs`.
+    - Se cierra en el primer cuadro en que todos los `ids` estaban `shown` antes de dibujar.
+    - Sale en DEV `stats().adds[i] = { ids, layoutMs, buildMs, submitMs, totalMs, frames }`, con las métricas de primer nivel como máximo sobre los cuadros, y en producción como `lastAdd`.
+    - Relevos: `relay()` guarda `created = performance.now()` en el `Relay` y `fresh = expanding`. Al llegar se calcula `performance.now() - created` en `relayTimes.fresh` o `existing` (últimos 3). `Diagnostics` suma `adds: lastAdd`, `relays: relayTimes` y `staging: stageStats()`.
+11. `voxel-debug.ts`: campos opcionales en `LabelDiagnostics` y estas líneas:
+    - `alta <ids> · <n> cuadros · build máx <x> · total máx <y> ms`
+    - `cuadros total <t1> <t2> … ms`
+    - `relevos nuevos <a> <b> <c> ms · existentes …`
+    - `subida <MB> MB · pendiente <k>`
+12. `LAUNCH = 150` y comentario nuevo (1.284/1.450, puente a 6/33).
+13. `measure-adds.mjs`: una línea por cuadro con sangría bajo cada alta, y al final `MAIN frames max=<n> build max=<ms> total max=<ms>` y `ALL build max=<ms>`. `capture-web.mjs`: `--stage all` → `&qa-stage=all`, con sufijo `-stageall` en el nombre.
+14. `test-ambient.mjs`: casos `fixes.stage` y `fixes.stage-reduced` (AC33, AC34). Muestras por cuadro con `samples(page, ms, 16, …)` sobre `staging`, `agents`, `spray.islands`, etiquetas, `cuts`, `pulses` y `routes`. En `f10d.relay-new`, el cruce con `relayTimes`; el umbral de 1.450 no se toca. Actualizar la cabecera.
+15. Correr AC1–AC6 y AC27–AC40, el release al final. Evidencia § fixes-e (antes y después por cuadro, recortes, F3, recursos). Commit «fixes-e».
+
+### Open questions and assumptions
+- Supuesto: «ningún cuadro >16 ms» se mide como CPU del cuadro (`build` + `submit`). `interval` entre cuadros se informa porque incluye esperas de GPU.
+- Supuesto: el veredicto del agua en release es el subrecorte sin faroles. Si Alejo quiere que «Mundo vivo» apagado también quiete faroles y ventanas, es un cambio de F10 (decisión 1): `time` de sólidos ← `worldPhase`, con 2 AC.
+- Supuesto: precargar las 8 recetas es aceptable en VRAM (0029, se informa `uploadedBytes`).
+- Si las coordenadas del recorte de F11 no quedaron registradas, se reconstruyen sobre la misma pose y se anotan.
+
+### Memory
+- Decisión a registrar al cerrar: «Cuando aparece una isla, su geometría sube a la GPU por tramos con presupuesto en bytes por cuadro (4 MiB) y la isla entra a la escena cuando todo está arriba. La obra no espera. Tras el arranque se precargan todas las recetas».
+- Lección propuesta: en three r170, `geometry.dispose()` borra los buffers GL de todos sus atributos aunque otra geometría los comparta. Una geometría de paso para subir buffers nunca se dispone: se vacía. Fuente: planificación de fixes-e.
+- Lección propuesta: un test de «quieto» con una mitad de control tiene que aislar la causa: con la isla flotando, la mitad encendida cambiaba igual aunque el agua estuviera congelada. Fuente: revisión de `f10b.water-off`.

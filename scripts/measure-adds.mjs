@@ -1,12 +1,16 @@
 #!/usr/bin/env node
 // fixes-d: main-thread cost of each island's first add (V-AC12, informative under 0029; F11 found Main's at 71.7 ms).
+// fixes-e: one line per frame of each add (the staged upload spreads it over several), `MAIN frames max=<n>
+// build max=<ms> total max=<ms>` and `ALL build max=<ms>`; exit 1 if a `build` is over 16 ms (total is informative).
 //
 //   node scripts/measure-adds.mjs [runs=3] [query=?fixture=islas&speed=3]
 //
 // Real clock (no page.clock: `buildMs` is 0 under the fake one), headless Chromium at 1280x800, one fresh context per
-// run. Reads `__aoScene.stats().adds` (DEV) after four adds: `layout` (setWorld), `build` (that + the draw before
-// `renderer.render`, the F3 «build»), `submit` (the render call) and `total`. Also the boot's `warmup` (prepareGraphics
-// and Main's walk). Output: one line per run and per add, then `MAIN build max=<ms> total max=<ms>`.
+// run. Reads `__aoScene.stats().adds` (DEV) after four adds: `layout` (setWorld), `stage` (the staged upload of that
+// frame), `build` (layout + the draw before `renderer.render`, without the stage; the F3 «build»), `submit` (the render
+// call) and `total` (stage + build + submit); `bytes` and `tasks` are the upload of the frame and `interval` the time
+// since the previous frame. Also the boot's `warmup` (prepareGraphics, Main's walk, textures). Add `&qa-stage=all` or
+// `&qa-prefetch=0` to the query for the other modes.
 // Vite: reuses one already answering on http://localhost:5173/, or starts one and stops it on exit.
 import path from "node:path";
 import http from "node:http";
@@ -55,7 +59,8 @@ async function ensureVite() {
 
 await ensureVite();
 const browser = await playwright.chromium.launch();
-let mainBuild = 0, mainTotal = 0, ok = true;
+let mainBuild = 0, mainTotal = 0, mainFrames = 0, allBuild = 0, ok = true;
+const f1 = (v) => v.toFixed(1);
 try {
   for (let r = 0; r < runs; r++) {
     const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 });
@@ -67,18 +72,22 @@ try {
     while (Date.now() < deadline) {
       s = await page.evaluate(() => {
         const x = window.__aoScene?.stats();
-        return x && { adds: x.adds, warmupMs: x.warmupMs, precompileMs: x.precompileMs, workerMs: x.workerMs };
+        return x && { adds: x.adds, warmupMs: x.warmupMs, precompileMs: x.precompileMs, workerMs: x.workerMs,
+          uploadedBytes: x.staging.uploadedBytes };
       }).catch(() => null);
       if (s?.adds?.length >= 4) break;
       await sleep(200);
     }
     if (!s?.adds?.length) { ok = false; console.log(`run ${r + 1}: sin altas en 90 s`); await context.close(); continue; }
-    console.log(`run ${r + 1} warmup=${s.warmupMs.toFixed(1)} precompile=${s.precompileMs.toFixed(1)} worker=${s.workerMs.toFixed(0)}`);
+    console.log(`run ${r + 1} warmup=${f1(s.warmupMs)} precompile=${f1(s.precompileMs)} worker=${s.workerMs.toFixed(0)} uploaded=${(s.uploadedBytes / 1048576).toFixed(1)}MB`);
     for (const a of s.adds) {
-      console.log(`  ${a.ids.join(",")} layout=${a.layoutMs.toFixed(1)} build=${a.buildMs.toFixed(1)} submit=${a.submitMs.toFixed(1)} total=${a.totalMs.toFixed(1)}`);
+      console.log(`  ${a.ids.join(",")} frames=${a.frames.length} layout=${f1(a.layoutMs)} stage max=${f1(a.stageMs)} build max=${f1(a.buildMs)} submit max=${f1(a.submitMs)} total max=${f1(a.totalMs)}`);
+      a.frames.forEach((f, i) => console.log(`    f${i + 1} build=${f1(f.buildMs)} stage=${f1(f.stageMs)} submit=${f1(f.submitMs)} total=${f1(f.totalMs)} bytes=${f.bytes} tasks=${f.tasks} interval=${f1(f.intervalMs)}`));
+      allBuild = Math.max(allBuild, a.buildMs);
       if (a.ids.includes("main")) {
         mainBuild = Math.max(mainBuild, a.buildMs);
         mainTotal = Math.max(mainTotal, a.totalMs);
+        mainFrames = Math.max(mainFrames, a.frames.length);
       }
     }
     await context.close();
@@ -87,5 +96,7 @@ try {
   await browser.close();
   stopVite();
 }
-console.log(`MAIN build max=${mainBuild.toFixed(1)} total max=${mainTotal.toFixed(1)}`);
+console.log(`MAIN frames max=${mainFrames} build max=${f1(mainBuild)} total max=${f1(mainTotal)}`);
+console.log(`ALL build max=${f1(allBuild)}`);
+if (mainBuild > 16 || allBuild > 16) { ok = false; console.log("FAIL: un cuadro con build > 16 ms"); }
 process.exit(ok ? 0 : 1);
