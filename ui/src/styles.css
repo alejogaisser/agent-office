@@ -649,6 +649,11 @@ body:has(.voxel-canvas) #dash {
     linear-gradient(168deg, var(--voxel-sky-top), var(--voxel-sky-horizon) 49%, var(--voxel-sky-low) 87%);
 }
 
+#scene.voxel-canvas:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
 .voxel-label {
   position: absolute;
   display: grid;

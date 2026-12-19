@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Deterministic screenshots of the island scene, from `vite dev`, for the agent (and humans) to look at.
 //
-//   node scripts/capture-web.mjs --fase f<n> [--pose hero,overview] [--at 45000]
+//   node scripts/capture-web.mjs --fase f<n> [--pose hero,overview,main-close,island-close] [--at 45000]
 //
 // Method: Playwright with a fake clock (page.clock): install, pauseAt, fastForward to --at ms of the fixture script,
 // then runFor until the scene settles. Date.now, performance.now, timers and requestAnimationFrame are all fake, so the
@@ -23,11 +23,11 @@ import { fileURLToPath } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
-const POSES = ["hero", "overview"];
+const POSES = ["hero", "overview", "main-close", "island-close"];
 const PORT = 5173;
 const base = `http://localhost:${PORT}`;
 const T0 = Date.parse("2026-12-17T12:00:00Z");
-const USAGE = "uso: node scripts/capture-web.mjs --fase f<n> [--pose hero,overview] [--at 45000]";
+const USAGE = "uso: node scripts/capture-web.mjs --fase f<n> [--pose hero,overview,main-close,island-close] [--at 45000]";
 
 function usage(msg) {
   if (msg) process.stderr.write(`${msg}\n`);
@@ -125,44 +125,59 @@ async function capture(browser, pose) {
   try {
     const page = await context.newPage();
     const errors = [];
-    page.on("pageerror", (e) => errors.push(String(e.message ?? e)));
-    await page.clock.install({ time: T0 });
-    await page.clock.pauseAt(T0 + 1000);
-    await page.goto(`${base}/?fixture=islas&pose=${pose}`);
-    // Real-time polling from Node: waitForFunction would use the fake requestAnimationFrame.
-    const deadline = Date.now() + 30000;
-    for (;;) {
-      const ready = await page.evaluate(() => !!(window.__ao?.world?.()?.sessionId) && !!window.__aoScene).catch(() => false);
-      if (ready) break;
-      if (Date.now() > deadline) { process.stderr.write(`${pose}: la escena no cargó en 30 s\n`); return { code: 3 }; }
-      await sleep(50);
+    let navigations = 0;
+    page.on("framenavigated", (frame) => {
+      if (frame === page.mainFrame()) navigations++;
+    });
+    try {
+      return await capturePage(page, pose, errors);
+    } catch (error) {
+      // Vite can reload a fresh page while it optimizes the scene's imports.
+      if (navigations > 1) return { retry: true };
+      throw error;
     }
-    await page.evaluate(() => document.fonts.ready.then(() => true));
-    await page.clock.fastForward(at);
-    await page.clock.runFor(3000);
-    const stats = () => page.evaluate(() => window.__aoScene.stats());
-    let s = await stats();
-    for (let i = 0; i < 20 && !s.settled; i++) {
-      await page.clock.runFor(500);
-      s = await stats();
-    }
-    if (s.fit === "WebGL no disponible") { process.stderr.write(`${pose}: WebGL no disponible\n`); return { code: 4 }; }
-    if (!s.settled) { process.stderr.write(`${pose}: escena sin asentar\n`); return { code: 3 }; }
-    if (errors.length) { process.stderr.write(`${pose}: errores de página:\n${errors.map((e) => `  ${e}`).join("\n")}\n`); return { code: 5 }; }
-    const labels = await page.evaluate(() => [...document.querySelectorAll(".voxel-label")]
-      .filter((el) => getComputedStyle(el).visibility === "visible").length);
-    const png = await page.screenshot({ animations: "disabled" });
-    const dir = path.join(repo, "target", "qa-visual");
-    fs.mkdirSync(dir, { recursive: true });
-    const file = path.join(dir, `${fase}-${pose}.png`);
-    fs.writeFileSync(file, png);
-    const sha = crypto.createHash("sha256").update(png).digest("hex");
-    const rel = path.relative(repo, file).split(path.sep).join("/");
-    console.log(`${fase}-${pose} ${rel} sha256=${sha} tris=${s.tris} calls=${s.calls} voxels=${s.voxels} islands=${s.islands} labels=${labels} frames=${s.frames} buildMs=0.0(reloj congelado)`);
-    return { code: 0 };
   } finally {
     await context.close();
   }
+}
+
+async function capturePage(page, pose, errors) {
+  page.on("pageerror", (e) => errors.push(String(e.message ?? e)));
+  await page.clock.install({ time: T0 });
+  await page.clock.pauseAt(T0 + 1000);
+  await page.goto(`${base}/?fixture=islas&pose=${pose}`);
+  // Real-time polling from Node: waitForFunction would use the fake requestAnimationFrame.
+  const deadline = Date.now() + 30000;
+  for (;;) {
+    const ready = await page.evaluate(() => !!(window.__ao?.world?.()?.sessionId) && !!window.__aoScene).catch(() => false);
+    if (ready) break;
+    if (Date.now() > deadline) { process.stderr.write(`${pose}: la escena no cargó en 30 s\n`); return { code: 3 }; }
+    await sleep(50);
+  }
+  await page.evaluate(() => document.fonts.ready.then(() => true));
+  await page.clock.fastForward(at);
+  await page.clock.runFor(3000);
+  const stats = () => page.evaluate(() => window.__aoScene.stats());
+  let s = await stats();
+  for (let i = 0; i < 20 && !s.settled; i++) {
+    await page.clock.runFor(500);
+    s = await stats();
+  }
+  if (s.fit === "WebGL no disponible") { process.stderr.write(`${pose}: WebGL no disponible\n`); return { code: 4 }; }
+  if (!s.settled) { process.stderr.write(`${pose}: escena sin asentar\n`); return { code: 3 }; }
+  if (errors.length) { process.stderr.write(`${pose}: errores de página:\n${errors.map((e) => `  ${e}`).join("\n")}\n`); return { code: 5 }; }
+  const labels = await page.evaluate(() => [...document.querySelectorAll(".voxel-label")]
+    .filter((el) => getComputedStyle(el).visibility === "visible").length);
+  const png = await page.screenshot({ animations: "disabled" });
+  const dir = path.join(repo, "target", "qa-visual");
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, `${fase}-${pose}.png`);
+  fs.writeFileSync(file, png);
+  if (pose === "hero") fs.writeFileSync(path.join(dir, `${fase}.png`), png);
+  const sha = crypto.createHash("sha256").update(png).digest("hex");
+  const rel = path.relative(repo, file).split(path.sep).join("/");
+  console.log(`${fase}-${pose} ${rel} sha256=${sha} tris=${s.tris} calls=${s.calls} voxels=${s.voxels} islands=${s.islands} labels=${labels} overlap=${s.overlap} frames=${s.frames} fit=${s.fit} buildMs=0.0(reloj congelado)`);
+  return { code: 0 };
 }
 
 let code = 0;
@@ -171,7 +186,16 @@ try {
   const browser = await playwright.chromium.launch();
   try {
     for (const pose of poses) {
-      const result = await capture(browser, pose);
+      let result = await capture(browser, pose);
+      if (result.retry) {
+        console.warn(`${pose}: Vite recargó la página, repitiendo captura`);
+        result = await capture(browser, pose);
+      }
+      if (result.retry) {
+        console.error(`${pose}: Vite volvió a recargar la página durante la captura`);
+        code = 3;
+        break;
+      }
       if (result.code !== 0) { code = result.code; break; }
     }
   } finally {
