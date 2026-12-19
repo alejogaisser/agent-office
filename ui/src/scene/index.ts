@@ -290,6 +290,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   let currentAdd: { ids: string[]; layoutMs: number; frames: AddFrame[] } | null = null;
   let lastAdd: AddRecord | null = null;
   let lastDrawAt = 0;
+  const hiddenSeen = new Set<string>(), walkReady = new Set<string>();
   const relayTimes: { fresh: number[]; existing: number[] } = { fresh: [], existing: [] };
   let clocks = worldClocks(0, false, { world: true, agents: true });
   const routes = new Map<string, Route>();
@@ -1034,6 +1035,16 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     });
     const stageMs = measuring ? performance.now() - started : 0;
     if (staged.promoted) worldDirty = labelsDirty = true;
+    // fixes-e: an island's walk (its spots and loop, 4–16 ms) is worked out from its second hidden frame, one step per frame,
+    // so its first visible frame does not pay for it.
+    for (const [id, island] of islands) {
+      if (meshes.ready(id) || walkReady.has(id)) continue;
+      if (!hiddenSeen.has(id)) hiddenSeen.add(id);
+      else {
+        if (agents.prepareStep(id, island.recipe)) walkReady.add(id);
+        break;
+      }
+    }
     const addShown = currentAdd?.ids.every((id) => !islands.has(id) || meshes.ready(id)) ?? false;
     // F10b: the living world hangs off the same phase as the water (12 steps per second, 0 without the ambient).
     // fixes-e: worldClocks() says what each switch stops.
@@ -1517,6 +1528,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       prepareGraphics(recipes.get("observatorio")!);
       // fixes-d: Main's walk (~100 ms) is worked out here, not on its first add (F11 measured a 71.7 ms hitch).
       agents.prepare("main", recipes.get("observatorio")!);
+      // fixes-e: the other recipes' walkable cells (~25 ms each) here too, not on the first frame of an add.
+      for (const recipe of recipes.values()) agents.warm(recipe);
       uploadTextures();
       // fixes-e: the other recipes go up a few MB per frame behind whatever an island is waiting for; Main is up already.
       if (!qaStageAll && qaPrefetch) meshes.prefetch(recipes.values());

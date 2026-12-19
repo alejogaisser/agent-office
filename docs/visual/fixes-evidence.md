@@ -444,3 +444,15 @@ Línea F3 `relevos nuevos` tras la primera delegación a Architect, Coder y Test
 | F11 (`Main → Architect/Coder`, `Coder → Tester`) | 1.998,1 | 2.026,3 | 2.013,6 | 1.100–1.158 |
 
 Los 9 valores son ≤ 1.450 ms (máx 1.292). **Pasa.** «Pájaro despega antes de que el puente esté completo»: en release no hay `relayTimes` por cuadro; se registró un screencast CDP del primer relevo (arranque 2, `islas2-sc/`, `sc-zoom.png`): la isla aparece, el puente se ve a medias y el mensajero ya está sobre él (cuadros `f045`–`f081`), antes de completarse. Es cualitativo; la medición numérica (despega a 160 ms, puente completo a 832 ms) sigue siendo la de headless (AC39).
+
+## fixes-e · ciclo 1: AC35 (cuarto cuadro del alta de Architect y Engineer)
+
+**Causa (medida).** Instrumentación temporal por tramos de `draw()` (ya quitada): el cuadro caro gasta 25,7 / 44,9 / 13,8 ms en `agents.update`, no en programas, sombras ni subida (bytes=0, tasks=0). Es el primer cuadro en que la isla deja de ser `far`: el personaje calcula su paseo. Con la isla oculta (`far` forzado) ese trabajo antes no corría en su primer cuadro de alta; con la subida por tramos pasó a ese cuadro. Desglose del paseo: `walkableCells(recipe)` 21,8–26,7 ms por receta de rol (135,7 ms Main, ya cubierto en el arranque por fixes-d), y `agentSpots`+`walkLoop`+`restSpot` por isla 3,8–5,4 ms (más el resto de `agentSpots`). El primer paso es independiente de la isla; el segundo depende del id.
+
+**Arreglo (dentro del diseño: preparar durante los cuadros ocultos y en el arranque).**
+- `voxel-agents.ts`: las celdas caminables se guardan por receta (`cachedCells`, sin cambiar resultados) y `agents.warm(recipe)` las calcula; `finishBoot` lo hace para las 8 recetas (arranque +~150 ms en `warmupMs`, informativo).
+- `agents.prepareStep(id, recipe)` parte el paseo de la isla en dos pasos (puntos de paseo, luego recorrido y descanso); `draw()` da un paso por cuadro a partir del segundo cuadro oculto de cada isla. La isla sale de oculta como pronto en el tercer cuadro (cuadro de gracia), con el paseo ya hecho. Sin cambio de aspecto: mismas celdas, puntos y vueltas.
+
+**Números** (`measure-adds.mjs 3`, headless): antes `ALL build max` 51,3 / 44,8 (cuadro 4: 29–30 Architect, 40–51 Engineer). Después, tres ejecuciones seguidas con `exit=0`: `ALL build max` 14,3 / 13,3 / 11,6; `MAIN build max` 10,3 / 8,9 / 9,0; `MAIN frames max=4`. El mayor `build` restante es el cuadro con la subida de Architect (suma ~10–15 ms de la subida a SwiftShader más el paso del paseo); queda poco margen bajo 16 ms en esta máquina (una corrida de calentamiento con la app cargada dio 17,2 antes del segundo paso; con los dos pasos no se repitió en 3 ejecuciones).
+
+**Verificación:** `test:scene` (26 CHECK, 0 FAIL), `test:motion` sin FAIL, typecheck ok; `test:ambient` `f10b.water-off`, `f10d.relay-new` (llega a 1288 ms), `fixes.stage`, `fixes.stage-reduced`, `f10c.count`, `f10c.states` ok. `capture-web --fase fixese`: hashes **sin cambio** (`05b52194…`, `0907e6f5…`, `9f937c6c…`, `962fd196…`, frames=126).
