@@ -1,7 +1,7 @@
 import {
   ACESFilmicToneMapping, BoxGeometry, Color, DirectionalLight, DynamicDrawUsage, FogExp2,
   HemisphereLight, InstancedMesh, Matrix4, MathUtils, MeshBasicMaterial, PerspectiveCamera, Ray, Raycaster, Scene, Spherical, SRGBColorSpace,
-  Vector2, Vector3, WebGLRenderer,
+  Vector2, Vector3, Vector4, WebGLRenderer,
 } from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import {
@@ -12,13 +12,17 @@ import type { IslandModel, WorldModel } from "../view-models";
 import type { CreateWorld, RelayEvent, WorldApi } from "../world-api";
 import { createVoxelBeam, type VoxelBeamStrip } from "./voxel-beam";
 import { initVoxelDebug } from "./voxel-debug";
+import { islandMeshes } from "./voxel-islands";
+import type { MeshedRecipe } from "./voxel-mesh";
+import type { MeshBatch } from "./voxel-mesh.worker";
 import {
   createIsland, makeRoute, routeKey, terraceGapRatio,
   type Island, type Route,
 } from "./voxel-layout";
 import { voxelKinds, voxelMaterial, voxelTraceMaterial, type VoxelKind } from "./voxel-materials";
-import type { Block } from "./voxel-recipes";
+import { recipeId, type Block, type RecipeId } from "./voxel-recipes";
 import { createVoxelSky } from "./voxel-sky";
+import { islandSurfaces } from "./voxel-surfaces";
 
 const BUILD = 860;
 const TRAVEL = 630;
@@ -143,11 +147,10 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   const geometry = new BoxGeometry(1, 1, 1);
   const phase = { value: 0 };
   const traceMaterial = voxelTraceMaterial();
-  const materials = new Map(voxelKinds.map((kind) => [kind, kind === "packet" ? traceMaterial : voxelMaterial(kind, phase)]));
+  const materials = new Map(voxelKinds.map((kind) => [kind, voxelMaterial(kind, phase)]));
   const batch = new Map<VoxelKind, InstancedMesh>();
   const bucket = new Map<VoxelKind, { block: Block; x: number; y: number; z: number; color: Color }[]>();
   const working = new Color(1, 1, 1);
-  const dormant = new Color(0.43, 0.46, 0.53);
   const idleLantern = new Color(0x9993cf);
   const fixtureLantern = new Color(0x7b83b5);
   const outboundLantern = new Color(0xffce61);
@@ -165,6 +168,15 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   const matrix = new Matrix4();
   const project = new Vector3();
   const islands = new Map<string, Island>();
+  const meshes = islandMeshes(scene, islandSurfaces(materials, phase));
+  const recipes = new Map<RecipeId, MeshedRecipe>();
+  const pending: (() => void)[] = [];
+  let meshReady = false, meshError = "", workerMs = 0, handoffMs = 0;
+  let precompileMs = 0, warmupMs = 0;
+  let graphicsReadyMs = 0;
+  let worker: Worker | undefined;
+  const measuredAdds: { ids: string[]; layoutMs: number; buildMs: number; submitMs: number; totalMs: number }[] = [];
+  let addedBeforeDraw: string[] = [];
   const routes = new Map<string, Route>();
   const labels = new Map<string, Label>();
   const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
@@ -367,7 +379,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       const distance = direction.length();
       const ray = new Ray(camera.position, direction.normalize());
       if ([...islands.values()].some((other) => other !== island
-        && hitIsland(ray, other, distance, visibleBlockCount(other)) < distance)) {
+        && hitIsland(ray, other, distance, islandCut(other, performance.now())) < distance)) {
         hiddenLabels++;
         continue;
       }
@@ -406,9 +418,9 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
   }
 
-  function visibleBlockCount(island: Island, now = performance.now()): number {
-    const progress = island.building === null ? 1 : clamp((now - island.building) / BUILD);
-    return Math.ceil(island.recipe.blocks.length * progress);
+  function islandCut({ building, recipe }: Island, now: number): number {
+    if (building === null || now >= building + BUILD) return recipe.top + 0.001;
+    return MathUtils.lerp(recipe.bottom - 0.001, recipe.top, clamp((now - building) / BUILD));
   }
 
   function cancelFollow(): void {
@@ -485,7 +497,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     let nearest = Infinity;
     let picked: Island | undefined;
     for (const island of islands.values()) {
-      const hit = hitIsland(picker.ray, island, nearest, visibleBlockCount(island));
+      const hit = hitIsland(picker.ray, island, nearest, islandCut(island, performance.now()));
       if (hit < nearest) {
         nearest = hit;
         picked = island;
@@ -504,39 +516,36 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     group.push({ block, x, y, z, color });
   }
 
-  function upload(effect: boolean): void {
-    for (const [kind, material] of materials) {
-      if ((kind === "packet") !== effect) continue;
-      const entries = bucket.get(kind) ?? [];
-      let mesh = batch.get(kind);
-      if (!entries.length) {
-        if (mesh) mesh.count = 0;
-        continue;
-      }
-      if (!mesh || mesh.instanceMatrix.count < entries.length) {
-        if (mesh) {
-          scene.remove(mesh);
-          mesh.dispose();
-        }
-        mesh = new InstancedMesh(geometry, material, Math.max(16, 2 ** Math.ceil(Math.log2(entries.length))));
-        mesh.name = `voxels:${kind}`;
-        mesh.instanceMatrix.setUsage(DynamicDrawUsage);
-        mesh.castShadow = !["packet", "work", "water", "mistWater", "mistBlend", "mistTail", "cloud"].includes(kind);
-        mesh.receiveShadow = kind !== "packet";
-        mesh.frustumCulled = false;
-        batch.set(kind, mesh);
-        scene.add(mesh);
-      }
-      mesh.count = entries.length;
-      entries.forEach(({ block, x, y, z, color }, i) => {
-        const size = block.size ?? 1;
-        matrix.makeScale(size, size, size).setPosition(x + block.x, y + block.y, z + block.z);
-        mesh!.setMatrixAt(i, matrix);
-        mesh!.setColorAt(i, block.shade === undefined ? color : surfaceColor.copy(color).multiplyScalar(block.shade));
-      });
-      mesh.instanceMatrix.needsUpdate = true;
-      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+  function upload(kind: "work" | "packet"): void {
+    const material = kind === "packet" ? traceMaterial : materials.get(kind)!;
+    const entries = bucket.get(kind) ?? [];
+    let mesh = batch.get(kind);
+    if (!entries.length) {
+      if (mesh) mesh.count = 0;
+      return;
     }
+    if (!mesh || mesh.instanceMatrix.count < entries.length) {
+      if (mesh) {
+        scene.remove(mesh);
+        mesh.dispose();
+      }
+      mesh = new InstancedMesh(geometry, material, Math.max(16, 2 ** Math.ceil(Math.log2(entries.length))));
+      mesh.name = `voxels:${kind}`;
+      mesh.instanceMatrix.setUsage(DynamicDrawUsage);
+      mesh.receiveShadow = kind !== "packet";
+      mesh.frustumCulled = false;
+      batch.set(kind, mesh);
+      scene.add(mesh);
+    }
+    mesh.count = entries.length;
+    for (const [i, { block, x, y, z, color }] of entries.entries()) {
+      const size = block.size ?? 1;
+      matrix.makeScale(size, size, size).setPosition(x + block.x, y + block.y, z + block.z);
+      mesh.setMatrixAt(i, matrix);
+      mesh.setColorAt(i, block.shade === undefined ? color : surfaceColor.copy(color).multiplyScalar(block.shade));
+    }
+    mesh.instanceMatrix.needsUpdate = true;
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
   }
 
   function routeLighting(route: Route) {
@@ -577,24 +586,26 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     return mesh;
   }
 
+  function reserveTrace(needed: number): boolean {
+    if (!needed || (trace && trace.core.instanceMatrix.count >= needed)) return false;
+    if (trace) {
+      for (const mesh of Object.values(trace)) {
+        scene.remove(mesh);
+        mesh.dispose();
+      }
+    }
+    const capacity = Math.max(16, 2 ** Math.ceil(Math.log2(needed)));
+    trace = {
+      core: traceGroup(traceMaterial, capacity, "voxel-route-lamps"),
+      plate: traceGroup(tracePlate, capacity * 3, "voxel-route-caps"),
+      leaf: traceGroup(traceLeaf, capacity * 2, "voxel-route-leaves"),
+    };
+    return true;
+  }
+
   function drawLinks(now: number, rebuild: boolean): void {
     const total = [...routes.values()].reduce((n, route) => n + routeLighting(route).beacons.length, 0);
-    const needed = total + movingLamps.length;
-    if (needed && (!trace || trace.core.instanceMatrix.count < needed)) {
-      if (trace) {
-        for (const mesh of Object.values(trace)) {
-          scene.remove(mesh);
-          mesh.dispose();
-        }
-      }
-      const capacity = Math.max(16, 2 ** Math.ceil(Math.log2(needed)));
-      trace = {
-        core: traceGroup(traceMaterial, capacity, "voxel-route-lamps"),
-        plate: traceGroup(tracePlate, capacity * 3, "voxel-route-caps"),
-        leaf: traceGroup(traceLeaf, capacity * 2, "voxel-route-leaves"),
-      };
-      rebuild = true;
-    }
+    rebuild = reserveTrace(total + movingLamps.length) || rebuild;
     if (!trace) {
       beam.update([]);
       diagnosticRoutes = [];
@@ -700,22 +711,17 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   }
 
   function assemble(now: number): void {
-    for (const [kind, group] of bucket) if (kind !== "packet") group.length = 0;
+    const work = bucket.get("work");
+    if (work) work.length = 0;
     visibleWork = 0;
     const nearestLight = [...islands.values()].find((island) => island.model.agentId === model?.activeAgentId);
     const lightCenter = nearestLight?.center.clone().multiplyScalar(0.46) ?? new Vector3();
     sunlight.target.position.copy(lightCenter);
     sunlight.position.copy(lightCenter).add(sunDirection);
     for (const island of islands.values()) {
-      const { blocks, top } = island.recipe;
+      const { top } = island.recipe;
       const progress = island.building === null ? 1 : clamp((now - island.building) / BUILD);
-      const color = island.model.mark === "done" ? dormant : working;
-      const count = visibleBlockCount(island, now);
-      for (let i = 0; i < count; i++) {
-        const block = blocks[i];
-        const kind = color === dormant && (block.kind === "window" || block.kind === "lantern") ? "darkwindow" : block.kind;
-        push(kind === block.kind ? block : { ...block, kind }, island.center.x, 0, island.center.z, color);
-      }
+      meshes.apply(island, islandCut(island, now));
       if (progress === 1 && island.building !== null) {
         island.building = null;
         labelsDirty = true;
@@ -726,7 +732,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       }
     }
 
-    upload(false);
+    upload("work");
     worldDirty = false;
   }
 
@@ -786,7 +792,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     }
     for (let i = queued.length - 1; i >= 0; i--) if (queued[i].arrived) queued.splice(i, 1);
 
-    upload(true);
+    upload("packet");
   }
 
   function schedule(delay = 0): void {
@@ -806,22 +812,19 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   function draw(now: number): void {
     raf = 0;
     if (minimized || document.hidden) return;
+    const started = measureBuild ? performance.now() : 0;
     const animated = ambient && fps > 0 && !reduced.matches;
     const moving = cameraFrame(now);
     const building = [...islands.values()].some((island) => island.building !== null);
     if (treeDirty || building) renderer.shadowMap.needsUpdate = true;
     const shouldAnimate = queued.length > 0 || pulsesUntil.size > 0 || building;
     const reload = worldDirty || building;
-    const started = measureBuild ? performance.now() : 0;
     if (reload) assemble(now);
     if (shouldAnimate || batch.get("packet")?.count) updateEffects(now);
     if (reload || shouldAnimate) drawLinks(now, reload);
-    if (measureBuild) {
-      buildMs = layoutMs + performance.now() - started;
-      measureBuild = false;
-    }
     voxels = (trace ? trace.core.count + trace.plate.count + trace.leaf.count : 0)
-      + [...batch.values()].reduce((total, mesh) => total + mesh.count, 0);
+      + [...batch.values()].reduce((total, mesh) => total + mesh.count, 0)
+      + [...islands.values()].reduce((total, island) => total + island.recipe.blocks.length / 4, 0);
     if (labelsDirty || building) placeLabels();
     phase.value = animated ? now / 1000 : 0;
     beam.setTime(phase.value);
@@ -830,7 +833,19 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       scene.background = sky.resize(width, height);
       skyDirty = false;
     }
+    const beforeSubmit = measureBuild ? performance.now() : 0;
     renderer.render(scene, camera);
+    if (measureBuild) {
+      buildMs = layoutMs + beforeSubmit - started;
+      if (import.meta.env.DEV && addedBeforeDraw.length) {
+        const submitMs = performance.now() - beforeSubmit;
+        measuredAdds.push({ ids: addedBeforeDraw, layoutMs, buildMs, submitMs, totalMs: buildMs + submitMs });
+        if (measuredAdds.length > 128) measuredAdds.shift();
+        addedBeforeDraw = [];
+      }
+      layoutMs = 0;
+      measureBuild = false;
+    }
     calls = renderer.info.render.calls;
     frames++;
     treeDirty = false;
@@ -854,6 +869,10 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   }
 
   function setWorld(next: WorldModel | null): void {
+    if (!meshReady) {
+      if (!meshError) pending.push(() => setWorld(next));
+      return;
+    }
     const started = performance.now();
     const same = next?.sessionId === model?.sessionId;
     const previousFocus = model?.activeAgentId;
@@ -888,16 +907,18 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       const index = remaining.findIndex((agent) => !agent.parentId || islands.has(agent.parentId) || !desiredIds.has(agent.parentId));
       const [agent] = remaining.splice(Math.max(0, index), 1);
       const prior = islands.get(agent.agentId);
-      const island = createIsland(islands, agent, started);
+      const recipe = recipes.get(recipeId(agent.roleKey, agent.agentId === "main"))!;
+      const island = createIsland(islands, agent, recipe, started);
       islands.set(agent.agentId, island);
+      if (import.meta.env.DEV && !prior) addedBeforeDraw.push(agent.agentId);
       geometryChanged ||= !prior || prior.recipe !== island.recipe || prior.model.parentId !== agent.parentId;
       marksChanged ||= prior?.model.mark !== agent.mark;
       showLabel(agent);
     }
     if (geometryChanged) {
       rebuildRoutes();
+      meshes.reconcile(islands);
       worldDirty = treeDirty = true;
-      layoutMs = performance.now() - started;
       measureBuild = true;
     }
     if (marksChanged) worldDirty = true;
@@ -907,12 +928,18 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     if (geometryChanged) {
       syncCamera();
       labelsDirty = true;
+      layoutMs += performance.now() - started;
     }
     if (cameraChanged || marksChanged) schedule();
     else if (labelsDirty && !raf && !minimized && !document.hidden) placeLabels();
   }
 
   function relay(event: RelayEvent): void {
+    if (!meshReady) {
+      if (!meshError) pending.push(() => relay(event));
+      return;
+    }
+    const started = measureBuild ? performance.now() : 0;
     const from = islands.get(event.fromAgentId);
     const to = islands.get(event.toAgentId);
     if (!from || !to || from === to) return;
@@ -944,6 +971,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     }
     worldDirty = true;
     schedule();
+    if (measureBuild) layoutMs += performance.now() - started;
   }
 
   function resize(): void {
@@ -999,6 +1027,10 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     setWorld,
     relay,
     focus(id) {
+      if (!meshReady) {
+        if (!meshError) pending.push(() => api.focus(id));
+        return;
+      }
       if (focus === id) return;
       focus = id;
       labelsDirty = true;
@@ -1060,6 +1092,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       cancelFollow();
       orbit.dispose();
       sky.dispose();
+      worker?.terminate();
+      meshes.dispose();
     }
   });
   if (debug) initVoxelDebug(debug, api, () => voxelDiagnostics(api));
@@ -1090,6 +1124,84 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     schedule();
   });
   resize();
+  function failedMesh(error: string): void {
+    meshError = error;
+    pending.length = 0;
+    worker?.terminate();
+    console.error("No se pudieron preparar las mallas de las islas", error);
+  }
+
+  function withGraphicsSamples(run: () => void): void {
+    reserveTrace(1);
+    const { core, plate, leaf } = trace!;
+    core.setColorAt(0, idleLantern);
+    for (const part of [core, plate, leaf]) part.count = 1;
+    for (const kind of ["work", "packet"] as const) {
+      push({ x: 0, y: 0, z: 0, kind });
+      upload(kind);
+    }
+    beam.update([{ points: [new Vector3(), new Vector3(1, 0, 0)], shown: 2,
+      colors: [idleLantern, idleLantern], strength: [0, 0] }]);
+
+    try {
+      run();
+    } finally {
+      for (const part of [core, plate, leaf]) part.count = 0;
+      bucket.clear();
+      for (const part of batch.values()) part.count = 0;
+      beam.update([]);
+    }
+  }
+
+  function prepareGraphics(main: MeshedRecipe): void {
+    // Exercise the production variants on a single pixel of the real framebuffer.
+    // A render target would use a different color-space/tone-mapping variant.
+    const scissor = renderer.getScissor(new Vector4());
+    const scissorTest = renderer.getScissorTest();
+    const oldShadowUpdate = renderer.shadowMap.needsUpdate;
+    try {
+      renderer.setScissor(0, 0, 1, 1);
+      renderer.setScissorTest(true);
+      renderer.shadowMap.needsUpdate = true;
+      withGraphicsSamples(() => meshes.prime(main, () => renderer.render(scene, camera)));
+    } finally {
+      renderer.setScissor(scissor);
+      renderer.setScissorTest(scissorTest);
+      renderer.shadowMap.needsUpdate = oldShadowUpdate;
+    }
+  }
+
+  try {
+    const bootStart = performance.now();
+    worker = new Worker(new URL("./voxel-mesh.worker.ts", import.meta.url), { type: "module" });
+    worker.onmessage = ({ data }: MessageEvent<MeshBatch>) => {
+      const started = performance.now();
+      for (const recipe of data.recipes) recipes.set(recipe.id, recipe);
+      handoffMs = performance.now() - started;
+      workerMs = data.durationMs;
+      worker?.terminate();
+      try {
+        const beforeWarmup = performance.now();
+        prepareGraphics(recipes.get("observatorio")!);
+        warmupMs = performance.now() - beforeWarmup;
+      } catch (error) {
+        failedMesh(String(error));
+        return;
+      }
+      graphicsReadyMs = performance.now() - bootStart;
+      meshReady = true;
+      for (const run of pending.splice(0)) run();
+    };
+    worker.onerror = (event) => failedMesh(event.message);
+    worker.onmessageerror = () => failedMesh("Respuesta del worker ilegible");
+    worker.postMessage(voxelKinds);
+    // Start the links while the worker generates recipes, before any draw waits for them.
+    const beforeCompile = performance.now();
+    withGraphicsSamples(() => meshes.precompile(geometry, () => renderer.compile(scene, camera)));
+    precompileMs = performance.now() - beforeCompile;
+  } catch (error) {
+    failedMesh(String(error));
+  }
   if (import.meta.env.DEV) {
     if (pose !== null && !useCapturePose) console.warn(`pose desconocida: ${pose}`);
     (window as unknown as { __aoScene?: unknown }).__aoScene = {
@@ -1097,6 +1209,25 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       stats: () => ({
         ...api.debug(),
         tris: renderer.info.render.triangles,
+        meshReady,
+        meshError,
+        workerMs,
+        handoffMs,
+        precompileMs,
+        warmupMs,
+        graphicsReadyMs,
+        meshBuilds: meshes.builds(),
+        mainTriangles: (() => {
+          const main = islands.get(model?.main.agentId ?? "")?.recipe;
+          return main ? (main.solid.indices.length + main.liquid.indices.length) / 3 : 0;
+        })(),
+        adds: measuredAdds,
+        cuts: [...islands].map(([id, island]) => ({
+          id, mark: island.model.mark, dormant: meshes.dormant(id), cut: islandCut(island, performance.now()),
+          bottom: island.recipe.bottom, top: island.recipe.top,
+        })),
+        activeRelay,
+        routes: diagnosticRoutes,
         accentPct: voxels ? visibleWork / voxels * 100 : 0,
         overlap,
         camera: {
@@ -1109,7 +1240,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
           colliding: [...islands.values()].filter((island) => islandBox(island).containsPoint(camera.position)).length,
           flying: !!flight,
         },
-        settled: !flight && !orbitMoving && queued.length === 0 && pulsesUntil.size === 0
+        settled: meshReady && !flight && !orbitMoving && queued.length === 0 && pulsesUntil.size === 0
           && ![...islands.values()].some((island) => island.building !== null)
           && ![...routes.values()].some((route) => route.building !== null),
       }),

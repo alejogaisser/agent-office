@@ -60,17 +60,18 @@ export function keepCameraClear(position: Vector3, target: Vector3, islands: Ite
   }
 }
 
-export function hitIsland(ray: Ray, island: Island, limit: number, blockCount: number): number {
+export function hitIsland(ray: Ray, island: Island, limit: number, cut: number): number {
   const hit = ray.intersectBox(islandBox(island), new Vector3());
   if (!hit || hit.distanceToSquared(ray.origin) >= limit * limit) return limit;
   const local = ray.clone();
   local.origin.sub(island.center);
   const box = new Box3();
-  for (let i = 0; i < blockCount; i++) {
-    const { x, y, z, size = 1 } = island.recipe.blocks[i];
-    const half = size / 2;
+  const blocks = island.recipe.blocks;
+  for (let i = 0; i < blocks.length; i += 4) {
+    const x = blocks[i], y = blocks[i + 1], z = blocks[i + 2], half = blocks[i + 3] / 2;
+    if (y - half > cut) continue;
     box.min.set(x - half, y - half, z - half);
-    box.max.set(x + half, y + half, z + half);
+    box.max.set(x + half, Math.min(y + half, cut), z + half);
     if (local.intersectBox(box, hit)) limit = Math.min(limit, hit.distanceTo(local.origin));
   }
   return limit;
