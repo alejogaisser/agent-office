@@ -456,3 +456,42 @@ Los 9 valores son ≤ 1.450 ms (máx 1.292). **Pasa.** «Pájaro despega antes d
 **Números** (`measure-adds.mjs 3`, headless): antes `ALL build max` 51,3 / 44,8 (cuadro 4: 29–30 Architect, 40–51 Engineer). Después, tres ejecuciones seguidas con `exit=0`: `ALL build max` 14,3 / 13,3 / 11,6; `MAIN build max` 10,3 / 8,9 / 9,0; `MAIN frames max=4`. El mayor `build` restante es el cuadro con la subida de Architect (suma ~10–15 ms de la subida a SwiftShader más el paso del paseo); queda poco margen bajo 16 ms en esta máquina (una corrida de calentamiento con la app cargada dio 17,2 antes del segundo paso; con los dos pasos no se repitió en 3 ejecuciones).
 
 **Verificación:** `test:scene` (26 CHECK, 0 FAIL), `test:motion` sin FAIL, typecheck ok; `test:ambient` `f10b.water-off`, `f10d.relay-new` (llega a 1288 ms), `fixes.stage`, `fixes.stage-reduced`, `f10c.count`, `f10c.states` ok. `capture-web --fase fixese`: hashes **sin cambio** (`05b52194…`, `0907e6f5…`, `9f937c6c…`, `962fd196…`, frames=126).
+
+## fixes-e · QA ciclo 2 (commit `f6f044c`)
+
+Antes de medir había una instancia ajena abierta (`agent-office-f11.exe`, PID 12868, del otro agente): no se cerró; compite por CPU y GPU en todo lo de abajo. Mis instancias se cerraron entre corridas. Evidencia local en `target/qa-visual/fixes-e/c2/`.
+
+### Web / Node
+
+- `typecheck` sin errores; `test:scene` 3,5 s, 26 `CHECK`, 0 `FAIL`.
+- **AC35 pasa**: `measure-adds.mjs 3` dos veces, `exit=0` las dos: `MAIN build max` 7,3 / 7,2 (`total` 12,1 / 12,6, 4 cuadros) y `ALL build max` **7,3 / 7,2** (antes 51,3 / 44,8). Warmup headless 274–406 ms (en el ciclo 1: 260–466).
+- `test:ambient f10b.water-off,f10d.relay-new,fixes.stage,fixes.stage-reduced,f10c.count,f10c.states`: los 6 `ok`, `exit=0` (`relay-new`: despega a 168 ms con el puente a 7/33, completo a 840 ms, llega a 1288 ms). Observación: `f10c.count` imprime «1 personajes en 4 islas» y pasa.
+
+### Release regenerado
+
+`npm.cmd --prefix ui run build` y Tauri `build --no-bundle`: 4 min 11 s. SHA-256 del exe: ver `c2/` (hash calculado tras el build). Mismo procedimiento que el ciclo 1.
+
+### AC36 · alta de Main (3 arranques válidos con perfil vacío)
+
+El primer arranque de esta tanda (`c2islas1`) quedó inválido: una carga anómala de F3 por mi script de arranque dejó el registro vacío; se repitió como `c2islas4`. Los 3 válidos son `c2islas2`, `c2islas3` y `c2islas4`. Las tablas muestran `build` máx del alta y `total` por cuadro (3 cuadros).
+
+| Alta | Arranque A | Arranque B | Arranque C |
+|---|---|---|---|
+| Main | 4,3 · 6,2 · 0,7 · 3,9 | 6,3 · 8,9 · 0,9 · 4,6 | 3,9 · 6,1 · 1,2 · 3,7 |
+| Architect | 9,7 · 13,7 · 7,9 · 3,5 | 8,1 · 11,7 · 8,1 · 4,4 | 8,9 · 11,6 · 7,2 · 5,5 |
+| Coder | 6,9 · 6,1 · 7,7 · 2,1 | 8,8 · 6,3 · 9,7 · 2,2 | 7,1 · 7,9 · 8,2 · 2,8 |
+| Tester | 4,4 · 6,6 · 4,5 · 3,8 | 4,8 · 6,7 · 2,5 · 2,1 | 5,4 · 7,2 · 2,6 · 3,3 |
+
+(cada celda: `build` máx · `total` cuadro 1 · 2 · 3). Main: todos los cuadros con `build` ≤ 16 y `total` ≤ 16 (peor 8,9). **Pasa.** Altas de Architect/Coder/Tester: peor `total` 13,7 ms (en el ciclo 1: 17,1), todas ≤ 16.
+
+Arranque visible (informativo, desde que se crea el proceso hasta que el canvas existe / F3 responde): 0,93–0,98 s y 1,00–1,06 s (3 arranques; una primera medición con carga ajena dio 0,57/0,64 s con un contador de cuadros inválido). `warmupMs` es dato DEV: en release no se puede leer; el headless da +~0–30 ms de media frente al ciclo 1, sin cambio perceptible.
+
+Recursos (60 s, escenario `islas`, informativos): CPU 2,33 / 2,26 / 2,31 %; RAM privada final 746,4 / 693,7 / 736,0 MB (pico 807,2 / 771,1 / 801,6). En el ciclo 1: 2,66–5,52 % y 747–813 MB.
+
+### AC40 · relevos nuevos
+
+Architect / Coder / Tester: **1.280 / 1.291 / 1.282**, **1.283 / 1.278 / 1.291** y **1.309 / 1.308 / 1.277** ms (máx 1.309, ≤ 1.450). `existentes` 1.136–1.156 (informativo). **Pasa.**
+
+### AC31 rápido en release
+
+Mismos recortes (F11 `1450,900,135,435`, agua `1516,1060,20,180`), 3 interruptores apagados, B a 3 s de A: agua `changedPx=0`; recorte F11 `201` (farol, antes 193); «Mundo vivo» encendido: agua 3.592, F11 54.896; movimiento reducido: F11 0, agua 0. Sin regresión. (Las capturas del ciclo 1 se movieron a `ac31-c1/`.)
