@@ -117,14 +117,10 @@ interface Diagnostics {
   staging: StageStats;
 }
 
-const controls = new WeakMap<WorldApi, { diagnostics(): Diagnostics; zoom(value: number): void }>();
+const controls = new WeakMap<WorldApi, { diagnostics(): Diagnostics }>();
 
 export function voxelDiagnostics(world: WorldApi): Diagnostics | undefined {
   return controls.get(world)?.diagnostics();
-}
-
-export function setVoxelDetail(world: WorldApi, zoom: number): void {
-  controls.get(world)?.zoom(zoom);
 }
 
 interface Label {
@@ -305,7 +301,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   let fps = 12, ambient = true, minimized = false;
   let labelsVisible = !(import.meta.env.DEV && captureParams?.get("labels") === "0");
   let worldDirty = true, treeDirty = true, labelsDirty = true;
-  let zoom = 1, packets = 0, pulses = 0, expansions = 0, calls = 0, voxels = 0, frames = 0, buildMs = 0, overlap = 0;
+  let packets = 0, pulses = 0, expansions = 0, calls = 0, voxels = 0, frames = 0, buildMs = 0, overlap = 0;
   let layoutMs = 0, hiddenLabels = 0;
   let measureBuild = false;
   let mode: "overview" | "manual" | "island" = "overview";
@@ -1396,17 +1392,6 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       relays: relayTimes,
       staging: meshes.stageStats(),
     }),
-    zoom(value) {
-      if (!Number.isFinite(value)) return;
-      const next = Math.min(2.5, Math.max(0.66, value));
-      if (next === zoom) return;
-      const offset = camera.position.clone().sub(orbit.target);
-      offset.setLength(MathUtils.clamp(offset.length() * zoom / next, MIN_DISTANCE, orbit.maxDistance));
-      zoom = next;
-      manualInput();
-      applyPose({ target: orbit.target.clone(), offset });
-      schedule();
-    },
   });
   window.addEventListener("pagehide", (event) => {
     if (!event.persisted) {

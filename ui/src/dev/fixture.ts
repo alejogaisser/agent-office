@@ -13,7 +13,7 @@
 import raw from "./islas.ndjson?raw";
 import rolesRaw from "./islas-roles.ndjson?raw";
 import { Store } from "../store";
-import type { Catalog, Delta, QuotaUpdate, Snapshot, StoryEvent, StoryView } from "../types";
+import type { Delta, QuotaUpdate, Snapshot, StoryEvent, StoryView } from "../types";
 
 interface Msg {
   t: number;
@@ -124,20 +124,11 @@ function quota(): QuotaUpdate {
   };
 }
 
-const CATALOG: Catalog = { teams: [] };
-
 /** Stands in for Tauri's `invoke`. Unknown commands reject so a missing stub is loud. */
 export async function fixtureInvoke(cmd: string, args?: Record<string, unknown>): Promise<unknown> {
   switch (cmd) {
     case "get_snapshot": return snapshotNow();
-    case "get_catalog": return CATALOG;
     case "get_ambient_fps": return 12;
-    case "get_stale_after_minutes": return 60;
-    case "get_finished_max_minutes": return 240;
-    case "get_graphics_test_hour": return null;
-    case "get_timeline": return null;
-    case "get_session_flow": return null;
-    case "get_usage_status": return { enabled: false, newSince: null, path: null };
     case "get_quota": return quota();
     case "get_story": {
       ensureStarted();
@@ -175,11 +166,4 @@ export function fixtureListen(event: string, cb: (payload: unknown) => void): ()
   const fn = (d: Delta): void => cb(d);
   listeners.add(fn);
   return () => { listeners.delete(fn); };
-}
-
-/** Stops the script (tests that reload the page do not need it; kept for symmetry). */
-export function fixtureStop(): void {
-  for (const t of timers) window.clearTimeout(t);
-  timers = [];
-  started = false;
 }

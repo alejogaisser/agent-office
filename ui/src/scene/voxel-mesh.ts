@@ -1,6 +1,6 @@
 import { BoxGeometry } from "three";
 import type { VoxelKind } from "./voxel-materials";
-import { makeIsland, type Block, type RecipeId } from "./voxel-recipes";
+import { makeIsland, type Block } from "./voxel-recipes";
 
 export interface RecipeMesh {
   positions: Float32Array<ArrayBuffer>;
@@ -106,10 +106,6 @@ export function meshBlocks(blocks: Block[], kinds: VoxelKind[], halfX: number, h
   });
   return { blocks: packed, terraceStart: Math.max(0, terraceStart),
     terraceEnd: Math.max(0, terraceEnd), solid: packMesh(solid), liquid: packMesh(liquid) };
-}
-
-export function meshRecipe(id: RecipeId, kinds: VoxelKind[]): MeshedRecipe {
-  return meshRecipeData(makeIsland(id), kinds);
 }
 
 export function meshRecipeData({ blocks, ...bounds }: ReturnType<typeof makeIsland>, kinds: VoxelKind[]): MeshedRecipe {

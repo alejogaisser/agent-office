@@ -18,12 +18,6 @@ export const REASON_LABEL: Record<WaitReason, string> = {
   finished: "Terminó",
 };
 
-export const REASON_ICON: Record<WaitReason, string> = {
-  question: "?",
-  permission: "!",
-  finished: "✓",
-};
-
 /** m:ss below one hour, h:mm:ss from there on. Negative values read as 0:00. */
 export function formatElapsed(ms: number): string {
   const total = Math.floor(Math.max(0, ms) / 1000);
@@ -32,14 +26,6 @@ export function formatElapsed(ms: number): string {
   const h = Math.floor(total / 3600);
   const ss = String(s).padStart(2, "0");
   return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${ss}` : `${m}:${ss}`;
-}
-
-/** A `<time>` whose text the wait clock keeps current. */
-export function timeEl(since: number): HTMLTimeElement {
-  const el = document.createElement("time");
-  el.dataset.waitSince = String(since);
-  el.textContent = formatElapsed(Date.now() - since);
-  return el;
 }
 
 /** Rewrites the text of every `[data-wait-since]` (and S13's `[data-count-until]`) under `root`. Touches only the DOM. */

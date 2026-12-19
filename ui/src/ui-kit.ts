@@ -77,21 +77,6 @@ export function segBar(o: SegBarOptions): HTMLElement {
   return root;
 }
 
-export type BlockState = "work" | "idle" | "empty";
-
-/** One square per agent: working (accent), present (grey) or an empty slot. */
-export function blockRow(states: BlockState[], label: string): HTMLElement {
-  const root = el("span", "blocks");
-  root.setAttribute("role", "img");
-  root.setAttribute("aria-label", label);
-  for (const s of states) {
-    const b = el("span", "blocks__cell");
-    b.dataset.state = s;
-    root.append(b);
-  }
-  return root;
-}
-
 /** A thin bar whose inner width is `fraction` (0..1) of the track. */
 export function miniBar(fraction: number, label: string): HTMLElement {
   const root = el("span", "minibar");
