@@ -557,7 +557,11 @@ export function makeIsland(id: RecipeId): Recipe {
         break;
     }
   }
-  const ordered = [...blocks.values()].sort((a, b) => a.y - b.y || a.z - b.z || a.x - b.x);
+  return recipeFromBlocks(id, [...blocks.values()]);
+}
+
+export function recipeFromBlocks(id: RecipeId, blocks: Block[]): Recipe {
+  const ordered = blocks.sort((a, b) => a.y - b.y || a.z - b.z || a.x - b.x);
   let halfX = 0, halfZ = 0, bottom = Infinity, top = -Infinity;
   for (const { x, y, z, size = 1 } of ordered) {
     const half = size / 2;

@@ -103,6 +103,9 @@ export function meshBlocks(blocks: Block[], kinds: VoxelKind[], halfX: number, h
 }
 
 export function meshRecipe(id: RecipeId, kinds: VoxelKind[]): MeshedRecipe {
-  const { blocks, ...bounds } = makeIsland(id);
+  return meshRecipeData(makeIsland(id), kinds);
+}
+
+export function meshRecipeData({ blocks, ...bounds }: ReturnType<typeof makeIsland>, kinds: VoxelKind[]): MeshedRecipe {
   return { ...bounds, ...meshBlocks(blocks, kinds, bounds.halfX, bounds.halfZ) };
 }

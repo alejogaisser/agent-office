@@ -1,0 +1,125 @@
+// AOI1 stores grid bounds and row-major (x, z, y) runs of a uint16 length and a byte material.
+export const material = Object.freeze({
+  air: 0, slate: 1, shale: 2, earth: 3, grass: 4, moss: 5, limestone: 6,
+  root: 7, vine: 8, trunk: 9, leaves: 10, water: 11,
+});
+const headerBytes = 20;
+const magic = 0x414f4931; // AOI1
+export const neighbors = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+const terrain = new Set([material.slate, material.shale, material.earth, material.grass, material.moss, material.limestone]);
+
+export function gridIndex(grid, x, y, z) {
+  const ix = x - grid.minX, iy = y - grid.minY, iz = z - grid.minZ;
+  if (ix < 0 || ix >= grid.width || iy < 0 || iy >= grid.height || iz < 0 || iz >= grid.depth) return -1;
+  return (iy * grid.depth + iz) * grid.width + ix;
+}
+
+export function cellAt(grid, x, y, z) {
+  return grid.cells[gridIndex(grid, x, y, z)] ?? material.air;
+}
+
+export function encodeGrid(grid) {
+  const { seed, width, height, depth, minX, minY, minZ, cells } = grid;
+  const output = new Uint8Array(headerBytes + cells.length * 3);
+  const view = new DataView(output.buffer);
+  view.setUint32(0, magic);
+  view.setUint32(4, seed, true);
+  view.setUint16(8, width, true);
+  view.setUint16(10, height, true);
+  view.setUint16(12, depth, true);
+  view.setInt16(14, minX, true);
+  view.setInt16(16, minY, true);
+  view.setInt16(18, minZ, true);
+  let end = headerBytes;
+  for (let first = 0; first < cells.length;) {
+    const value = cells[first];
+    let next = first + 1;
+    while (next < cells.length && next - first < 0xffff && cells[next] === value) next++;
+    view.setUint16(end, next - first, true);
+    output[end + 2] = value;
+    end += 3;
+    first = next;
+  }
+  return output.slice(0, end);
+}
+
+export function decodeGrid(bytes) {
+  if (bytes.length < headerBytes || (bytes.length - headerBytes) % 3 !== 0) throw new Error("Grilla AOI1 truncada");
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (view.getUint32(0) !== magic) throw new Error("Firma de grilla inválida");
+  const width = view.getUint16(8, true), height = view.getUint16(10, true), depth = view.getUint16(12, true);
+  const size = width * height * depth;
+  if (size === 0 || size > 4_000_000) throw new Error("Dimensiones de grilla inválidas");
+  const cells = new Uint8Array(size);
+  let written = 0;
+  for (let i = headerBytes; i < bytes.length; i += 3) {
+    const length = view.getUint16(i, true), value = bytes[i + 2];
+    if (length === 0 || written + length > size || value > material.water) throw new Error("Tramo RLE inválido");
+    cells.fill(value, written, written + length);
+    written += length;
+  }
+  if (written !== size) throw new Error("La grilla RLE está incompleta");
+  return {
+    seed: view.getUint32(4, true), width, height, depth, cells,
+    minX: view.getInt16(14, true), minY: view.getInt16(16, true), minZ: view.getInt16(18, true),
+  };
+}
+
+export function occupiedCells(grid) {
+  const blocks = [];
+  for (let y = grid.minY; y < grid.minY + grid.height; y++) {
+    for (let z = grid.minZ; z < grid.minZ + grid.depth; z++) {
+      for (let x = grid.minX; x < grid.minX + grid.width; x++) {
+        const value = cellAt(grid, x, y, z);
+        if (value !== material.air) blocks.push({ x, y, z, value });
+      }
+    }
+  }
+  return blocks;
+}
+
+export function measureGrid(grid, bytes) {
+  const columns = new Map();
+  const key = (x, z) => `${x},${z}`;
+  let minY = Infinity, maxY = -Infinity;
+  for (const cell of occupiedCells(grid)) {
+    minY = Math.min(minY, cell.y);
+    maxY = Math.max(maxY, cell.y);
+    if (terrain.has(cell.value)) columns.set(key(cell.x, cell.z), cell);
+  }
+  const drips = [], spills = [];
+  let plant = 0, border = 0, vines = 0;
+  const down = (x, y, z, value) => {
+    let length = 0;
+    while (cellAt(grid, x, y - length, z) === value) length++;
+    return length;
+  };
+  for (const { x, y, z, value } of columns.values()) {
+    if ((value === material.grass || value === material.moss) && cellAt(grid, x, y + 1, z) !== material.water) plant++;
+    const exposed = neighbors.filter(([dx, dz]) => !columns.has(key(x + dx, z + dz)));
+    if (exposed.length) {
+      border++;
+      if (exposed.some(([dx, dz]) => {
+        const length = down(x + dx, y, z + dz, material.vine);
+        return length >= 5 && length <= 20;
+      })) vines++;
+      if (cellAt(grid, x, y + 1, z) === material.water) {
+        for (const [dx, dz] of exposed) {
+          const length = down(x + dx, y + 1, z + dz, material.water);
+          if (length >= 5) spills.push(length);
+        }
+      }
+    }
+    // Find the lowest terrain block, then count only roots attached to it.
+    let bottom = y;
+    while (terrain.has(cellAt(grid, x, bottom - 1, z))) bottom--;
+    const length = down(x, bottom - 1, z, material.root);
+    if (length >= 10) drips.push(length);
+  }
+  const above = maxY, below = 1 - minY;
+  return {
+    seed: grid.seed, grid: [grid.width, grid.height, grid.depth], bytes, above, below,
+    ratio: below / above, drips, vegetation: { covered: plant, total: columns.size, pct: plant / columns.size * 100 },
+    vines: { covered: vines, total: border, pct: vines / border * 100 }, spills,
+  };
+}

@@ -14,7 +14,8 @@ import { createVoxelBeam, type VoxelBeamStrip } from "./voxel-beam";
 import { initVoxelDebug } from "./voxel-debug";
 import { islandMeshes } from "./voxel-islands";
 import type { MeshedRecipe } from "./voxel-mesh";
-import type { MeshBatch } from "./voxel-mesh.worker";
+import type { MeshBatch, MeshRequest } from "./voxel-mesh.worker";
+import type { IslandMetrics } from "./baked/grid.mjs";
 import {
   createIsland, makeRoute, routeKey, terraceGapRatio,
   type Island, type Route,
@@ -169,11 +170,14 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   const project = new Vector3();
   const islands = new Map<string, Island>();
   const captureParams = import.meta.env.DEV ? new URLSearchParams(location.search) : null;
+  const previewSeed = import.meta.env.DEV && captureParams?.get("island") === "test"
+    ? captureParams.get("seed") ?? "1" : undefined;
   const aoStrength = import.meta.env.DEV && captureParams?.get("qa-ao") === "0" ? 0 : 1;
   const meshes = islandMeshes(scene, islandSurfaces(materials, phase, aoStrength));
   const recipes = new Map<RecipeId, MeshedRecipe>();
   const pending: (() => void)[] = [];
   let meshReady = false, meshError = "", workerMs = 0, handoffMs = 0;
+  let previewMetrics: IslandMetrics | undefined;
   let precompileMs = 0, warmupMs = 0;
   let graphicsReadyMs = 0;
   let worker: Worker | undefined;
@@ -374,7 +378,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       const { root } = label;
       root.style.visibility = "hidden";
       if (!labelsVisible || (island.building !== null && performance.now() - island.building < BUILD * 0.6)) continue;
-      const anchor = new Vector3(island.center.x, island.recipe.top + 1.15, island.center.z);
+      const labelClearance = import.meta.env.DEV && previewSeed !== undefined ? 5 : 1.15;
+      const anchor = new Vector3(island.center.x, island.recipe.top + labelClearance, island.center.z);
       project.copy(anchor).project(camera);
       if (Math.abs(project.x) > 0.96 || Math.abs(project.y) > 0.95 || Math.abs(project.z) > 1) continue;
       const direction = anchor.sub(camera.position);
@@ -1133,6 +1138,13 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     meshError = error;
     pending.length = 0;
     worker?.terminate();
+    if (import.meta.env.DEV && previewSeed !== undefined) {
+      const message = document.createElement("p");
+      message.className = "voxel-empty";
+      message.setAttribute("role", "alert");
+      message.textContent = error;
+      overlay.append(message);
+    }
     console.error("No se pudieron preparar las mallas de las islas", error);
   }
 
@@ -1180,10 +1192,15 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     const bootStart = performance.now();
     worker = new Worker(new URL("./voxel-mesh.worker.ts", import.meta.url), { type: "module" });
     worker.onmessage = ({ data }: MessageEvent<MeshBatch>) => {
+      if ("error" in data) {
+        failedMesh(data.error);
+        return;
+      }
       const started = performance.now();
       for (const recipe of data.recipes) recipes.set(recipe.id, recipe);
       handoffMs = performance.now() - started;
       workerMs = data.durationMs;
+      if (import.meta.env.DEV) previewMetrics = data.previewMetrics;
       worker?.terminate();
       try {
         const beforeWarmup = performance.now();
@@ -1199,7 +1216,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     };
     worker.onerror = (event) => failedMesh(event.message);
     worker.onmessageerror = () => failedMesh("Respuesta del worker ilegible");
-    worker.postMessage(voxelKinds);
+    const request: MeshRequest = { kinds: voxelKinds, previewSeed };
+    worker.postMessage(request);
     // Start the links while the worker generates recipes, before any draw waits for them.
     const beforeCompile = performance.now();
     withGraphicsSamples(() => meshes.precompile(geometry, () => renderer.compile(scene, camera)));
@@ -1216,6 +1234,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
         tris: renderer.info.render.triangles,
         meshReady,
         meshError,
+        previewMetrics,
         workerMs,
         handoffMs,
         precompileMs,
