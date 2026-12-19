@@ -4,10 +4,12 @@ Las cuatro imágenes son dirección, no material: sirven para comparar encuadre,
 
 | Archivo | Qué es | Para qué se usa | Origen |
 | --- | --- | --- | --- |
-| `ref1.png` | Build de Minecraft con shaders: isla de unos 200 bloques de ancho, sola sobre fondo limpio. Ciudadela con arcadas en terrazas, cúpula verde cobre, columnata circular sobre una roca satélite y un puente. Ventana gótica de 3 a 5 bloques. | Meta de Main (F7) y de la pose `hero`. | (completa Alejo) |
-| `ref2.png` | Build de Minecraft con shaders. Descripción genérica hasta que esté el archivo. | Meta de islas y luz. | (completa Alejo) |
-| `ref3.png` | Render o imagen generada (el pin decía «ai»): casas de entramado. | Solo clima (Taller, F8). | (completa Alejo) |
-| `ref4.png` | Render o imagen generada. Descripción genérica hasta que esté el archivo. | Solo clima. | (completa Alejo) |
+| `ref1.png` | Build con shaders: archipiélago de islas flotantes sobre nubes. Ciudadela blanca con arcadas, cúpula verde cobre, columnata circular sobre una roca satélite, raíces y musgo colgando, cascada que cae al vacío. | Meta de Main (F7) y de la pose `hero`. | Alejo, 2026-12-17 |
+| `ref2.png` | Build con shaders al atardecer: castillo de torres finas con chapiteles sobre una isla central, muchas islas satélite, puentes colgantes de madera, cascadas largas hacia un mar de nubes. | Meta de puentes, cascadas y luz (F7, F9, F10b). | Alejo, 2026-12-17 |
+| `ref3.png` | Isla circular con jardín: anillo de coníferas, setos y canteros, fuente central, borde de piedra clara y un puente de piedra. | Meta de islas de rol con jardín (F8, Banco o Refugio). | Alejo, 2026-12-17 |
+| `ref4.png` | Ruinas de un templo circular: columnas rotas, arquitrabes caídos, musgo y vegetación desbordando una roca flotante con lianas. | Meta de islas de rol en ruinas (F8, Archivo) y del desgaste de la piedra. | Alejo, 2026-12-17 |
+
+Las imágenes no se suben al repo porque es público y son de terceros (están en `.gitignore`). Las copias viven en la carpeta del proyecto (`refs/`); para usarlas, copialas a `docs/refs/` con estos nombres.
 
 ## Cómo guardarlas
 

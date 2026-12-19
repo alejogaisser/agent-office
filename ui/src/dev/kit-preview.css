@@ -1,0 +1,28 @@
+/* Leyenda del catálogo DEV del kit (?kit=1). Solo variables del tema. */
+.kit-legend {
+  position: fixed;
+  left: var(--space-4);
+  bottom: var(--space-4);
+  z-index: 5;
+  max-width: 260px;
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text-2);
+  font-family: var(--mono);
+  font-size: var(--fs-label);
+  line-height: 1.4;
+  pointer-events: none;
+}
+.kit-legend h2 {
+  margin: 0 0 var(--space-2);
+  color: var(--muted);
+  font-size: var(--fs-label);
+  font-weight: 400;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+}
+.kit-legend ol { margin: 0 0 var(--space-3); padding-left: var(--space-5); }
+.kit-legend ol:last-child { margin-bottom: 0; }
+.kit-legend li::marker { color: var(--accent-strong); }
