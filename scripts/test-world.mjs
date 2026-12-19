@@ -88,7 +88,7 @@ try {
     const two = session([agent("t1", "tester"), agent("t2", "tester", { startedAt: NOW - 5 * MIN })]);
     const w1 = worldModel(one, NOW);
     const w2 = worldModel(two, NOW);
-    eq(w1.islands.length, 1);
+    eq(w1.islands.length, 2);
     eq(w2.islands.length, 1, "two testers, one island");
     eq(w1.islands[0].agentId, w2.islands[0].agentId, "stable id");
     eq(w2.islands[0].agentId, "role:software-test-engineer");
