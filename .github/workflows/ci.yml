@@ -1,0 +1,98 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: frontendDist de relleno
+        run: |
+          New-Item -ItemType Directory -Force ui/dist | Out-Null
+          Set-Content -Path ui/dist/index.html -Value '<!doctype html><html><body></body></html>'
+      - name: cargo test
+        run: cargo test --workspace --locked
+
+  ui:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - name: npm ci
+        working-directory: ui
+        run: npm ci
+      - name: typecheck
+        working-directory: ui
+        run: npm run typecheck
+      - name: bake check
+        run: node scripts/bake-islands.mjs --check --roles
+      - name: build
+        working-directory: ui
+        run: npm run build
+      - name: test:kit
+        if: success() || failure()
+        working-directory: ui
+        run: npm run test:kit
+      - name: test:chat
+        if: success() || failure()
+        working-directory: ui
+        run: npm run test:chat
+      - name: test:world
+        if: success() || failure()
+        working-directory: ui
+        run: npm run test:world
+      - name: test:citadel
+        if: success() || failure()
+        working-directory: ui
+        run: npm run test:citadel
+      - name: test:roles
+        if: success() || failure()
+        working-directory: ui
+        run: npm run test:roles
+      - name: test:motion
+        if: success() || failure()
+        working-directory: ui
+        run: npm run test:motion
+      - name: test:scene
+        if: success() || failure()
+        working-directory: ui
+        run: npm run test:scene
+      - name: arbol limpio
+        if: success() || failure()
+        run: |
+          $dirty = git status --porcelain
+          if ($dirty) {
+            Write-Host $dirty
+            exit 1
+          }

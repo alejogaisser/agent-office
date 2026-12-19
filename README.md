@@ -1,5 +1,7 @@
 # Agent Office
 
+[![CI](https://github.com/alejogaisser/agent-office/actions/workflows/ci.yml/badge.svg)](https://github.com/alejogaisser/agent-office/actions/workflows/ci.yml)
+
 Agent Office is a small Windows 11 desktop app that shows every open Claude Code session as a world of floating voxel islands. The window is the world and nothing else: the main agent is the central, biggest island with an observatory tower, and each real subagent gets its own island, built block by block when it is launched and linked to the agent that launched it by a bridge. It only reads local files, never calls a model, and keeps RAM and CPU use low. While its window is visible it draws a light ambient animation (about 24 frames per second by default, `ambientFps`); with `ambientFps` 0, or when Windows animations are off ("Show animations in Windows", which the app reads as reduced motion), it draws only when something changes. It draws nothing while its window is minimized or hidden.
 
 ## Interface
@@ -120,6 +122,8 @@ npx --prefix ui tauri dev        # development
 npx --prefix ui tauri build      # NSIS installer in target/release/bundle/nsis/
 cargo test -p office-core        # core tests (no GUI needed)
 ```
+
+CI (GitHub Actions, `windows-latest`) runs `cargo test --workspace --locked`, the UI typecheck, the bake check, `npm run build` and the cheap Node tests (`test:kit`, `chat`, `world`, `citadel`, `roles`, `motion`, `scene`) on every pull request and push to `main`. `test:ambient` needs Playwright and stays out of CI.
 
 Windows notifications need the app installed with the NSIS installer: the installer creates the Start menu shortcut whose identity Windows uses to show them. A bare `agent-office.exe` that was never installed may show nothing. Under `tauri dev` they appear under the name "Windows PowerShell".
 
