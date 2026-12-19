@@ -469,7 +469,7 @@ Antes de medir había una instancia ajena abierta (`agent-office-f11.exe`, PID 1
 
 ### Release regenerado
 
-`npm.cmd --prefix ui run build` y Tauri `build --no-bundle`: 4 min 11 s. SHA-256 del exe: ver `c2/` (hash calculado tras el build). Mismo procedimiento que el ciclo 1.
+`npm.cmd --prefix ui run build` y Tauri `build --no-bundle`: 4 min 11 s. SHA-256 del exe: `314cf5f7138ba11a803955137c129dff03edc18bf34e5b7b44cce690037997d2`. Mismo procedimiento que el ciclo 1.
 
 ### AC36 · alta de Main (3 arranques válidos con perfil vacío)
 
