@@ -1,0 +1,186 @@
+#!/usr/bin/env node
+// Deterministic screenshots of the island scene, from `vite dev`, for the agent (and humans) to look at.
+//
+//   node scripts/capture-web.mjs --fase f<n> [--pose hero,overview] [--at 45000]
+//
+// Method: Playwright with a fake clock (page.clock): install, pauseAt, fastForward to --at ms of the fixture script,
+// then runFor until the scene settles. Date.now, performance.now, timers and requestAnimationFrame are all fake, so the
+// same frame comes out byte for byte. Also fixed: viewport 1280x800 at DPR 1, UTC, es-AR, CSS animations disabled, and a
+// real-time wait for the fixture to load before the clock jumps. Hashes hold for the same machine and Chromium only.
+// Output: target/qa-visual/<fase>-<pose>.png and one metrics line per pose on stdout. `buildMs` is 0 (frozen clock).
+// Vite: reuses one already answering on http://localhost:5173/, or starts one and stops it on exit.
+// Playwright is not in ui/package.json: it is resolved with createRequire (never run `playwright install`).
+//
+// Exit codes: 0 ok, 2 bad arguments, 3 scene not ready or not settled, 4 no WebGL, 5 page errors,
+//             6 Playwright missing, 7 vite not available.
+import fs from "node:fs";
+import path from "node:path";
+import crypto from "node:crypto";
+import http from "node:http";
+import { createRequire } from "node:module";
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const repo = path.resolve(here, "..");
+const POSES = ["hero", "overview"];
+const PORT = 5173;
+const base = `http://localhost:${PORT}`;
+const T0 = Date.parse("2026-12-17T12:00:00Z");
+const USAGE = "uso: node scripts/capture-web.mjs --fase f<n> [--pose hero,overview] [--at 45000]";
+
+function usage(msg) {
+  if (msg) process.stderr.write(`${msg}\n`);
+  process.stderr.write(`${USAGE}\n`);
+  process.exit(2);
+}
+
+// --- arguments (validated before opening anything) ---
+const argv = process.argv.slice(2);
+const known = new Set(["--fase", "--pose", "--at"]);
+const values = new Map();
+for (let i = 0; i < argv.length; i++) {
+  if (!known.has(argv[i])) usage(`argumento desconocido: ${argv[i]}`);
+  const v = argv[i + 1];
+  if (v === undefined || v.startsWith("--")) usage(`falta el valor de ${argv[i]}`);
+  values.set(argv[i], v);
+  i++;
+}
+const fase = values.get("--fase");
+if (!fase || !/^f\d+[a-z]?$/.test(fase)) usage("--fase es obligatoria y tiene la forma f<n>, por ejemplo f0");
+const atText = values.get("--at") ?? "45000";
+if (!/^\d+$/.test(atText)) usage("--at es un entero de milisegundos >= 0");
+const at = Number(atText);
+const poses = (values.get("--pose") ?? POSES.join(",")).split(",").filter(Boolean);
+if (!poses.length) usage("--pose vacía");
+for (const pose of poses) {
+  if (!POSES.includes(pose)) {
+    process.stderr.write(`pose desconocida: ${pose} (válidas: ${POSES.join(", ")})\n`);
+    process.exit(2);
+  }
+}
+
+// --- Playwright ---
+let playwright;
+try {
+  playwright = createRequire(import.meta.url)("playwright");
+} catch {
+  try {
+    playwright = createRequire(path.join(repo, "ui", "package.json"))("playwright");
+  } catch {
+    process.stderr.write("Playwright no está instalado (no correr `playwright install`; usar el del entorno via NODE_PATH)\n");
+    process.exit(6);
+  }
+}
+
+// --- vite ---
+function get(url) {
+  return new Promise((resolve) => {
+    const req = http.get(url, { timeout: 2000 }, (res) => {
+      let body = "";
+      res.setEncoding("utf8");
+      res.on("data", (c) => { body += c; });
+      res.on("end", () => resolve({ status: res.statusCode, body }));
+    });
+    req.on("error", () => resolve(null));
+    req.on("timeout", () => { req.destroy(); resolve(null); });
+  });
+}
+const isVite = (res) => !!res && res.status === 200 && res.body.includes("/src/main.ts");
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+let vite = null;
+function stopVite() {
+  if (vite && vite.exitCode === null) vite.kill();
+  vite = null;
+}
+process.on("SIGINT", () => { stopVite(); process.exit(130); });
+process.on("SIGTERM", () => { stopVite(); process.exit(143); });
+
+async function ensureVite() {
+  const first = await get(`${base}/`);
+  if (isVite(first)) { console.log("vite: reutilizado"); return; }
+  if (first) { process.stderr.write(`el puerto ${PORT} responde otra cosa que vite\n`); process.exit(7); }
+  vite = spawn(process.execPath, [path.join(repo, "ui", "node_modules", "vite", "bin", "vite.js"), "--port", String(PORT), "--strictPort"], {
+    cwd: path.join(repo, "ui"), stdio: ["ignore", "ignore", "pipe"],
+  });
+  let err = "";
+  vite.stderr.on("data", (c) => { err += c; });
+  const deadline = Date.now() + 30000;
+  while (Date.now() < deadline) {
+    if (vite.exitCode !== null) break;
+    if (isVite(await get(`${base}/`))) { console.log("vite: iniciado"); return; }
+    await sleep(200);
+  }
+  process.stderr.write(`vite no respondió en 30 s\n${err.slice(-500)}\n`);
+  stopVite();
+  process.exit(7);
+}
+
+// --- capture ---
+async function capture(browser, pose) {
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1, timezoneId: "UTC", locale: "es-AR",
+  });
+  try {
+    const page = await context.newPage();
+    const errors = [];
+    page.on("pageerror", (e) => errors.push(String(e.message ?? e)));
+    await page.clock.install({ time: T0 });
+    await page.clock.pauseAt(T0 + 1000);
+    await page.goto(`${base}/?fixture=islas&pose=${pose}`);
+    // Real-time polling from Node: waitForFunction would use the fake requestAnimationFrame.
+    const deadline = Date.now() + 30000;
+    for (;;) {
+      const ready = await page.evaluate(() => !!(window.__ao?.world?.()?.sessionId) && !!window.__aoScene).catch(() => false);
+      if (ready) break;
+      if (Date.now() > deadline) { process.stderr.write(`${pose}: la escena no cargó en 30 s\n`); return { code: 3 }; }
+      await sleep(50);
+    }
+    await page.evaluate(() => document.fonts.ready.then(() => true));
+    await page.clock.fastForward(at);
+    await page.clock.runFor(3000);
+    const stats = () => page.evaluate(() => window.__aoScene.stats());
+    let s = await stats();
+    for (let i = 0; i < 20 && !s.settled; i++) {
+      await page.clock.runFor(500);
+      s = await stats();
+    }
+    if (s.fit === "WebGL no disponible") { process.stderr.write(`${pose}: WebGL no disponible\n`); return { code: 4 }; }
+    if (!s.settled) { process.stderr.write(`${pose}: escena sin asentar\n`); return { code: 3 }; }
+    if (errors.length) { process.stderr.write(`${pose}: errores de página:\n${errors.map((e) => `  ${e}`).join("\n")}\n`); return { code: 5 }; }
+    const labels = await page.evaluate(() => [...document.querySelectorAll(".voxel-label")]
+      .filter((el) => getComputedStyle(el).visibility === "visible").length);
+    const png = await page.screenshot({ animations: "disabled" });
+    const dir = path.join(repo, "target", "qa-visual");
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, `${fase}-${pose}.png`);
+    fs.writeFileSync(file, png);
+    const sha = crypto.createHash("sha256").update(png).digest("hex");
+    const rel = path.relative(repo, file).split(path.sep).join("/");
+    console.log(`${fase}-${pose} ${rel} sha256=${sha} tris=${s.tris} calls=${s.calls} voxels=${s.voxels} islands=${s.islands} labels=${labels} frames=${s.frames} buildMs=0.0(reloj congelado)`);
+    return { code: 0 };
+  } finally {
+    await context.close();
+  }
+}
+
+let code = 0;
+try {
+  await ensureVite();
+  const browser = await playwright.chromium.launch();
+  try {
+    for (const pose of poses) {
+      const result = await capture(browser, pose);
+      if (result.code !== 0) { code = result.code; break; }
+    }
+  } finally {
+    await browser.close();
+  }
+} catch (e) {
+  process.stderr.write(`${e?.stack ?? e}\n`);
+  code = code || 1;
+} finally {
+  stopVite();
+}
+process.exit(code);

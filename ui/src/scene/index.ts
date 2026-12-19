@@ -174,6 +174,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   let measureBuild = false;
   let fit = { x: 0, y: 6, scale: 21 };
   let goal: Fit = fit;
+  const heroPose = import.meta.env.DEV && new URLSearchParams(location.search).get("pose") === "hero";
   let activeRelay: Diagnostics["relay"] = null;
   let activePulse: string | null = null;
   let activePulseTone: Diagnostics["pulseTone"] = null;
@@ -232,7 +233,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   }
 
   function aim(snap = false): void {
-    const relevant = collectFit(focus);
+    const hero = heroPose ? islands.get(model?.main.agentId ?? "") : undefined;
+    const relevant = hero ? [hero] : collectFit(focus);
     const points = relevant.flatMap((island) => islandBounds(island));
     const ids = new Set(relevant.map((island) => island.model.agentId));
     for (const route of routes.values()) {
@@ -247,7 +249,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       const minY = Math.min(...ys), maxY = Math.max(...ys);
       const widthScale = (maxX - minX) * 0.56 / (width / height);
       const heightScale = (maxY - minY) * (height < 680 ? 0.62 : 0.58);
-      const speaker = islands.get(focus ?? "")?.center;
+      const speaker = hero ? undefined : islands.get(focus ?? "")?.center;
       const centerX = (minX + maxX) / 2;
       const centerY = (minY + maxY) / 2;
       goal = {
@@ -956,5 +958,21 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     schedule();
   });
   resize();
+  if (import.meta.env.DEV) {
+    const pose = new URLSearchParams(location.search).get("pose");
+    if (pose !== null && pose !== "hero" && pose !== "overview") console.warn(`pose desconocida: ${pose}`);
+    (window as unknown as { __aoScene?: unknown }).__aoScene = {
+      pose: heroPose ? "hero" : "overview",
+      stats: () => ({
+        ...api.debug(),
+        tris: renderer.info.render.triangles,
+        accentPct: voxels ? visibleWork / voxels * 100 : 0,
+        overlap,
+        settled: fit === goal && queued.length === 0 && pulsesUntil.size === 0
+          && ![...islands.values()].some((island) => island.building !== null)
+          && ![...routes.values()].some((route) => route.building !== null),
+      }),
+    };
+  }
   return api;
 };
