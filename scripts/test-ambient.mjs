@@ -333,11 +333,80 @@ const cases = {
       expect(s.settled, "sin asentar");
       const d = await delta(page, 30000);
       const after = await stats(page);
-      expect(d >= 180 && d <= 432, `frames +${d} en 30 s (esperado 180–432)`);
+      expect(d >= 179 && d <= 181, `frames +${d} en 30 s (esperado 180 ± 1)`);
       expect(after.ambientLive === true, `ambientLive=${after.ambientLive}`);
       expect(after.settled === true, "dejó de estar asentada con el ambiente");
       expect(!errors.length, errors.join("; "));
       return `frames +${d} en 30 s`;
+    } finally { await context.close(); }
+  },
+  async "ambient.adaptive"(browser) {
+    const { context, page } = await open(browser);
+    try {
+      await page.evaluate(() => window.__aoScene.setAmbient(24, true));
+      await page.clock.runFor(16000);
+      const idle = await delta(page, 1000);
+      expect(idle >= 5 && idle <= 7, "reposo: " + idle + " cuadros/s");
+      // Model a rAF timestamp older than the timer clock, as observed in WebView2.
+      await page.evaluate(() => {
+        const raf = window.requestAnimationFrame;
+        const skewUntil = performance.now() + 2100;
+        window.requestAnimationFrame = (callback) => raf.call(window, (at) => {
+          callback(performance.now() < skewUntil ? at - 24 : at);
+        });
+      });
+      const skewed = await delta(page, 2000);
+      expect(skewed >= 11 && skewed <= 13, "plazos duplicados con timestamp rAF temprano: " + skewed);
+      await page.keyboard.press("F4");
+      const labels = await delta(page, 1000);
+      await page.keyboard.press("F4");
+      expect(labels >= 5 && labels <= 8, "las etiquetas despertaron el ambiente: " + labels + " cuadros/s");
+
+      await page.focus("canvas#scene");
+      const before = (await stats(page)).frames;
+      await page.keyboard.press("ArrowLeft");
+      await page.clock.runFor(16);
+      expect((await stats(page)).frames > before, "la tecla no dibujó en el siguiente rAF");
+      await page.clock.runFor(13000);
+      const active = await delta(page, 1000);
+      expect(active >= 22 && active <= 26, "actividad reciente: " + active + " cuadros/s");
+      await page.clock.runFor(1100);
+      const after = await delta(page, 1000);
+      expect(after >= 5 && after <= 7, "después de 15 s: " + after + " cuadros/s");
+
+      await page.evaluate(() => window.__aoScene.setAmbient(6, true));
+      const low = await delta(page, 2000);
+      expect(low >= 11 && low <= 13, "ajuste de 6 fps: " + low + " cuadros en 2 s");
+      await page.evaluate(() => window.__aoScene.setAmbient(24, true));
+      const pair = await relayPair(page);
+      const beforeEvent = (await stats(page)).frames;
+      await page.evaluate((event) => window.__aoScene.relay(event), pair);
+      await page.clock.runFor(16);
+      expect((await stats(page)).frames > beforeEvent, "el relevo no dibujó en el siguiente rAF");
+      const event = await delta(page, 400);
+      expect(event >= 22, "relevo F10d: " + event + " cuadros en 400 ms");
+      return [idle, skewed, active, event].join("/") + " cuadros en reposo (1 s), rAF temprano (2 s), reciente (1 s) y relevo (400 ms)";
+    } finally { await context.close(); }
+  },
+  async "ambient.manual-refresh"(browser) {
+    const { context, page } = await open(browser);
+    try {
+      await page.evaluate(() => window.__aoScene.setAmbient(24, true));
+      await page.clock.runFor(16000);
+      await page.focus("canvas#scene");
+      const before = (await stats(page)).frames;
+      for (let i = 0; i < 30; i++) {
+        await page.keyboard.press("ArrowRight");
+        await page.clock.runFor(16);
+      }
+      const keys = (await stats(page)).frames - before;
+      expect(keys >= 27, "teclas: " + keys + " cuadros en 480 ms");
+      const beforeDrag = (await stats(page)).frames;
+      await drag(page, 200, 30);
+      const dragged = (await stats(page)).frames - beforeDrag;
+      const coast = await delta(page, 300);
+      expect(dragged >= 27 && coast >= 16, "arrastre/inercia: " + dragged + "/" + coast + " cuadros en 480/300 ms");
+      return "cuadros con teclas, arrastre e inercia " + [keys, dragged, coast].join("/");
     } finally { await context.close(); }
   },
   async "ambient.off"(browser) {
