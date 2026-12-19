@@ -24,3 +24,5 @@
 
 ## Changing the app icon needs the build script to rerun
 - 2026-12-16 · Replacing `src-tauri/icons/*` and running `tauri build` kept the old icon inside the exe: the Windows resource (`resource.lib`) is only regenerated when the agent-office build script reruns. Touch `src-tauri/build.rs` (or change `tauri.conf.json`) before building, then check the icon extracted from the built exe, not just the files.
+- 2026-12-17: In a voxel kit, single-cell shells and one-cell stepped slopes touch only at edges and fail the 6-neighbour no-floating-blocks check, so domes use 26-neighbour shells and roofs or slopes use two-cell steps (or a support cell at each drop). Source: F6, where the 6-neighbour and two-radius dome rules left loose cells at r = 3, 5, 6 and 8 and a one-cell gable roof was edge-connected only.
+- 2026-12-17: Scaling a small baked island to a larger footprint by nearest neighbour (without scaling height) turns 1-cell roots into straight 2×2 prisms and leaves a flat, shallow underside, so large islands must be generated at native size. Source: F7 planning, where Main's 96×80 plate read as "a house on a mud plate" with "table legs".

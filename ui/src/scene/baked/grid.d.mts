@@ -1,7 +1,13 @@
 export const material: Readonly<{
   air: 0; slate: 1; shale: 2; earth: 3; grass: 4; moss: 5; limestone: 6;
   root: 7; vine: 8; trunk: 9; leaves: 10; water: 11;
+  ashlar: 12; smoothstone: 13; chiseled: 14; cobble: 15; cracked: 16; mossy: 17; copper: 18; oak: 19; gold: 20;
+  glazed: 21; window: 22; wire: 23; lantern: 24; plaster: 25; roof: 26; pine: 27; cherry: 28;
+  mistWater: 29; mistBlend: 30; mistTail: 31; foam: 32; slatework: 33; shalework: 34;
 }>;
+export const materialKind: readonly (string | null)[];
+export const architecture: ReadonlySet<number>;
+export const vegetation: ReadonlySet<number>;
 
 export interface IslandGrid {
   seed: number;
