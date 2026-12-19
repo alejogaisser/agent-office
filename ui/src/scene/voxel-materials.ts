@@ -22,7 +22,7 @@ const palette = {
   pine: ["#3a5c42", "#4d7754", "#294230", "#63916a"],
   leaves: ["#5e813d", "#8fb04a", "#4f7a2e", "#a4b965"],
   cherry: ["#c9a8d8", "#dfbedf", "#a183ad", "#e8cde4"],
-  goldleaf: ["#d49b2a", "#f2c14e", "#9e6e18", "#ffdc73"],
+  goldleaf: ["#d49b2a", "#f2c24e", "#9e6e18", "#ffdc73"],
   gold: ["#f6d038", "#fff078", "#c49419", "#ffe252"], // Gold Block
   crimson: ["#704a56", "#906575", "#513942", "#a57b86"],
   amethyst: ["#8f4cf5", "#bc8cff", "#5c27b0", "#dcbfff"], // Amethyst / Arcane Glass
@@ -30,12 +30,12 @@ const palette = {
   darkwindow: ["#3a4459", "#4f5e78", "#272f40", "#667896"],
   glazed: ["#44858c", "#6ec2c4", "#2c545e", "#9ce0dc"],
   lantern: ["#ffd060", "#fff4b8", "#d4882a", "#ffe680"],
-  water: ["#3f76e4", "#66a0ff", "#2952b3", "#b3d9ff"], // Minecraft Water
+  water: ["#2bb3c0", "#5fd8d8", "#1b8597", "#b8f2ee"], // F9: agua turquesa
   moss: ["#4f7a2e", "#789947", "#3d5a29", "#8fb04a"],
-  foam: ["#8cc4ff", "#d4ecff", "#5b96e6", "#ffffff"],
-  mistWater: ["#3f76e4", "#66a0ff", "#2952b3", "#b3d9ff"],
-  mistBlend: ["#3f76e4", "#66a0ff", "#2952b3", "#b3d9ff"],
-  mistTail: ["#3f76e4", "#66a0ff", "#2952b3", "#b3d9ff"],
+  foam: ["#9fe8e4", "#e2fbf8", "#6cc9cc", "#ffffff"],
+  mistWater: ["#2bb3c0", "#5fd8d8", "#1b8597", "#b8f2ee"],
+  mistBlend: ["#2bb3c0", "#5fd8d8", "#1b8597", "#b8f2ee"],
+  mistTail: ["#2bb3c0", "#5fd8d8", "#1b8597", "#b8f2ee"],
   wire: ["#6f7885", "#96a0ad", "#49505c", "#c3ccd6"], // Iron Bars / Chains
   packet: ["#ffe285", "#fff7b1", "#eab85b", "#fff4cf"],
   work: ["#b32b38", "#e54855", "#831c29", "#ff6972"],
@@ -363,7 +363,7 @@ export function voxelMaterial(kind: VoxelKind, phase: { value: number }): MeshSt
       shader.uniforms.voxelTime = phase;
       shader.fragmentShader = "uniform float voxelTime;\n" + shader.fragmentShader.replace(
         "#include <emissivemap_fragment>",
-        "#include <emissivemap_fragment>\n totalEmissiveRadiance *= 0.75 + 0.25 * cos(voxelTime * 4.);",
+        "#include <emissivemap_fragment>\n totalEmissiveRadiance *= 0.75 + 0.25 * cos(floor(voxelTime * 12.) / 12. * 4.);",
       );
     };
   }

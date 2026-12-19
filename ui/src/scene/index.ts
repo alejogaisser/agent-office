@@ -24,6 +24,8 @@ import {
 import { voxelKinds, voxelMaterial, voxelTraceMaterial, type VoxelKind } from "./voxel-materials";
 import { recipeId, recipeIds, type Block, type RecipeId } from "./voxel-recipes";
 import { createVoxelSky } from "./voxel-sky";
+import { applyAtmosphere } from "./voxel-atmosphere";
+import { getAtmosphere, onAtmosphere, setAtmosphere, type AtmosphereId } from "../atmosphere";
 import { islandSurfaces } from "./voxel-surfaces";
 
 const BUILD = 860;
@@ -48,7 +50,7 @@ interface Diagnostics {
   overlap: number;
   hiddenLabels: number;
   accentPct: number;
-  skyBuilds: number;
+  atmosphere: AtmosphereId;
   terraceGapPx: number | null;
   routes: {
     from: string;
@@ -115,18 +117,17 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   renderer.setClearColor(0x192c3d, 0);
   renderer.outputColorSpace = SRGBColorSpace;
   renderer.toneMapping = ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.16;
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.autoUpdate = false;
   renderer.info.autoReset = false;
 
   const scene = new Scene();
-  const sky = createVoxelSky(renderer);
-  let skyDirty = true;
-  scene.fog = new FogExp2(0x4a4878, 0.0020);
-  scene.add(new HemisphereLight(0xc2d2ff, 0x615585, 1.05));
+  // F9: fog, lights, exposure and sky come from the theme (voxel-atmosphere.ts), applied below.
+  scene.fog = new FogExp2(0xd3e6f3, 0.0012);
+  const hemisphere = new HemisphereLight(0xcfe6ff, 0x8c7a5e, 1);
+  scene.add(hemisphere);
   const sunDirection = new Vector3(-55, Math.hypot(55, 73), 73);
-  const sunlight = new DirectionalLight(0xffbc7a, 4.3);
+  const sunlight = new DirectionalLight(0xfff0d8, 3.4);
   sunlight.position.copy(sunDirection);
   sunlight.castShadow = true;
   sunlight.shadow.camera.left = sunlight.shadow.camera.bottom = -105;
@@ -153,6 +154,10 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   const phase = { value: 0 };
   const traceMaterial = voxelTraceMaterial();
   const materials = new Map(voxelKinds.map((kind) => [kind, voxelMaterial(kind, phase)]));
+  const baseEmissive = new Map(voxelKinds.map((kind) => [kind, materials.get(kind)!.emissiveIntensity]));
+  const glow = { value: 1 };
+  const sky = createVoxelSky(sunDirection, phase);
+  scene.add(sky.mesh);
   const batch = new Map<VoxelKind, InstancedMesh>();
   const bucket = new Map<VoxelKind, { block: Block; x: number; y: number; z: number; color: Color }[]>();
   const working = new Color(1, 1, 1);
@@ -183,7 +188,19 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     ? roleParam as RecipeId : undefined;
   const preview = previewSeed !== undefined || previewKit || previewRole !== undefined;
   const aoStrength = import.meta.env.DEV && captureParams?.get("qa-ao") === "0" ? 0 : 1;
-  const meshes = islandMeshes(scene, islandSurfaces(materials, phase, aoStrength));
+  const meshes = islandMeshes(scene, islandSurfaces(materials, phase, aoStrength, glow));
+  // After islandSurfaces read the base emissive intensities: the theme scales the shared materials.
+  let atmosphere = getAtmosphere();
+  const atmosphereTargets = { scene, hemisphere, sun: sunlight, renderer, sky, glow, materials, baseEmissive };
+  applyAtmosphere(atmosphere, atmosphereTargets);
+  onAtmosphere((id) => {
+    atmosphere = id;
+    applyAtmosphere(id, atmosphereTargets);
+    schedule();
+  });
+  // DEV: `?qa-ambient=0` keeps the rest loop off, so captures and the F1 rest check stay frame-exact.
+  const restAmbient = !(import.meta.env.DEV && captureParams?.get("qa-ambient") === "0");
+  let ambientLive = false;
   const recipes = new Map<RecipeId, MeshedRecipe>();
   const pending: (() => void)[] = [];
   let meshReady = false, meshError = "", workerMs = 0, workerElapsedMs = 0, handoffMs = 0;
@@ -895,10 +912,6 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     phase.value = animated ? now / 1000 : 0;
     beam.setTime(phase.value);
     renderer.info.reset();
-    if (skyDirty) {
-      scene.background = sky.resize(width, height);
-      skyDirty = false;
-    }
     const beforeSubmit = measureBuild ? performance.now() : 0;
     renderer.render(scene, camera);
     if (measureBuild) {
@@ -915,9 +928,16 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     calls = renderer.info.render.calls;
     frames++;
     treeDirty = false;
+    // D12: the ambient (water, flicker, amethyst, beat, clouds) keeps drawing at rest at the Options cadence.
+    ambientLive = animated && restAmbient && meshReady && islands.size > 0;
     if (moving || lodMoving) schedule();
-    else if (animated && shouldAnimate) schedule(Math.max(4, 1000 / Math.max(12, fps) - 3));
-    else if (pulsesUntil.size) schedule(Math.max(4, Math.min(...Array.from(pulsesUntil.values(), ({ end }) => end)) - now + 1));
+    else {
+      const waits: number[] = [];
+      if (animated && shouldAnimate) waits.push(Math.max(4, 1000 / Math.max(12, fps) - 3));
+      if (ambientLive) waits.push(Math.max(4, 1000 / fps - 3));
+      if (pulsesUntil.size) waits.push(Math.max(4, Math.min(...Array.from(pulsesUntil.values(), ({ end }) => end)) - now + 1));
+      if (waits.length) schedule(Math.min(...waits));
+    }
   }
 
   function rebuildRoutes(): void {
@@ -1048,7 +1068,6 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     width = w;
     height = h;
     for (const label of labels.values()) label.width = 0;
-    skyDirty = true;
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.25));
     renderer.setSize(width, height, false);
     camera.aspect = width / height;
@@ -1112,6 +1131,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       fps = rate;
       ambient = on;
       if (!fps || !ambient) completeMotion();
+      if (!fps || !ambient) ambientLive = false;
       schedule();
     },
     setMinimized(value) {
@@ -1137,7 +1157,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       overlap,
       hiddenLabels,
       accentPct: voxels ? visibleWork / voxels * 100 : 0,
-      skyBuilds: sky.builds(),
+      atmosphere,
       terraceGapPx: terraceGap(),
       routes: diagnosticRoutes,
       relay: activeRelay,
@@ -1295,8 +1315,22 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     if (pose !== null && !useCapturePose) console.warn(`pose desconocida: ${pose}`);
     (window as unknown as { __aoScene?: unknown }).__aoScene = {
       pose: pose ?? "overview",
+      setAmbient: api.setAmbient,
+      setMinimized: api.setMinimized,
+      setAtmosphere,
+      orbit(deg: number) {
+        const offset = camera.position.clone().sub(orbit.target);
+        offset.applyAxisAngle(new Vector3(0, 1, 0), MathUtils.degToRad(deg));
+        manualInput();
+        applyPose({ target: orbit.target.clone(), offset });
+        schedule();
+      },
       stats: () => ({
         ...api.debug(),
+        ambientLive,
+        atmosphere,
+        fog: `#${(scene.fog as FogExp2).color.getHexString()}`,
+        glow: glow.value,
         tris: renderer.info.render.triangles,
         meshReady,
         meshError,

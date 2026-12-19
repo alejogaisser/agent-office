@@ -2,6 +2,7 @@ import { getOptionsStatus, onOptionsChanged } from "./ipc";
 import type { ControlUi } from "./control"; // S13
 import type { OptionsStatus } from "./types";
 import { el, mod, type Mod } from "./ui-kit"; // v3: every card is a module.
+import { ATMOSPHERE_IDS, getAtmosphere, setAtmosphere, type AtmosphereId } from "./atmosphere"; // F9
 
 /** A fetch younger than this is reused when the tab is drawn again. */
 const FRESH_MS = 2000;
@@ -107,7 +108,7 @@ export function lifeState(reduced: boolean, fps: number): { life: Life; text: st
   return { life: "active", text: `activa, hasta ${fps} fps` };
 }
 
-/** Pestaña «Opciones»: three read-only cards. Nothing here changes a setting. */
+/** Pestaña «Opciones»: read-only cards, plus the opt-in control and the sky theme (F9). */
 export class OptionsTab {
   private status: OptionsStatus | null = null;
   private stamp = 0;
@@ -133,7 +134,7 @@ export class OptionsTab {
   }
 
   signature(): string {
-    return [this.stamp, this.stale ? 1 : 0, this.reduced.matches ? 1 : 0, this.control.signature()].join("|");
+    return [this.stamp, this.stale ? 1 : 0, this.reduced.matches ? 1 : 0, this.control.signature(), getAtmosphere()].join("|");
   }
 
   render(body: HTMLElement): void {
@@ -142,7 +143,7 @@ export class OptionsTab {
       el(
         "p",
         "ointro",
-        "Por defecto Agent Office no escribe nada en tu configuración de Claude. Hay una opción, apagada por defecto, que te muestra qué hace antes de activarse. Las demás tarjetas solo informan: los ajustes se cambian en config.json.",
+        "Por defecto Agent Office no escribe nada en tu configuración de Claude. Hay una opción, apagada por defecto, que te muestra qué hace antes de activarse. Las demás tarjetas solo informan, salvo el cielo de Gráficos: los ajustes se cambian en config.json.",
       ),
       // S13: the one opt-in option; it does not depend on the S8 fetch.
       this.controlCard(),
@@ -357,20 +358,36 @@ export class OptionsTab {
   }
 
   private graficos(s: OptionsStatus): HTMLElement {
-    const m = this.card("graficos", "Gráficos", "Solo informa");
+    const m = this.card("graficos", "Gráficos", "Un ajuste");
     const c = m.body;
     const { life, text } = lifeState(this.reduced.matches, s.ambientFps);
     const ul = el("ul", "olist");
     const li = el("li");
     li.dataset.life = life;
     li.append("Vida en reposo: ", el("b", "ostate", text));
-    ul.append(li);
+    // F9: the one setting here, kept on this computer (localStorage), never in config.json.
+    const sky = el("li", "osky");
+    sky.append("Cielo: ");
+    const names: Record<AtmosphereId, string> = { dia: "Día", atardecer: "Atardecer" };
+    const current = getAtmosphere();
+    for (const id of ATMOSPHERE_IDS) {
+      const b = el("button", "obtn btn", names[id]);
+      b.type = "button";
+      b.dataset.sky = id;
+      b.setAttribute("aria-pressed", String(id === current));
+      b.addEventListener("click", () => {
+        setAtmosphere(id);
+        this.invalidate();
+      });
+      sky.append(b);
+    }
+    ul.append(li, sky);
     c.append(
       ul,
       el(
         "p",
         "ohelp",
-        "La vida en reposo (personas tecleando, pantallas, plantas, luces) solo corre con la ventana visible; minimizada no dibuja nada. Las caminatas de traspaso y la cámara siguen a 60 fps. Con ambientFps: 0 la app vuelve al modo de bajo consumo. Esta tarjeta solo informa.",
+        "La vida en reposo (el agua que corre, las nubes que pasan, los faroles que titilan) solo corre con la ventana visible; minimizada no dibuja nada. Los traspasos y la cámara siguen a 60 fps. Con ambientFps: 0 la app vuelve al modo de bajo consumo. El cielo se cambia acá y se guarda en esta computadora; lo demás se cambia en config.json.",
       ),
     );
     return m.root;
