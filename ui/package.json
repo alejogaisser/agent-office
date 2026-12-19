@@ -12,6 +12,7 @@
     "test:chat": "node ../scripts/test-chat.mjs",
     "test:world": "node ../scripts/test-world.mjs",
     "test:citadel": "node ../scripts/test-citadel.mjs",
+    "test:roles": "node ../scripts/test-roles.mjs",
     "tauri": "tauri"
   },
   "dependencies": {

@@ -43,6 +43,17 @@ const palette = {
   // F6: kit arquitectónico. Van al final para que los tipos anteriores conserven índice, capa y semilla.
   plaster: ["#e6dfcc", "#f3eedf", "#c9c0a8", "#d8cfb8"], // revoque
   roof: ["#3b3f4a", "#4b505e", "#2a2e37", "#5b6272"], // tejas
+  // F8: una isla por rol. Al final, en el orden del plan, para no mover capas ni semillas.
+  ice: ["#9fd3e6", "#d6f1fa", "#6fa9c4", "#f2fcff"], // hielo con grietas claras
+  brick: ["#a04a34", "#bd6045", "#73301f", "#d8c6ad"], // ladrillo con junta clara
+  timber: ["#5a3c27", "#714e33", "#3a281a", "#86613f"], // vigas oscuras de entramado
+  hay: ["#d8b04a", "#f0cf6a", "#a9822c", "#f8e49a"], // paja en trazos diagonales
+  wheat: ["#d9b94e", "#f2d97c", "#9e8532", "#86a03e"], // espigas con tallo verde
+  flowers: ["#5fa83a", "#f7f3e6", "#e0403a", "#f6c82c"], // pasto con pétalos blancos, rojos y amarillos
+  sail: ["#e6dcc4", "#f7f1df", "#b9ad92", "#d2c5a6"], // lona con costura y trama
+  log: ["#5d4229", "#7a5733", "#3c2a19", "#a07a4b"], // troncos con corteza
+  books: ["#8a3428", "#3f5f8a", "#4a3020", "#d6b04c"], // lomos de libros de colores entre estantes
+  hedge: ["#3f7a34", "#5d9a42", "#2a5424", "#7fb456"], // seto de hojas chicas densas
 } as const;
 
 export const voxelKinds = Object.keys(palette) as (keyof typeof palette)[];
@@ -98,6 +109,108 @@ function texel(kind: VoxelKind, x: number, y: number, seed: number, variant: num
     // Revoque liso con manchas suaves y alguna grieta fina según la variante.
     if ((variant === 1 && x - y === 4 && x >= 6 && x <= 11) || (variant === 3 && x + y === 17 && x >= 5 && x <= 10)) return 2;
     return cluster > 82 ? 1 : cluster < 12 ? 2 : random > 96 ? 3 : 0;
+  }
+  if (kind === "snow") {
+    // Nieve en ventisqueros: bandas suaves que ondulan en diagonal y algún destello de un píxel.
+    const drift = (y + Math.floor(Math.sin((x + variant * 3) * 0.7) * 2) + 16) % 6;
+    if (drift === 0 && cluster > 30) return 2;
+    if (drift === 1) return 3;
+    return random > 95 ? 1 : 0;
+  }
+  if (kind === "ice") {
+    // Hielo: base translúcida con grietas claras en zigzag que cruzan el mosaico y burbujas oscuras sueltas.
+    const crackA = (x + Math.floor(y / 3) * 2 + variant * 5) % 11 === 0;
+    const crackB = (y + (x >> 1) + variant * 3) % 13 === 0 && x > 2 && x < 14;
+    if (crackA || crackB) return 3;
+    if (fleck > 90) return 2;
+    return cluster > 70 || (x + y) % 9 === 0 ? 1 : 0;
+  }
+  if (kind === "brick") {
+    // Hiladas de 4 px trabadas: junta clara abajo de cada hilada y llagas cada 8 px corridas 4 en hiladas alternas.
+    const row = Math.floor((y + variant) / 4);
+    if ((y + variant) % 4 === 3 || (x + (row % 2) * 4 + variant * 2) % 8 === 0) return 3;
+    if ((y + variant) % 4 === 0 && random > 40) return 1;
+    return fleck > 84 ? 2 : random > 93 ? 1 : 0;
+  }
+  if (kind === "timber") {
+    // Viga oscura con veta vertical que ondula y algún nudo.
+    const streak = (x * 3 + Math.floor(Math.sin(y * 0.5 + variant) * 1.5) + 16) % 5;
+    if (streak === 0) return 2;
+    if (streak === 2 && cluster > 45) return 1;
+    if (Math.abs(x - 4 - variant * 2) + Math.abs(y - 10) < 2) return 3;
+    return random > 94 ? 3 : 0;
+  }
+  if (kind === "hay") {
+    // Paja: trazos diagonales cruzados, oscuros cada 4 y claros entre medio, con brizna suelta.
+    const a = (x + y + variant) % 4, b = (x - y + 32 + variant * 3) % 7;
+    if (a === 0) return 2;
+    if (b === 0) return 3;
+    return a === 2 ? 1 : random > 92 ? 3 : 0;
+  }
+  if (kind === "wheat") {
+    // Espigas verticales: tallo verde abajo, espiga dorada arriba con granos alternos; columnas desfasadas.
+    const col = x % 3, top = 3 + ((x * 5 + variant * 7) % 4);
+    if (col === 2) return y > 11 ? 3 : 2;
+    if (y < top) return random > 60 ? 1 : 0;
+    if (y > top + 7) return 3;
+    return (y + x) % 2 === 0 ? 1 : 0;
+  }
+  if (kind === "flowers") {
+    // Pasto con flores: en cada celda de 4×4 una flor en cruz o en roseta de 3×3 (centro de otro color) en una posición del ruido. Las
+    // variantes 0–2 tienen un color dominante (blanco, rojo, amarillo) y la 3 mezcla los tres, así la pradera sale en
+    // manchas de color bloque a bloque y no en un verde parejo.
+    const cx = Math.floor(x / 4), cy = Math.floor(y / 4);
+    const pick = grain(cx + variant * 5, cy, seed + 23);
+    const fx = cx * 4 + 1 + (pick % 2), fy = cy * 4 + 1 + ((pick >> 1) % 2);
+    const mixed = pick % 3 === 0 ? 1 : pick % 3 === 1 ? 2 : 3;
+    const color = variant < 3 && pick % 4 !== 0 ? variant + 1 : mixed;
+    const dx = Math.abs(x - fx), dy = Math.abs(y - fy);
+    if (pick < 10) return 0;
+    if (dx + dy === 0) return color === 3 ? 2 : 3;
+    if (dx + dy === 1 || (variant < 3 && dx === 1 && dy === 1 && pick % 3 !== 2)) return color;
+    return 0;
+  }
+  if (kind === "sail") {
+    // Lona: costura oscura cada 8 px, dobladillo arriba y abajo, trama en damero suave.
+    if (x % 8 === 7 || y === 0 || y === 15) return 2;
+    if (x % 8 === 0) return 1;
+    return (x + y + variant) % 2 === 0 ? (cluster > 70 ? 3 : 0) : random > 85 ? 3 : 1;
+  }
+  if (kind === "log") {
+    // Corteza: surcos verticales oscuros que serpentean, crestas claras y un nudo anillado según la variante.
+    const furrow = (x + Math.floor(Math.sin(y * 0.6 + variant * 2) * 1.6) + 16) % 4;
+    const knot = Math.hypot(x - 5 - variant * 2, y - 8);
+    if (knot < 1.2) return 2;
+    if (knot < 2.2) return 3;
+    if (furrow === 0) return 2;
+    if (furrow === 2) return cluster > 40 ? 1 : 0;
+    return random > 94 ? 3 : 0;
+  }
+  if (kind === "books") {
+    // Estante: tabla oscura arriba y abajo (filas 0–1 y 14–15) y lomos de 1–3 px de ancho entre medio. Cada lomo toma
+    // un color (rojo, azul o dorado) del ruido de su columna, con una banda de título clara a media altura y alguno
+    // inclinado o más bajo que deja ver el fondo del estante.
+    if (y <= 1 || y >= 14) return y === 1 || y === 14 ? (x % 5 === variant % 5 ? 3 : 2) : 2;
+    let start = 0, spine = 0;
+    for (let s = 0, i = 0; s <= x; i++) {
+      start = s;
+      spine = i;
+      s += 1 + (grain(i + variant * 7, 3, seed + 31) % 3);
+    }
+    const pick = grain(spine + variant * 7, 5, seed + 37);
+    const short = pick % 7 === 0 ? 5 : pick % 5 === 0 ? 3 : 2;
+    if (y < short) return 2;
+    if (x === start && pick % 3 === 0) return 2;
+    const color = pick % 3 === 0 ? 1 : pick % 3 === 1 ? 0 : 3;
+    if (y === 7 + (pick % 3) && color !== 3) return 3;
+    return color;
+  }
+  if (kind === "hedge") {
+    // Seto recortado: hojitas de 1–2 px muy juntas, huecos de sombra en grupos chicos y brillos sueltos arriba.
+    const leaf = grain(Math.floor((x + variant) / 2), Math.floor(y / 2), seed + 41);
+    if (cluster < 18 || (leaf < 22 && random > 50)) return 2;
+    if (random > 90 || (leaf > 80 && y % 2 === 0)) return 3;
+    return (x + y * 3 + variant) % 4 === 0 ? 1 : leaf > 55 ? 1 : 0;
   }
   if (kind === "oak") {
     if (y === 0 || y === 7 || y === 15 || x === (y < 7 ? 10 : 4)) return 2;
@@ -204,7 +317,7 @@ export function voxelTile(kind: VoxelKind, variant: number) {
   const colors = palette[kind].map((value) => Number.parseInt(value.slice(1), 16));
   const stone = kind === "limestone" || kind === "shale" || kind === "cracked" || kind === "mossy"
     || kind === "chiseled" || kind === "smoothstone" || kind === "cobble" || kind === "slate"
-    || kind === "sandstone" || kind === "terracotta" || kind === "roof";
+    || kind === "sandstone" || kind === "terracotta" || kind === "roof" || kind === "brick";
   const data = new Uint8Array(16 * 16 * 4);
   const indices = new Uint8Array(16 * 16);
   for (let y = 0; y < 16; y++) {

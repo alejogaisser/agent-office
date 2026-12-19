@@ -1,10 +1,11 @@
 import { decodeGrid, materialKind, measureGrid, occupiedCells } from "./baked/grid.mjs";
+import { composedRoles } from "./baked/roles.mjs";
 import type { VoxelKind } from "./voxel-materials";
 import { meshRecipeData } from "./voxel-mesh";
-import { makeIsland, recipeFromBlocks, type Block, type RecipeId } from "./voxel-recipes";
+import { recipeFromBlocks, type Block, type RecipeId } from "./voxel-recipes";
 
-// Recipes whose baked grid already carries the architecture (F7): they are not merged with makeIsland.
-const bakedArchitecture: ReadonlySet<RecipeId> = new Set(["observatorio"]);
+// Recipes whose baked grid carries the architecture (F7 Main, F8 every role), never merged with the old recipes.
+const bakedArchitecture: ReadonlySet<RecipeId> = new Set<RecipeId>(["observatorio", ...composedRoles]);
 
 // Inline the compressed grids in the worker module for the packaged app's CSP.
 const roleAssets = import.meta.glob<string>("./baked/roles/*.rle", { eager: true, query: "?url&inline", import: "default" });
@@ -30,23 +31,8 @@ export function loadRoleGrid(id: RecipeId) {
 }
 
 export function meshRoleIsland(id: RecipeId, grid: ReturnType<typeof loadRoleGrid>, layers: VoxelKind[]) {
-  if (bakedArchitecture.has(id)) {
-    const recipe = meshRecipeData(recipeFromBlocks(id, blocksOf(grid)), layers);
-    recipe.footprint = [grid.width, grid.depth];
-    return recipe;
-  }
-  const original = makeIsland(id);
-  const key = (x: number, y: number, z: number) => `${x},${y},${z}`;
-  const blocks = new Map<string, Block>();
-  for (const block of blocksOf(grid)) {
-    if (block.y < 1 || Math.abs(block.x) >= original.halfX || Math.abs(block.z) >= original.halfZ) {
-      blocks.set(key(block.x, block.y, block.z), block);
-    }
-  }
-  for (const block of original.blocks) {
-    if (block.y > 0) blocks.set(key(block.x, block.y, block.z), block);
-  }
-  const recipe = meshRecipeData(recipeFromBlocks(id, [...blocks.values()]), layers);
+  if (!bakedArchitecture.has(id)) throw new Error(`Falta la arquitectura horneada de ${id}`);
+  const recipe = meshRecipeData(recipeFromBlocks(id, blocksOf(grid)), layers);
   recipe.footprint = [grid.width, grid.depth];
   return recipe;
 }

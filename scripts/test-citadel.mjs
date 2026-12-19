@@ -12,6 +12,7 @@ import * as measure from "./citadel/measure.mjs";
 import {
   architecture, cellAt, decodeGrid, encodeGrid, gridIndex, material as m, materialKind, measureGrid, occupiedCells,
 } from "../ui/src/scene/baked/grid.mjs";
+import { composedRoles } from "../ui/src/scene/baked/roles.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 let failed = false;
@@ -72,7 +73,7 @@ check("kinds", () => {
     if (code === 0) return ok(kind === null, "el código 0 no es aire");
     ok(scene.voxelKinds.includes(kind), `el código ${code} (${kind}) no está en la paleta`);
   });
-  ok(materialKind.length === m.shalework + 1, "materialKind no cubre todos los códigos");
+  ok(materialKind.length === Math.max(...Object.values(m)) + 1, "materialKind no cubre todos los códigos");
 });
 
 check("baked.matches", () => {
@@ -287,6 +288,8 @@ check("vac4", () => {
   const main = measure.heights(grid).height;
   const others = scene.recipeIds.filter((id) => id !== "observatorio").map((id) => {
     const roleGrid = decodeGrid(readFileSync(join(root, `ui/src/scene/baked/roles/${id}.rle`)));
+    // F8: composed roles carry their own architecture; they measure with their grid alone.
+    if (composedRoles.includes(id)) return measure.heights(roleGrid).height;
     const island = scene.makeIsland(id);
     let top = -Infinity, bottom = Infinity;
     for (const { x, y, z } of occupiedCells(roleGrid)) {

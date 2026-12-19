@@ -4,6 +4,9 @@ export const material: Readonly<{
   ashlar: 12; smoothstone: 13; chiseled: 14; cobble: 15; cracked: 16; mossy: 17; copper: 18; oak: 19; gold: 20;
   glazed: 21; window: 22; wire: 23; lantern: 24; plaster: 25; roof: 26; pine: 27; cherry: 28;
   mistWater: 29; mistBlend: 30; mistTail: 31; foam: 32; slatework: 33; shalework: 34;
+  snow: 35; ice: 36; sandstone: 37;
+  tile: 38; brick: 39; timber: 40; hay: 41; wheat: 42; flowers: 43; sail: 44; log: 45;
+  books: 46; hedge: 47;
 }>;
 export const materialKind: readonly (string | null)[];
 export const architecture: ReadonlySet<number>;

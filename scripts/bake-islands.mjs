@@ -3,10 +3,13 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { parseArgs, isDeepStrictEqual } from "node:util";
 import {
-  cellAt, decodeGrid, encodeGrid, gridIndex, material as m, measureGrid, neighbors, occupiedCells,
+  cellAt, decodeGrid, encodeGrid, gridIndex, material as m, measureGrid, neighbors,
 } from "../ui/src/scene/baked/grid.mjs";
 import { bakeMainIsland } from "./citadel/compose.mjs";
 import { summary } from "./citadel/measure.mjs";
+import { composedRoles } from "../ui/src/scene/baked/roles.mjs";
+import { bakeRoleIsland, ROLE_PROFILES } from "./islands/index.mjs";
+import { roleSummary } from "./islands/measure.mjs";
 
 const directory = new URL("../ui/src/scene/baked/", import.meta.url);
 const { values } = parseArgs({
@@ -174,35 +177,19 @@ function writeGrid(file, bytes) {
 
 writeGrid(new URL(`test-${seed}.rle`, directory), bytes);
 if (values.roles) {
-  const profiles = [
-    ["estudio", 48, 44, 223], ["taller", 56, 46, 277],
-    ["banco", 48, 48, 331], ["radar", 40, 40, 397], ["archivo", 54, 48, 449],
-    ["puesto", 44, 52, 503], ["refugio", 42, 40, 557],
-  ];
   // F7: Main is composed at native size (citadel/), never scaled.
   const main = bakeMainIsland(171);
   const mainBytes = encodeGrid(main.grid);
   writeGrid(new URL("roles/observatorio.rle", directory), mainBytes);
   console.log(JSON.stringify({ role: "observatorio", width: main.grid.width, depth: main.grid.depth, bytes: mainBytes.length,
     ...summary(main) }));
-  for (const [role, width, depth, roleSeed] of profiles) {
-    const source = generate(roleSeed);
-    const occupied = occupiedCells(source);
-    const bounds = occupied.reduce(([minX,maxX,minZ,maxZ],{x,z}) =>
-      [Math.min(minX,x),Math.max(maxX,x),Math.min(minZ,z),Math.max(maxZ,z)],
-      [Infinity,-Infinity,Infinity,-Infinity]);
-    const scaled = { seed: roleSeed, width, depth, height: source.height, minX: -width / 2,
-      minY: source.minY, minZ: -depth / 2, cells: new Uint8Array(width * depth * source.height) };
-    const [minX,maxX,minZ,maxZ] = bounds;
-    for (let y = 0; y < scaled.height; y++) for (let z = 0; z < depth; z++) for (let x = 0; x < width; x++) {
-      const oldX = Math.round(minX + (maxX-minX) * x / (width-1));
-      const oldZ = Math.round(minZ + (maxZ-minZ) * z / (depth-1));
-      const value = cellAt(source, oldX, y + source.minY, oldZ);
-      // The existing buildings and trees are layered on this base by the worker.
-      if (value !== m.trunk && value !== m.leaves) scaled.cells[(y * depth + z) * width + x] = value;
-    }
-    const baked = encodeGrid(scaled);
-    writeGrid(new URL(`roles/${role}.rle`, directory), baked);
-    console.log(JSON.stringify({ role, width, depth, bytes: baked.length }));
+  // F8: every role is generated at native size by its own composer (islands/), never scaled.
+  for (const role of composedRoles) {
+    const { width, depth, seed: roleSeed } = ROLE_PROFILES[role];
+    const island = bakeRoleIsland(role, roleSeed);
+    const composed = encodeGrid(island.grid);
+    if (!isDeepStrictEqual(decodeGrid(composed), island.grid)) throw new Error(`El RLE no reconstruye ${role}`);
+    writeGrid(new URL(`roles/${role}.rle`, directory), composed);
+    console.log(JSON.stringify({ role, width, depth, bytes: composed.length, ...roleSummary(role, island) }));
   }
 }

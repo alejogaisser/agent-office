@@ -2,8 +2,10 @@
 // Lámina de comparación: la referencia a la izquierda y la captura a la derecha, a la misma altura, con rótulos y la
 // lista de rasgos a revisar. Para el humano; nunca entra a un commit (queda en target/).
 //
-//   node scripts/compare-ref.mjs --fase f<n> [--ref 1..4] [--pose main-close]
+//   node scripts/compare-ref.mjs --fase f<n> [--ref 1..4] [--pose main-close] [--role <id>]
 //
+// F8: `--role <id>` usa la captura aislada <fase>-role-<id>-<pose>.png, guarda <fase>-<id>-vs-ref<n>.png y lista los
+// rasgos de ese rol.
 // Salida: target/qa-visual/<fase>-vs-ref<n>.png y `sha256=`. Códigos: 0 ok, 2 argumentos o archivos faltantes,
 // 6 Playwright ausente. Todo se valida antes de abrir el navegador. Playwright se resuelve como en capture-web.mjs.
 import fs from "node:fs";
@@ -15,8 +17,18 @@ import { fileURLToPath } from "node:url";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
 const POSES = ["hero", "overview", "main-close", "island-close"];
-const USAGE = "uso: node scripts/compare-ref.mjs --fase f<n> [--ref 1..4] [--pose main-close]";
+const USAGE = "uso: node scripts/compare-ref.mjs --fase f<n> [--ref 1..4] [--pose main-close] [--role <id>]";
 const FEATURES = ["arcadas en terrazas", "cúpula cobre", "columnata en roca satélite", "puente", "vegetación colgante", "goteos"];
+// F8: features to check per role (plan F8, step 13; the roles without a reference list their silhouette and colour).
+const ROLE_FEATURES = {
+  estudio: ["torre fina", "chapitel", "cascada larga"],
+  radar: ["pico nevado", "mástil reticulado", "antena de disco", "coníferas nevadas"],
+  taller: ["casas de entramado", "chimeneas", "tejas rojizas"],
+  banco: ["molino con aspas", "campo de flores", "surcos de trigo"],
+  archivo: ["anillo de arcos", "columnas rotas", "musgo y lianas", "piedra gris"],
+  puesto: ["bosque denso", "atalaya de madera"],
+  refugio: ["anillo de coníferas", "setos", "fuente", "borde claro", "cabaña"],
+};
 
 function usage(msg) {
   process.stderr.write(`${msg}\n${USAGE}\n`);
@@ -26,7 +38,7 @@ function usage(msg) {
 const argv = process.argv.slice(2);
 const values = new Map();
 for (let i = 0; i < argv.length; i += 2) {
-  if (!["--fase", "--ref", "--pose"].includes(argv[i])) usage(`argumento desconocido: ${argv[i]}`);
+  if (!["--fase", "--ref", "--pose", "--role"].includes(argv[i])) usage(`argumento desconocido: ${argv[i]}`);
   if (argv[i + 1] === undefined || argv[i + 1].startsWith("--")) usage(`falta el valor de ${argv[i]}`);
   values.set(argv[i], argv[i + 1]);
 }
@@ -36,8 +48,11 @@ const ref = values.get("--ref") ?? "1";
 if (!/^[1-4]$/.test(ref)) usage(`falta el archivo docs/refs/ref${ref}.png (--ref admite 1, 2, 3 o 4)`);
 const pose = values.get("--pose") ?? "main-close";
 if (!POSES.includes(pose)) usage(`pose desconocida: ${pose} (válidas: ${POSES.join(", ")})`);
+const role = values.get("--role");
+if (role !== undefined && !Object.hasOwn(ROLE_FEATURES, role)) usage(`--role admite ${Object.keys(ROLE_FEATURES).join(", ")} (recibido ${role})`);
 const refFile = path.join(repo, "docs", "refs", `ref${ref}.png`);
-const shotFile = path.join(repo, "target", "qa-visual", `${fase}-${pose}.png`);
+const shotFile = path.join(repo, "target", "qa-visual", role ? `${fase}-role-${role}-${pose}.png` : `${fase}-${pose}.png`);
+const features = role ? ROLE_FEATURES[role] : FEATURES;
 for (const file of [refFile, shotFile]) {
   if (!fs.existsSync(file)) usage(`falta el archivo ${path.relative(repo, file).split(path.sep).join("/")}`);
 }
@@ -67,9 +82,9 @@ const html = `<!doctype html><html><head><meta charset="utf-8"><style>
 </style></head><body>
   <div class="row">
     <figure><img src="${dataUrl(refFile)}"><figcaption>ref. ${ref} (dirección, no material)</figcaption></figure>
-    <figure><img src="${dataUrl(shotFile)}"><figcaption>${escape(fase)} · ${escape(pose)}</figcaption></figure>
+    <figure><img src="${dataUrl(shotFile)}"><figcaption>${escape(fase)}${role ? ` · ${escape(role)}` : ""} · ${escape(pose)}</figcaption></figure>
   </div>
-  <ul>${FEATURES.map((f) => `<li>${escape(f)}</li>`).join("")}</ul>
+  <ul>${features.map((f) => `<li>${escape(f)}</li>`).join("")}</ul>
 </body></html>`;
 
 const browser = await playwright.chromium.launch();
@@ -84,7 +99,7 @@ try {
     if (total > 1600) for (const img of imgs) img.style.height = `${Math.floor(640 * 1600 / total)}px`;
   });
   const png = await page.screenshot();
-  const out = path.join(repo, "target", "qa-visual", `${fase}-vs-ref${ref}.png`);
+  const out = path.join(repo, "target", "qa-visual", role ? `${fase}-${role}-vs-ref${ref}.png` : `${fase}-vs-ref${ref}.png`);
   fs.writeFileSync(out, png);
   console.log(`${path.relative(repo, out).split(path.sep).join("/")} sha256=${crypto.createHash("sha256").update(png).digest("hex")}`);
 } catch (e) {
