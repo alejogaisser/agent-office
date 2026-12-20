@@ -9,6 +9,8 @@ import {
   WORKING,
   type Activity,
   type AgentView,
+  type ContextLevel,
+  type ContextView,
   type GroupUsage,
   type QuotaSnapshot,
   type ResourceUsage,
@@ -111,6 +113,15 @@ export interface CornerModel {
   windowText: string | null;
   /** N5: «Agent Office 1,2 % · 690 MB», then Claude and Codex when they have processes. */
   resourceLines: string[];
+  /** N3: «Contexto 61 % · 245k de 400k» with its level and bar fill; null without data. */
+  context: CornerContext | null;
+}
+
+export interface CornerContext {
+  text: string;
+  level: ContextLevel | null;
+  /** Bar fill, 0 to 100. */
+  fill: number;
 }
 
 export interface ChatLine {
@@ -152,6 +163,22 @@ export function tokensShort(n: number): string {
   if (v < 1_000_000) return `${Math.round(v / 1000)}k`;
   return `${(v / 1_000_000).toFixed(1).replace(".", ",")}M`;
 }
+
+function windowShort(n: number): string {
+  return n % 1_000_000 === 0 ? `${n / 1_000_000}M` : tokensShort(n);
+}
+
+/** N3: the corner line for Main's context. No percent (unknown model): just the used tokens, no bar. */
+export function contextLine(c: ContextView | null | undefined): CornerContext | null {
+  if (!c || c.usedTokens <= 0) return null;
+  if (c.percent == null || c.limitTokens == null) {
+    return { text: `Contexto ${tokensShort(c.usedTokens)}`, level: null, fill: 0 };
+  }
+  const p = Math.min(100, Math.max(0, c.percent));
+  return { text: `Contexto ${p} % · ${tokensShort(c.usedTokens)} de ${windowShort(c.limitTokens)}`, level: c.level, fill: p };
+}
+
+export const contextTitle = "Contra el punto de autocompactación por defecto";
 
 function agentName(a: AgentView | undefined): string {
   if (!a) return "Agente";
@@ -618,7 +645,7 @@ export function cornerModel(s: SessionView | null, quota: QuotaSnapshot | null, 
     const tail = quota.resetsAt != null ? ` · se libera ${hhmm(quota.resetsAt)}` : "";
     windowText = `5 h: ${Math.round(quota.estimatedPercent)} %${tail}`;
   }
-  if (!s) return { sessionText: "Sin sesión", activeText: null, tokensText: "0 tokens", windowText, resourceLines: resourceLines(res) };
+  if (!s) return { sessionText: "Sin sesión", activeText: null, tokensText: "0 tokens", windowText, resourceLines: resourceLines(res), context: null };
   const active = activeAgent(s);
   return {
     sessionText: now - s.startedAt < 60_000 ? "Sesión recién iniciada" : `Sesión ${clock(now - s.startedAt)}`,
@@ -626,6 +653,7 @@ export function cornerModel(s: SessionView | null, quota: QuotaSnapshot | null, 
     tokensText: `${tokensShort((s.countedTenths ?? 0) / 10)} tokens`,
     windowText,
     resourceLines: resourceLines(res),
+    context: contextLine(s.context),
   };
 }
 

@@ -151,6 +151,18 @@ export interface SessionView {
   tokensPartial?: boolean;
   /** Step list of the session; absent when it has none. */
   tasks?: TaskListView | null;
+  /** N3: context of Main against the default auto-compact point; absent without data. */
+  context?: ContextView | null;
+}
+
+export type ContextLevel = "ok" | "warn" | "high";
+
+/** N3: numbers and a level only (computed in the core, ADR 0003). */
+export interface ContextView {
+  usedTokens: number;
+  limitTokens: number | null;
+  percent: number | null;
+  level: ContextLevel | null;
 }
 
 export interface Snapshot {

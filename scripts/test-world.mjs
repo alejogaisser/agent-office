@@ -81,7 +81,7 @@ const sub = (w, key) => w.islands.find((i) => i.agentId === `role:${ROLES[key].k
 
 try {
   await esbuild.build({ entryPoints: [join(root, "ui/src/view-models.ts")], bundle: true, format: "esm", platform: "node", outfile: out, logLevel: "silent" });
-  const { worldModel, islandIdOf, islandRelay, resourceLines, cornerModel } = await import(pathToFileURL(out).href);
+  const { worldModel, islandIdOf, islandRelay, resourceLines, cornerModel, contextLine, contextTitle } = await import(pathToFileURL(out).href);
 
   check("merge", () => {
     const one = session([agent("t1", "tester")]);
@@ -222,6 +222,41 @@ try {
     const r = res(g(1.234, 690 * MiB), g(8.04, 1.4 * 1024 * MiB));
     eq(JSON.stringify(cornerModel(null, null, NOW, r).resourceLines), JSON.stringify(resourceLines(r)));
     eq(JSON.stringify(cornerModel(null, null, NOW).resourceLines), "[]");
+  });
+
+  const cv = (usedTokens, limitTokens, percent, level) => ({ usedTokens, limitTokens, percent, level });
+  check("n3-context-line", () => {
+    const t = (c) => contextLine(c)?.text;
+    eq(t(cv(123002, 200000, 61, "ok")), "Contexto 61 % · 123k de 200k");
+    eq(contextLine(cv(123002, 200000, 61, "ok")).fill, 61);
+    eq(t(cv(245002, 400000, 61, "ok")), "Contexto 61 % · 245k de 400k");
+    eq(t(cv(367000, 400000, 91, "high")), "Contexto 91 % · 367k de 400k");
+    eq(t(cv(450000, 1000000, 45, "ok")), "Contexto 45 % · 450k de 1M");
+    const unk = contextLine(cv(50000, null, null, null));
+    eq(unk.text, "Contexto 50k");
+    eq(unk.level, null);
+    eq(contextLine(null), null);
+    eq(contextLine(undefined), null);
+    eq(contextLine(cv(0, 200000, 0, "ok")), null);
+    eq(contextLine(cv(300000, 200000, 150, "high")).fill, 100);
+    for (const c of [cv(245002, 400000, 61, "ok"), cv(50000, null, null, null)]) {
+      eq(/claude|opus|sonnet/i.test(contextLine(c).text), false, "no model name");
+    }
+  });
+
+  check("n3-corner-model", () => {
+    const c = cv(245002, 400000, 61, "ok");
+    const s = session([], { context: c });
+    eq(JSON.stringify(cornerModel(s, null, NOW).context), JSON.stringify(contextLine(c)));
+    eq(cornerModel(null, null, NOW).context, null);
+    eq(cornerModel(session([]), null, NOW).context, null);
+    eq(contextTitle, "Contra el punto de autocompactación por defecto");
+  });
+
+  check("n3-world-unchanged", () => {
+    const base = session([agent("t1", "tester")]);
+    const withCtx = { ...base, context: cv(245002, 400000, 61, "ok") };
+    eq(JSON.stringify(worldModel(withCtx, NOW)), JSON.stringify(worldModel(base, NOW)));
   });
 } finally {
   rmSync(dir, { recursive: true, force: true });
