@@ -1,6 +1,6 @@
 import { icon, type IconName } from "./icons";
 import { el } from "./ui-kit";
-import type { HotbarSlot } from "./view-models";
+import { contextTitle, type HotbarSlot } from "./view-models";
 import type { CreateHud, HudHandlers } from "./world-api";
 import "./scene/hud-chat.css";
 
@@ -83,11 +83,20 @@ export const createHud: CreateHud = (root) => {
   corner.addEventListener("click", () => handlers.onConsumo());
   const cornerLabels = ["session", "active", "tokens", "window"]
     .map((name) => el("span", `voxel-corner__${name}`));
+  const ctxBox = el("span", "voxel-corner__ctx");
+  ctxBox.title = contextTitle;
+  ctxBox.hidden = true;
+  const ctxText = el("span", "voxel-corner__ctxtext");
+  const ctxBar = el("span", "voxel-corner__ctxbar");
+  ctxBar.setAttribute("aria-hidden", "true");
+  const ctxFill = el("span", "voxel-corner__ctxfill");
+  ctxBar.append(ctxFill);
+  ctxBox.append(ctxText, ctxBar);
   const resBox = el("span", "voxel-corner__res");
   resBox.hidden = true;
   const resLines = [0, 1, 2].map(() => el("span", "voxel-corner__resline"));
   resBox.append(...resLines);
-  corner.append(...cornerLabels, resBox);
+  corner.append(...cornerLabels, ctxBox, resBox);
   const history = tool("file-text", "Historial", "voxel-history-toggle");
   history.id = "voxel-history-toggle";
   history.setAttribute("aria-expanded", "false");
@@ -148,6 +157,17 @@ export const createHud: CreateHud = (root) => {
         if (label.textContent !== (line ?? "")) label.textContent = line;
         label.hidden = line === null;
       });
+
+      const ctx = model.context;
+      if (ctxBox.hidden !== (ctx === null)) ctxBox.hidden = ctx === null;
+      if (ctx) {
+        if (ctxText.textContent !== ctx.text) ctxText.textContent = ctx.text;
+        const level = ctx.level ?? "none";
+        if (ctxBox.dataset.level !== level) ctxBox.dataset.level = level;
+        const width = `${ctx.fill}%`;
+        if (ctxFill.style.width !== width) ctxFill.style.width = width;
+        if (ctxBar.hidden !== (ctx.level === null)) ctxBar.hidden = ctx.level === null;
+      }
 
       resLines.forEach((label, index) => {
         const line = model.resourceLines[index] ?? null;

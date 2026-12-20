@@ -700,4 +700,9 @@ body:has(.voxel-canvas) dialog.odialog .oactions::before {
 }
 
 /* N5: CPU and RAM lines inside the corner block (the block itself lives in scene/hud-chat.css). */
+.voxel-corner__ctx { display: grid; gap: var(--space-1); }
+.voxel-corner__ctxbar { display: block; height: var(--space-2); background: var(--line); }
+.voxel-corner__ctxfill { display: block; height: 100%; background: var(--ctx-ok); }
+.voxel-corner__ctx[data-level="warn"] > .voxel-corner__ctxbar > .voxel-corner__ctxfill { background: var(--ctx-warn); }
+.voxel-corner__ctx[data-level="high"] > .voxel-corner__ctxbar > .voxel-corner__ctxfill { background: var(--ctx-high); }
 .voxel-corner__res { display: grid; gap: var(--space-1); border-top: var(--hair) solid var(--line-strong); padding-top: var(--space-1); margin-top: var(--space-1); color: var(--text-2); font-size: var(--fs-label); }

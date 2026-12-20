@@ -162,8 +162,15 @@ impl AgentTracker {
     pub fn apply(&mut self, ev: &LineEvent, now_ms: i64) -> bool {
         if self.activity == Activity::Done {
             // Done is sticky; only keep counting tokens.
-            if let LineEvent::AssistantMsg { msg_id, usage, .. } = ev {
-                return self.count_tokens(msg_id, usage);
+            match ev {
+                LineEvent::AssistantMsg { msg_id, usage, model, .. } => {
+                    return self.count_tokens(msg_id, usage, model.as_deref());
+                }
+                LineEvent::Compact { .. } => {
+                    self.tokens.context = 0;
+                    return true;
+                }
+                _ => {}
             }
             return false;
         }
@@ -200,8 +207,8 @@ impl AgentTracker {
             LineEvent::AssistantMsg { msg_id, usage, stop_reason, model, attribution_agent, ts } => {
                 let t = clamp_ts(*ts, now_ms);
                 self.last_activity_at = t;
-                self.count_tokens(msg_id, usage);
-                if let Some(m) = model {
+                self.count_tokens(msg_id, usage, model.as_deref());
+                if let Some(m) = model.as_ref().filter(|m| m.as_str() != "<synthetic>") {
                     if self.model.as_deref() != Some(m.as_str()) {
                         self.model = Some(truncate(m, MAX_STR));
                     }
@@ -270,11 +277,15 @@ impl AgentTracker {
                 self.error_until = t + ERROR_MS;
                 true
             }
+            LineEvent::Compact { .. } => {
+                self.tokens.context = 0;
+                true
+            }
             _ => false,
         }
     }
 
-    fn count_tokens(&mut self, msg_id: &Option<String>, usage: &Option<crate::line::Usage>) -> bool {
+    fn count_tokens(&mut self, msg_id: &Option<String>, usage: &Option<crate::line::Usage>, model: Option<&str>) -> bool {
         let Some(u) = usage else { return false };
         let is_new = match msg_id {
             Some(id) => {
@@ -296,7 +307,10 @@ impl AgentTracker {
             self.tokens.cache_read += u.cache_read;
             self.tokens.cache_write += u.cache_write;
         }
-        self.tokens.context = u.input + u.cache_read + u.cache_write;
+        let prompt = u.input + u.cache_read + u.cache_write;
+        if prompt > 0 && model != Some("<synthetic>") {
+            self.tokens.context = prompt;
+        }
         true
     }
 

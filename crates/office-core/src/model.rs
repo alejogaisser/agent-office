@@ -190,6 +190,9 @@ pub struct SessionView {
     /// Fase 1.1: totals per role over every subagent (archived ones included), ordered by key.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub role_totals: Vec<RoleTotal>,
+    /// N3: contexto de Main (último mensaje contra el punto de autocompactación por defecto).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<crate::context::ContextView>,
 }
 
 /// Fase 1.1: what one role did in a session, summed over all its instances.

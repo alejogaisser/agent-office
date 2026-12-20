@@ -2,7 +2,7 @@
 // Writes synthetic Claude Code sessions into a temp "claude dir" so the app can be
 // exercised without real sessions. No dependencies.
 //
-//   node scripts/simulate.mjs --root <dir> --scenario static|basic|spawn|multi|soak|multi-team|walk|relay|overflow|waiting|waiting-background|waiting-finished|waiting-readonly|waiting-permission|waiting-burst|stale|tasks|v4-demo|islas
+//   node scripts/simulate.mjs --root <dir> --scenario static|basic|spawn|multi|soak|multi-team|walk|relay|overflow|waiting|waiting-background|waiting-finished|waiting-readonly|waiting-permission|waiting-burst|stale|tasks|v4-demo|islas|context
 //        [--subs 4] [--sessions 5] [--idle] [--minutes 10] [--rate 20] [--seconds 600]
 //        basic:              [--hold <s>]  keep the registry file alive s seconds after end of turn
 //        waiting:            [--quiet] [--question-age <s>] [--answer-after 180]   (prints C_PID; C has its own process)
@@ -74,6 +74,9 @@
 //                            --repeat (implies --answer) calls each role a second time: P7 a new prompt and Main launches the architect #2; P8 it
 //                            returns and Main launches the coder #2 in the foreground, which launches the tester #2; P9 the tester #2 returns to the
 //                            coder #2, the coder #2 returns to Main and the turn ends. Prints EXPECT repeat arch2|coder2|tester2 <agentId>.)
+//        context:            [--gap 8] [--hold [<s>]] [--seconds 600]   (N3: one session whose Main reports its prompt size in 7 phases, one every gap s:
+//                            claude-sonnet-4-5 at 61 %, 75 %, 90 %; a <synthetic> message with usage 0 (still 90 %); compact_boundary (no line); 9 %;
+//                            then claude-opus-5-5 with 245002 tokens. Prints PHASE n EXPECT context=<text|none>, then READY.)
 //        settings-diff:      --orig <file> --new <file>   (S13: needs no --root; prints SETTINGS-DIFF added= userHooksIntact= outsideIdentical= types=)
 //
 // Run the app with AGENT_OFFICE_CLAUDE_DIR=<dir>. Prints `WRITE <iso> <what>` per write.
@@ -133,7 +136,7 @@ if (scenario === "settings-diff") {
 }
 
 if (!root || typeof root !== "string") {
-  console.error("usage: simulate.mjs --root <dir> --scenario static|basic|spawn|multi|soak|multi-team|walk|relay|overflow|waiting|waiting-background|waiting-finished|waiting-readonly|waiting-permission|waiting-burst|stale|timeline|timeline-new|timeline-big|metrics|usage-climb|usage-ranking|flow-basic|flow-nested|flow-main-only|tokens-causes|control|settings-diff|tasks|v4-demo|islas");
+  console.error("usage: simulate.mjs --root <dir> --scenario static|basic|spawn|multi|soak|multi-team|walk|relay|overflow|waiting|waiting-background|waiting-finished|waiting-readonly|waiting-permission|waiting-burst|stale|timeline|timeline-new|timeline-big|metrics|usage-climb|usage-ranking|flow-basic|flow-nested|flow-main-only|tokens-causes|control|settings-diff|tasks|v4-demo|islas|context");
   process.exit(2);
 }
 const projectsDir = path.join(root, "projects");
@@ -1986,7 +1989,47 @@ async function lodScenario() {
   await hold(Number(args.seconds ?? 600));
 }
 
+/** An assistant line of Main with a given model and prompt split (N3). */
+const ctxMsg = (model, input, cacheWrite, cacheRead, out = 500) =>
+  JSON.stringify({
+    type: "assistant",
+    timestamp: iso(),
+    message: {
+      id: uid("msg"),
+      model,
+      stop_reason: "tool_use",
+      usage: { input_tokens: input, cache_creation_input_tokens: cacheWrite, cache_read_input_tokens: cacheRead, output_tokens: out },
+      content: [{ type: "text", text: "x" }],
+    },
+  });
+
+async function contextScenario() {
+  const gapMs = Number(args.gap ?? 8) * 1000;
+  const s = makeSession(0, "context", { display: "Sim Contexto", startedAgo: 0 });
+  const sonnet = "claude-sonnet-4-5";
+  const phases = [
+    ["61 %", () => [ctxMsg(sonnet, 2, 3000, 120000)], "Contexto 61 % · 123k de 200k"],
+    ["75 %", () => [ctxMsg(sonnet, 1, 2000, 148000)], "Contexto 75 % · 150k de 200k"],
+    ["90 %", () => [ctxMsg(sonnet, 1, 1000, 180000)], "Contexto 90 % · 181k de 200k"],
+    ["synthetic with usage 0", () => [ctxMsg("<synthetic>", 0, 0, 0, 0)], "Contexto 90 % · 181k de 200k"],
+    ["compact_boundary", () => [compactBoundary()], "none"],
+    ["9 %", () => [ctxMsg(sonnet, 5, 18000, 0)], "Contexto 9 % · 18k de 200k"],
+    ["model changed to claude-opus-5-5", () => [ctxMsg("claude-opus-5-5", 2, 5000, 240000)], "Contexto 61 % · 245k de 400k"],
+  ];
+  for (const [i, [what, lines, expect]] of phases.entries()) {
+    if (i > 0) await sleep(gapMs);
+    append(s.main, lines(), `context ${what}`);
+    console.log(`PHASE ${i + 1} ${what}`);
+    console.log(`EXPECT context=${expect}`);
+  }
+  console.log("READY context");
+  if (args.hold !== undefined) await hold(args.hold === true ? Number(args.seconds ?? 600) : Number(args.hold));
+}
+
 switch (scenario) {
+  case "context":
+    await contextScenario();
+    break;
   case "lod":
     await lodScenario();
     break;

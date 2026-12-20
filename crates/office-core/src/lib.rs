@@ -1,5 +1,6 @@
 //! Agent Office core: pure Rust, no GUI, no watcher. See docs/decisions/0003.
 pub mod config;
+pub mod context;
 pub mod control;
 pub mod discovery;
 pub mod dismiss;
@@ -22,6 +23,7 @@ pub mod timeline;
 pub mod usage;
 
 pub use config::Config;
+pub use context::{ContextLevel, ContextView};
 pub use dismiss::{DismissResult, Dismissals};
 pub use model::*;
 pub use office::Office;
