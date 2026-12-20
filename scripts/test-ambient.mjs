@@ -333,11 +333,103 @@ const cases = {
       expect(s.settled, "sin asentar");
       const d = await delta(page, 30000);
       const after = await stats(page);
-      expect(d >= 180 && d <= 432, `frames +${d} en 30 s (esperado 180–432)`);
+      expect(d >= 359 && d <= 361, `frames +${d} en 30 s (esperado 360 ± 1)`);
       expect(after.ambientLive === true, `ambientLive=${after.ambientLive}`);
       expect(after.settled === true, "dejó de estar asentada con el ambiente");
       expect(!errors.length, errors.join("; "));
       return `frames +${d} en 30 s`;
+    } finally { await context.close(); }
+  },
+  async "ambient.adaptive"(browser) {
+    const { context, page } = await open(browser);
+    try {
+      await page.evaluate(() => window.__aoScene.setAmbient(24, true));
+      await page.clock.runFor(16000);
+      const idle = await delta(page, 1000);
+      expect(idle >= 11 && idle <= 13, "reposo: " + idle + " cuadros/s");
+      // Model a rAF timestamp older than the timer clock and record only actual draws.
+      await page.evaluate(() => {
+        const raf = window.requestAnimationFrame;
+        const steps = [];
+        let measuring = true;
+        let frames = window.__aoScene.stats().frames;
+        window.requestAnimationFrame = (callback) => raf.call(window, (at) => {
+          callback(measuring ? at - 24 : at);
+          if (!measuring) return;
+          const s = window.__aoScene.stats();
+          if (s.frames === frames) return;
+          frames = s.frames;
+          steps.push(Math.round(s.clocks.phase * 12));
+        });
+        window.__aoIdleTrace = {
+          reset: () => { steps.length = 0; },
+          finish: () => {
+            measuring = false;
+            window.requestAnimationFrame = raf;
+            return steps;
+          },
+        };
+      });
+      await page.clock.runFor(200);
+      await page.evaluate(() => window.__aoIdleTrace.reset());
+      await page.clock.runFor(2000);
+      const steps = await page.evaluate(() => window.__aoIdleTrace.finish());
+      expect(steps.length >= 23 && steps.length <= 25, "rAF temprano: " + steps.length + " cuadros en 2 s");
+      expect(steps.slice(1).every((step, i) => step - steps[i] === 1),
+        "pasos repetidos o salteados con rAF temprano: " + steps.join(","));
+      const beforeLabels = (await stats(page)).frames;
+      await page.keyboard.press("F4");
+      await page.clock.runFor(16);
+      expect((await stats(page)).frames > beforeLabels, "la invalidación de etiquetas esperó al próximo paso");
+      const labels = await delta(page, 1000);
+      await page.keyboard.press("F4");
+      expect(labels >= 11 && labels <= 13, "las etiquetas despertaron el ambiente: " + labels + " cuadros/s");
+
+      await page.focus("canvas#scene");
+      const before = (await stats(page)).frames;
+      await page.keyboard.press("ArrowLeft");
+      await page.clock.runFor(16);
+      expect((await stats(page)).frames > before, "la tecla no dibujó en el siguiente rAF");
+      await page.clock.runFor(13000);
+      const active = await delta(page, 1000);
+      expect(active >= 22 && active <= 26, "actividad reciente: " + active + " cuadros/s");
+      await page.clock.runFor(1100);
+      const after = await delta(page, 1000);
+      expect(after >= 11 && after <= 13, "después de 15 s: " + after + " cuadros/s");
+
+      await page.evaluate(() => window.__aoScene.setAmbient(6, true));
+      const low = await delta(page, 2000);
+      expect(low >= 11 && low <= 13, "ajuste de 6 fps: " + low + " cuadros en 2 s");
+      await page.evaluate(() => window.__aoScene.setAmbient(24, true));
+      const pair = await relayPair(page);
+      const beforeEvent = (await stats(page)).frames;
+      await page.evaluate((event) => window.__aoScene.relay(event), pair);
+      await page.clock.runFor(16);
+      expect((await stats(page)).frames > beforeEvent, "el relevo no dibujó en el siguiente rAF");
+      const event = await delta(page, 400);
+      expect(event >= 22, "relevo F10d: " + event + " cuadros en 400 ms");
+      return [idle, steps.length, active, event].join("/") + " cuadros en reposo (1 s), rAF temprano (2 s), reciente (1 s) y relevo (400 ms)";
+    } finally { await context.close(); }
+  },
+  async "ambient.manual-refresh"(browser) {
+    const { context, page } = await open(browser);
+    try {
+      await page.evaluate(() => window.__aoScene.setAmbient(24, true));
+      await page.clock.runFor(16000);
+      await page.focus("canvas#scene");
+      const before = (await stats(page)).frames;
+      for (let i = 0; i < 30; i++) {
+        await page.keyboard.press("ArrowRight");
+        await page.clock.runFor(16);
+      }
+      const keys = (await stats(page)).frames - before;
+      expect(keys >= 27, "teclas: " + keys + " cuadros en 480 ms");
+      const beforeDrag = (await stats(page)).frames;
+      await drag(page, 200, 30);
+      const dragged = (await stats(page)).frames - beforeDrag;
+      const coast = await delta(page, 300);
+      expect(dragged >= 27 && coast >= 16, "arrastre/inercia: " + dragged + "/" + coast + " cuadros en 480/300 ms");
+      return "cuadros con teclas, arrastre e inercia " + [keys, dragged, coast].join("/");
     } finally { await context.close(); }
   },
   async "ambient.off"(browser) {

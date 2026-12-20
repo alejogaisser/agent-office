@@ -52,6 +52,10 @@ const FLIGHT_MS = 800;
 const MANUAL_MS = 8000;
 // F10a: the automatic turn starts after this long without input (when «Giro automático» is on).
 const AUTO_IDLE_MS = 15000;
+// Keep the rest wake-up on the same 12 Hz grid as worldClocks.
+const WORLD_PHASE_HZ = 12;
+// Let rAF pick the closest upcoming refresh. The deadline stays on the original cadence grid.
+const FRAME_LEAD_MS = 8;
 const clamp = (n: number) => Math.min(1, Math.max(0, n));
 const statusSymbol = { work: "●", wait: "○", done: "✓" } as const;
 // fixes-a: a worker that does not answer by then is dropped and the world is built on the main thread.
@@ -299,6 +303,10 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   let focus: string | null = null;
   let width = 1, height = 1, raf = 0, timer = 0;
   let fps = 12, ambient = true, minimized = false;
+  let lastSceneActivityAt = performance.now();
+  let cadence = 0, nextFrameAt = 0;
+  let presentedPhase = 0;
+  let scheduledSlot: number | "idle" | undefined;
   let labelsVisible = !(import.meta.env.DEV && captureParams?.get("labels") === "0");
   let worldDirty = true, treeDirty = true, labelsDirty = true;
   let packets = 0, pulses = 0, expansions = 0, calls = 0, voxels = 0, frames = 0, buildMs = 0, overlap = 0;
@@ -485,9 +493,13 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     return motion.autoOrbit && ambient && fps > 0 && !reduced.matches && restAmbient;
   }
 
+  function autoOrbitEligible(now: number): boolean {
+    return autoOrbitLive() && ambientLive && !flight && !dragging && !orbitMoving && mode !== "island"
+      && !(import.meta.env.DEV && useCapturePose) && now - Math.max(lastInput, orbitArmed) >= AUTO_IDLE_MS;
+  }
+
   function turnByItself(now: number): void {
-    if (!autoOrbitLive() || !ambientLive || flight || dragging || orbitMoving || mode === "island"
-      || (import.meta.env.DEV && useCapturePose) || now - Math.max(lastInput, orbitArmed) < AUTO_IDLE_MS) {
+    if (!autoOrbitEligible(now)) {
       autoOrbit = null;
       return;
     }
@@ -588,7 +600,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   }
 
   function manualInput(): void {
-    lastInput = performance.now();
+    lastSceneActivityAt = lastInput = performance.now();
     mode = "manual";
     flight = null;
     autoOrbit = null;
@@ -599,10 +611,11 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   orbit.addEventListener("start", () => {
     dragging = true;
     manualInput();
+    if (ambientLive) schedule();
   });
   orbit.addEventListener("end", () => {
     dragging = false;
-    lastInput = performance.now();
+    lastSceneActivityAt = lastInput = performance.now();
   });
   orbit.addEventListener("change", () => {
     if (updatingOrbit) return;
@@ -1001,28 +1014,70 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     currentAdd = null;
   }
 
-  function schedule(delay = 0): void {
-    if (minimized || document.hidden || raf) return;
+  function cancelFrame(): void {
+    if (raf) window.cancelAnimationFrame(raf);
+    if (timer) window.clearTimeout(timer);
+    raf = timer = cadence = 0;
+    scheduledSlot = undefined;
+  }
+
+  function scheduleCadence(rate: number, pulseWait: number): void {
+    const now = performance.now();
+    const period = 1000 / rate;
+    if (cadence !== rate) {
+      cadence = rate;
+      nextFrameAt = now + period;
+    } else if (nextFrameAt <= now) {
+      nextFrameAt += period * (Math.floor((now - nextFrameAt) / period) + 1);
+    }
+    const delay = Math.max(0, nextFrameAt - now - FRAME_LEAD_MS);
+    if (pulseWait < delay) schedule(pulseWait);
+    else schedule(delay, nextFrameAt);
+  }
+
+  function scheduleIdlePhase(): void {
+    cadence = 0;
+    const boundary = (Math.round(presentedPhase * WORLD_PHASE_HZ) + 1) * 1000 / WORLD_PHASE_HZ;
+    schedule(Math.max(0, boundary - performance.now() - FRAME_LEAD_MS), "idle");
+  }
+
+  function schedule(delay = 0, slot?: number | "idle"): void {
+    if (minimized || document.hidden) return;
+    if (raf) {
+      // An immediate request can use an already queued refresh even before the idle phase changes.
+      if (!delay && slot === undefined && scheduledSlot === "idle") scheduledSlot = undefined;
+      return;
+    }
     if (timer) {
       if (delay) return;
       window.clearTimeout(timer);
       timer = 0;
     }
     if (delay > 0) {
-      timer = window.setTimeout(() => { timer = 0; schedule(); }, delay);
+      timer = window.setTimeout(() => { timer = 0; schedule(0, slot); }, delay);
     } else {
+      scheduledSlot = slot;
       raf = window.requestAnimationFrame(draw);
     }
   }
 
   function draw(now: number): void {
+    const slot = scheduledSlot;
+    scheduledSlot = undefined;
     raf = 0;
     if (minimized || document.hidden) return;
+    const animated = ambient && fps > 0 && !reduced.matches;
+    const nextClocks = worldClocks(now, animated, motion);
+    if (slot === "idle" && animated && nextClocks.phase <= presentedPhase) {
+      schedule(0, "idle");
+      return;
+    }
+    // A cadence timer owns one slot even if rAF stamps the callback before its deadline.
+    if (cadence && slot === nextFrameAt) nextFrameAt += 1000 / cadence;
     const measuring = measureBuild || currentAdd !== null;
     const started = performance.now();
     const interval = lastDrawAt ? started - lastDrawAt : 0;
     lastDrawAt = started;
-    const animated = ambient && fps > 0 && !reduced.matches;
     const moving = cameraFrame(now);
     // fixes-e: a slice of the staged upload (buffers and programs of the islands still hidden), before anything draws.
     const staged = meshes.stage(qaStageAll ? Infinity : STAGE_BYTES, {
@@ -1044,7 +1099,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     const addShown = currentAdd?.ids.every((id) => !islands.has(id) || meshes.ready(id)) ?? false;
     // F10b: the living world hangs off the same phase as the water (12 steps per second, 0 without the ambient).
     // fixes-e: worldClocks() says what each switch stops.
-    clocks = worldClocks(now, animated, motion);
+    clocks = nextClocks;
     const t = clocks.phase;
     const worldLive = clocks.live;
     if (floatIslands(t, worldLive, now)) {
@@ -1078,6 +1133,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     renderer.info.reset();
     const beforeSubmit = measuring ? performance.now() : 0;
     renderer.render(scene, camera);
+    presentedPhase = t;
     if (measuring) {
       const submitMs = performance.now() - beforeSubmit;
       const layout = layoutMs;
@@ -1093,18 +1149,27 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     calls = renderer.info.render.calls;
     frames++;
     treeDirty = false;
-    // D12: the ambient (water, flicker, amethyst, beat, clouds) keeps drawing at rest at the Options cadence.
     ambientLive = animated && restAmbient && meshReady && islands.size > 0;
-    // fixes-e: the staged upload needs frames even at rest and with reduced motion.
-    if (moving || lodMoving || meshes.pending() > 0) schedule();
-    else {
-      const waits: number[] = [];
-      if (animated && shouldAnimate) waits.push(Math.max(4, 1000 / Math.max(12, fps) - 3));
-      // F10d: events and sinks draw at 60 fps until they end (D12, decision 9), so each lands on its own length.
-      if (animated && eventsActive > 0) waits.push(EVENT_WAIT);
-      if (ambientLive) waits.push(Math.max(4, 1000 / fps - 3));
-      if (pulsesUntil.size) waits.push(Math.max(4, Math.min(...Array.from(pulsesUntil.values(), ({ end }) => end)) - now + 1));
-      if (waits.length) schedule(Math.min(...waits));
+    // Preserve the refresh-by-refresh camera and the staged upload, even when ambient motion is off.
+    if (moving || (dragging && ambientLive) || lodMoving || meshes.pending() > 0) {
+      cadence = 0;
+      schedule();
+    } else {
+      const pulseWait = pulsesUntil.size
+        ? Math.max(4, Math.min(...Array.from(pulsesUntil.values(), ({ end }) => end)) - now + 1)
+        : Infinity;
+      if (animated && eventsActive > 0) {
+        // F10d keeps its 60 fps path and absolute animation times.
+        cadence = 0;
+        schedule(Math.min(EVENT_WAIT, pulseWait));
+      } else if (ambientLive || (animated && shouldAnimate)) {
+        const active = shouldAnimate || autoOrbitEligible(now) || started - lastSceneActivityAt < AUTO_IDLE_MS;
+        if (!active && fps >= WORLD_PHASE_HZ) scheduleIdlePhase();
+        else scheduleCadence(fps, pulseWait);
+      } else {
+        cadence = 0;
+        if (pulseWait !== Infinity) schedule(pulseWait);
+      }
     }
   }
 
@@ -1224,8 +1289,10 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       labelsDirty = true;
       layoutMs += performance.now() - started;
     }
-    if (cameraChanged || marksChanged) schedule();
-    else if (labelsDirty && !raf && !minimized && !document.hidden) placeLabels();
+    if (cameraChanged || marksChanged) {
+      lastSceneActivityAt = started;
+      schedule();
+    } else if (labelsDirty && !raf && !minimized && !document.hidden) placeLabels();
   }
 
   function relay(event: RelayEvent): void {
@@ -1244,6 +1311,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     const route = routes.get(key) ?? makeRoute(from, to, !real);
     routes.set(key, route);
     const now = performance.now();
+    lastSceneActivityAt = now;
     const animated = ambient && fps > 0 && !reduced.matches && !minimized;
     const expanding = spawn && real && to.building === null && now - to.born < 1550 && route.points.length > 0;
     packets++;
@@ -1343,6 +1411,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       }
       if (focus === id) return;
       focus = id;
+      lastSceneActivityAt = performance.now();
       labelsDirty = true;
       followSpeaker();
       schedule();
@@ -1359,11 +1428,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     setMinimized(value) {
       if (minimized === value) return;
       minimized = value;
-      if (value) {
-        if (raf) window.cancelAnimationFrame(raf);
-        if (timer) window.clearTimeout(timer);
-        raf = timer = 0;
-      } else schedule();
+      if (value) cancelFrame();
+      else schedule();
     },
     requestRender() { schedule(); },
     resize,
@@ -1396,6 +1462,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   window.addEventListener("pagehide", (event) => {
     if (!event.persisted) {
       cancelFollow();
+      cancelFrame();
       orbit.dispose();
       sky.dispose();
       worker?.terminate();
@@ -1414,7 +1481,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     schedule();
   });
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden) schedule();
+    if (document.hidden) cancelFrame();
+    else schedule();
   });
   onMotion((prefs) => {
     if (prefs.autoOrbit && !motion.autoOrbit) orbitArmed = performance.now();

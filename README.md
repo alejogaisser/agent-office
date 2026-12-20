@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/alejogaisser/agent-office/actions/workflows/ci.yml/badge.svg)](https://github.com/alejogaisser/agent-office/actions/workflows/ci.yml)
 
-Agent Office is a small Windows 11 desktop app that shows every open Claude Code session as a world of floating voxel islands. The window is the world and nothing else: the main agent is the central, biggest island with an observatory tower, and each real subagent gets its own island, built block by block when it is launched and linked to the agent that launched it by a bridge. It only reads local files and never calls a model. It is not a lightweight app, though: see [Resource use](#resource-use). While its window is visible it draws a light ambient animation (about 24 frames per second by default, `ambientFps`); with `ambientFps` 0, or when Windows animations are off ("Show animations in Windows", which the app reads as reduced motion), it draws only when something changes. It draws nothing while its window is minimized or hidden.
+Agent Office is a small Windows 11 desktop app that shows every open Claude Code session as a world of floating voxel islands. The window is the world and nothing else: the main agent is the central, biggest island with an observatory tower, and each real subagent gets its own island, built block by block when it is launched and linked to the agent that launched it by a bridge. It only reads local files and never calls a model. It is not a lightweight app, though: see [Resource use](#resource-use). While its window is visible, recent activity, automatic orbit and ordinary effects use the configured ambient rate (24 frames per second by default). After 15 seconds without input or events, the scene draws once per new step of the 12 Hz world clock, capped by the configured rate. Manual camera movement and inertia follow the monitor refresh rate, and event animations such as island rises and relays target 60 frames per second. With `ambientFps` 0 or Windows animations off ("Show animations in Windows", read as reduced motion), the scene draws on demand. It draws nothing while its window is minimized or hidden.
 
 ## Interface
 
@@ -166,7 +166,7 @@ Optional file `%APPDATA%\agent-office\config.json`. Missing or invalid files fal
 | `sleepAfterSeconds` | `300` | An idle agent (waiting or thinking) becomes sleeping after this |
 | `closedGraceSeconds` | `30` | A closed session stays visible this long |
 | `maxDoneShown` | `8` | Finished subagents shown per floor; the rest become `+N archived` |
-| `ambientFps` | `24` | Ambient animation rate while the window is visible and a floor is shown. `0` means no frames unless something changes. Windows' reduced-motion setting (animations off) also turns the ambient animation off |
+| `ambientFps` | `24` | Visible ambient animation rate during recent activity and automatic orbit. After 15 seconds without input or events, the scene draws on new world-clock steps at up to 12 frames per second, with this setting as a cap. `0` and Windows reduced motion turn off periodic ambient frames |
 | `pollFallbackMs` | `3000` | Fallback file poll while any agent is working (15 s otherwise) |
 | `maxInitialReadBytes` | `8388608` | At most this many trailing bytes of a transcript are read at startup |
 | `useSessionRegistry` | `true` | Use `~/.claude/sessions/<pid>.json` to detect open and closed sessions |
