@@ -52,7 +52,8 @@ const FLIGHT_MS = 800;
 const MANUAL_MS = 8000;
 // F10a: the automatic turn starts after this long without input (when «Giro automático» is on).
 const AUTO_IDLE_MS = 15000;
-const IDLE_FPS = 6;
+// Keep the rest wake-up on the same 12 Hz grid as worldClocks.
+const WORLD_PHASE_HZ = 12;
 // Let rAF pick the closest upcoming refresh. The deadline stays on the original cadence grid.
 const FRAME_LEAD_MS = 8;
 const clamp = (n: number) => Math.min(1, Math.max(0, n));
@@ -304,6 +305,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   let fps = 12, ambient = true, minimized = false;
   let lastSceneActivityAt = performance.now();
   let cadence = 0, nextFrameAt = 0;
+  let presentedPhase = 0;
+  let scheduledSlot: number | "idle" | undefined;
   let labelsVisible = !(import.meta.env.DEV && captureParams?.get("labels") === "0");
   let worldDirty = true, treeDirty = true, labelsDirty = true;
   let packets = 0, pulses = 0, expansions = 0, calls = 0, voxels = 0, frames = 0, buildMs = 0, overlap = 0;
@@ -1015,6 +1018,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     if (raf) window.cancelAnimationFrame(raf);
     if (timer) window.clearTimeout(timer);
     raf = timer = cadence = 0;
+    scheduledSlot = undefined;
   }
 
   function scheduleCadence(rate: number, pulseWait: number): void {
@@ -1031,8 +1035,19 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     else schedule(delay, nextFrameAt);
   }
 
-  function schedule(delay = 0, slot?: number): void {
-    if (minimized || document.hidden || raf) return;
+  function scheduleIdlePhase(): void {
+    cadence = 0;
+    const boundary = (Math.round(presentedPhase * WORLD_PHASE_HZ) + 1) * 1000 / WORLD_PHASE_HZ;
+    schedule(Math.max(0, boundary - performance.now() - FRAME_LEAD_MS), "idle");
+  }
+
+  function schedule(delay = 0, slot?: number | "idle"): void {
+    if (minimized || document.hidden) return;
+    if (raf) {
+      // An immediate request can use an already queued refresh even before the idle phase changes.
+      if (!delay && slot === undefined && scheduledSlot === "idle") scheduledSlot = undefined;
+      return;
+    }
     if (timer) {
       if (delay) return;
       window.clearTimeout(timer);
@@ -1041,20 +1056,28 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     if (delay > 0) {
       timer = window.setTimeout(() => { timer = 0; schedule(0, slot); }, delay);
     } else {
-      raf = window.requestAnimationFrame((now) => draw(now, slot));
+      scheduledSlot = slot;
+      raf = window.requestAnimationFrame(draw);
     }
   }
 
-  function draw(now: number, slot?: number): void {
+  function draw(now: number): void {
+    const slot = scheduledSlot;
+    scheduledSlot = undefined;
     raf = 0;
     if (minimized || document.hidden) return;
+    const animated = ambient && fps > 0 && !reduced.matches;
+    const nextClocks = worldClocks(now, animated, motion);
+    if (slot === "idle" && animated && nextClocks.phase <= presentedPhase) {
+      schedule(0, "idle");
+      return;
+    }
     // A cadence timer owns one slot even if rAF stamps the callback before its deadline.
     if (cadence && slot === nextFrameAt) nextFrameAt += 1000 / cadence;
     const measuring = measureBuild || currentAdd !== null;
     const started = performance.now();
     const interval = lastDrawAt ? started - lastDrawAt : 0;
     lastDrawAt = started;
-    const animated = ambient && fps > 0 && !reduced.matches;
     const moving = cameraFrame(now);
     // fixes-e: a slice of the staged upload (buffers and programs of the islands still hidden), before anything draws.
     const staged = meshes.stage(qaStageAll ? Infinity : STAGE_BYTES, {
@@ -1076,7 +1099,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     const addShown = currentAdd?.ids.every((id) => !islands.has(id) || meshes.ready(id)) ?? false;
     // F10b: the living world hangs off the same phase as the water (12 steps per second, 0 without the ambient).
     // fixes-e: worldClocks() says what each switch stops.
-    clocks = worldClocks(now, animated, motion);
+    clocks = nextClocks;
     const t = clocks.phase;
     const worldLive = clocks.live;
     if (floatIslands(t, worldLive, now)) {
@@ -1110,6 +1133,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     renderer.info.reset();
     const beforeSubmit = measuring ? performance.now() : 0;
     renderer.render(scene, camera);
+    presentedPhase = t;
     if (measuring) {
       const submitMs = performance.now() - beforeSubmit;
       const layout = layoutMs;
@@ -1140,7 +1164,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
         schedule(Math.min(EVENT_WAIT, pulseWait));
       } else if (ambientLive || (animated && shouldAnimate)) {
         const active = shouldAnimate || autoOrbitEligible(now) || started - lastSceneActivityAt < AUTO_IDLE_MS;
-        scheduleCadence(active ? fps : Math.min(fps, IDLE_FPS), pulseWait);
+        if (!active && fps >= WORLD_PHASE_HZ) scheduleIdlePhase();
+        else scheduleCadence(fps, pulseWait);
       } else {
         cadence = 0;
         if (pulseWait !== Infinity) schedule(pulseWait);

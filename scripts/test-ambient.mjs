@@ -333,7 +333,7 @@ const cases = {
       expect(s.settled, "sin asentar");
       const d = await delta(page, 30000);
       const after = await stats(page);
-      expect(d >= 179 && d <= 181, `frames +${d} en 30 s (esperado 180 ± 1)`);
+      expect(d >= 359 && d <= 361, `frames +${d} en 30 s (esperado 360 ± 1)`);
       expect(after.ambientLive === true, `ambientLive=${after.ambientLive}`);
       expect(after.settled === true, "dejó de estar asentada con el ambiente");
       expect(!errors.length, errors.join("; "));
@@ -346,21 +346,44 @@ const cases = {
       await page.evaluate(() => window.__aoScene.setAmbient(24, true));
       await page.clock.runFor(16000);
       const idle = await delta(page, 1000);
-      expect(idle >= 5 && idle <= 7, "reposo: " + idle + " cuadros/s");
-      // Model a rAF timestamp older than the timer clock, as observed in WebView2.
+      expect(idle >= 11 && idle <= 13, "reposo: " + idle + " cuadros/s");
+      // Model a rAF timestamp older than the timer clock and record only actual draws.
       await page.evaluate(() => {
         const raf = window.requestAnimationFrame;
-        const skewUntil = performance.now() + 2100;
+        const steps = [];
+        let measuring = true;
+        let frames = window.__aoScene.stats().frames;
         window.requestAnimationFrame = (callback) => raf.call(window, (at) => {
-          callback(performance.now() < skewUntil ? at - 24 : at);
+          callback(measuring ? at - 24 : at);
+          if (!measuring) return;
+          const s = window.__aoScene.stats();
+          if (s.frames === frames) return;
+          frames = s.frames;
+          steps.push(Math.round(s.clocks.phase * 12));
         });
+        window.__aoIdleTrace = {
+          reset: () => { steps.length = 0; },
+          finish: () => {
+            measuring = false;
+            window.requestAnimationFrame = raf;
+            return steps;
+          },
+        };
       });
-      const skewed = await delta(page, 2000);
-      expect(skewed >= 11 && skewed <= 13, "plazos duplicados con timestamp rAF temprano: " + skewed);
+      await page.clock.runFor(200);
+      await page.evaluate(() => window.__aoIdleTrace.reset());
+      await page.clock.runFor(2000);
+      const steps = await page.evaluate(() => window.__aoIdleTrace.finish());
+      expect(steps.length >= 23 && steps.length <= 25, "rAF temprano: " + steps.length + " cuadros en 2 s");
+      expect(steps.slice(1).every((step, i) => step - steps[i] === 1),
+        "pasos repetidos o salteados con rAF temprano: " + steps.join(","));
+      const beforeLabels = (await stats(page)).frames;
       await page.keyboard.press("F4");
+      await page.clock.runFor(16);
+      expect((await stats(page)).frames > beforeLabels, "la invalidación de etiquetas esperó al próximo paso");
       const labels = await delta(page, 1000);
       await page.keyboard.press("F4");
-      expect(labels >= 5 && labels <= 8, "las etiquetas despertaron el ambiente: " + labels + " cuadros/s");
+      expect(labels >= 11 && labels <= 13, "las etiquetas despertaron el ambiente: " + labels + " cuadros/s");
 
       await page.focus("canvas#scene");
       const before = (await stats(page)).frames;
@@ -372,7 +395,7 @@ const cases = {
       expect(active >= 22 && active <= 26, "actividad reciente: " + active + " cuadros/s");
       await page.clock.runFor(1100);
       const after = await delta(page, 1000);
-      expect(after >= 5 && after <= 7, "después de 15 s: " + after + " cuadros/s");
+      expect(after >= 11 && after <= 13, "después de 15 s: " + after + " cuadros/s");
 
       await page.evaluate(() => window.__aoScene.setAmbient(6, true));
       const low = await delta(page, 2000);
@@ -385,7 +408,7 @@ const cases = {
       expect((await stats(page)).frames > beforeEvent, "el relevo no dibujó en el siguiente rAF");
       const event = await delta(page, 400);
       expect(event >= 22, "relevo F10d: " + event + " cuadros en 400 ms");
-      return [idle, skewed, active, event].join("/") + " cuadros en reposo (1 s), rAF temprano (2 s), reciente (1 s) y relevo (400 ms)";
+      return [idle, steps.length, active, event].join("/") + " cuadros en reposo (1 s), rAF temprano (2 s), reciente (1 s) y relevo (400 ms)";
     } finally { await context.close(); }
   },
   async "ambient.manual-refresh"(browser) {
