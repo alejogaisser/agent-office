@@ -19,6 +19,7 @@ import {
   onNotifyClick,
   onQuota,
   onQuotaClick,
+  onResources,
   setVisible,
   syncWindowState,
   usageMark,
@@ -32,7 +33,7 @@ import { Panel } from "./panel";
 import { sessionNames } from "./session-name"; // codex: use display names in the session rankings.
 import { Store } from "./store";
 import { StoryFeed } from "./story-feed";
-import type { Delta, QuotaSnapshot, QuotaUpdate, SessionView } from "./types";
+import type { Delta, QuotaSnapshot, QuotaUpdate, ResourceUsage, SessionView } from "./types";
 import { el } from "./ui-kit";
 import { usagePanel } from "./usage-panel";
 import { cornerModel, hhmm, hotbarModel, islandIdOf, islandRelay, waitDialog, worldModel, type ChatLine, type CornerModel, type WorldModel } from "./view-models";
@@ -58,6 +59,7 @@ const chat = createChat(mount("chat"));
 const viewEl = mount("view", "main");
 let ambientFps = 24; // graphics: fallback if the render setting is unavailable
 let quota: QuotaSnapshot | null = null;
+let resources: ResourceUsage | null = null; // N5
 let lastCorner: CornerModel | null = null;
 
 // ---- the waits and the control (S13/S14): unchanged rules, drawn as the chat dialog's options ----
@@ -110,7 +112,7 @@ const hudHandlers: HudHandlers = {
 };
 function renderHud(): void {
   const now = Date.now();
-  const corner = cornerModel(store.selected(), quota, now);
+  const corner = cornerModel(store.selected(), quota, now, resources);
   const bar = hotbarModel([...store.sessions.values()], store.selectedId, now);
   lastCorner = corner;
   const sig = JSON.stringify([corner, bar]);
@@ -405,6 +407,10 @@ async function start(): Promise<void> {
   }
   void control.start(); // S13: opt-in control status and its events
   await onDelta(onDeltaMsg);
+  await onResources((r) => {
+    resources = r;
+    renderHud();
+  });
   await onMinimized((m) => {
     minimized = m;
     setWaitsMinimized(m);

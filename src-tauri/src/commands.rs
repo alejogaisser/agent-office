@@ -20,8 +20,9 @@ pub async fn get_snapshot(state: State<'_, AppState>) -> Result<Snapshot, String
 }
 
 #[tauri::command]
-pub fn set_visible(state: State<'_, AppState>, visible: bool) {
+pub fn set_visible(state: State<'_, AppState>, res: State<'_, crate::resources::ResourcesHost>, visible: bool) {
     let _ = state.tx.send(WorkerMsg::Visible(visible));
+    res.set_active(visible);
 }
 
 #[tauri::command]

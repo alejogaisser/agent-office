@@ -234,6 +234,19 @@ export interface UsageStatus {
   path: string | null;
 }
 
+// N5: CPU and private RAM of Agent Office, Claude and Codex (numbers only).
+export interface GroupUsage {
+  cpuPercent: number;
+  privateBytes: number;
+  processes: number;
+}
+
+export interface ResourceUsage {
+  app: GroupUsage;
+  claude: GroupUsage;
+  codex: GroupUsage;
+}
+
 // codex: compact consumption state, independent of office deltas.
 export type QuotaStatus = "scanning" | "unavailable" | "noHits" | "noActivity" | "estimated" | "reached";
 

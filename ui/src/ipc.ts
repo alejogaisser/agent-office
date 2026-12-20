@@ -3,7 +3,7 @@ import type { QuotaUpdate } from "./types";
 import type { OptionsStatus } from "./types"; // S8
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { listen as tauriListen, type UnlistenFn } from "@tauri-apps/api/event";
-import type { Delta, Snapshot, StoryView } from "./types";
+import type { Delta, ResourceUsage, Snapshot, StoryView } from "./types";
 
 // Fase 1: in DEV only, `?fixture=islas` swaps the host for a scripted fake (dev/fixture.ts). In production the
 // condition is a constant false, so the dynamic import and the script are dropped from the bundle.
@@ -83,6 +83,11 @@ export function getQuota(): Promise<QuotaUpdate> {
 
 export function onQuota(cb: (update: QuotaUpdate) => void): Promise<UnlistenFn> {
   return listen<QuotaUpdate>("office://quota", (event) => cb(event.payload));
+}
+
+/** N5: one sample every 2 s while the window is visible. Nothing in the fixture. */
+export function onResources(cb: (r: ResourceUsage) => void): Promise<UnlistenFn> {
+  return listen<ResourceUsage>("office://resources", (e) => cb(e.payload));
 }
 
 // codex: opening a native quota notification scrolls to the account limit.

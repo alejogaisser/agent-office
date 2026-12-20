@@ -9,7 +9,9 @@ import {
   WORKING,
   type Activity,
   type AgentView,
+  type GroupUsage,
   type QuotaSnapshot,
+  type ResourceUsage,
   type RoleTotal,
   type SessionView,
   type StoryEvent,
@@ -107,6 +109,8 @@ export interface CornerModel {
   activeText: string | null;
   tokensText: string;
   windowText: string | null;
+  /** N5: «Agent Office 1,2 % · 690 MB», then Claude and Codex when they have processes. */
+  resourceLines: string[];
 }
 
 export interface ChatLine {
@@ -588,19 +592,40 @@ export function chatLine(ev: StoryEvent, s: SessionView): ChatLine {
   };
 }
 
-export function cornerModel(s: SessionView | null, quota: QuotaSnapshot | null, now: number): CornerModel {
+function cpuText(v: number): string {
+  const c = Number.isFinite(v) ? Math.min(100, Math.max(0, v)) : 0;
+  return c < 9.95 ? `${c.toFixed(1).replace(".", ",")} %` : `${Math.round(c)} %`;
+}
+
+function ramText(bytes: number): string {
+  const mb = (Number.isFinite(bytes) ? Math.max(0, bytes) : 0) / 1048576;
+  return mb < 999.5 ? `${Math.round(mb)} MB` : `${(mb / 1024).toFixed(1).replace(".", ",")} GB`;
+}
+
+/** N5: the corner lines for a sample; `[]` before the first one. */
+export function resourceLines(r: ResourceUsage | null): string[] {
+  if (!r) return [];
+  const line = (name: string, g: GroupUsage): string => `${name} ${cpuText(g.cpuPercent)} · ${ramText(g.privateBytes)}`;
+  const out = [line("Agent Office", r.app)];
+  if (r.claude.processes > 0) out.push(line("Claude", r.claude));
+  if (r.codex.processes > 0) out.push(line("Codex", r.codex));
+  return out;
+}
+
+export function cornerModel(s: SessionView | null, quota: QuotaSnapshot | null, now: number, res: ResourceUsage | null = null): CornerModel {
   let windowText: string | null = null;
   if (quota && quota.estimatedPercent != null) {
     const tail = quota.resetsAt != null ? ` · se libera ${hhmm(quota.resetsAt)}` : "";
     windowText = `5 h: ${Math.round(quota.estimatedPercent)} %${tail}`;
   }
-  if (!s) return { sessionText: "Sin sesión", activeText: null, tokensText: "0 tokens", windowText };
+  if (!s) return { sessionText: "Sin sesión", activeText: null, tokensText: "0 tokens", windowText, resourceLines: resourceLines(res) };
   const active = activeAgent(s);
   return {
     sessionText: now - s.startedAt < 60_000 ? "Sesión recién iniciada" : `Sesión ${clock(now - s.startedAt)}`,
     activeText: active ? `${agentName(active)} ${clock(now - active.startedAt)}` : null,
     tokensText: `${tokensShort((s.countedTenths ?? 0) / 10)} tokens`,
     windowText,
+    resourceLines: resourceLines(res),
   };
 }
 

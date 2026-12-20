@@ -83,7 +83,11 @@ export const createHud: CreateHud = (root) => {
   corner.addEventListener("click", () => handlers.onConsumo());
   const cornerLabels = ["session", "active", "tokens", "window"]
     .map((name) => el("span", `voxel-corner__${name}`));
-  corner.append(...cornerLabels);
+  const resBox = el("span", "voxel-corner__res");
+  resBox.hidden = true;
+  const resLines = [0, 1, 2].map(() => el("span", "voxel-corner__resline"));
+  resBox.append(...resLines);
+  corner.append(...cornerLabels, resBox);
   const history = tool("file-text", "Historial", "voxel-history-toggle");
   history.id = "voxel-history-toggle";
   history.setAttribute("aria-expanded", "false");
@@ -144,6 +148,14 @@ export const createHud: CreateHud = (root) => {
         if (label.textContent !== (line ?? "")) label.textContent = line;
         label.hidden = line === null;
       });
+
+      resLines.forEach((label, index) => {
+        const line = model.resourceLines[index] ?? null;
+        if (label.textContent !== (line ?? "")) label.textContent = line ?? "";
+        if (label.hidden !== (line === null)) label.hidden = line === null;
+      });
+      const hasRes = model.resourceLines.length > 0;
+      if (resBox.hidden === hasRes) resBox.hidden = !hasRes;
 
       const signature = JSON.stringify(bar);
       if (signature === sessionsSignature) return;
