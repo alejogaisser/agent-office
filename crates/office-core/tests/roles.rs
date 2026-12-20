@@ -103,3 +103,13 @@ fn catalog_complete() {
         assert!(rooms(&team).contains(&r.room), "{ty} -> {}", r.room);
     }
 }
+
+#[test]
+fn team_of_new_island_cases() {
+    // N1: the team that places an island comes from the core; the empty and unknown types fall to general.
+    let team = |ty: &str| role_for(Some(ty), false).team;
+    assert_eq!(team("").as_deref(), Some("general"));
+    assert_eq!(team("software-foo").as_deref(), Some("software"));
+    assert_eq!(team("game-programmer").as_deref(), Some("game"));
+    assert_eq!(team("gaisser-agents:product-spec").as_deref(), Some("product"));
+}

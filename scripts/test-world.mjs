@@ -191,12 +191,32 @@ try {
 
   check("shape", () => {
     const w = worldModel(session([agent("t1", "tester")]), NOW);
-    eq(Object.keys(w.islands[0]).sort().join(","), "agentId,mark,name,parentId,roleKey,startedAt,statusText,timeText,tokensText");
+    eq(Object.keys(w.islands[0]).sort().join(","), "agentId,mark,name,parentId,roleKey,startedAt,statusText,team,timeText,tokensText");
     eq(Object.keys(w).sort().join(","), "activeAgentId,archived,elapsedText,islands,main,sessionId,stage,title");
-    eq(Object.keys(w.main).length, 9);
+    eq(Object.keys(w.main).length, 10);
     eq(w.activeAgentId, "main", "main works, no subagent does");
     const w2 = worldModel(session([agent("t1", "tester", { activity: "running" })]), NOW);
     eq(w2.activeAgentId, "role:software-test-engineer");
+  });
+
+  check("n1-island-team", () => {
+    const extra = {
+      explore: { key: "Explore", label: "Explore", color: "#999", team: "general", room: "Explore" },
+      spec: { key: "gaisser-agents:product-spec", label: "Spec", color: "#2A9D8F", team: "product", room: "product-spec" },
+      bare: { key: "mystery", label: "Mystery", color: "#abc", team: null, room: "mystery" },
+    };
+    const mk = (id, role) => ({ ...agent(id, "coder"), role });
+    const w = worldModel(session([agent("a1", "arch"), mk("e1", extra.explore), mk("p1", extra.spec), mk("m1", extra.bare)]), NOW);
+    const team = (key) => w.islands.find((i) => i.roleKey === key).team;
+    eq(team("software-architect"), "software");
+    eq(team("Explore"), "general");
+    eq(team("gaisser-agents:product-spec"), "product");
+    eq(team("mystery"), "general", "a role without team");
+    eq(w.main.team, null, "main");
+    // the only change to the world model is the field: without it the keys are those of before
+    const strip = (i) => Object.keys(i).filter((k) => k !== "team").sort().join(",");
+    eq(strip(w.main), "agentId,mark,name,parentId,roleKey,startedAt,statusText,timeText,tokensText");
+    eq(new Set(w.islands.map(strip)).size, 1);
   });
 
   const MiB = 1048576;

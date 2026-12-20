@@ -52,7 +52,7 @@ writeFileSync(entry, [
   `export { meshBlocks, meshRecipeData } from ${src("voxel-mesh.ts")};`,
   `export { buildRoleBatch, isMeshBatch, meshRoleIsland, meshTransferables } from ${src("voxel-mesh-batch.ts")};`,
   `export { detailFor, pickDetail } from ${src("voxel-islands.ts")};`,
-  `export { createIsland, makeRoute } from ${src("voxel-layout.ts")};`,
+  `export { FRONT_ANGLE, PREFERRED_SLOT, RING0_START, RING_STEP, SLOT_STEP, createIsland, layoutStats, makeRoute } from ${src("voxel-layout.ts")};`,
   `export { FIELD_OF_VIEW, OVERVIEW_DIRECTION, fitPerspective, hitIsland, islandBox, islandBounds, keepCameraClear } from ${src("voxel-camera.ts")};`,
   `export { recipeIds } from ${src("voxel-recipes.ts")};`,
   `export { voxelKinds } from ${src("voxel-materials.ts")};`,
@@ -298,8 +298,8 @@ check("lod.cost", () => {
 });
 
 // --- layout and routes (voxel-layout.ts), with the real recipes ---
-const model = (agentId, parentId) => ({ agentId, parentId, roleKey: "", name: agentId, mark: "work", statusText: "",
-  timeText: "", tokensText: "", startedAt: 0 });
+const model = (agentId, parentId, team = "general") => ({ agentId, parentId, roleKey: "", name: agentId, mark: "work", statusText: "",
+  timeText: "", tokensText: "", startedAt: 0, team });
 function layout() {
   const islands = new Map();
   const add = (agentId, parentId, id) => islands.set(agentId, scene.createIsland(islands, model(agentId, parentId), byId.get(id), 0));
@@ -310,6 +310,68 @@ function layout() {
   return islands;
 }
 const radius = ({ halfX, halfZ }) => Math.hypot(halfX, halfZ);
+
+// --- N1: sectors by team around Main. Fixtures are [id, parent, team] in arrival order; the recipe of each is the next
+// role recipe in turn (the same for N1 and for main, whose numbers are the constants below). ---
+const roleRecipes = scene.recipeIds.filter((id) => id !== "observatorio");
+const buildFixture = (spec, mapRecipe = (_, i) => roleRecipes[i % roleRecipes.length]) => {
+  const islands = new Map();
+  islands.set("main", scene.createIsland(islands, model("main", null, null), byId.get("observatorio"), 0));
+  spec.forEach(([id, parent, team], i) => islands.set(id, scene.createIsland(islands, model(id, parent, team), byId.get(mapRecipe(id, i)), 0)));
+  return islands;
+};
+const FIXTURES = {
+  a: [["architect", "main", "software"], ["coder", "main", "software"], ["tester", "coder", "software"]],
+  b: [["architect", "main", "software"], ["coder", "main", "software"], ["tester", "main", "software"],
+    ["explore", "main", "general"], ["plan", "main", "general"]],
+  c: [["discovery", "main", "product"], ["spec", "main", "product"], ["ux", "main", "product"], ["reviewer", "main", "product"],
+    ["writer", "main", "content"]],
+  // the DEV fixture `lod` of ui/src/dev/island-preview.ts: 8 direct islands and 3 below the first three
+  d: [["software-architect", "main", "software"], ["software-engineer", "main", "software"],
+    ["software-test-engineer", "main", "software"], ["software-debugger", "main", "software"],
+    ["software-docs-writer", "main", "software"], ["Explore", "main", "general"], ["general-purpose", "main", "general"],
+    ["product-spec", "main", "product"], ["game-programmer", "software-architect", "game"],
+    ["software-security-reviewer", "software-engineer", "software"], ["content-writer", "software-test-engineer", "content"]],
+};
+/** Random sequences with a seed: up to 16 direct children and 6 grandchildren, every arrival in order. */
+const TEAMS = ["software", "general", "product", "content", "game", "finance"];
+function randomSpec(seed) {
+  const next = random(seed);
+  const direct = 1 + Math.floor(next() * 16), below = Math.floor(next() * 7);
+  const spec = [];
+  for (let i = 0; i < direct; i++) spec.push([`d${i}`, "main", TEAMS[Math.floor(next() * TEAMS.length)]]);
+  for (let i = 0; i < below; i++) spec.push([`g${i}`, `d${Math.floor(next() * direct)}`, TEAMS[Math.floor(next() * TEAMS.length)]]);
+  return spec;
+}
+const SEEDS = Array.from({ length: 200 }, (_, i) => i + 1);
+const centersOf = (islands) => JSON.stringify([...islands].map(([id, i]) => [id, i.center.x, i.center.z]));
+const boxHit = (p, island) => Math.abs(p.x - island.center.x) <= island.recipe.halfX && Math.abs(p.z - island.center.z) <= island.recipe.halfZ;
+/** Bridges that go through an island that is not one of their ends, as «from→to through id». */
+function crossings(islands) {
+  const found = [];
+  for (const island of islands.values()) {
+    const from = island.model.parentId && islands.get(island.model.parentId);
+    if (!from) continue;
+    const route = scene.makeRoute(from, island);
+    for (const other of islands.values()) {
+      if (other === from || other === island) continue;
+      if (route.points.some((p) => boxHit(p, other))) found.push(`${from.model.agentId}→${island.model.agentId} por ${other.model.agentId}`);
+    }
+  }
+  return found;
+}
+function spacingProblems(islands) {
+  const list = [...islands.values()], gap = Math.min(16, 0.42 * 2 * radius(list[0].recipe)), bad = [];
+  for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) {
+    if (list[i].center.distanceTo(list[j].center) - radius(list[i].recipe) - radius(list[j].recipe) < gap - 1e-9) {
+      bad.push(`${list[i].model.agentId}/${list[j].model.agentId}`);
+    }
+  }
+  return bad;
+}
+// E = max(|centre xz| + r) over the islands: what the overview has to frame. Measured on main (a44cc42) with the same fixtures and recipes.
+const MAIN_EXTENT = { a: 204.2, b: 150.0, c: 150.0, d: 215.3 };
+const extentOf = (islands) => Math.max(...[...islands.values()].map((i) => Math.hypot(i.center.x, i.center.z) + radius(i.recipe)));
 
 check("layout.spacing", () => {
   const islands = [...layout().values()];
@@ -322,7 +384,15 @@ check("layout.spacing", () => {
     tightest = Math.min(tightest, slack);
     ok(slack >= -1e-9, `${a.model.agentId}/${b.model.agentId} a ${slack.toFixed(2)} del mínimo`);
   }
-  return `66 pares, holgura mínima ${tightest.toFixed(2)}`;
+  for (const [name, spec] of Object.entries(FIXTURES)) {
+    const bad = spacingProblems(buildFixture(spec));
+    ok(!bad.length, `F-${name}: ${bad.join(", ")}`);
+  }
+  for (const seed of SEEDS) {
+    const bad = spacingProblems(buildFixture(randomSpec(seed)));
+    ok(!bad.length, `semilla ${seed}: ${bad.join(", ")}`);
+  }
+  return `66 pares, holgura mínima ${tightest.toFixed(2)}; F-a…F-d y ${SEEDS.length} secuencias`;
 });
 
 check("layout.stable", () => {
@@ -331,6 +401,137 @@ check("layout.stable", () => {
   const child = first.get("hijo-2");
   const again = scene.createIsland(first, child.model, child.recipe, 999);
   ok(again.center.equals(child.center) && again.born === child.born, "una isla existente cambió de centro");
+  // (i) the same sequence twice
+  for (const seed of SEEDS) ok(centersOf(buildFixture(randomSpec(seed))) === centersOf(buildFixture(randomSpec(seed))), `semilla ${seed} distinta`);
+  // (ii) live: arrivals and departures of the last arrival; nobody that is placed moves, even when createIsland is asked again
+  // (iii) and the final model, rebuilt from nothing and without the departures, has the same centres
+  for (const seed of SEEDS) {
+    const next = random(seed + 1000), spec = randomSpec(seed), live = new Map(), order = [];
+    const recipeOf = (id) => byId.get(roleRecipes[spec.findIndex(([other]) => other === id) % roleRecipes.length]);
+    live.set("main", scene.createIsland(live, model("main", null, null), byId.get("observatorio"), 0));
+    spec.forEach((entry) => {
+      const [id, parent, team] = entry;
+      const seen = new Map([...live].map(([key, island]) => [key, island.center.clone()]));
+      live.set(id, scene.createIsland(live, model(id, parent, team), recipeOf(id), 0));
+      order.push(entry);
+      for (const [key, was] of seen) ok(live.get(key).center.equals(was), `semilla ${seed}: ${key} se movió al llegar ${id}`);
+      for (const [key, island] of [...live]) {
+        const again = scene.createIsland(live, island.model, island.recipe, 9);
+        ok(again.center.equals(island.center) && again.sector === island.sector, `semilla ${seed}: ${key} cambió al repetir`);
+      }
+      if (order.length > 2 && next() < 0.25 && !spec.some(([, other]) => other === id)) {
+        live.delete(id);
+        order.pop();
+        for (const [key, was] of seen) ok(live.get(key).center.equals(was), `semilla ${seed}: ${key} se movió con la baja`);
+      }
+    });
+    const rebuilt = new Map();
+    rebuilt.set("main", scene.createIsland(rebuilt, model("main", null, null), byId.get("observatorio"), 0));
+    ok(order.length + 1 === live.size, `semilla ${seed}: ${live.size} islas vivas`);
+    for (const [id, parent, team] of order) rebuilt.set(id, scene.createIsland(rebuilt, model(id, parent, team), recipeOf(id), 0));
+    ok(centersOf(live) === centersOf(rebuilt), `semilla ${seed}: el rearmado no da los centros en vivo`);
+  }
+  // (iv) F-b in its 10 interleavings of two teams: the arrival of the other team moves nobody
+  const fb = FIXTURES.b, software = fb.slice(0, 3), general = fb.slice(3);
+  const fbRecipe = (id) => roleRecipes[fb.findIndex(([other]) => other === id) % roleRecipes.length];
+  let reference, orders = 0;
+  for (let mask = 0; mask < 32; mask++) {
+    if (mask.toString(2).split("1").length - 1 !== 2) continue;
+    let s = 0, g = 0;
+    const spec = [];
+    for (let bit = 0; bit < 5; bit++) spec.push((mask >> bit) & 1 ? general[g++] : software[s++]);
+    const sorted = JSON.stringify([...buildFixture(spec, fbRecipe)].map(([id, i]) => [id, i.center.x, i.center.z]).sort());
+    reference ??= sorted;
+    ok(sorted === reference, `orden ${mask.toString(2)}: los centros cambian`);
+    orders++;
+  }
+  ok(orders === 10, `${orders} intercalados`);
+  return `${SEEDS.length} secuencias con bajas, ${orders} intercalados de F-b`;
+});
+
+const directOf = (islands) => [...islands.values()].filter((i) => i.sector);
+function sectorProblems(islands, strict) {
+  const bad = [], slots = Array.from({ length: 8 }, () => null), ring1 = [];
+  for (const i of directOf(islands)) {
+    if (i.sector.ring === 0) slots[i.sector.slot] = i.sector.team;
+    else if (i.sector.ring === 1) ring1.push(i.sector);
+  }
+  const cyclic = slots.filter((t) => t);
+  for (const team of new Set(cyclic)) {
+    const runs = cyclic.filter((t, k) => t === team && cyclic[(k + cyclic.length - 1) % cyclic.length] !== team).length;
+    if (cyclic.length > 1 && cyclic.some((t) => t !== team) && runs > 1) bad.push(`${team} partido en ${runs} bloques`);
+  }
+  for (const s of ring1) {
+    if (slots.includes(s.team) && slots[s.slot] !== s.team && slots[(s.slot + 1) % 8] !== s.team) bad.push(`anillo 1 ${s.slot} (${s.team}) sin vecino`);
+  }
+  if (strict) {
+    const taken = new Set(), seen = new Set();
+    for (const i of directOf(islands)) {
+      const { team, ring, slot } = i.sector;
+      if (!seen.has(team)) {
+        seen.add(team);
+        const want = scene.PREFERRED_SLOT[team] ?? 6;
+        if (!taken.has(want) && !(ring === 0 && slot === want)) bad.push(`${team}: primera isla en ${ring}/${slot} y su slot ${want} estaba libre`);
+      }
+      if (ring === 0) taken.add(slot);
+    }
+    if (directOf(islands).some((i) => i.sector.ring === -1)) bad.push("isla en el respaldo");
+  }
+  return bad;
+}
+
+check("layout.first-slot", () => {
+  const islands = new Map();
+  islands.set("main", scene.createIsland(islands, model("main", null, null), byId.get("observatorio"), 0));
+  const recipe = byId.get("estudio");
+  const first = scene.createIsland(islands, model("estudio", "main", "software"), recipe, 0);
+  const distance = radius(islands.get("main").recipe) + radius(recipe) + 17;
+  const want = [Math.round(distance * Math.cos(3.10)), Math.round(distance * Math.sin(3.10))];
+  ok(first.center.x === want[0] && first.center.z === want[1], `centro ${first.center.x},${first.center.z} (esperado ${want})`);
+  ok(first.sector.team === "software" && first.sector.ring === 0 && first.sector.slot === 0, JSON.stringify(first.sector));
+  return `${want}`;
+});
+
+check("layout.sectors", () => {
+  const notes = [];
+  for (const [name, spec] of Object.entries(FIXTURES)) {
+    const bad = sectorProblems(buildFixture(spec), true);
+    ok(!bad.length, `F-${name}: ${bad.join("; ")}`);
+  }
+  const before = scene.layoutStats();
+  let ring1 = 0;
+  for (const seed of SEEDS) {
+    const islands = buildFixture(randomSpec(seed));
+    const bad = sectorProblems(islands, false);
+    ok(!bad.length, `semilla ${seed}: ${bad.join("; ")}`);
+    ring1 += directOf(islands).filter((i) => i.sector.ring === 1).length;
+  }
+  notes.push(`F-a…F-d y ${SEEDS.length} secuencias, ${ring1} islas en el anillo 1, ${scene.layoutStats().overflow - before.overflow} al respaldo`);
+  return notes.join(", ");
+});
+
+check("layout.bridges", () => {
+  const before = scene.layoutStats();
+  for (const [name, spec] of Object.entries(FIXTURES)) {
+    const cross = crossings(buildFixture(spec));
+    ok(!cross.length, `F-${name}: ${cross.join("; ")}`);
+  }
+  ok(scene.layoutStats().bridgeWaived === before.bridgeWaived, "F-a…F-d con puente sin revisar");
+  let waivedRuns = 0;
+  for (const seed of SEEDS) {
+    const start = scene.layoutStats().bridgeWaived;
+    const cross = crossings(buildFixture(randomSpec(seed)));
+    if (scene.layoutStats().bridgeWaived === start) ok(!cross.length, `semilla ${seed}: ${cross.join("; ")}`);
+    else waivedRuns++;
+  }
+  return `puentes sin cruces; ${waivedRuns} de ${SEEDS.length} secuencias con puente exento`;
+});
+
+check("layout.extent", () => {
+  const got = Object.entries(FIXTURES).map(([name, spec]) => [name, extentOf(buildFixture(spec))]);
+  const note = got.map(([name, e]) => `F-${name} ${e.toFixed(1)}/${MAIN_EXTENT[name]} = ${(e / MAIN_EXTENT[name]).toFixed(3)}`).join(", ");
+  for (const [name, e] of got) ok(e <= 1.10 * MAIN_EXTENT[name], note);
+  return note;
 });
 
 check("route.ends", () => {

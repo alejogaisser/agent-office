@@ -15,7 +15,7 @@ const preview: WorldModel = {
   stage: null,
   main: {
     agentId: "main", parentId: null, roleKey: "", name: "Isla de prueba",
-    mark: "wait", statusText: "Vista de prueba", timeText: "", tokensText: "", startedAt: 0,
+    mark: "wait", statusText: "Vista de prueba", timeText: "", tokensText: "", startedAt: 0, team: null,
   },
   islands: [],
   archived: 0,
@@ -54,13 +54,16 @@ if (query.get("island") === "role") {
     "software-docs-writer", "Explore", "general-purpose", "product-spec",
     "game-programmer", "software-security-reviewer", "content-writer",
   ];
+  // N1: the fixture has no core, so the team of each role is spelled out here.
+  const teamOf = (key: string) => key.startsWith("software-") ? "software" : key.startsWith("product-") ? "product"
+    : key.startsWith("game-") ? "game" : key.startsWith("content-") ? "content" : "general";
   const model: WorldModel = {
     ...preview, sessionId: "visual-lod", title: "Archipiélago · 12 islas", elapsedText: "",
     main: { ...preview.main, name: "Main" },
     islands: roles.map((roleKey, index) => ({
       ...preview.main, roleKey, agentId: `role:${roleKey}`,
       parentId: index < 8 ? "main" : `role:${roles[index - 8]}`,
-      name: roleKey, timeText: "0 min",
+      name: roleKey, timeText: "0 min", team: teamOf(roleKey),
     })),
     activeAgentId: "role:software-engineer",
   };
