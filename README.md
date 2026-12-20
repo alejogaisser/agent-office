@@ -9,7 +9,7 @@ Agent Office is a small Windows 11 desktop app that shows every open Claude Code
 There is no bar, navigation or panel over the world. Only these stay:
 
 - **The world** fills the window. Main's sign shows the session title, how long it has run and the stage («Etapa 3 de 4», or «Sin cerrar · 3 de 4» when the turn ended with the list still open). Each island shows its agent's name, state and time. When Main delegates, the new island rises and its bridge grows from the launching agent; then a glowing packet travels the link, and when an agent returns its result the packet goes back and the destination pulses. A subagent that launches another one is a link between those two islands. Finished islands switch off; the ones past `maxDoneShown` are counted in Main's sign.
-- **A corner block** in the pixel font: session time, the active agent and its time, tokens and, when known, the 5-hour window. Clicking it opens the **Consumo** layer.
+- **A corner block** in the pixel font: session time, the active agent and its time, tokens and, when known, the 5-hour window, and the CPU and private RAM of Agent Office and of the Claude and Codex processes, every 2 s while the window is visible. Clicking it opens the **Consumo** layer.
 - **A gear** opens **Opciones**; both layers have «Volver» and close with Escape.
 - **A session selector**, only when more than one session works or one is paused. A slot pulses while its session works and shows «!» when it waits for you. The «pausa» slot lists the sessions that finished their turn, each with «Dar por terminada».
 - **The chat** (Story Mode): passing boxes with the agent's face, name and a line that types itself when something happens (a launch, a report, a token milestone, the end of a turn, a question, a limit, an API error, a compaction). The lines are templates filled with real numbers («Coder: Listo, lo entregué. Trabajé 17 m.»); the chat never shows text copied from a transcript, except what already decides a wait (the question, its options, the command). A question or a permission is a dialog that stays until it is decided, with the options of the opt-in control (answer, «Aprobar», «Rechazar»). A small history button opens the full list of lines of the session, which replaces the old timeline.
@@ -27,6 +27,7 @@ There is no bar, navigation or panel over the world. Only these stay:
 - The app itself makes no network connections (with the control on, it listens on `127.0.0.1` only, see below) and sends none of your data anywhere, and it uses no LLM tokens. (The WebView2 runtime that hosts the page may still make its own background connections; see "Network lockdown".) There is no HTTP client in the app, the page has a strict content security policy, and no Tauri plugins are enabled.
 - It never opens `*.key` files (the secrets that sit next to the registry files).
 - "Ir a Claude" brings the already-open Claude desktop window to the front using Windows window APIs (it lists top-level windows and activates one). It launches nothing, reads and writes no files and uses no network. If the window cannot be found or Windows refuses, the app shows a notice instead.
+- The resource lines of the corner block read the process list: image name, id, parent, start time, CPU time and private memory. Only `claude.exe` and `codex.exe` are counted, besides Agent Office itself. It never reads command lines, paths or environment, and nothing is stored (the debug log carries only numbers). The full process list is read every 10 s (and when the window is shown again); in between only the processes already found are read, so a newly started Claude or Codex can take up to 10 s to appear, while one that exits disappears within 2 s.
 - «Dar por terminada» is remembered in `dismissed.json` in the same folder as the usage log: ids and numbers only (`{"v":1,"sessions":{"<id>":{"at":ms,"mark":ms}}}`, at most 500 entries, 30 days). The chat only shows template lines with real numbers, never transcript text, and none of it goes to logs, notifications or `usage.log`.
 - The app reads its config from `%APPDATA%\agent-office\`. It writes the usage log (`usage.log` and `usage.1.log`, see "Usage log") and the optional debug log under `%LOCALAPPDATA%\agent-office\`. With the opt-in control on (see "Opt-in: control from Agent Office") it also writes `control.port` and `control-state.json` there. WebView2 keeps its browser cache under `%LOCALAPPDATA%\dev.agent-office.app\`.
 
@@ -149,6 +150,8 @@ Measured with a release build on Windows 11 (Intel Arc 140T, window of 1670×940
 | 12 islands | idle | about 925 MB | 1.7 % |
 | 12 islands | dragging the camera | about 915 MB | 5.4 % |
 
+The corner block shows the same measure for the app (`privateMB` of the whole tree, CPU as a percentage of the whole machine), which is not the "Memory" column of Task Manager.
+
 Almost all of the memory belongs to the WebView2 GPU process that draws the 3D world; the Rust host is a small part of it. Numbers change with the GPU, the window size and the number of islands. To measure your own machine, run `powershell -ExecutionPolicy Bypass -File scripts\measure-resources.ps1 -Name agent-office -Seconds 60 -SampleMemory` while the app is open (`privateMB` is the whole tree, `hostPrivateMB` the Rust host).
 
 ## Config
@@ -179,6 +182,7 @@ Optional file `%APPDATA%\agent-office\config.json`. Missing or invalid files fal
 - `AGENT_OFFICE_USAGE_DIR`: folder of the usage log (default `%LOCALAPPDATA%\agent-office`). Meant for tests; it must not be inside the Claude folder.
 - `AGENT_OFFICE_TOAST_BLOCKED=1`: makes the app behave as if Windows blocked its notices (only for tests: nothing is shown and the "no entregado" note appears). It touches no Windows setting.
 - `AGENT_OFFICE_SETTINGS_PATH`: replaces only the `settings.json` of the opt-in control (tests only, for a throwaway project; the backup goes next to it). It does not move the Claude folder that is read.
+- `AGENT_OFFICE_RESOURCES=off`: turns off the CPU and RAM sampling of the corner block (only for tests, to compare with and without it).
 - `AGENT_OFFICE_LOG=debug`: logs to stderr and `%LOCALAPPDATA%\agent-office\agent-office.log`.
 
 Press `F3` in the app for a debug overlay (frames rendered, scene counters, session and agent counts) and `F4` to hide the DOM overlays over the world.

@@ -3,6 +3,7 @@ mod control;
 mod focus;
 mod logging;
 mod options;
+mod resources;
 mod toast;
 mod usage;
 mod watcher;
@@ -133,6 +134,9 @@ pub(crate) fn apply_minimized(window: &tauri::Window, min: bool, via: Via) {
         if let Some(state) = window.try_state::<AppState>() {
             let _ = state.tx.send(worker::WorkerMsg::Visible(!min));
         }
+        if let Some(res) = window.try_state::<resources::ResourcesHost>() {
+            res.set_active(!min);
+        }
         if min {
             usage::mark(window.app_handle(), office_core::usage::UsageEvent::Minimize);
             start_restore_watch(window);
@@ -192,6 +196,10 @@ pub fn run() {
                 logging::log(&format!("config: {w}"));
             }
             app.manage(usage::UsageHost::open(&cfg));
+            app.manage(resources::ResourcesHost::new());
+            if resources::start(app.handle().clone()).is_err() {
+                logging::log("resources unavailable");
+            }
             app.manage(options::OptionsState::new(&cfg));
             // S13: off unless `settings.json` has the control's hooks; then it opens the channel.
             app.manage(control::ControlHost::start(app.handle(), &cfg));

@@ -13,6 +13,7 @@ pub mod optin;
 pub mod peer;
 pub mod probe;
 pub mod reducer;
+pub mod resources;
 pub mod roles;
 pub mod story;
 pub mod tasks;

@@ -81,7 +81,7 @@ const sub = (w, key) => w.islands.find((i) => i.agentId === `role:${ROLES[key].k
 
 try {
   await esbuild.build({ entryPoints: [join(root, "ui/src/view-models.ts")], bundle: true, format: "esm", platform: "node", outfile: out, logLevel: "silent" });
-  const { worldModel, islandIdOf, islandRelay } = await import(pathToFileURL(out).href);
+  const { worldModel, islandIdOf, islandRelay, resourceLines, cornerModel } = await import(pathToFileURL(out).href);
 
   check("merge", () => {
     const one = session([agent("t1", "tester")]);
@@ -197,6 +197,31 @@ try {
     eq(w.activeAgentId, "main", "main works, no subagent does");
     const w2 = worldModel(session([agent("t1", "tester", { activity: "running" })]), NOW);
     eq(w2.activeAgentId, "role:software-test-engineer");
+  });
+
+  const MiB = 1048576;
+  const g = (cpuPercent, privateBytes, processes = 1) => ({ cpuPercent, privateBytes, processes });
+  const none = g(0, 0, 0);
+  const res = (app, claude = none, codex = none) => ({ app, claude, codex });
+  check("n5-resource-lines", () => {
+    const lines = (a, c, x) => resourceLines(res(a, c, x));
+    eq(lines(g(1.234, 690 * MiB), g(8.04, 1.4 * 1024 * MiB), none).join("|"), "Agent Office 1,2 % · 690 MB|Claude 8,0 % · 1,4 GB");
+    eq(lines(g(12.6, MiB), none, none)[0], "Agent Office 13 % · 1 MB");
+    eq(lines(g(0.04, MiB), none, none)[0], "Agent Office 0,0 % · 1 MB");
+    eq(lines(g(9.96, MiB), none, none)[0], "Agent Office 10 % · 1 MB");
+    eq(lines(g(150, MiB), none, none)[0], "Agent Office 100 % · 1 MB");
+    eq(lines(g(NaN, MiB), none, none)[0], "Agent Office 0,0 % · 1 MB");
+    eq(lines(g(1, 999.4 * MiB), none, none)[0], "Agent Office 1,0 % · 999 MB");
+    eq(lines(g(1, 999.6 * MiB), none, none)[0], "Agent Office 1,0 % · 1,0 GB");
+    eq(lines(g(1, MiB), none, g(5, 210 * MiB))[1], "Codex 5,0 % · 210 MB");
+    eq(lines(g(1, MiB), none, none).length, 1, "tools with 0 processes are hidden");
+    eq(JSON.stringify(resourceLines(null)), "[]");
+  });
+
+  check("n5-corner-model", () => {
+    const r = res(g(1.234, 690 * MiB), g(8.04, 1.4 * 1024 * MiB));
+    eq(JSON.stringify(cornerModel(null, null, NOW, r).resourceLines), JSON.stringify(resourceLines(r)));
+    eq(JSON.stringify(cornerModel(null, null, NOW).resourceLines), "[]");
   });
 } finally {
   rmSync(dir, { recursive: true, force: true });
