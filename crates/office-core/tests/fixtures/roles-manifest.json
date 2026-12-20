@@ -1,0 +1,101 @@
+{
+  "plugin": "gaisser-agents",
+  "schema_version": 1,
+  "teams": [
+    {
+      "agents": [
+        {
+          "name": "content-brand"
+        },
+        {
+          "name": "content-designer"
+        },
+        {
+          "name": "content-qa"
+        },
+        {
+          "name": "content-scout"
+        },
+        {
+          "name": "content-writer"
+        }
+      ],
+      "team": "content-team"
+    },
+    {
+      "agents": [
+        {
+          "name": "game-designer"
+        },
+        {
+          "name": "game-network-engineer"
+        },
+        {
+          "name": "game-programmer"
+        },
+        {
+          "name": "game-qa"
+        },
+        {
+          "name": "game-technical-artist"
+        }
+      ],
+      "team": "game-team"
+    },
+    {
+      "agents": [
+        {
+          "name": "product-discovery"
+        },
+        {
+          "name": "product-reviewer"
+        },
+        {
+          "name": "product-spec"
+        },
+        {
+          "name": "product-ux"
+        }
+      ],
+      "team": "product-team"
+    },
+    {
+      "agents": [
+        {
+          "name": "software-architect"
+        },
+        {
+          "name": "software-code-reviewer"
+        },
+        {
+          "name": "software-db-engineer"
+        },
+        {
+          "name": "software-debugger"
+        },
+        {
+          "name": "software-devops"
+        },
+        {
+          "name": "software-diagrammer"
+        },
+        {
+          "name": "software-docs-writer"
+        },
+        {
+          "name": "software-engineer"
+        },
+        {
+          "name": "software-performance-reviewer"
+        },
+        {
+          "name": "software-security-reviewer"
+        },
+        {
+          "name": "software-test-engineer"
+        }
+      ],
+      "team": "software-team"
+    }
+  ]
+}
