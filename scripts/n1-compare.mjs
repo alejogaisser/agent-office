@@ -195,7 +195,8 @@ function measure(built, [width, height]) {
       lod[id] = level;
       counts[["near", "mid", "far"][level]]++;
       const [x, y] = project(new Vector3(island.center.x, island.recipe.top + 1.15, island.center.z));
-      anchors.push([x, y]);
+      // a label off the canvas is not drawn: only the visible ones can crowd each other
+      if (x >= 0 && x <= width && y >= 0 && y <= height) anchors.push([x, y]);
     }
     const off = scene.islandBounds(island).some((p) => { const [x, y, z] = project(p); return x < 0 || x > width || y < 0 || y > height || z > 1; });
     if (off) (hub ? hubCropped : cropped).push(id);
@@ -206,7 +207,7 @@ function measure(built, [width, height]) {
   }
   const round = (n, k = 2) => Number(n.toFixed(k));
   return {
-    rule, overBudget, budget: budget === undefined ? null : round(budget), everything: everything == null ? null : round(everything), distance: round(pose.offset.length()), mainPx: round(Math.max(...ys) - Math.min(...ys)),
+    rule, overBudget, budget: budget === undefined ? null : round(budget), everything: everything == null ? null : round(everything), distance: round(pose.offset.length()), mainDistance: round(pose.target.clone().add(pose.offset).length()), mainPx: round(Math.max(...ys) - Math.min(...ys)),
     lod: counts, lodById: lod, cropped, hubCropped, framed: framed.size, framedIds: [...framed], labelMin: round(labelMin),
   };
 }
