@@ -60,6 +60,8 @@ const clamp = (n: number) => Math.min(1, Math.max(0, n));
 const statusSymbol = { work: "●", wait: "○", done: "✓" } as const;
 // fixes-a: a worker that does not answer by then is dropped and the world is built on the main thread.
 const BOOT_TIMEOUT_MS = 15000;
+/** N2: the most a pointer may travel between press and release for the click to count as a click. */
+const PICK_SLOP = 5;
 
 interface BootStatus {
   state: "loading" | "fallback" | "ready" | "failed";
@@ -144,7 +146,7 @@ interface Label {
 
 function fallBack(): WorldApi {
   return {
-    setWorld() {}, relay() {}, focus() {}, setAmbient() {}, setMinimized() {}, requestRender() {}, resize() {},
+    setWorld() {}, relay() {}, focus() {}, setAmbient() {}, setMinimized() {}, requestRender() {}, resize() {}, onPick() {},
     debug: () => ({ calls: 0, voxels: 0, islands: 0, packets: 0, pulses: 0, expansions: 0, frames: 0, fit: "WebGL no disponible", buildMs: 0 }),
   };
 }
@@ -525,7 +527,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     const boxes: DOMRect[] = [];
     const offset = canvas.getBoundingClientRect();
     const reserved = Array.from(overlay.parentElement?.querySelectorAll(
-      ".voxel-corner, .voxel-tools, .voxel-sessions, .voxel-dialog, .voxel-history",
+      ".voxel-corner, .voxel-tools, .voxel-sessions, .voxel-dialog, .voxel-history, .voxel-card",
     ) ?? [])
       .map((box) => box.getBoundingClientRect())
       .filter(({ width, height }) => width > 0 && height > 0)
@@ -596,6 +598,52 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     if (building === null || now >= building + BUILD) return recipe.top + 0.001;
     return MathUtils.lerp(recipe.bottom - 0.001, recipe.top, clamp((now - building) / BUILD));
   }
+
+  // N2: a click without drag on an island or on its sign reports the island (the island card opens). Left button only,
+  // no modifiers, at most PICK_SLOP px from the press: the right button and Shift+drag belong to the pan, a drag to the orbit.
+  const pickListeners: Array<(islandId: string) => void> = [];
+  const pickRay = new Raycaster();
+  let pressed: { x: number; y: number } | null = null;
+
+  /** The nearest island (a team hub too) under a point. */
+  function islandAt(clientX: number, clientY: number): Island | undefined {
+    const rect = canvas.getBoundingClientRect();
+    pickRay.setFromCamera(new Vector2(2 * (clientX - rect.left) / rect.width - 1, 1 - 2 * (clientY - rect.top) / rect.height), camera);
+    let nearest = Infinity;
+    let picked: Island | undefined;
+    for (const island of islands.values()) {
+      if (!shown(island)) continue;
+      const hit = hitIsland(pickRay.ray, raised(island), nearest, islandCut(island, performance.now()));
+      if (hit < nearest) {
+        nearest = hit;
+        picked = island;
+      }
+    }
+    return picked;
+  }
+
+  /** The island under a point: a visible sign first, then the nearest island hit; a team hub gives null. */
+  function pickIslandAt(clientX: number, clientY: number): string | null {
+    for (const [id, { root }] of labels) {
+      if (root.style.display === "none" || root.style.visibility === "hidden") continue;
+      const box = root.getBoundingClientRect();
+      if (clientX >= box.left && clientX <= box.right && clientY >= box.top && clientY <= box.bottom) return id;
+    }
+    const picked = islandAt(clientX, clientY);
+    return picked && picked.hub === null ? picked.model.agentId : null;
+  }
+
+  canvas.addEventListener("pointerdown", (event) => {
+    pressed = event.button === 0 ? { x: event.clientX, y: event.clientY } : null;
+  });
+  canvas.addEventListener("click", (event) => {
+    const down = pressed;
+    pressed = null;
+    if (!down || pickListeners.length === 0 || event.button !== 0 || event.shiftKey || event.ctrlKey || event.metaKey) return;
+    if (Math.hypot(event.clientX - down.x, event.clientY - down.y) > PICK_SLOP) return;
+    const id = pickIslandAt(event.clientX, event.clientY);
+    if (id !== null) for (const cb of pickListeners) cb(id);
+  });
 
   function cancelFollow(): void {
     window.clearTimeout(followTimer);
@@ -1501,7 +1549,11 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       if (value) cancelFrame();
       else schedule();
     },
-    requestRender() { schedule(); },
+    requestRender() {
+      labelsDirty = true; // N2: the signs dodge the island card, so one frame must place them again
+      schedule();
+    },
+    onPick(cb) { pickListeners.push(cb); },
     resize,
     debug() { return { calls, voxels, islands: [...islands.values()].filter((island) => island.hub === null).length, packets, pulses, expansions, frames, fit: fitStatus(), buildMs }; },
   };
@@ -1826,6 +1878,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       pose: pose ?? "overview",
       setAmbient: api.setAmbient,
       setMinimized: api.setMinimized,
+      islandAt: (x: number, y: number) => islandAt(x, y)?.model.agentId ?? null, // N2: the tests find a team hub on screen
       setAtmosphere,
       focus: api.focus,
       relay: api.relay,

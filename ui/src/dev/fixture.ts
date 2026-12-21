@@ -13,7 +13,7 @@
 import raw from "./islas.ndjson?raw";
 import rolesRaw from "./islas-roles.ndjson?raw";
 import { Store } from "../store";
-import type { Delta, QuotaUpdate, Snapshot, StoryEvent, StoryView } from "../types";
+import type { AgentCard, AgentView, Delta, QuotaUpdate, Snapshot, StoryEvent, StoryView } from "../types";
 
 interface Msg {
   t: number;
@@ -27,6 +27,9 @@ const TIME_KEYS = new Set([
 /** Quiet time after the last message before a `loop=1` run starts over. */
 const LOOP_GAP_MS = 6000;
 const SESSION_IDS = ["fx-islas", "fx-pausa"];
+/** N2: the skill that Architect calls at this offset (ms from the script start); the card shows it live. */
+const LIVE_SKILL_AT = 50_000;
+const LIVE_SKILL = "fixture-agents:n2-live";
 
 const query = new URLSearchParams(location.search);
 const withRoles = query.get("roles") === "1";
@@ -59,6 +62,50 @@ let timers: number[] = [];
 let base = 0;
 let started = false;
 
+// N2: the script has no plugins or skills (the .ndjson stays as it is). Architect and Coder come from a made-up plugin;
+// Tester stays without one, so the card has a built-in to show. Skills are fixed names, never text.
+let liveSkill = false;
+function decorate(a: AgentView): AgentView {
+  if (a.role.key === "software-architect" || a.role.key === "software-engineer") a.role.plugin = "fixture-agents";
+  if (a.id === "main") a.skills = ["gaisser-agents:software-team", "claude-api"];
+  if (a.role.key === "software-architect") a.skills = ["fixture-agents:diseno", "adr", ...(liveSkill ? [LIVE_SKILL] : [])];
+  return a;
+}
+function decorated(d: Delta): Delta {
+  for (const [, a] of d.agentsUpserted) decorate(a);
+  return d;
+}
+
+const CARD_BYTES = 32 * 1024;
+function cardPrompt(head: string, bytes: number): string {
+  let text = `${head}\n`;
+  while (text.length < bytes) text += "Linea de prueba de la definicion del agente del plugin de prueba.\n";
+  return text.slice(0, bytes);
+}
+let cardCalls = 0;
+/** N2: the definition of an agent in a made-up plugin. Counts the calls (`__aoFixture.cardCalls`). */
+function agentCard(plugin: unknown, name: unknown): AgentCard {
+  cardCalls++;
+  (window as unknown as { __aoFixture?: unknown }).__aoFixture = { cardCalls };
+  const empty = { description: null, model: null, prompt: null, promptBytes: 0, promptTruncated: false, plugin: null, version: null };
+  if (plugin == null) return { ...empty, status: "builtin" };
+  if (name === "software-architect") {
+    return {
+      status: "ok", description: "Definicion de prueba del arquitecto del plugin de prueba.", model: "opus",
+      prompt: cardPrompt("N2-PLUGIN-SENTINEL arquitecto", CARD_BYTES), promptBytes: CARD_BYTES, promptTruncated: true,
+      plugin: "fixture-agents", version: "1.0.0",
+    };
+  }
+  if (name === "software-engineer") {
+    const prompt = cardPrompt("N2-PLUGIN-SENTINEL coder", 5300);
+    return {
+      status: "ok", description: "Definicion de prueba del coder del plugin de prueba.", model: "sonnet",
+      prompt, promptBytes: prompt.length, promptTruncated: false, plugin: "fixture-agents", version: "1.0.0",
+    };
+  }
+  return { ...empty, status: "missing" };
+}
+
 function emit(d: Delta): void {
   state.apply(d);
   if (d.story?.length) story.push(...d.story);
@@ -80,15 +127,24 @@ function play(first: boolean): void {
   base = Date.now();
   story = [];
   const [head, ...rest] = script;
+  liveSkill = false;
   const snap = shift(head.snapshot!, base);
+  for (const s of snap.sessions) for (const a of s.agents) decorate(a);
   if (first) state.load(snap);
   else emit(snapshotAsDelta(snap));
   for (const m of rest) {
     timers.push(window.setTimeout(() => {
-      if (m.snapshot) emit(snapshotAsDelta(shift(m.snapshot, base)));
-      else if (m.delta) emit(shift(m.delta, base));
+      if (m.snapshot) emit(decorated(snapshotAsDelta(shift(m.snapshot, base))));
+      else if (m.delta) emit(decorated(shift(m.delta, base)));
     }, m.t / speed));
   }
+  timers.push(window.setTimeout(() => {
+    liveSkill = true;
+    for (const s of state.sessions.values()) {
+      const a = s.agents.find((x) => x.role.key === "software-architect");
+      if (a) emit(decorated({ sessionsUpserted: [], sessionsRemoved: [], agentsUpserted: [[s.id, structuredClone(a)]], agentsRemoved: [], spawned: [], handoffs: [] }));
+    }
+  }, LIVE_SKILL_AT / speed));
   if (loop) {
     const end = (script[script.length - 1].t + LOOP_GAP_MS) / speed;
     timers.push(window.setTimeout(() => {
@@ -129,6 +185,7 @@ export async function fixtureInvoke(cmd: string, args?: Record<string, unknown>)
   switch (cmd) {
     case "get_snapshot": return snapshotNow();
     case "get_ambient_fps": return 12;
+    case "get_agent_card": return agentCard(args?.plugin, args?.name);
     case "get_quota": return quota();
     case "get_story": {
       ensureStarted();
