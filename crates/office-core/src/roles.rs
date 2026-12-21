@@ -71,6 +71,18 @@ pub fn title_case(s: &str) -> String {
         .join(" ")
 }
 
+/// Plugin part of a raw agent type (`gaisser-agents` in `gaisser-agents:software-architect`).
+/// `None` without a prefix or when the prefix is not a plain identifier.
+pub fn plugin_of(agent_type: &str) -> Option<String> {
+    let (prefix, _) = agent_type.trim().rsplit_once(':')?;
+    let b = prefix.as_bytes();
+    let ok = !b.is_empty()
+        && b.len() <= 64
+        && b[0].is_ascii_alphanumeric()
+        && b.iter().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'));
+    ok.then(|| prefix.to_string())
+}
+
 pub fn role_for(agent_type: Option<&str>, is_main: bool) -> RoleInfo {
     if is_main {
         return RoleInfo {
@@ -79,6 +91,7 @@ pub fn role_for(agent_type: Option<&str>, is_main: bool) -> RoleInfo {
             color: "#F2C14E".into(),
             team: None,
             room: "boss".into(),
+            plugin: None,
         };
     }
     let raw = agent_type.unwrap_or("").trim();
@@ -90,8 +103,10 @@ pub fn role_for(agent_type: Option<&str>, is_main: bool) -> RoleInfo {
             color: PALETTE[0].into(),
             team: Some("general".into()),
             room: "general-other".into(),
+            plugin: None,
         };
     }
+    let plugin = plugin_of(raw);
     for (keys, label, color, team) in TABLE {
         if keys.contains(&key) {
             return RoleInfo {
@@ -100,6 +115,7 @@ pub fn role_for(agent_type: Option<&str>, is_main: bool) -> RoleInfo {
                 color: (*color).into(),
                 team: team.map(str::to_string),
                 room: keys[0].to_lowercase(),
+                plugin,
             };
         }
     }
@@ -114,6 +130,7 @@ pub fn role_for(agent_type: Option<&str>, is_main: bool) -> RoleInfo {
                 label: if suffix.is_empty() { title_case(team) } else { title_case(suffix) },
                 color: (*color).into(),
                 team: Some((*team).into()),
+                plugin,
             };
         }
     }
@@ -128,6 +145,7 @@ pub fn role_for(agent_type: Option<&str>, is_main: bool) -> RoleInfo {
         color: PALETTE[(fnv1a(key) % 8) as usize].into(),
         team: Some(team.into()),
         room: room.into(),
+        plugin,
     }
 }
 

@@ -319,6 +319,75 @@ export function worldModel(s: SessionView, now: number): WorldModel {
   };
 }
 
+// ---------------------------------------------------------------------------------------------
+// N2: the island card. The texts of the island sign, the model in use and the skill names; never the
+// description Main wrote, the target, the tool or the title of the session.
+// ---------------------------------------------------------------------------------------------
+
+export interface IslandCardModel {
+  islandId: string;
+  title: string;
+  mark: Mark;
+  statusText: string;
+  timeText: string;
+  tokensText: string;
+  kind: "main" | "plugin" | "builtin";
+  plugin: string | null;
+  agentName: string | null;
+  usedModel: string | null;
+  skills: string[];
+  skillsPartial: boolean;
+}
+
+/** An API model id without its date suffix (`claude-opus-5-5-20261201` -> `claude-opus-5-5`); null for anything else (`<synthetic>`, other vendors). */
+export function modelLabel(id: string | null | undefined): string | null {
+  if (!id) return null;
+  const short = id.replace(/-\d{8}$/, "");
+  return /^claude-[a-z0-9-]{1,40}$/.test(short) ? short : null;
+}
+
+/** The short name of a skill: the part after the last `:` (`gaisser-agents:software-team` -> `software-team`). */
+export function skillLabel(full: string): string {
+  return full.slice(full.lastIndexOf(":") + 1);
+}
+
+function skillNames(...lists: (readonly string[] | undefined)[]): string[] {
+  const out = new Set<string>();
+  for (const list of lists) for (const full of list ?? []) {
+    const name = skillLabel(full);
+    if (name) out.add(name);
+  }
+  return [...out].sort();
+}
+
+/** What the card of an island shows, or null when the island is not in the session (Main always is). Hubs have no card. */
+export function islandCard(s: SessionView | null, islandId: string, now: number): IslandCardModel | null {
+  if (!s) return null;
+  const w = worldModel(s, now);
+  if (islandId === "main") {
+    const a = agentOf(s, "main");
+    const m = w.main;
+    return {
+      islandId, title: m.name, mark: m.mark, statusText: m.statusText, timeText: m.timeText, tokensText: m.tokensText,
+      kind: "main", plugin: null, agentName: null, usedModel: modelLabel(a?.model), skills: skillNames(a?.skills),
+      skillsPartial: a?.tokens.partial ?? false,
+    };
+  }
+  const m = w.islands.find((i) => i.agentId === islandId);
+  if (!m || !islandId.startsWith("role:")) return null;
+  const key = islandId.slice("role:".length);
+  const group = s.agents.filter((a) => a.id !== "main" && a.role.key === key);
+  if (group.length === 0) return null;
+  const rep = representative(group);
+  const rt = s.roleTotals?.find((r) => r.key === key);
+  const plugin = rep.role.plugin ?? null;
+  return {
+    islandId, title: m.name, mark: m.mark, statusText: m.statusText, timeText: m.timeText, tokensText: m.tokensText,
+    kind: plugin ? "plugin" : "builtin", plugin, agentName: key, usedModel: modelLabel(rep.model),
+    skills: skillNames(rt?.skills, ...group.map((a) => a.skills)), skillsPartial: rt?.tokensPartial ?? false,
+  };
+}
+
 export function hotbarModel(all: SessionView[], selectedId: string | null, now: number): HotbarModel {
   const active: HotbarSlot[] = [];
   const paused: HotbarModel["paused"] = [];

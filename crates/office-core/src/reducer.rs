@@ -10,6 +10,7 @@ pub const RECENT_CAP: usize = 20;
 pub const SEEN_IDS_CAP: usize = 64;
 pub const ERROR_MS: i64 = 10_000;
 pub const ASK_TOOL: &str = "AskUserQuestion";
+pub const SKILLS_CAP: usize = 24;
 
 #[derive(Debug, Clone)]
 pub struct Pending {
@@ -48,6 +49,8 @@ pub struct AgentTracker {
     pub recent: VecDeque<Recent>,
     /// Main only: when the current turn closed. Survives the Waiting -> Sleeping tick.
     pub turn_ended_at: Option<i64>,
+    /// Names of the skills this agent called (validated, deduplicated, capped).
+    pub skills: Vec<String>,
     seen_msg_ids: VecDeque<String>,
     prev: Option<(Activity, Option<String>, Option<String>)>,
     error_until: i64,
@@ -97,6 +100,7 @@ impl AgentTracker {
             pending: VecDeque::new(),
             recent: VecDeque::new(),
             turn_ended_at: None,
+            skills: Vec::new(),
             seen_msg_ids: VecDeque::new(),
             prev: None,
             error_until: 0,
@@ -119,6 +123,7 @@ impl AgentTracker {
             model: self.model.clone(),
             spawn_depth: self.spawn_depth,
             counted_tenths: self.tokens.counted_tenths(),
+            skills: self.skills.clone(),
         }
     }
 
@@ -280,6 +285,14 @@ impl AgentTracker {
             LineEvent::Compact { .. } => {
                 self.tokens.context = 0;
                 true
+            }
+            LineEvent::SkillUsed { name, .. } => {
+                if self.skills.len() < SKILLS_CAP && !self.skills.iter().any(|s| s == name) {
+                    self.skills.push(name.clone());
+                    true
+                } else {
+                    false
+                }
             }
             _ => false,
         }
