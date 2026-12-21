@@ -655,6 +655,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   }
 
   orbit.addEventListener("start", () => {
+    // N6: a new gesture ends the old pan inertia; otherwise the leftover pan offset moves the view on the next plain click
+    (orbit as unknown as { _panOffset?: Vector3 })._panOffset?.set(0, 0, 0);
     dragging = true;
     manualInput();
     if (ambientLive) schedule();
