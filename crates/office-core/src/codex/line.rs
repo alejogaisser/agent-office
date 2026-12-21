@@ -32,7 +32,7 @@ fn source<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Source>, D::Error> {
         type Value = Option<Source>;
 
         fn expecting(&self, fmt: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            fmt.write_str("an origin label or origin object")
+            fmt.write_str("a session origin")
         }
 
         fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<Self::Value, E> {
@@ -40,6 +40,27 @@ fn source<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Source>, D::Error> {
         }
 
         fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_seq<S: SeqAccess<'de>>(self, mut seq: S) -> Result<Self::Value, S::Error> {
+            while seq.next_element::<IgnoredAny>()?.is_some() {}
             Ok(None)
         }
 

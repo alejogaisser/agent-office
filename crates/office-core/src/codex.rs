@@ -12,38 +12,77 @@ use crate::tail::MAX_LINE;
 use crate::Config;
 use line::{Event, Identity, Record, Tool};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::fs::{self, File, Metadata};
+use std::fs::{self, Metadata, OpenOptions, ReadDir};
 use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+/// Path-free diagnostics for a Codex scan.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ReadStats {
+    pub lines: ParseStats,
+    pub skipped_io: u64,
+    pub linked_root: bool,
+}
+
+impl ReadStats {
+    fn recover<T>(&mut self, result: io::Result<T>) -> Option<T> {
+        match result {
+            Ok(value) => Some(value),
+            Err(err) => {
+                if err.kind() != io::ErrorKind::NotFound {
+                    self.skipped_io += 1;
+                }
+                None
+            }
+        }
+    }
+}
+
 /// Reconstruct the current snapshot under an explicit Codex sessions directory.
-/// Errors carry only their I/O category. Session content is never emitted.
+/// Only the root can fail the scan. Its error carries just the I/O category.
 pub fn read_sessions(
     sessions_root: &Path,
     now_ms: i64,
     cfg: &Config,
-) -> io::Result<(Snapshot, ParseStats)> {
-    let mut stats = ParseStats::default();
+) -> io::Result<(Snapshot, ReadStats)> {
+    let mut stats = ReadStats::default();
     let Some(root) = metadata(sessions_root)? else {
         return Ok((snapshot(now_ms, Vec::new()), stats));
     };
-    if !root.is_dir() || is_link(&root) {
+    stats.linked_root = is_link(&root);
+    if stats.linked_root || !root.is_dir() {
         return Ok((snapshot(now_ms, Vec::new()), stats));
     }
-    let mut paths = Vec::new();
-    discover(sessions_root, &mut paths)?;
+    let entries = match fs::read_dir(sessions_root) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            return Ok((snapshot(now_ms, Vec::new()), stats));
+        }
+        Err(err) => return Err(err.kind().into()),
+    };
+    let paths = discover(entries, &mut stats);
+    let threads = read_threads(paths, now_ms, &mut stats);
+    let sessions = assemble(threads, now_ms, cfg);
+    Ok((snapshot(now_ms, sessions), stats))
+}
+
+fn read_threads(
+    mut paths: Vec<(PathBuf, String)>,
+    now_ms: i64,
+    stats: &mut ReadStats,
+) -> HashMap<String, Thread> {
     paths.sort_unstable();
     let mut threads: HashMap<String, Thread> = HashMap::new();
     for (path, id) in paths {
-        if let Some(thread) = read_thread(&path, &id, now_ms, &mut stats)? {
+        let result = read_thread(&path, &id, now_ms, &mut stats.lines);
+        if let Some(Some(thread)) = stats.recover(result) {
             if threads.get(&id).map_or(true, |old| thread.last > old.last) {
                 threads.insert(id, thread);
             }
         }
     }
-    let sessions = assemble(threads, now_ms, cfg);
-    Ok((snapshot(now_ms, sessions), stats))
+    threads
 }
 
 fn snapshot(now_ms: i64, sessions: Vec<SessionView>) -> Snapshot {
@@ -75,31 +114,31 @@ fn is_link(meta: &Metadata) -> bool {
     }
 }
 
-fn entries(path: &Path) -> io::Result<impl Iterator<Item = io::Result<fs::DirEntry>>> {
-    Ok(fs::read_dir(path)
-        .map_err(|err| io::Error::from(err.kind()))?
-        .map(|entry| entry.map_err(|err| io::Error::from(err.kind()))))
-}
-
 fn decimal(text: &str, width: usize) -> Option<u32> {
     (text.len() == width && text.bytes().all(|b| b.is_ascii_digit()))
         .then(|| text.parse().ok())
         .flatten()
 }
 
-fn dated_dirs(path: &Path, width: usize) -> io::Result<Vec<(PathBuf, u32)>> {
+fn dated_dirs(entries: ReadDir, width: usize, stats: &mut ReadStats) -> Vec<(PathBuf, u32)> {
     let mut result = Vec::new();
-    for entry in entries(path)? {
-        let entry = entry?;
+    for entry in entries {
+        let Some(entry) = stats.recover(entry) else {
+            continue;
+        };
         let Some(number) = entry.file_name().to_str().and_then(|s| decimal(s, width)) else {
             continue;
         };
         let path = entry.path();
-        if metadata(&path)?.is_some_and(|meta| meta.is_dir() && !is_link(&meta)) {
+        if stats
+            .recover(metadata(&path))
+            .flatten()
+            .is_some_and(|meta| meta.is_dir() && !is_link(&meta))
+        {
             result.push((path, number));
         }
     }
-    Ok(result)
+    result
 }
 
 fn rollout_id(name: &str) -> Option<&str> {
@@ -121,28 +160,44 @@ fn rollout_id(name: &str) -> Option<&str> {
     (line::uuid(id) && line::utc_timestamp(&timestamp).is_some()).then_some(id)
 }
 
-fn discover(root: &Path, paths: &mut Vec<(PathBuf, String)>) -> io::Result<()> {
-    for (year_path, year) in dated_dirs(root, 4)? {
-        for (month_path, month) in dated_dirs(&year_path, 2)? {
-            for (day_path, day) in dated_dirs(&month_path, 2)? {
+fn discover(root_entries: ReadDir, stats: &mut ReadStats) -> Vec<(PathBuf, String)> {
+    let mut paths = Vec::new();
+    for (year_path, year) in dated_dirs(root_entries, 4, stats) {
+        let Some(months) = stats.recover(fs::read_dir(year_path)) else {
+            continue;
+        };
+        for (month_path, month) in dated_dirs(months, 2, stats) {
+            let Some(days) = stats.recover(fs::read_dir(month_path)) else {
+                continue;
+            };
+            for (day_path, day) in dated_dirs(days, 2, stats) {
                 if !line::valid_date(year, month, day) {
                     continue;
                 }
-                for entry in entries(&day_path)? {
-                    let entry = entry?;
+                let Some(entries) = stats.recover(fs::read_dir(day_path)) else {
+                    continue;
+                };
+                for entry in entries {
+                    let Some(entry) = stats.recover(entry) else {
+                        continue;
+                    };
                     let name = entry.file_name();
                     let Some(id) = name.to_str().and_then(rollout_id) else {
                         continue;
                     };
                     let path = entry.path();
-                    if metadata(&path)?.is_some_and(|meta| meta.is_file() && !is_link(&meta)) {
+                    if stats
+                        .recover(metadata(&path))
+                        .flatten()
+                        .is_some_and(|meta| meta.is_file() && !is_link(&meta))
+                    {
                         paths.push((path, id.to_owned()));
                     }
                 }
             }
         }
     }
-    Ok(())
+    paths
 }
 
 /// Consume one LF-terminated line, keeping at most MAX_LINE bytes.
@@ -182,11 +237,23 @@ fn read_thread(
     now: i64,
     stats: &mut ParseStats,
 ) -> io::Result<Option<Thread>> {
-    let mut reader = match File::open(path) {
-        Ok(file) => BufReader::new(file),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(err) => return Err(err.kind().into()),
-    };
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(path)?;
+    let opened = file.metadata()?;
+    if !opened.is_file()
+        || is_link(&opened)
+        || !metadata(path)?.is_some_and(|meta| meta.is_file() && !is_link(&meta))
+    {
+        return Ok(None);
+    }
+    let mut reader = BufReader::new(file);
     let mut bytes = Vec::new();
     let mut thread = None;
     let mut fork_continuation = None;
@@ -210,7 +277,9 @@ fn read_thread(
                 if identity.forked && identity.history_start.is_none() {
                     let mut continuation = identity.clone();
                     continuation.needs_attribution = false;
-                    fork_continuation = Some(Replay::new(continuation, at));
+                    let mut replay = Replay::new(continuation, at);
+                    replay.unowned_from = Some(record.at);
+                    fork_continuation = Some(replay);
                 }
                 thread = Some(Replay::new(identity, at));
             } else if identity.id != id {
@@ -233,6 +302,7 @@ fn read_thread(
 struct Replay {
     thread: Thread,
     ordinals: HashSet<u64>,
+    unowned_from: Option<i64>,
 }
 
 impl Replay {
@@ -240,10 +310,14 @@ impl Replay {
         Self {
             thread: Thread::new(identity, at),
             ordinals: HashSet::new(),
+            unowned_from: None,
         }
     }
 
     fn apply(&mut self, record: Record, now: i64) {
+        if record.owner.is_none() && self.unowned_from.is_some_and(|start| record.at < start) {
+            return;
+        }
         if self.thread.accepts(&record)
             && record
                 .ordinal
@@ -274,6 +348,7 @@ impl Ledger {
             let (input, output) = counter(totals);
             let (previous_input, previous_output) = counter(previous);
             if input < previous_input || output < previous_output {
+                self.partial = true;
                 return UsageUpdate::Invalid;
             }
         }
@@ -813,4 +888,57 @@ fn retain_agents(agents: &mut Vec<AgentView>, limit: usize) -> u32 {
     }
     agents.retain(|agent| keep.contains(&agent.id));
     u32::try_from(before - agents.len()).unwrap_or(u32::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn put(root: &Path, day: &str, id: &str) -> PathBuf {
+        let dir = root.join("2026/12").join(day);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("rollout-2026-12-{day}T11-00-00-{id}.jsonl"));
+        fs::write(
+            &path,
+            format!(
+                "{{\"timestamp\":\"2026-12-{day}T11:00:00Z\",\"type\":\"session_meta\",\"payload\":{{\"id\":\"{id}\"}}}}\n"
+            ),
+        )
+        .unwrap();
+        path
+    }
+
+    #[test]
+    fn archived_day_after_discovery_does_not_drop_the_other_session() {
+        let root = tempfile::tempdir().unwrap();
+        let archived = "11111111-1111-4111-8111-111111111111";
+        let survivor = "22222222-2222-4222-8222-222222222222";
+        let source = put(root.path(), "01", archived);
+        put(root.path(), "02", survivor);
+
+        let mut stats = ReadStats::default();
+        let paths = discover(fs::read_dir(root.path()).unwrap(), &mut stats);
+        assert_eq!(paths.len(), 2);
+        fs::rename(source.parent().unwrap(), root.path().join("archived")).unwrap();
+        let threads = read_threads(paths, i64::MAX, &mut stats);
+        assert_eq!(threads.len(), 1);
+        assert!(threads.contains_key(survivor));
+        assert_eq!(stats, ReadStats::default());
+    }
+
+    #[test]
+    fn listing_errors_count_categories_without_paths() {
+        let mut stats = ReadStats::default();
+        assert!(stats
+            .recover::<ReadDir>(Err(io::ErrorKind::NotFound.into()))
+            .is_none());
+        assert!(stats
+            .recover::<ReadDir>(Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "synthetic path"
+            )))
+            .is_none());
+        assert_eq!(stats.skipped_io, 1);
+        assert!(!format!("{stats:?}").contains("synthetic path"));
+    }
 }

@@ -1,6 +1,6 @@
 //! N8A integration tests. Every rollout is hand-written or assembled from synthetic metadata.
-use office_core::codex::read_sessions;
-use office_core::line::{parse_ts, ParseStats};
+use office_core::codex::{read_sessions, ReadStats};
+use office_core::line::parse_ts;
 use office_core::{
     Activity, Config, Office, ProcessProbe, SessionStatus, SessionView, Snapshot, WaitReason,
 };
@@ -50,11 +50,11 @@ impl Rollouts {
         file
     }
 
-    fn read_at(&self, now: i64) -> (Snapshot, ParseStats) {
+    fn read_at(&self, now: i64) -> (Snapshot, ReadStats) {
         read_sessions(self.root(), now, &self.config).unwrap()
     }
 
-    fn read(&self) -> (Snapshot, ParseStats) {
+    fn read(&self) -> (Snapshot, ReadStats) {
         self.read_at(parse_ts("2026-12-01T11:00:59Z"))
     }
 }
@@ -184,17 +184,37 @@ fn discovery_returns_existing_contract_without_affecting_claude() {
 fn discovery_does_not_follow_linked_date_directory() {
     let codex = Rollouts::new();
     let outside = Rollouts::new();
-    let outside_day = outside.put("01", ROOT, ROOT_FIXTURE);
-    let months = codex.root().join("2026/12");
-    fs::create_dir_all(&months).unwrap();
-    let link = months.join("01");
+    let outside_file = outside.put("01", ROOT, ROOT_FIXTURE);
+    let outside_day = outside_file.parent().unwrap();
+    let outside_month = outside_day.parent().unwrap();
+    let outside_year = outside_month.parent().unwrap();
+    for (relative, target) in [
+        ("2026", outside_year),
+        ("2026/12", outside_month),
+        ("2026/12/01", outside_day),
+    ] {
+        let codex = Rollouts::new();
+        let link = codex.root().join(relative);
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        link_dir(target, &link);
+        assert!(codex.read().0.sessions.is_empty(), "{relative}");
+    }
+
+    let link = codex.root().join("linked_root");
+    link_dir(outside.root(), &link);
+    let (snapshot, stats) = read_sessions(&link, parse_ts(&time(30)), &codex.config).unwrap();
+    assert!(snapshot.sessions.is_empty());
+    assert!(stats.linked_root);
+}
+
+fn link_dir(target: &Path, link: &Path) {
     #[cfg(unix)]
-    std::os::unix::fs::symlink(outside_day.parent().unwrap(), &link).unwrap();
+    std::os::unix::fs::symlink(target, link).unwrap();
     #[cfg(windows)]
     {
         // A directory junction is a reparse point and needs no symlink privilege.
-        let target = outside_day.parent().unwrap().canonicalize().unwrap();
-        let parent = months.canonicalize().unwrap();
+        let target = target.canonicalize().unwrap();
+        let parent = link.parent().unwrap().canonicalize().unwrap();
         // cmd's mklink builtin expects native paths without the verbatim prefix.
         let target = target.to_str().unwrap().trim_start_matches(r"\\?\");
         let parent = parent.to_str().unwrap().trim_start_matches(r"\\?\");
@@ -217,7 +237,47 @@ fn discovery_does_not_follow_linked_date_directory() {
         };
         assert!(output.status.success(), "synthetic junction: {category}");
     }
+}
+
+#[test]
+fn discovery_does_not_follow_linked_rollout_file() {
+    let codex = Rollouts::new();
+    let outside = Rollouts::new();
+    let target = outside.put("01", ROOT, ROOT_FIXTURE);
+    let link = codex.file("01", ROOT);
+    fs::create_dir_all(link.parent().unwrap()).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    #[cfg(windows)]
+    match std::os::windows::fs::symlink_file(&target, &link) {
+        Ok(()) => {}
+        // Some CI accounts lack Developer Mode and SeCreateSymbolicLinkPrivilege.
+        Err(err) if err.raw_os_error() == Some(1314) => return,
+        Err(err) => panic!("synthetic file symlink: {:?}", err.kind()),
+    }
     assert!(codex.read().0.sessions.is_empty());
+}
+
+#[test]
+fn unexpected_source_and_crlf_allow_valid_records_after_the_header() {
+    for source in [
+        json!(true),
+        json!(1),
+        json!(1.5),
+        json!([{"unused": "synthetic"}]),
+    ] {
+        let codex = Rollouts::new();
+        let header = record(0, "session_meta", json!({"id": ROOT, "source": source}));
+        let start = event(1, "task_started", "turn").replace('\n', "\r\n");
+        let usage = typed_usage(2, ROOT, 10, 0, 2, 10).replace('\n', "\r\n");
+        codex.put("01", ROOT, header + &start + &usage);
+        let (snapshot, stats) = codex.read();
+        let view = session(&snapshot, ROOT);
+        assert_eq!(view.status, SessionStatus::Working);
+        assert_eq!(view.counted_tenths, 120);
+        assert_eq!(view.last_activity_at, parse_ts(&time(1)));
+        assert_eq!(stats, ReadStats::default());
+    }
 }
 
 #[test]
@@ -337,6 +397,9 @@ fn counters_prefer_attributed_accumulators_and_track_compaction() {
     );
     append(&root, typed_usage(15, CHILD, 1500, 500, 450, 99));
     append(&root, typed_usage(16, ROOT, 100, 40, 30, 20));
+    let after_regression = session(&codex.read().0, ROOT).clone();
+    assert_eq!(after_regression.counted_tenths, 1500);
+    assert!(after_regression.agents[0].tokens.partial);
     append(
         &root,
         record(
@@ -394,6 +457,7 @@ fn counters_prefer_attributed_accumulators_and_track_compaction() {
     let recovered = session(&codex.read().0, ROOT).clone();
     assert_eq!(recovered.context.unwrap().used_tokens, 20);
     assert_eq!(recovered.counted_tenths, 1810);
+    assert!(!recovered.agents[0].tokens.partial);
 }
 
 fn child_meta(id: &str, parent: &str, role: &str) -> String {
@@ -532,13 +596,13 @@ fn malformed_unknown_and_partial_lines_are_isolated() {
     let end = event(4, "task_complete", "uno");
     append(&path, end.trim_end());
     let (a, stats) = codex.read();
-    assert_eq!(stats.malformed, 4);
-    assert_eq!(stats.oversized, 1);
+    assert_eq!(stats.lines.malformed, 4);
+    assert_eq!(stats.lines.oversized, 1);
     assert_eq!(session(&a, ROOT).status, SessionStatus::Working);
     append(&path, "\n");
     let (b, next) = codex.read();
-    assert_eq!(next.malformed, 4);
-    assert_eq!(next.oversized, 1);
+    assert_eq!(next.lines.malformed, 4);
+    assert_eq!(next.lines.oversized, 1);
     assert_eq!(session(&b, ROOT).wait.unwrap().since, parse_ts(&time(4)));
     assert_eq!(b, codex.read().0);
 }
@@ -775,6 +839,48 @@ fn fork_projects_fresh_events_after_its_own_header() {
         assert!(conservative.agents[0].model.is_none());
         assert_eq!(conservative.counted_tenths, 60);
     }
+}
+
+#[test]
+fn fork_rejects_copied_unowned_history_after_its_own_header() {
+    let codex = Rollouts::new();
+    let fork = codex.put(
+        "01",
+        FORK,
+        record(
+            4,
+            "session_meta",
+            json!({"id": FORK, "forked_from_id": ROOT}),
+        ),
+    );
+    append(&fork, event(1, "task_started", "historic"));
+    append(
+        &fork,
+        record(
+            2,
+            "event_msg",
+            json!({"type":"token_count", "info":{
+                "total_token_usage":{"input_tokens":99, "output_tokens":23, "total_tokens":122}
+            }}),
+        ),
+    );
+    append(
+        &fork,
+        record(
+            3,
+            "turn_context",
+            json!({"turn_id":"historic", "model":"gpt-5"}),
+        ),
+    );
+    let view = || session(&codex.read().0, FORK).clone();
+    assert_eq!(view().status, SessionStatus::Idle);
+    assert_eq!(view().counted_tenths, 0);
+    assert!(view().agents[0].model.is_none());
+
+    append(&fork, event(5, "task_started", "fresh"));
+    append(&fork, typed_usage(6, FORK, 5, 0, 1, 5));
+    assert_eq!(view().status, SessionStatus::Working);
+    assert_eq!(view().counted_tenths, 60);
 }
 
 #[test]
