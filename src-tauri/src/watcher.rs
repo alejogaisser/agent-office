@@ -1,4 +1,6 @@
 //! Thin wrapper over `notify`: forwards changed paths to the worker.
+pub(crate) mod codex;
+
 use crate::worker::WorkerMsg;
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use std::path::{Path, PathBuf};

@@ -1,3 +1,4 @@
+import { visibleDelta, visibleSnapshot } from "./session-presentation";
 // Fase 1: the whole window is the voxel world. This file wires the data to the three surfaces the scene lane
 // provides (`createWorld`, `createHud`, `createChat`; contract in world-api.ts) and keeps every rule of the
 // waits and the control (S13/S14) through panel.ts, control.ts and perm-card.ts. It draws nothing itself,
@@ -323,7 +324,9 @@ window.addEventListener("resize", () => world.resize());
 
 // ---- deltas, snapshot, window state ----
 
-function onDeltaMsg(d: Delta): void {
+function onDeltaMsg(received: Delta): void {
+  const d = visibleDelta(received);
+  if (!d) return;
   if (isHidden()) {
     store.pendingHandoffs = [];
     return;
@@ -347,7 +350,7 @@ function onDeltaMsg(d: Delta): void {
 }
 
 async function reloadSnapshot(): Promise<void> {
-  store.load(await getSnapshot());
+  store.load(visibleSnapshot(await getSnapshot()));
   feed.invalidate();
   const sel = store.selected();
   for (const s of store.sessions.values()) sayPermission(s, true); // what already waits is not news

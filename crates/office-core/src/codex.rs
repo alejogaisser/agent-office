@@ -1,5 +1,8 @@
-//! Read local Codex sessions without installing a watcher or changing the Claude reader.
+//! Reduce local Codex rollouts to path-free session views.
+mod incremental;
 mod line;
+
+pub use incremental::{IncrementalReader, UpdateStats, UPDATE_BYTES};
 
 use crate::context::ContextView;
 use crate::line::ParseStats;
@@ -12,7 +15,7 @@ use crate::tail::MAX_LINE;
 use crate::Config;
 use line::{Event, Identity, Record, Tool};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::fs::{self, Metadata, OpenOptions, ReadDir};
+use std::fs::{self, File, Metadata, OpenOptions, ReadDir};
 use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -61,9 +64,9 @@ pub fn read_sessions(
         }
         Err(err) => return Err(err.kind().into()),
     };
-    let paths = discover(entries, &mut stats);
+    let paths = discover(entries, &mut stats, None);
     let threads = read_threads(paths, now_ms, &mut stats);
-    let sessions = assemble(threads, now_ms, cfg);
+    let sessions = assemble(threads.values(), now_ms, cfg);
     Ok((snapshot(now_ms, sessions), stats))
 }
 
@@ -160,18 +163,38 @@ fn rollout_id(name: &str) -> Option<&str> {
     (line::uuid(id) && line::utc_timestamp(&timestamp).is_some()).then_some(id)
 }
 
-fn discover(root_entries: ReadDir, stats: &mut ReadStats) -> Vec<(PathBuf, String)> {
+fn discover(
+    root_entries: ReadDir,
+    stats: &mut ReadStats,
+    cutoff: Option<i64>,
+) -> Vec<(PathBuf, String)> {
     let mut paths = Vec::new();
     for (year_path, year) in dated_dirs(root_entries, 4, stats) {
+        if cutoff.is_some_and(|cutoff| !incremental::recent_day(year, 12, 31, cutoff)) {
+            continue;
+        }
         let Some(months) = stats.recover(fs::read_dir(year_path)) else {
             continue;
         };
         for (month_path, month) in dated_dirs(months, 2, stats) {
+            if cutoff.is_some_and(|cutoff| {
+                let last = (28..=31)
+                    .rev()
+                    .find(|&day| line::valid_date(year, month, day));
+                last.map_or(true, |day| {
+                    !incremental::recent_day(year, month, day, cutoff)
+                })
+            }) {
+                continue;
+            }
             let Some(days) = stats.recover(fs::read_dir(month_path)) else {
                 continue;
             };
             for (day_path, day) in dated_dirs(days, 2, stats) {
-                if !line::valid_date(year, month, day) {
+                if !line::valid_date(year, month, day)
+                    || cutoff
+                        .is_some_and(|cutoff| !incremental::recent_day(year, month, day, cutoff))
+                {
                     continue;
                 }
                 let Some(entries) = stats.recover(fs::read_dir(day_path)) else {
@@ -231,12 +254,7 @@ fn next_line(
     }
 }
 
-fn read_thread(
-    path: &Path,
-    id: &str,
-    now: i64,
-    stats: &mut ParseStats,
-) -> io::Result<Option<Thread>> {
+fn open_rollout(path: &Path) -> io::Result<Option<(File, Metadata)>> {
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(windows)]
@@ -253,50 +271,88 @@ fn read_thread(
     {
         return Ok(None);
     }
+    Ok(Some((file, opened)))
+}
+
+fn read_thread(
+    path: &Path,
+    id: &str,
+    now: i64,
+    stats: &mut ParseStats,
+) -> io::Result<Option<Thread>> {
+    let Some((file, _)) = open_rollout(path)? else {
+        return Ok(None);
+    };
     let mut reader = BufReader::new(file);
     let mut bytes = Vec::new();
-    let mut thread = None;
-    let mut fork_continuation = None;
+    let mut rollout = Rollout::new(usize::MAX);
     while next_line(&mut reader, &mut bytes, stats)? {
-        if bytes.iter().all(u8::is_ascii_whitespace) {
-            continue;
+        rollout.apply_line(id, &bytes, now, stats);
+    }
+    Ok(rollout
+        .continuation
+        .or(rollout.primary)
+        .map(|replay| replay.thread))
+}
+
+struct Rollout {
+    primary: Option<Replay>,
+    continuation: Option<Replay>,
+    history_limit: usize,
+}
+
+impl Rollout {
+    fn new(history_limit: usize) -> Self {
+        Self {
+            primary: None,
+            continuation: None,
+            history_limit,
         }
-        let record = match line::parse(&bytes) {
+    }
+
+    fn thread(&self) -> Option<&Thread> {
+        self.continuation
+            .as_ref()
+            .or(self.primary.as_ref())
+            .map(|replay| &replay.thread)
+    }
+
+    fn apply_line(&mut self, id: &str, bytes: &[u8], now: i64, stats: &mut ParseStats) {
+        if bytes.iter().all(u8::is_ascii_whitespace) {
+            return;
+        }
+        let record = match line::parse(bytes) {
             Ok(Some(record)) => record,
-            Ok(None) => continue,
+            Ok(None) => return,
             Err(()) => {
                 stats.malformed += 1;
-                continue;
+                return;
             }
         };
         if let Event::Identity(identity) = record.event {
-            if identity.id == id && thread.is_none() {
+            if identity.id == id && self.primary.is_none() {
                 let at = record.at.min(now);
-                // A fork can continue after its own header or contain copied
-                // history there. Reduce both interpretations in one pass.
+                // Keep both bounded reductions until a foreign header disambiguates the fork.
                 if identity.forked && identity.history_start.is_none() {
                     let mut continuation = identity.clone();
                     continuation.needs_attribution = false;
-                    let mut replay = Replay::new(continuation, at);
+                    let mut replay = Replay::new(continuation, at, self.history_limit);
                     replay.unowned_from = Some(record.at);
-                    fork_continuation = Some(replay);
+                    self.continuation = Some(replay);
                 }
-                thread = Some(Replay::new(identity, at));
+                self.primary = Some(Replay::new(identity, at, self.history_limit));
             } else if identity.id != id {
-                // A foreign header after the fork's own header means the
-                // remaining history cannot safely be attributed by position.
-                fork_continuation = None;
+                self.continuation = None;
             }
-            continue;
+            return;
         }
-        if let Some(continuation) = fork_continuation.as_mut() {
-            continuation.apply(record.clone(), now);
+        if let Some(continuation) = self.continuation.as_mut() {
+            continuation.apply(&record, now);
         }
-        if let Some(thread) = thread.as_mut() {
-            thread.apply(record, now);
+        if let Some(primary) = self.primary.as_mut() {
+            primary.apply(&record, now);
         }
     }
-    Ok(fork_continuation.or(thread).map(|replay| replay.thread))
 }
 
 struct Replay {
@@ -306,25 +362,41 @@ struct Replay {
 }
 
 impl Replay {
-    fn new(identity: Identity, at: i64) -> Self {
+    fn new(identity: Identity, at: i64, history_limit: usize) -> Self {
         Self {
-            thread: Thread::new(identity, at),
+            thread: Thread::new(identity, at, history_limit),
             ordinals: HashSet::new(),
             unowned_from: None,
         }
     }
 
-    fn apply(&mut self, record: Record, now: i64) {
+    fn apply(&mut self, record: &Record, now: i64) {
         if record.owner.is_none() && self.unowned_from.is_some_and(|start| record.at < start) {
             return;
         }
-        if self.thread.accepts(&record)
-            && record
-                .ordinal
-                .map_or(true, |ordinal| self.ordinals.insert(ordinal))
-        {
-            self.thread.apply(record, now);
+        if !self.thread.accepts(record) {
+            return;
         }
+        if self.thread.history_partial {
+            if record.owner.as_deref() == Some(&self.thread.identity.id)
+                && matches!(record.event, Event::Usage { typed: true, .. })
+            {
+                self.thread.apply(record, now, self.ordinals.len());
+            }
+            return;
+        }
+        if let Some(ordinal) = record.ordinal {
+            if self.ordinals.contains(&ordinal) {
+                return;
+            }
+            if self.ordinals.len() + self.thread.history_count() >= self.thread.history_limit {
+                self.thread.history_partial = true;
+                self.apply(record, now);
+                return;
+            }
+            self.ordinals.insert(ordinal);
+        }
+        self.thread.apply(record, now, self.ordinals.len());
     }
 }
 
@@ -364,11 +436,6 @@ enum UsageUpdate {
     Valid,
 }
 
-struct Pending {
-    id: String,
-    tool: Tool,
-}
-
 #[derive(Clone)]
 struct ChildNotice {
     at: i64,
@@ -390,7 +457,11 @@ struct Thread {
     compacted_at: Option<i64>,
     typed: Ledger,
     legacy: Ledger,
-    pending: Vec<Pending>,
+    pending: BTreeMap<u64, Tool>,
+    pending_by_id: HashMap<String, u64>,
+    call_sequence: u64,
+    history_limit: usize,
+    history_partial: bool,
     calls_seen: HashSet<String>,
     turn: Option<String>,
     turns_seen: HashSet<String>,
@@ -401,7 +472,7 @@ struct Thread {
 }
 
 impl Thread {
-    fn new(identity: Identity, at: i64) -> Self {
+    fn new(identity: Identity, at: i64, history_limit: usize) -> Self {
         Self {
             identity,
             started: at,
@@ -415,7 +486,11 @@ impl Thread {
             compacted_at: None,
             typed: Ledger::default(),
             legacy: Ledger::default(),
-            pending: Vec::new(),
+            pending: BTreeMap::new(),
+            pending_by_id: HashMap::new(),
+            call_sequence: 0,
+            history_limit,
+            history_partial: false,
             calls_seen: HashSet::new(),
             turn: None,
             turns_seen: HashSet::new(),
@@ -463,8 +538,8 @@ impl Thread {
     }
 
     fn pending_activity(&mut self, at: i64) {
-        if let Some(call) = self.pending.last() {
-            self.set_activity(call.tool.activity, call.tool.name, at);
+        if let Some((_, tool)) = self.pending.last_key_value() {
+            self.set_activity(tool.activity, tool.name, at);
         } else {
             self.set_activity(Activity::Thinking, None, at);
         }
@@ -477,25 +552,37 @@ impl Thread {
             && self.work_started.is_some_and(|start| at >= start)
     }
 
-    fn apply(&mut self, record: Record, now: i64) {
+    fn history_count(&self) -> usize {
+        self.calls_seen.len() + self.turns_seen.len() + self.notices.len()
+    }
+
+    fn apply(&mut self, record: &Record, now: i64, ordinal_count: usize) {
+        let can_remember = self.history_count() + ordinal_count < self.history_limit;
         let at = record.at.min(now);
-        match record.event {
+        match &record.event {
             Event::Identity(_) => {}
             Event::Start(turn) => {
                 if self.work_started.is_some_and(|start| at < start)
-                    || !self.turns_seen.insert(turn.clone())
+                    || self.turns_seen.contains(turn)
                 {
                     return;
                 }
-                self.turn = Some(turn);
+                if !can_remember {
+                    self.history_partial = true;
+                    return;
+                }
+                self.turns_seen.insert(turn.clone());
+                self.turn = Some(turn.clone());
                 self.work_started = Some(at);
                 self.finished = None;
                 self.pending.clear();
+                self.pending_by_id.clear();
                 self.set_activity(Activity::Thinking, None, at);
             }
-            Event::End { turn, finished } if self.is_turn(Some(&turn), at) => {
+            Event::End { turn, finished } if self.is_turn(Some(turn), at) => {
                 self.turn = None;
                 self.pending.clear();
+                self.pending_by_id.clear();
                 self.last_ended = Some(at);
                 self.finished = finished.then_some(at);
                 let activity = if self.identity.parent.is_some() {
@@ -506,21 +593,33 @@ impl Thread {
                 self.set_activity(activity, None, at);
             }
             Event::Call { id, turn, tool } if self.is_turn(turn.as_deref(), at) => {
-                if self.calls_seen.insert(id.clone()) {
-                    self.pending.push(Pending { id, tool });
-                    self.pending_activity(at);
+                if self.calls_seen.contains(id) {
+                    return;
                 }
+                if !can_remember {
+                    self.history_partial = true;
+                    return;
+                }
+                self.calls_seen.insert(id.clone());
+                self.call_sequence += 1;
+                self.pending_by_id.insert(id.clone(), self.call_sequence);
+                self.pending.insert(self.call_sequence, *tool);
+                self.pending_activity(at);
             }
             Event::Output { id, turn } if self.is_turn(turn.as_deref(), at) => {
-                if let Some(index) = self.pending.iter().position(|call| call.id == id) {
-                    self.pending.remove(index);
+                if let Some(sequence) = self.pending_by_id.remove(id) {
+                    self.pending.remove(&sequence);
                     self.pending_activity(at);
                 }
             }
             Event::Child { id, turn, started } => {
-                self.record_child_notice(id, turn, started, at);
+                if !can_remember && !self.notices.contains_key(id) {
+                    self.history_partial = true;
+                    return;
+                }
+                self.record_child_notice(id.clone(), turn.clone(), *started, at);
             }
-            Event::Model { name, .. } => self.set_model(Some(name), at),
+            Event::Model { name, .. } => self.set_model(Some(name.clone()), at),
             Event::Usage {
                 typed,
                 total,
@@ -528,23 +627,23 @@ impl Thread {
                 context,
                 model,
             } => {
-                let ledger = if typed {
+                let ledger = if *typed {
                     &mut self.typed
                 } else {
                     &mut self.legacy
                 };
-                let update = ledger.update(total, invalid_total);
+                let update = ledger.update(*total, *invalid_total);
                 if matches!(update, UsageUpdate::Invalid) {
                     return;
                 }
-                if typed {
-                    self.set_model(model, at);
+                if *typed {
+                    self.set_model(model.clone(), at);
                 }
                 if let Some(value) = context {
                     if self.compacted_at.map_or(true, |boundary| at >= boundary)
                         && self.context.map_or(true, |(previous, _)| at >= previous)
                     {
-                        self.context = Some((at, value));
+                        self.context = Some((at, *value));
                     }
                 }
             }
@@ -618,25 +717,22 @@ impl Thread {
         }
     }
 
-    fn reconcile(&mut self, notice: ChildNotice) {
+    fn reconciled_activity(&self, notice: &ChildNotice) -> Option<Activity> {
         if self.last > notice.at || self.identity.parent.is_none() {
-            return;
+            return None;
         }
         let superseded = notice
             .started_at
             .is_some_and(|announced| self.last_ended.is_some_and(|ended| ended >= announced));
         if superseded {
-            return;
+            return None;
         }
         if notice.working {
-            if !self.activity.is_working() {
-                self.set_activity(Activity::Thinking, None, notice.at);
-            }
-        } else if self.activity.is_working()
-            || (self.activity != Activity::Done && notice.started_at.is_some())
-        {
-            self.set_activity(Activity::Done, None, notice.at);
+            return (!self.activity.is_working()).then_some(Activity::Thinking);
         }
+        (self.activity.is_working()
+            || (self.activity != Activity::Done && notice.started_at.is_some()))
+        .then_some(Activity::Done)
     }
 
     fn view(&self, depth: u8, root: &str) -> AgentView {
@@ -646,7 +742,10 @@ impl Thread {
             &self.legacy
         };
         let tokens = Tokens {
-            partial: ledger.total.is_none() || ledger.partial || self.typed.partial,
+            partial: ledger.total.is_none()
+                || ledger.partial
+                || self.typed.partial
+                || self.history_partial,
             context: self.context.map_or(0, |(_, used)| used),
             ..ledger.total.unwrap_or_default()
         };
@@ -697,28 +796,14 @@ fn safe_role(role: &str) -> Option<String> {
     (known_alias || rooms.contains(&name)).then_some(name)
 }
 
-fn assemble(mut threads: HashMap<String, Thread>, now: i64, cfg: &Config) -> Vec<SessionView> {
-    let notices: Vec<_> = threads
-        .values()
-        .flat_map(|thread| {
-            thread.notices.iter().map(move |(child, notice)| {
-                (thread.identity.id.clone(), child.clone(), notice.clone())
-            })
-        })
-        .collect();
-    for (parent, child, notice) in notices {
-        if let Some(thread) = threads.get_mut(&child) {
-            if thread.identity.parent.as_deref() == Some(&parent) {
-                thread.reconcile(notice);
-            }
-        }
-    }
+fn assemble<'a>(
+    threads: impl Iterator<Item = &'a Thread>,
+    now: i64,
+    cfg: &Config,
+) -> Vec<SessionView> {
     let mut children: HashMap<&str, Vec<&Thread>> = HashMap::new();
     let mut roots = Vec::new();
-    for thread in threads
-        .values()
-        .filter(|thread| !thread.identity.inconsistent)
-    {
+    for thread in threads.filter(|thread| !thread.identity.inconsistent) {
         if let Some(parent) = thread.identity.parent.as_deref() {
             children.entry(parent).or_default().push(thread);
         } else {
@@ -744,12 +829,25 @@ fn session(
     cfg: &Config,
 ) -> SessionView {
     let mut agents = vec![root.view(0, &root.identity.id)];
-    let mut queue = vec![(root.identity.id.as_str(), 0u8)];
+    let mut queue = vec![(root, 0u8)];
     while let Some((parent, depth)) = queue.pop() {
-        for thread in children.get(parent).into_iter().flatten() {
+        for &thread in children
+            .get(parent.identity.id.as_str())
+            .into_iter()
+            .flatten()
+        {
             let depth = depth.saturating_add(1);
-            agents.push(thread.view(depth, &root.identity.id));
-            queue.push((&thread.identity.id, depth));
+            let mut agent = thread.view(depth, &root.identity.id);
+            if let Some(notice) = parent.notices.get(&thread.identity.id) {
+                if let Some(activity) = thread.reconciled_activity(notice) {
+                    agent.activity = activity;
+                    agent.activity_since = agent.activity_since.max(notice.at);
+                    agent.last_activity_at = agent.last_activity_at.max(notice.at);
+                    agent.tool_name = None;
+                }
+            }
+            agents.push(agent);
+            queue.push((thread, depth));
         }
     }
     let last_activity_at = agents
@@ -917,7 +1015,7 @@ mod tests {
         put(root.path(), "02", survivor);
 
         let mut stats = ReadStats::default();
-        let paths = discover(fs::read_dir(root.path()).unwrap(), &mut stats);
+        let paths = discover(fs::read_dir(root.path()).unwrap(), &mut stats, None);
         assert_eq!(paths.len(), 2);
         fs::rename(source.parent().unwrap(), root.path().join("archived")).unwrap();
         let threads = read_threads(paths, i64::MAX, &mut stats);

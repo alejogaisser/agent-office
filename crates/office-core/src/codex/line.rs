@@ -325,7 +325,6 @@ pub(super) struct Identity {
     pub role: Option<String>,
 }
 
-#[derive(Clone)]
 pub(super) struct Record {
     pub at: i64,
     pub ordinal: Option<u64>,
@@ -333,7 +332,6 @@ pub(super) struct Record {
     pub event: Event,
 }
 
-#[derive(Clone)]
 pub(super) enum Event {
     Identity(Identity),
     Model {
