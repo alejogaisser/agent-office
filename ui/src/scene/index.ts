@@ -1609,7 +1609,9 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   });
   const resizeObserver = new ResizeObserver(resize);
   resizeObserver.observe(canvas);
-  void document.fonts.ready.then(() => {
+  // N1: labels are born hidden (display:none), which does not request the web font, so ask for Monocraft
+  // explicitly; widths measured with the fallback font are reset once it has loaded
+  void Promise.all([document.fonts.ready, document.fonts.load('1em "Monocraft"').catch(() => [])]).then(() => {
     for (const label of labels.values()) label.width = 0;
     labelsDirty = true;
     schedule();
