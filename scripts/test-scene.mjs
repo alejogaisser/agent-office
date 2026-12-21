@@ -54,6 +54,7 @@ writeFileSync(entry, [
   `export { detailFor, pickDetail } from ${src("voxel-islands.ts")};`,
   `export { FAN, FRONT_ANGLE, GAP, HUB_PREFIX, RING_STEP, SPARE_COMPASS, TEAM_COMPASS, anchorOf, chooseOverview, clearance, createIsland, gapOf, hubId, hubModels, isHub, layoutStats, legacyFitPoints, makeRoute, pathLegs, support } from ${src("voxel-layout.ts")};`,
   `export { FIELD_OF_VIEW, OVERVIEW_DIRECTION, fitPerspective, hitIsland, islandBox, islandBounds, keepCameraClear } from ${src("voxel-camera.ts")};`,
+  `export { PAN_KEY_STEP, PAN_REACH, keyPanDelta, lateralAxis, lateralOnly, limitTarget, panExcess, panRects } from ${src("voxel-pan.ts")};`,
   `export { recipeIds } from ${src("voxel-recipes.ts")};`,
   `export { voxelKinds } from ${src("voxel-materials.ts")};`,
   `export { islandSurfaces } from ${src("voxel-surfaces.ts")};`,
@@ -821,6 +822,78 @@ check("camera.hit", () => {
   ok(Math.abs(hit - 9.5) < 1e-9, `rayo que toca: ${hit}`);
   const cut = scene.hitIsland(new Ray(new Vector3(-10, 0, 0), new Vector3(1, 0, 0)), island, 100, -1);
   ok(cut === 100, `cut bajo el bloque: ${cut}`);
+});
+
+// N6: the pan limit and the keyboard step (voxel-pan.ts), pure.
+const panFixtures = () => [
+  ...["a", "b", "c", "d"].map((k) => buildFixture(FIXTURES[k])),
+  buildFixture(FIXTURES.equipos),
+  ...SEEDS.map((seed) => buildFixture(randomSpec(seed))),
+];
+check("pan.limit", () => {
+  const next = random(606), reach = scene.PAN_REACH;
+  const rectDist = (rects, x, z) => Math.min(...rects.map((r) => Math.hypot(x - Math.min(Math.max(x, r.minX), r.maxX), z - Math.min(Math.max(z, r.minZ), r.maxZ))));
+  let cases = 0, outside = 0;
+  const empty = scene.panRects([]);
+  for (let i = 0; i < 200; i++) {
+    const p = new Vector3((next() - 0.5) * 200, 1 + next(), (next() - 0.5) * 200);
+    const q = scene.limitTarget(empty, new Vector3(), p);
+    ok(Math.abs(Math.hypot(q.x, q.z) - Math.min(reach, Math.hypot(p.x, p.z))) < 1e-6 && q.y === p.y, "sin islas el límite no es el disco de PAN_REACH");
+  }
+  panFixtures().forEach((islands, index) => {
+    const rects = scene.panRects(islands.values());
+    const xs = rects.flatMap((r) => [r.minX, r.maxX]), zs = rects.flatMap((r) => [r.minZ, r.maxZ]);
+    const x0 = Math.min(...xs) - reach, x1 = Math.max(...xs) + reach, z0 = Math.min(...zs) - reach, z1 = Math.max(...zs) + reach;
+    const grid = [];
+    for (let i = 0; i <= 40; i++) for (let j = 0; j <= 40; j++) {
+      const x = x0 + (x1 - x0) * i / 40, z = z0 + (z1 - z0) * j / 40;
+      if (rectDist(rects, x, z) <= reach) grid.push([x, z]);
+    }
+    const cell = Math.hypot((x1 - x0) / 40, (z1 - z0) / 40);
+    const point = () => new Vector3(x0 - 40 + next() * (x1 - x0 + 80), next() * 10, z0 - 40 + next() * (z1 - z0 + 80));
+    for (let n = 0; n < 6; n++) {
+      const p = point(), start = point(), at = (v) => scene.panExcess(rects, v);
+      cases++;
+      const got = scene.limitTarget(rects, new Vector3(rects[0].minX, 0, rects[0].minZ), p);
+      ok(got.y === p.y, "y cambió");
+      if (at(p) === 0) {
+        ok(got === p || (got.x === p.x && got.z === p.z), `caso ${index}: un punto dentro cambió`);
+      } else {
+        outside++;
+        ok(Math.abs(rectDist(rects, got.x, got.z) - reach) < 1e-6, `caso ${index}: sale a ${rectDist(rects, got.x, got.z)} y no a ${reach}`);
+        const d = Math.hypot(got.x - p.x, got.z - p.z), best = Math.min(...grid.map(([x, z]) => Math.hypot(x - p.x, z - p.z)));
+        ok(best >= d - 1e-6 && best <= d + cell, `caso ${index}: fuerza bruta ${best} contra ${d}`);
+      }
+      const again = scene.limitTarget(rects, new Vector3(rects[0].minX, 0, rects[0].minZ), got);
+      ok(Math.hypot(again.x - got.x, again.z - got.z) < 1e-6, "aplicarlo dos veces da otra cosa");
+      const e = at(start), moved = scene.limitTarget(rects, start, p);
+      ok(at(moved) <= e + 1e-6, `caso ${index}: el exceso subió de ${e} a ${at(moved)}`);
+      const twice = scene.limitTarget(rects, start, moved);
+      ok(Math.hypot(twice.x - moved.x, twice.z - moved.z) < 1e-6 && moved.y === p.y, "con prev afuera: no es idempotente");
+    }
+  });
+  return `${cases} puntos (${outside} fuera) sobre F-a…F-d, equipos y ${SEEDS.length} semillas, y el disco sin islas`;
+});
+
+check("pan.keys", () => {
+  let cases = 0;
+  for (let a = 0; a < 8; a++) for (const d of [12, 70, 300]) {
+    const target = new Vector3(5, 2, -7), az = a * Math.PI / 4, el = 0.6;
+    const position = target.clone().add(new Vector3(Math.sin(az) * Math.cos(el), Math.sin(el), Math.cos(az) * Math.cos(el)).multiplyScalar(d));
+    const left = scene.keyPanDelta("ArrowLeft", position, target), right = scene.keyPanDelta("ArrowRight", position, target);
+    const cam = new PerspectiveCamera();
+    cam.position.copy(position);
+    cam.lookAt(target);
+    cam.updateMatrixWorld();
+    const screenRight = new Vector3().setFromMatrixColumn(cam.matrixWorld, 0);
+    ok(Math.abs(right.length() - scene.PAN_KEY_STEP * d) < 1e-9 && Math.abs(left.length() - scene.PAN_KEY_STEP * d) < 1e-9, "paso distinto de PAN_KEY_STEP · distancia");
+    ok(right.clone().add(left).length() < 1e-9, "izquierda y derecha no se anulan");
+    ok(Math.abs(right.y) < 1e-12 && Math.abs(left.y) < 1e-12, "el paso no es horizontal");
+    ok(right.clone().normalize().dot(screenRight.clone().setY(0).normalize()) > 1 - 1e-9, "Derecha no apunta a la derecha de pantalla");
+    for (const key of ["ArrowUp", "ArrowDown", "Home", "+", "a"]) ok(scene.keyPanDelta(key, position, target).length() === 0, `${key} da un paso`);
+    cases++;
+  }
+  return `${cases} combinaciones de azimut y distancia`;
 });
 
 process.exit(failed ? 1 : 0);
