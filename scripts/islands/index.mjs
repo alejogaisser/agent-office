@@ -7,6 +7,7 @@ import { compose as banco } from "./roles/banco.mjs";
 import { compose as puesto } from "./roles/puesto.mjs";
 import { compose as archivo } from "./roles/archivo.mjs";
 import { compose as refugio } from "./roles/refugio.mjs";
+import { compose as plaza } from "./roles/plaza.mjs";
 
 // Plant and seed of each role (the old `profiles` of bake-islands.mjs) and its compositor.
 export const ROLE_PROFILES = Object.freeze({
@@ -17,6 +18,7 @@ export const ROLE_PROFILES = Object.freeze({
   archivo: Object.freeze({ width: 54, depth: 48, seed: 449, compose: archivo }),
   puesto: Object.freeze({ width: 44, depth: 52, seed: 503, compose: puesto }),
   refugio: Object.freeze({ width: 42, depth: 40, seed: 557, compose: refugio }),
+  plaza: Object.freeze({ width: 30, depth: 30, seed: 613, compose: plaza }),
 });
 
 export function bakeRoleIsland(role, seed = ROLE_PROFILES[role]?.seed) {

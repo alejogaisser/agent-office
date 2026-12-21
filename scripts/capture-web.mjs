@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Deterministic screenshots of the island scene, from `vite dev`, for the agent (and humans) to look at.
 //
-//   node scripts/capture-web.mjs --fase f<n>|fixes[a-z] [--pose hero,overview,main-close,island-close] [--at 45000]
+//   node scripts/capture-web.mjs --fase f<n>|fixes[a-z]|n<n> [--pose hero,overview,main-close,island-close] [--at 45000]
 //     [--island-test 1 | --fixture lod | --kit 1 | --role <id>] [--labels 0] [--sky dia|atardecer] [--ambient 1]
 //     [--frames N --step ms] [--motion world=0,agents=0,orbit=1]
 //
@@ -42,8 +42,8 @@ const POSES = ["hero", "overview", "main-close", "island-close"];
 const PORT = 5173;
 const base = `http://localhost:${PORT}`;
 const T0 = Date.parse("2026-12-17T12:00:00Z");
-const ROLES = ["estudio", "taller", "banco", "radar", "archivo", "puesto", "refugio"];
-const USAGE = "uso: node scripts/capture-web.mjs --fase f<n>|fixes[a-z] [--pose hero,overview,main-close,island-close] [--at 45000] [--island-test 1 | --fixture lod | --kit 1 | --role <id>] [--labels 0] [--sky dia|atardecer] [--ambient 1] [--frames 1..60 --step 1..5000] [--motion world=0,agents=0,orbit=1] [--stage all]";
+const ROLES = ["estudio", "taller", "banco", "radar", "archivo", "puesto", "refugio", "plaza"];
+const USAGE = "uso: node scripts/capture-web.mjs --fase f<n>|fixes[a-z]|n<n> [--pose hero,overview,main-close,island-close] [--at 45000] [--island-test 1 | --fixture lod | --kit 1 | --role <id>] [--labels 0] [--sky dia|atardecer] [--ambient 1] [--frames 1..60 --step 1..5000] [--motion world=0,agents=0,orbit=1] [--stage all]";
 const CELL = { width: 426, height: 266 };
 /** F10d: `--frames` plays this many ms before --at on the fake clock instead of jumping (see capturePage). */
 const LEAD = 12000;
@@ -68,7 +68,7 @@ for (let i = 0; i < argv.length; i++) {
   i++;
 }
 const fase = values.get("--fase");
-if (!fase || !/^(f\d+[a-z]?|fixes[a-z]?)$/.test(fase)) usage("--fase es obligatoria y tiene la forma f<n> o fixes<x>, por ejemplo f0 o fixesa");
+if (!fase || !/^(f\d+[a-z]?|fixes[a-z]?|n\d+)$/.test(fase)) usage("--fase es obligatoria y tiene la forma f<n>, fixes<x> o n<n>, por ejemplo f0, fixesa o n1");
 const atText = values.get("--at") ?? "45000";
 if (!/^\d+$/.test(atText)) usage("--at es un entero de milisegundos >= 0");
 const at = Number(atText);

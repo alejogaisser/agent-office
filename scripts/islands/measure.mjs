@@ -1,5 +1,5 @@
 // F8: mediciones puras de las islas de rol sobre `{ grid, features }`. Genéricas (planta, flotación, goteos, rutas,
-// ventanas, piezas, alto) y por rol (estudio, radar, taller, banco, puesto, archivo, refugio). Las usan test-roles.mjs y el resumen del horneado.
+// ventanas, piezas, alto) y por rol (estudio, radar, taller, banco, puesto, archivo, refugio, plaza). Las usan test-roles.mjs y el resumen del horneado.
 import { spireRatio } from "../../ui/src/scene/kit/kit.mjs";
 import { architecture, cellAt, gridIndex, material as m } from "../../ui/src/scene/baked/grid.mjs";
 import {
@@ -374,6 +374,29 @@ export function refugio(grid, features) {
   };
 }
 
+// ---------- plaza ----------
+export function plaza(grid, features) {
+  const G = features.fountain;
+  // Fountain: water within 4 of the centre, and how much of it stands at y >= 3 (the upper tier and the jet).
+  let water = 0, high = 0;
+  for (let y = 0; y < grid.minY + grid.height; y++) for (let z = G.z - 4; z <= G.z + 4; z++) for (let x = G.x - 4; x <= G.x + 4; x++) {
+    if (Math.hypot(x - G.x, z - G.z) <= 4 && cellAt(grid, x, y, z) === m.water) { water++; if (y >= 3) high++; }
+  }
+  // Lanterns: lantern cells, and those whose 2×2 footprint stands on a full 2×2 of slatework one cell below.
+  let lanterns = 0, onPillar = 0;
+  for (let y = 1; y < grid.minY + grid.height; y++) for (let z = grid.minZ; z < grid.minZ + grid.depth; z++) for (let x = grid.minX; x < grid.minX + grid.width; x++) {
+    if (cellAt(grid, x, y, z) !== m.lantern) continue;
+    lanterns++;
+    const full = [[0, 0], [1, 0], [0, 1], [1, 1]].some(([ox, oz]) => [[0, 0], [1, 0], [0, 1], [1, 1]]
+      .every(([dx, dz]) => cellAt(grid, x - ox + dx, y - 1, z - oz + dz) === m.slatework));
+    if (full) onPillar++;
+  }
+  return {
+    fountain: { water, high }, lanterns: { count: lanterns, onPillar }, waterfall: waterfalls(grid, features),
+    hedges: countCodes(grid, m.hedge), cherries: countCodes(grid, m.cherry), flowers: countCodes(grid, m.flowers),
+  };
+}
+
 // ---------- puesto ----------
 export function puesto(grid, features) {
   const crown = new Set([m.pine, m.leaves, m.cherry]);
@@ -461,6 +484,11 @@ export function roleSummary(role, { grid, features }) {
     const r = refugio(grid, features);
     return { ...base, ring: `${r.ring.count}/${r.ring.gap.toFixed(0)}`, cabin: `${r.cabin.logs.toFixed(0)}%/${r.cabin.ridge}/${r.cabin.chimney}`,
       hedges: r.hedges, fountain: r.fountain.water, rim: Number(r.rim.pct.toFixed(1)), bowl: Number(r.bowl.pct.toFixed(1)) };
+  }
+  if (role === "plaza") {
+    const p = plaza(grid, features);
+    return { ...base, fountain: `${p.fountain.water}/${p.fountain.high}`, lanterns: `${p.lanterns.count}/${p.lanterns.onPillar}`,
+      waterfall: p.waterfall.map((f) => f.length).join(","), hedges: p.hedges };
   }
   return base;
 }

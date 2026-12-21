@@ -9,7 +9,7 @@ export interface Block {
   shade?: number;
 }
 
-export type RecipeId = "observatorio" | "estudio" | "taller" | "banco" | "radar" | "archivo" | "puesto" | "refugio";
+export type RecipeId = "observatorio" | "estudio" | "taller" | "banco" | "radar" | "archivo" | "puesto" | "refugio" | "plaza";
 interface Recipe {
   id: RecipeId;
   blocks: Block[];
@@ -31,7 +31,11 @@ const terrainProfiles = {
   archivo: { x: 9, z: 8, depth: 9, taperX: 0.72, taperZ: 0.60, lean: 1 },
   puesto: { x: 7, z: 9, depth: 10, taperX: 0.48, taperZ: 0.64, lean: 0 },
   refugio: { x: 7, z: 7, depth: 8, taperX: 0.54, taperZ: 0.60, lean: 1 },
+  plaza: { x: 6, z: 6, depth: 6, taperX: 0.55, taperZ: 0.55, lean: 0 },
 } as const;
+
+/** The team hub ("nudo"): a baked plaza island, never picked by `recipeId` (the scene assigns it to hub islands). */
+export const HUB_RECIPE: RecipeId = "plaza";
 
 export const recipeIds = Object.keys(terrainProfiles) as RecipeId[];
 
@@ -44,6 +48,7 @@ const biomes: Record<RecipeId, { cap: VoxelKind; soil: VoxelKind; strata: readon
   archivo: { cap: "grass", soil: "earth", strata: ["shale", "earth", "limestone"] },
   puesto: { cap: "moss", soil: "earth", strata: ["slate", "shale", "earth"] },
   refugio: { cap: "grass", soil: "earth", strata: ["shale", "limestone", "slate"] },
+  plaza: { cap: "grass", soil: "earth", strata: ["limestone", "shale", "limestone"] },
 };
 
 export function recipeId(role: string, main: boolean): RecipeId {

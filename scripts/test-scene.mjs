@@ -185,8 +185,8 @@ check("rle.roundtrip", () => {
     ok(Buffer.from(encodeGrid(decodeGrid(bytes))).equals(bytes), `${id}.rle no se re-codifica byte a byte`);
     checked++;
   }
-  ok(checked === 8, `${checked} grillas`);
-  return "tramo de 90 000 celdas, 8 .rle byte a byte";
+  ok(checked === 9, `${checked} grillas`);
+  return "tramo de 90 000 celdas, 9 .rle byte a byte";
 });
 
 check("rle.errors", () => {
@@ -215,10 +215,10 @@ const byId = new Map("recipes" in batch ? batch.recipes.map((recipe) => [recipe.
 
 check("batch.roles", () => {
   ok(!("error" in batch), `error: ${batch.error}`);
-  ok(batch.recipes.length === 8, `${batch.recipes.length} recetas`);
+  ok(batch.recipes.length === 9, `${batch.recipes.length} recetas`);
   ok(JSON.stringify(batch.recipes.map(({ id }) => id)) === JSON.stringify(scene.recipeIds), `orden ${batch.recipes.map(({ id }) => id)}`);
   ok(batch.recipes.every((recipe) => recipe.detail.length === 2 && recipe.solid.indices.length > 0), "receta sin mallas");
-  return `8 recetas en ${batchMs.toFixed(0)} ms`;
+  return `9 recetas en ${batchMs.toFixed(0)} ms`;
 });
 
 check("batch.error", () => {
@@ -286,7 +286,7 @@ check("lod.silhouette", () => {
     });
     notes.push(`${recipe.id} ${levels.join("/")} de ${total}`);
   }
-  ok(notes.length === 8, `${notes.length} recetas`);
+  ok(notes.length === 9, `${notes.length} recetas`);
   ok(!problems.length, problems.join("; "));
   return `perdidas mid/far: ${notes.join(", ")}`;
 });
@@ -304,7 +304,7 @@ function layout() {
   const islands = new Map();
   const add = (agentId, parentId, id) => islands.set(agentId, scene.createIsland(islands, model(agentId, parentId), byId.get(id), 0));
   add("main", null, "observatorio");
-  const roles = scene.recipeIds.filter((id) => id !== "observatorio");
+  const roles = scene.recipeIds.filter((id) => id !== "observatorio" && id !== "plaza");
   roles.forEach((id, i) => add(`hijo-${i}`, "main", id));
   roles.slice(0, 4).forEach((id, i) => add(`nieto-${i}`, `hijo-${i}`, roles[(i + 3) % roles.length]));
   return islands;
@@ -313,7 +313,7 @@ const radius = ({ halfX, halfZ }) => Math.hypot(halfX, halfZ);
 
 // --- N1: sectors by team around Main. Fixtures are [id, parent, team] in arrival order; the recipe of each is the next
 // role recipe in turn (the same for N1 and for main, whose numbers are the constants below). ---
-const roleRecipes = scene.recipeIds.filter((id) => id !== "observatorio");
+const roleRecipes = scene.recipeIds.filter((id) => id !== "observatorio" && id !== "plaza");
 const buildFixture = (spec, mapRecipe = (_, i) => roleRecipes[i % roleRecipes.length]) => {
   const islands = new Map();
   islands.set("main", scene.createIsland(islands, model("main", null, null), byId.get("observatorio"), 0));
@@ -651,7 +651,7 @@ check("batch.transfer", () => {
   ok(buffers.length > 0 && scene.meshTransferables({ error: "x" }).length === 0, `${buffers.length} buffers`);
   const copy = structuredClone(batch, { transfer: buffers });
   ok(buffers.every((buffer) => buffer.byteLength === 0), "quedaron buffers con datos");
-  ok(copy.recipes.length === 8 && copy.recipes[0].solid.positions.length > 0, "la copia llegó vacía");
+  ok(copy.recipes.length === 9 && copy.recipes[0].solid.positions.length > 0, "la copia llegó vacía");
   return `${buffers.length} buffers`;
 });
 
