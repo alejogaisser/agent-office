@@ -67,6 +67,41 @@ pub async fn get_story(state: State<'_, AppState>, session_id: String) -> Result
     rx.recv_timeout(Duration::from_secs(5)).map_err(|e| e.to_string())
 }
 
+/// N2: where agent definitions are read from, and what was already read.
+pub struct AgentCards {
+    pub claude_dir: std::path::PathBuf,
+    pub cache: std::sync::Arc<std::sync::Mutex<office_core::agent_def::DefCache>>,
+}
+
+/// N2: the definition of an agent in its installed plugin (description, model, prompt). Read-only and
+/// on demand: one call per card opened, on the blocking pool, never in the UI thread, the worker or a delta.
+/// The log line has the status, the prompt size and the time, and no names.
+#[tauri::command]
+pub async fn get_agent_card(
+    cards: State<'_, AgentCards>,
+    plugin: Option<String>,
+    name: String,
+) -> Result<office_core::agent_def::AgentCard, String> {
+    let claude_dir = cards.claude_dir.clone();
+    let cache = cards.cache.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let started = std::time::Instant::now();
+        let card = {
+            let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+            office_core::agent_def::card(&claude_dir, plugin.as_deref(), &name, &mut cache)
+        };
+        logging::log(&format!(
+            "agent_card status={:?} bytes={} us={}",
+            card.status,
+            card.prompt_bytes,
+            started.elapsed().as_micros()
+        ));
+        card
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
 // codex: the quota thread publishes only a changed summary and a revision.
 #[derive(Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]

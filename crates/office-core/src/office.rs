@@ -1022,6 +1022,7 @@ impl Session {
             }
         }
         let mut totals: BTreeMap<String, RoleTotal> = BTreeMap::new();
+        let mut skill_sets: BTreeMap<String, std::collections::BTreeSet<String>> = BTreeMap::new();
         for s in self.subs.values() {
             let key = s.tracker.role.key.clone();
             let t = totals.entry(key.clone()).or_insert_with(|| RoleTotal {
@@ -1030,14 +1031,21 @@ impl Session {
                 done_worked_ms: 0,
                 counted_tenths: 0,
                 tokens_partial: false,
+                skills: Vec::new(),
             });
             t.calls += 1;
+            skill_sets.entry(t.key.clone()).or_default().extend(s.tracker.skills.iter().cloned());
             t.counted_tenths = t.counted_tenths.saturating_add(s.tracker.tokens.counted_tenths());
             t.tokens_partial |= s.tracker.tokens.partial;
             // An unread (archived) instance only has file times, which span any idle gap
             // (a resumed agent can show hours): it counts as a call but adds no time.
             if s.tracker.activity == Activity::Done && !s.skipped {
                 t.done_worked_ms += (s.tracker.last_activity_at - s.tracker.started_at).max(0);
+            }
+        }
+        for (key, set) in skill_sets {
+            if let Some(t) = totals.get_mut(&key) {
+                t.skills = set.into_iter().take(crate::reducer::SKILLS_CAP).collect();
             }
         }
         let counted_tenths = self

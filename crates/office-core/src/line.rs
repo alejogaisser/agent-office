@@ -161,6 +161,11 @@ pub enum LineEvent {
     Compact {
         ts: i64,
     },
+    /// A `Skill` tool call; only the validated name is kept (never its arguments).
+    SkillUsed {
+        name: String,
+        ts: i64,
+    },
 }
 
 #[derive(Debug)]
@@ -415,6 +420,8 @@ struct Input {
     advance: Option<Value>,
     done: Option<Value>,
     start: Option<Value>,
+    // `Skill`: only the name (`command` in older versions). Never `args`.
+    skill: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -482,6 +489,19 @@ fn sv(v: &Option<Value>) -> Option<&str> {
         Some(Value::String(s)) if !s.is_empty() => Some(s.as_str()),
         _ => None,
     }
+}
+
+/// A skill name that is safe to show: `^[A-Za-z0-9][A-Za-z0-9._:-]{0,79}$` after trimming.
+pub fn skill_name(raw: &str) -> Option<String> {
+    let s = raw.trim();
+    let b = s.as_bytes();
+    if b.is_empty() || b.len() > 80 || !b[0].is_ascii_alphanumeric() {
+        return None;
+    }
+    if !b.iter().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b':' | b'-')) {
+        return None;
+    }
+    Some(s.to_string())
 }
 
 fn target_for(name: &str, i: &Input) -> Option<String> {
@@ -761,6 +781,11 @@ pub fn parse_line(bytes: &[u8]) -> Result<Vec<LineEvent>, ParseError> {
                         let detail_id = id.clone();
                         let mut plan_evs = Vec::new();
                         plan_events(&name, &input, &id, ts, &mut plan_evs);
+                        let skill = if name == "Skill" {
+                            sv(&input.skill).or_else(|| sv(&input.command)).and_then(skill_name)
+                        } else {
+                            None
+                        };
                         let handback = if name == "SubagentHandback" {
                             input.message.as_ref().and_then(|m| m.0.clone())
                         } else {
@@ -781,6 +806,9 @@ pub fn parse_line(bytes: &[u8]) -> Result<Vec<LineEvent>, ParseError> {
                             out.push(LineEvent::Handback { first_line, ts });
                         }
                         out.append(&mut plan_evs);
+                        if let Some(name) = skill {
+                            out.push(LineEvent::SkillUsed { name, ts });
+                        }
                     }
                 }
             } else {
