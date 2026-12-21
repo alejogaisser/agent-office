@@ -121,14 +121,64 @@ function reservedSpots(islands: Map<string, Island>): { center: Vector3; reach: 
  * bridges that do not cross other islands: the new bridge enters no box but its ends', and no placed bridge enters the
  * new box. makeRoute is untouched.
  */
+interface Bounded { route: Route; minX: number; maxX: number; minZ: number; maxZ: number }
+/** The routes of the placed islands (with the x/z bounds of their points), shared by the tests of one placement. */
+interface PlacedRoute { from: Island; island: Island; area: Area; exact?: Bounded }
+type RouteCache = { routes?: PlacedRoute[] };
+
+interface Area { minX: number; maxX: number; minZ: number; maxZ: number }
+type Ends = Pick<Island, "center" | "recipe">;
+/**
+ * An area every point of the route between two islands is inside of: the boxes of its two ends and its midpoint (which sits
+ * at most 9 off the centre line), plus a margin for the blocks of the terrace edge. A route is only built when this touches a box.
+ */
+function reach(a: Ends, b: Ends): Area {
+  const pad = 9 + 6;
+  const mx = (a.center.x + b.center.x) / 2, mz = (a.center.z + b.center.z) / 2;
+  return {
+    minX: Math.min(a.center.x - a.recipe.halfX, b.center.x - b.recipe.halfX, mx) - pad,
+    maxX: Math.max(a.center.x + a.recipe.halfX, b.center.x + b.recipe.halfX, mx) + pad,
+    minZ: Math.min(a.center.z - a.recipe.halfZ, b.center.z - b.recipe.halfZ, mz) - pad,
+    maxZ: Math.max(a.center.z + a.recipe.halfZ, b.center.z + b.recipe.halfZ, mz) + pad,
+  };
+}
+const touches = (area: Area, { center, recipe }: Ends) => area.maxX >= center.x - recipe.halfX && area.minX <= center.x + recipe.halfX
+  && area.maxZ >= center.z - recipe.halfZ && area.minZ <= center.z + recipe.halfZ;
+
+const bounded = (route: Route): Bounded => {
+  let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+  for (const p of route.points) {
+    if (p.x < minX) minX = p.x;
+    if (p.x > maxX) maxX = p.x;
+    if (p.z < minZ) minZ = p.z;
+    if (p.z > maxZ) maxZ = p.z;
+  }
+  return { route, minX, maxX, minZ, maxZ };
+};
+/** Whether the x/z bounds of some points can touch the box of an island (false: no point is inside it). */
+const near = (b: Bounded, { center, recipe }: Pick<Island, "center" | "recipe">) =>
+  b.maxX >= center.x - recipe.halfX && b.minX <= center.x + recipe.halfX
+  && b.maxZ >= center.z - recipe.halfZ && b.minZ <= center.z + recipe.halfZ;
+
+/** The routes of islands already placed do not change from one placement to the next: kept while both ends stay as they were. */
+const placedCache = new Map<string, { from: Island["center"]; to: Island["center"]; fromRecipe: MeshedRecipe; toRecipe: MeshedRecipe; bounds: Bounded }>();
+function placedRoute(from: Island, to: Island): Bounded {
+  const key = `${from.model.agentId}>${to.model.agentId}`;
+  const hit = placedCache.get(key);
+  if (hit && hit.fromRecipe === from.recipe && hit.toRecipe === to.recipe && hit.from.equals(from.center) && hit.to.equals(to.center)) return hit.bounds;
+  if (placedCache.size >= 512) placedCache.clear();
+  const bounds = bounded(makeRoute(from, to));
+  placedCache.set(key, { from: from.center.clone(), to: to.center.clone(), fromRecipe: from.recipe, toRecipe: to.recipe, bounds });
+  return bounds;
+}
+
 function candidateTest(islands: Map<string, Island>, model: IslandModel, recipe: MeshedRecipe, anchor: Island | undefined,
-  group?: Island, ahead = true) {
+  group?: Island, ahead = true, shared: RouteCache = {}) {
   const placed = [...islands.values()];
   const mine = { model, anchor: anchor?.model.agentId ?? null };
-  let routes: Route[] | undefined;
-  const placedRoutes = () => routes ??= placed.flatMap((island) => {
+  const placedRoutes = () => shared.routes ??= placed.flatMap((island): PlacedRoute[] => {
     const from = island.anchor ? islands.get(island.anchor) : undefined;
-    return from && island.model.agentId !== model.agentId ? [makeRoute(from, island)] : [];
+    return from && island.model.agentId !== model.agentId ? [{ from, island, area: reach(from, island) }] : [];
   });
   const spots = isHub(model.agentId) || !model.parentId ? [] : reservedSpots(islands);
   const free = (point: Vector3) => spots.every((spot) => {
@@ -145,11 +195,20 @@ function candidateTest(islands: Map<string, Island>, model: IslandModel, recipe:
   const clear = (point: Vector3) => {
     const temp = { model, center: point, recipe, born: 0, building: null, anchor: mine.anchor, hub: null } as Island;
     if (anchor) {
-      const route = makeRoute(anchor, temp).points;
-      if (placed.some((island) => island !== anchor && island.model.agentId !== model.agentId
-        && route.some((p) => inBox(p, island)))) return false;
+      // A route that cannot touch any other box (see `reach`) is not built.
+      const others = placed.filter((island) => island !== anchor && island.model.agentId !== model.agentId);
+      const area = reach(anchor, temp);
+      const hit = others.filter((island) => touches(area, island));
+      if (hit.length) {
+        const mineRoute = makeRoute(anchor, temp).points;
+        if (hit.some((island) => mineRoute.some((p) => inBox(p, island)))) return false;
+      }
     }
-    return placedRoutes().every((route) => !route.points.some((p) => inBox(p, temp)));
+    return placedRoutes().every((entry) => {
+      if (!touches(entry.area, temp)) return true;
+      const route = entry.exact ??= placedRoute(entry.from, entry.island);
+      return !near(route, temp) || !route.route.points.some((p) => inBox(p, temp));
+    });
   };
   return (point: Vector3, bridges: boolean) => spaced(point) && (!bridges || clear(point));
 }
@@ -238,8 +297,9 @@ function fanPosition(islands: Map<string, Island>, model: IslandModel, recipe: M
   }
   const axis = angleOf(hub.center);
   // first the team reads as a group (closer to its hub than to anything else), then, if that leaves no room, any free slot
-  const strict = candidateTest(islands, model, recipe, hub, hub), middle = candidateTest(islands, model, recipe, hub, hub, false);
-  const loose = candidateTest(islands, model, recipe, hub);
+  const shared: RouteCache = {};
+  const strict = candidateTest(islands, model, recipe, hub, hub, true, shared), middle = candidateTest(islands, model, recipe, hub, hub, false, shared);
+  const loose = candidateTest(islands, model, recipe, hub, undefined, true, shared);
   const place = (test: Test, heading: number, ring: number, borrowed: boolean): Vector3 | null => {
     const u = unit(axis + heading * DEG);
     const base = Math.ceil(support(hub.recipe, u) + support(recipe, u) + GAP.link) + 1 + ring * RING_STEP;
@@ -540,13 +600,17 @@ export function makeRoute(from: Island, to: Island, fixtureOnly = false): Route 
     const outward = midpoint.clone().sub(island.center).normalize();
     let edge = 0;
     // Intersect the ray with the actual base blocks so diagonal routes begin at the cliff.
-    const { blocks, terraceStart, terraceEnd } = island.recipe;
-    for (let i = terraceStart; i < terraceEnd; i += 4) {
+    const { blocks } = island.recipe;
+    const { order, reach } = terraceOrder(island.recipe);
+    for (let k = 0; k < order.length; k++) {
+      // the exit of a block is never further than its far corner: once that is not past the edge, no later block adds to it
+      if (reach[k] <= edge) break;
+      const i = order[k];
       const half = blocks[i + 3] / 2;
-      const x = rayInterval(blocks[i], half, outward.x);
-      const z = rayInterval(blocks[i + 2], half, outward.z);
-      const exit = Math.min(x[1], z[1]);
-      if (exit >= Math.max(0, x[0], z[0])) edge = Math.max(edge, exit);
+      rayInterval(blocks[i], half, outward.x, hitX);
+      rayInterval(blocks[i + 2], half, outward.z, hitZ);
+      const exit = Math.min(hitX[1], hitZ[1]);
+      if (exit >= Math.max(0, hitX[0], hitZ[0])) edge = Math.max(edge, exit);
     }
     return island.center.clone().addScaledVector(outward, edge).setY(1.25);
   }
@@ -566,8 +630,33 @@ export function makeRoute(from: Island, to: Island, fixtureOnly = false): Route 
   };
 }
 
-function rayInterval(center: number, half: number, direction: number): [number, number] {
-  if (direction === 0) return Math.abs(center) <= half ? [0, Infinity] : [Infinity, -Infinity];
+/** The terrace blocks of a recipe from the one reaching furthest from the centre to the one reaching least (cached per recipe). */
+const terraceOrders = new WeakMap<object, { order: Int32Array; reach: Float64Array }>();
+function terraceOrder(recipe: MeshedRecipe): { order: Int32Array; reach: Float64Array } {
+  let cached = terraceOrders.get(recipe);
+  if (!cached) {
+    const { blocks, terraceStart, terraceEnd } = recipe;
+    const all: [number, number][] = [];
+    for (let i = terraceStart; i < terraceEnd; i += 4) {
+      const half = blocks[i + 3] / 2;
+      all.push([i, Math.hypot(Math.abs(blocks[i]) + half, Math.abs(blocks[i + 2]) + half) + 1e-6]);
+    }
+    all.sort((a, b) => b[1] - a[1] || a[0] - b[0]);
+    cached = { order: Int32Array.from(all, (e) => e[0]), reach: Float64Array.from(all, (e) => e[1]) };
+    terraceOrders.set(recipe, cached);
+  }
+  return cached;
+}
+
+const hitX: [number, number] = [0, 0], hitZ: [number, number] = [0, 0];
+
+/** The interval of the ray along one axis inside [center - half, center + half], written into `out` (no allocation: it runs per candidate). */
+function rayInterval(center: number, half: number, direction: number, out: [number, number]): void {
+  if (direction === 0) {
+    if (Math.abs(center) <= half) { out[0] = 0; out[1] = Infinity; } else { out[0] = Infinity; out[1] = -Infinity; }
+    return;
+  }
   const a = (center - half) / direction, b = (center + half) / direction;
-  return [Math.min(a, b), Math.max(a, b)];
+  out[0] = Math.min(a, b);
+  out[1] = Math.max(a, b);
 }

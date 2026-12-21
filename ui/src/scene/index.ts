@@ -425,8 +425,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     } else {
       // N1: the overview keeps Main as big as the old layout did; whatever does not fit stays out of the frame.
       const choice = chooseOverview({ islands, routes: routes.values(), legacy: legacyBudget(), activeId: model?.activeAgentId ?? null,
-        focusId: focus, view, aspect: camera.aspect, tall: height >= 680, speaker,
-        all: import.meta.env.DEV && useCapturePose && pose === "overview" });
+        focusId: focus, view, aspect: camera.aspect, tall: height >= 680, speaker });
       to = choice.pose;
       framing = { rule: choice.rule, overBudget: choice.overBudget, used: choice.used, budget: choice.budget,
         everything: choice.everything, ids: choice.ids.length };

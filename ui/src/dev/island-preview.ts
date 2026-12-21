@@ -85,7 +85,7 @@ if (query.get("island") === "role") {
     ["product-discovery", "product", true], ["product-spec", "product", true], ["product-ux", "product", true],
     ["content-writer", "content", false],
   ];
-  world.setWorld({
+  const model: WorldModel = {
     ...preview, sessionId: "visual-equipos", title: "Equipos · 4 nudos", elapsedText: "",
     main: { ...preview.main, name: "Main" },
     islands: agents.map(([roleKey, team, done], index) => ({
@@ -93,5 +93,7 @@ if (query.get("island") === "role") {
       mark: done ? "done" as const : "wait" as const, startedAt: index + 1,
     })),
     activeAgentId: "role:software-engineer",
-  });
+  };
+  (window as unknown as { __ao: { world: () => WorldModel } }).__ao = { world: () => model };
+  world.setWorld(model);
 } else world.setWorld(preview);
