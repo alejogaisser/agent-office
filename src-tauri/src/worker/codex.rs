@@ -234,6 +234,7 @@ mod tests {
         let mut legacy = host.snapshot().sessions[0].clone();
         legacy.id = id.into();
         legacy.title = "Claude".into();
+        legacy.provider = None;
         let mut joined = Snapshot {
             sessions: vec![legacy.clone()],
             ..Snapshot::default()
@@ -242,7 +243,10 @@ mod tests {
         assert_eq!(joined.sessions.len(), 2);
         assert_eq!(joined.sessions[0], legacy);
         assert_eq!(joined.sessions[1].id, format!("codex:{id}"));
-        let serialized = serde_json::to_vec(&joined).unwrap();
+        let json = serde_json::to_value(&joined).unwrap();
+        assert!(json["sessions"][0].get("provider").is_none());
+        assert_eq!(json["sessions"][1]["provider"], "codex");
+        let serialized = serde_json::to_vec(&json).unwrap();
         assert_eq!(
             serde_json::from_slice::<Snapshot>(&serialized).unwrap(),
             joined

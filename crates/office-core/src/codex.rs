@@ -7,8 +7,8 @@ pub use incremental::{IncrementalReader, UpdateStats, UPDATE_BYTES};
 use crate::context::ContextView;
 use crate::line::ParseStats;
 use crate::model::{
-    Activity, AgentView, RoleTotal, SessionSource, SessionStatus, SessionView, Snapshot, Tokens,
-    WaitInfo, WaitReason,
+    Activity, AgentView, RoleTotal, SessionProvider, SessionSource, SessionStatus, SessionView,
+    Snapshot, Tokens, WaitInfo, WaitReason,
 };
 use crate::roles::{catalog, role_for, team_order};
 use crate::tail::MAX_LINE;
@@ -907,6 +907,7 @@ fn session(
         wait_detail: None,
         wait_tool_use_id: None,
         source: SessionSource::Mtime,
+        provider: Some(SessionProvider::Codex),
         started_at: root.started,
         last_activity_at,
         agents,

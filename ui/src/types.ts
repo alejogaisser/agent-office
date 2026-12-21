@@ -132,6 +132,7 @@ export interface SessionView {
   /** S13: `tool_use_id` of the oldest pending question (the hook's id); absent otherwise. */
   waitToolUseId?: string;
   source: "registry" | "mtime";
+  provider?: "claude" | "codex";
   startedAt: number;
   lastActivityAt: number;
   agents: AgentView[];

@@ -3,7 +3,8 @@ import { visibleDelta, visibleSnapshot } from "../ui/src/session-presentation.ts
 
 const uuid = "11111111-1111-4111-8111-111111111111";
 const legacy = { id: uuid, title: "Claude" };
-const codex = { id: "codex:" + uuid, title: "Codex" };
+const codex = { id: "codex:" + uuid, title: "Codex", provider: "codex" };
+const legacyCodex = { ...codex, provider: undefined };
 const agent = { id: "main" };
 const empty = {
   sessionsUpserted: [],
@@ -17,6 +18,7 @@ const mixed = { generatedAt: 1, sessions: [legacy, codex], error: null };
 
 assert.deepEqual(visibleSnapshot(mixed), { ...mixed, sessions: [legacy] });
 assert.equal(mixed.sessions.length, 2);
+assert.deepEqual(visibleSnapshot({ ...mixed, sessions: [legacy, legacyCodex] }).sessions, [legacy]);
 
 const codexOnly = {
   ...empty,
