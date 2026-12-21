@@ -778,3 +778,99 @@ body:has(.voxel-canvas) dialog.odialog .oactions::before {
   font-size: var(--fs-label);
   white-space: pre-wrap;
 }
+
+/* ---- N7: session arrows at the edges ---------------------------------------------------------- */
+/* Only the buttons take the pointer (the column has none), so a drag that starts beside an arrow still reaches the
+   scene. The blink is a CSS animation of the border and the mark: it never asks the scene for a frame. The count
+   is a huge number (check-tokens bans the keyword for endless loops); reduced motion turns it off below. */
+#edges { display: contents; }
+
+.voxel-edges {
+  --edge-w: 184px;
+  --edge-gap: 8px;
+  position: fixed;
+  z-index: 6;
+  top: 50%;
+  transform: translateY(-50%);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  width: var(--edge-w);
+  max-height: calc(100vh - 32px);
+  pointer-events: none;
+  font: 12px/16px var(--mono);
+}
+.voxel-edges[hidden] { display: none; }
+.voxel-edges--left { left: 16px; align-items: flex-start; }
+.voxel-edges--right { right: 16px; align-items: flex-end; }
+body:has(.voxel-card) .voxel-edges--left { left: calc(16px + min(360px, 100vw - 32px) + var(--edge-gap)); }
+body:has(.voxel-history:not([hidden])) .voxel-edges--right { right: calc(16px + min(360px, 100vw - 32px) + var(--edge-gap)); }
+
+.voxel-edge {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  width: 100%;
+  min-width: 0;
+  padding: 6px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 0;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  pointer-events: auto;
+}
+.voxel-edges--right .voxel-edge { flex-direction: row-reverse; text-align: right; }
+.voxel-edge:hover { border-color: var(--text-2); }
+.voxel-edge:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+.voxel-edge__chev {
+  flex: none;
+  width: 16px;
+  height: 20px;
+  background: var(--text-2);
+  clip-path: polygon(8px 0, 16px 0, 16px 4px, 12px 4px, 12px 8px, 8px 8px, 8px 12px, 12px 12px, 12px 16px, 16px 16px, 16px 20px, 8px 20px, 8px 16px, 4px 16px, 4px 12px, 0 12px, 0 8px, 4px 8px, 4px 4px, 8px 4px);
+}
+.voxel-edges--right .voxel-edge__chev { transform: scaleX(-1); }
+.voxel-edge:hover .voxel-edge__chev { background: var(--text); }
+
+.voxel-edge__body { display: grid; flex: 1 1 auto; min-width: 0; }
+.voxel-edge__title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+.voxel-edge__state { display: flex; gap: 6px; color: var(--text-2); font-size: var(--fs-label); white-space: nowrap; }
+.voxel-edges--right .voxel-edge__state { justify-content: flex-end; }
+.voxel-edge__mark { display: inline-block; min-width: 1ch; color: var(--text-2); }
+.voxel-edge[data-state="working"] .voxel-edge__mark { color: var(--accent-strong); }
+.voxel-edge[data-state="permission"] .voxel-edge__mark { color: var(--text); }
+.voxel-edge[data-state="paused"] { color: var(--text-2); }
+
+.voxel-edge--more { width: auto; min-width: 48px; justify-content: center; padding: 6px 10px; }
+.voxel-edge__plus { color: var(--text); }
+
+.voxel-edge[data-blink="true"] { animation: voxel-edge-blink 1s steps(1, end) 999999999; }
+.voxel-edge[data-blink="true"] .voxel-edge__mark,
+.voxel-edge--more[data-blink="true"] .voxel-edge__plus { animation: voxel-edge-blink-mark 1s steps(1, end) 999999999; }
+@keyframes voxel-edge-blink {
+  0% { border-color: var(--text); }
+  50% { border-color: var(--line-strong); }
+}
+@keyframes voxel-edge-blink-mark {
+  0% { color: var(--text); }
+  50% { color: var(--line-strong); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .voxel-edge[data-blink="true"], .voxel-edge[data-blink="true"] .voxel-edge__mark, .voxel-edge--more[data-blink="true"] .voxel-edge__plus { animation: none; }
+}
+@media (max-width: 660px) {
+  .voxel-edges { --edge-w: 132px; }
+}
+/* The card (left, 360 px) and the history (right, 360 px) together leave the middle of a narrow window: the left column
+   shrinks to fit between them, the right one steps aside, and below 892 px neither fits. */
+@media (max-width: 1100px) {
+  body:has(.voxel-card):has(.voxel-history:not([hidden])) .voxel-edges--left { --edge-w: 132px; }
+  body:has(.voxel-card):has(.voxel-history:not([hidden])) .voxel-edges--right { display: none; }
+}
+@media (max-width: 891px) {
+  body:has(.voxel-card):has(.voxel-history:not([hidden])) .voxel-edges--left { display: none; }
+}

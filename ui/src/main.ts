@@ -26,12 +26,14 @@ import {
   usageMark,
 } from "./ipc";
 import { createChat } from "./chat";
+import { createEdges } from "./edge-arrows"; // N7
 import { createHud } from "./hud";
 import { IslandCard } from "./island-card"; // N2
 import { createWorld } from "./scene";
 import { ControlUi } from "./control"; // S13
 import { OptionsTab } from "./options";
 import { Panel } from "./panel";
+import { adjacent, edgeInputs, edgeModel, neighbors, travelDir, type EdgeModel } from "./session-edges"; // N7
 import { sessionNames } from "./session-name"; // codex: use display names in the session rankings.
 import { Store } from "./store";
 import { StoryFeed } from "./story-feed";
@@ -77,6 +79,10 @@ function openCard(id: string): void {
   world.requestRender();
 }
 world.onPick(openCard);
+// N7: the session arrows live next to the canvas too (inside #stage); the signs dodge them (button.voxel-edge)
+const edgesRoot = document.getElementById("edges") ?? (canvas.parentElement ?? document.body).appendChild(Object.assign(document.createElement("div"), { id: "edges" }));
+const edges = createEdges(edgesRoot);
+let lastEdges: EdgeModel = edgeModel([], null);
 let ambientFps = 24; // graphics: fallback if the render setting is unavailable
 let quota: QuotaSnapshot | null = null;
 let resources: ResourceUsage | null = null; // N5
@@ -112,6 +118,7 @@ const options = new OptionsTab(() => drawLayer(), control);
 
 let worldSig = "";
 let lastWorld: WorldModel | null = null;
+let shownSession: string | null = null;
 function syncWorld(): void {
   const s = store.selected();
   const model = s ? worldModel(s, Date.now()) : null;
@@ -119,7 +126,45 @@ function syncWorld(): void {
   const sig = JSON.stringify(model);
   if (sig === worldSig) return;
   worldSig = sig;
-  world.setWorld(model);
+  // N7: a change of session travels toward the side of its arrow (the arrow, a notice, or a session that closed)
+  const prev = shownSession;
+  shownSession = model?.sessionId ?? null;
+  if (prev && model && prev !== model.sessionId) {
+    const fresh = edgeModel(edgeInputs(store.sessions.values()), store.selectedId).order;
+    world.setWorld(model, travelDir(fresh.includes(prev) ? fresh : lastEdges.order, prev, model.sessionId));
+  } else {
+    world.setWorld(model);
+  }
+}
+
+// N7: the layout of the nearest sessions is prepared in idle time; only when their structure changes, once a second at most
+const PRELOAD_MS = 1000;
+let preloadSig = "";
+let preloadAt = 0;
+let preloadTimer = 0;
+function structure(m: WorldModel): string {
+  return `${m.sessionId}|${[m.main, ...m.islands].map((i) => `${i.agentId}:${i.parentId ?? ""}:${i.roleKey}:${i.team ?? ""}`).join(",")}`;
+}
+function syncPreload(): void {
+  if (preloadTimer) return;
+  const now = Date.now();
+  const models = neighbors(lastEdges, 4).flatMap((id) => {
+    const s = store.sessions.get(id);
+    return s ? [worldModel(s, now)] : [];
+  });
+  const sig = models.map(structure).join("#");
+  if (sig === preloadSig) return;
+  const wait = preloadAt + PRELOAD_MS - now;
+  if (wait > 0) {
+    preloadTimer = window.setTimeout(() => {
+      preloadTimer = 0;
+      syncPreload();
+    }, wait);
+    return;
+  }
+  preloadSig = sig;
+  preloadAt = now;
+  world.preload(models);
 }
 
 let hudSig = "";
@@ -133,7 +178,12 @@ const hudHandlers: HudHandlers = {
 function renderHud(): void {
   const now = Date.now();
   const corner = cornerModel(store.selected(), quota, now, resources);
-  const bar = hotbarModel([...store.sessions.values()], store.selectedId, now);
+  const all = hotbarModel([...store.sessions.values()], store.selectedId, now);
+  // N7: with arrows the bar keeps only «Pausa» (the active sessions are the arrows)
+  lastEdges = edgeModel(edgeInputs(store.sessions.values()), store.selectedId);
+  edges.render(lastEdges, (id) => selectSession(id));
+  const bar = lastEdges.visible ? { ...all, active: [], visible: all.paused.length > 0 } : all;
+  syncPreload();
   lastCorner = corner;
   const sig = JSON.stringify([corner, bar]);
   if (sig === hudSig) return;
@@ -352,6 +402,18 @@ document.addEventListener("keydown", (e) => {
     e.preventDefault();
     card.close(); // N2: no layer and no dialog: Escape closes the island card
   }
+});
+// N7: Ctrl+left / Ctrl+right travels to the nearest session of that side (arrows turn, Shift+arrows pan)
+document.addEventListener("keydown", (e) => {
+  if (e.defaultPrevented || e.isComposing || !e.ctrlKey || e.shiftKey || e.altKey || e.metaKey) return;
+  if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+  if (layerKey !== null || document.querySelector("dialog[open]")) return;
+  const target = e.target instanceof HTMLElement ? e.target : null;
+  if (target?.closest("input, textarea, select, [contenteditable]")) return;
+  const id = adjacent(lastEdges, e.key === "ArrowLeft" ? "left" : "right");
+  if (!id) return;
+  e.preventDefault();
+  selectSession(id);
 });
 window.addEventListener("resize", () => world.resize());
 

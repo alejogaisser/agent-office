@@ -6,7 +6,7 @@
 // resetsAt, generatedAt) is an offset in ms from the script start (the same basis as `t`); it becomes epoch ms here.
 // Durations (workedMs, elapsedMs, sessionElapsedMs) are not shifted.
 //
-// Query: `fixture=islas`, `loop=1` (repeat), `speed=2` (play faster), `roles=1` (Fase 1.1: after the first run, each role
+// Query: `fixture=islas`, `loop=1` (repeat), `speed=2` (play faster), `sessions=N` (N7: 2-8, extra static sessions), `roles=1` (Fase 1.1: after the first run, each role
 // is called a second time: `islas-roles.ndjson`, offsets from the same script start; 6 relays). The script is the one
 // `simulate.mjs --scenario islas` plays (phases 1-6; `--repeat` plays the roles tail), plus `fixtureOnly` sibling legs
 // the real data never has.
@@ -123,6 +123,36 @@ function snapshotAsDelta(s: Snapshot): Delta {
   };
 }
 
+// N7: `&sessions=N` (2-8) adds N-2 static sessions cloned from fx-islas, so the edge arrows have company: ids fx-extra-<k>,
+// names «Proyecto <k>» (made up, never a prompt). k=1 and k=5 start before fx-islas, the others after; k=2 asks for a
+// permission, k=3 asks a question and the rest work. Without the parameter nothing changes.
+const extraCount = Math.min(8, Math.max(2, Math.floor(Number(query.get("sessions"))) || 2)) - 2;
+function extraSessions(sessions: Snapshot["sessions"]): Snapshot["sessions"] {
+  const from = sessions.find((x) => x.id === "fx-islas");
+  if (!from || extraCount === 0) return [];
+  return Array.from({ length: extraCount }, (_, i) => {
+    const k = i + 1;
+    const x = structuredClone(from);
+    const before = k % 4 === 1;
+    const steps = before ? Math.ceil(k / 4) : k - Math.ceil(k / 4);
+    x.id = `fx-extra-${k}`;
+    x.displayName = `Proyecto ${k}`;
+    x.title = `SECRET-TITLE ${k}`; // like a prompt: the arrows must never show it (test:edges)
+    x.project = `C:/sim/proyecto-${k}`;
+    x.cwd = x.project;
+    x.startedAt = from.startedAt + (before ? -1 : 1) * steps * 10 * 60_000;
+    x.lastActivityAt = from.lastActivityAt - 1000 * k;
+    x.status = k === 2 || k === 3 ? "waiting" : "working";
+    x.wait = k === 2 ? { reason: "permission", since: from.startedAt } : k === 3 ? { reason: "question", since: from.startedAt } : null;
+    x.waitDetail = k === 2
+      ? { kind: "tool", tool: "SECRET-DETAIL", command: null, target: null, truncated: false }
+      : k === 3
+        ? { kind: "questions", questions: [{ question: "Which option do you prefer?", header: "Option", multiSelect: false, options: [{ label: "Option A", description: null }] }] }
+        : null;
+    return x;
+  });
+}
+
 function play(first: boolean): void {
   base = Date.now();
   story = [];
@@ -130,8 +160,10 @@ function play(first: boolean): void {
   liveSkill = false;
   const snap = shift(head.snapshot!, base);
   for (const s of snap.sessions) for (const a of s.agents) decorate(a);
-  if (first) state.load(snap);
-  else emit(snapshotAsDelta(snap));
+  if (first) {
+    snap.sessions.push(...extraSessions(snap.sessions));
+    state.load(snap);
+  } else emit(snapshotAsDelta(snap));
   for (const m of rest) {
     timers.push(window.setTimeout(() => {
       if (m.snapshot) emit(decorated(snapshotAsDelta(shift(m.snapshot, base))));

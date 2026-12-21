@@ -352,6 +352,143 @@ try {
       for (const bad of ["SECRET-DESC", "SECRET-TOOL", "C:\\x", "SECRET-TITLE"]) ok(!json.includes(bad), `${id} leaks ${bad}`);
     }
   });
+
+  // ---- N7: the arrows at the edges (session-edges.ts is pure) ----
+  const outEdges = join(dir, "session-edges.mjs");
+  await esbuild.build({ entryPoints: [join(root, "ui/src/session-edges.ts")], bundle: true, format: "esm", platform: "node", outfile: outEdges, logLevel: "silent" });
+  const { edgeInputs, edgeModel, travelDir, adjacent, neighbors, EDGE_MAX_PER_SIDE } = await import(pathToFileURL(outEdges).href);
+  const inp = (id, startedAt, state = "working") => ({ id, title: `T-${id}`, detail: "", startedAt, state, source: "claude" });
+  const ids = (list) => list.map((a) => a.sessionId).join(",");
+  const sv = (id, startedAt, o = {}) => session([], { id, displayName: `Nombre ${id}`, project: `p-${id}`, startedAt, ...o });
+
+  check("n7-edges-order", () => {
+    const list = ["e", "c", "a", "d", "b", "f"].map((id, i) => inp(id, 100 + "abcdef".indexOf(id)));
+    const m = edgeModel(list, "c");
+    eq(ids(m.left), "b,a", "left: older, nearest first");
+    eq(ids(m.right), "d,e,f", "right: newer");
+    eq(m.visible, true);
+    eq(m.moreLeft + m.moreRight, 0);
+    eq(m.order.join(","), "a,b,c,d,e,f");
+    // same startedAt: by id
+    const tie = edgeModel([inp("b", 1), inp("a", 1), inp("c", 1)], "b");
+    eq(ids(tie.left), "a");
+    eq(ids(tie.right), "c");
+    // at most 3 per side, the rest counted
+    const many = Array.from({ length: 10 }, (_, i) => inp(`s${i}`, i));
+    const mid = edgeModel(many, "s5");
+    eq(EDGE_MAX_PER_SIDE, 3);
+    eq(ids(mid.left), "s4,s3,s2");
+    eq(mid.moreLeft, 2);
+    eq(mid.moreLeftId, "s1", "«+N» goes to the nearest hidden one");
+    eq(ids(mid.right), "s6,s7,s8");
+    eq(mid.moreRight, 1);
+    eq(mid.moreRightId, "s9");
+    eq(mid.left.map((a) => a.rank).join(","), "0,1,2");
+    eq(mid.left.every((a) => a.side === "left") && mid.right.every((a) => a.side === "right"), true);
+    // stale, closed and idle are out; working, waits and pause are in (the filter is the hotbar's)
+    const sessions = [
+      sv("old", 1, { stale: "quiet" }),
+      sv("closed", 2, { status: "closed" }),
+      sv("work", 3),
+      sv("perm", 4, { status: "waiting", wait: { reason: "permission", since: NOW } }),
+      sv("ask", 5, { status: "waiting", wait: { reason: "question", since: NOW } }),
+      sv("rest", 6, { status: "waiting", wait: { reason: "finished", since: NOW } }),
+      sv("idle", 7, { status: "idle" }),
+      sv("me", 8),
+    ];
+    const f = edgeModel(edgeInputs(sessions), "me");
+    eq(ids(f.left), "rest,ask,perm", "idle, old and closed are not arrows");
+    eq(f.moreLeft, 1);
+    eq(f.moreLeftId, "work");
+    eq(f.order.join(","), "old,closed,work,perm,ask,rest,idle,me", "the order keeps the hidden ones");
+    // a selected session that is not in the list (old) still places the others
+    const oldSel = edgeModel(edgeInputs(sessions), "old");
+    eq(ids(oldSel.right), "work,perm,ask", "a stale selected one still has neighbours");
+    eq(edgeModel(edgeInputs(sessions), "idle").left.length, 3);
+    // no selection, one session, selection unknown: nothing to show
+    eq(edgeModel(list, null).visible, false);
+    eq(edgeModel(list, "zzz").visible, false);
+    eq(edgeModel([inp("a", 1)], "a").visible, false);
+    eq(edgeModel([], null).visible, false);
+    eq(edgeModel([inp("a", 1), inp("b", 2, "idle")], "a").visible, false, "the only other one is idle");
+  });
+
+  check("n7-edges-state", () => {
+    const m = edgeModel([inp("p", 1, "permission"), inp("q", 2, "question"), inp("w", 3, "working"), inp("z", 4, "paused"), inp("me", 5)], "me");
+    const by = Object.fromEntries(m.left.map((a) => [a.sessionId, a]));
+    eq(by.z.state, "paused");
+    eq(by.z.stateText, "en pausa");
+    eq(by.w.stateText, "trabajando");
+    eq(by.q.stateText, "pregunta");
+    eq(by.q.blink, false, "the question does not blink");
+    eq(by.w.blink, false);
+    eq(by.z.blink, false);
+    // the fourth is hidden: p asks for a permission
+    eq(m.left.length, 3);
+    eq(m.moreLeft, 1);
+    eq(m.moreBlinkLeft, true);
+    const m2 = edgeModel([inp("p", 1, "permission"), inp("a", 2), inp("b", 3), inp("c", 4), inp("me", 5)], "me");
+    eq(ids(m2.left), "c,b,a");
+    eq(m2.moreBlinkLeft, true, "a hidden permission blinks «+N»");
+    eq(m2.left.every((a) => !a.blink), true);
+    const m3 = edgeModel([inp("p", 1, "permission"), inp("me", 2)], "me");
+    eq(m3.left[0].state, "permission");
+    eq(m3.left[0].blink, true);
+    eq(m3.left[0].stateText, "pide permiso");
+    eq(m3.moreBlinkLeft, false);
+    // the wait wins over the work (a session that works and asks)
+    const s = [sv("x", 1, { status: "working", wait: { reason: "permission", since: NOW } }), sv("y", 2, { status: "working", wait: { reason: "question", since: NOW } }), sv("me", 3)];
+    const f = edgeModel(edgeInputs(s), "me");
+    eq(f.left.find((a) => a.sessionId === "x").state, "permission");
+    eq(f.left.find((a) => a.sessionId === "y").state, "question");
+    eq(f.left.find((a) => a.sessionId === "x").blink, true);
+    eq(m3.left[0].aria, "Ir a la sesión T-p: pide permiso");
+    const named = edgeInputs([sv("n", 1)])[0];
+    eq(named.title, "Nombre n");
+    eq(named.detail, "p-n");
+    eq(named.source, "claude");
+  });
+
+  check("n7-edges-privacy", () => {
+    const secretAgent = agent("a1", "arch", { description: "SECRET-AGENT", target: "SECRET-TARGET", toolName: "SECRET-TOOL" });
+    const mk = (id, startedAt, o) => ({
+      ...session([secretAgent], { id, startedAt, title: "SECRET-TITLE", displayName: `Nombre ${id}`, project: `proy-${id}`, ...o }),
+      waitDetail: { kind: "tool", tool: "SECRET-DETAIL", command: "SECRET-COMMAND", target: "SECRET-TARGET", truncated: false },
+    });
+    const sessions = [
+      mk("a", 1, { status: "waiting", wait: { reason: "permission", since: NOW } }),
+      mk("b", 2),
+      mk("c", 3, { status: "waiting", wait: { reason: "finished", since: NOW } }),
+      mk("d", 4, { displayName: null, project: "C:\\work\\solo" }),
+      mk("e", 5),
+    ];
+    for (const sel of ["a", "c", "e"]) {
+      const json = JSON.stringify(edgeModel(edgeInputs(sessions), sel));
+      ok(!json.includes("SECRET"), `the model for ${sel} leaks: ${json.slice(0, 120)}`);
+    }
+    ok(JSON.stringify(edgeModel(edgeInputs(sessions), "e")).includes("solo"), "the project name does show when there is no display name");
+  });
+
+  check("n7-edges-travel", () => {
+    const order = ["a", "b", "c", "d"];
+    eq(travelDir(order, "b", "d"), 1);
+    eq(travelDir(order, "c", "a"), -1);
+    eq(travelDir(order, "zz", "a"), 1, "unknown origin");
+    eq(travelDir(order, "a", "zz"), 1, "unknown destination");
+    eq(travelDir(order, "a", "a"), 1);
+    const m = edgeModel(["a", "b", "c", "d", "e", "f", "g"].map((id, i) => inp(id, i)), "d");
+    eq(adjacent(m, "right"), "e");
+    eq(adjacent(m, "left"), "c");
+    eq(adjacent(m, "right"), m.right[0].sessionId);
+    const end = edgeModel(["a", "b", "c"].map((id, i) => inp(id, i)), "c");
+    eq(adjacent(end, "right"), null, "no one at the extreme");
+    eq(adjacent(end, "left"), "b");
+    eq(neighbors(m, 4).join(","), "e,c,f,b", "right and left alternate, the nearest first");
+    eq(neighbors(m, 1).join(","), "e");
+    eq(neighbors(m, 10).join(","), "e,c,f,b,g,a");
+    eq(neighbors(end, 4).join(","), "b,a");
+    eq(neighbors(edgeModel([], null), 4).length, 0);
+  });
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }
