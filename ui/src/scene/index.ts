@@ -18,7 +18,7 @@ import { buildRoleBatch, isMeshBatch, type MeshBatch, type MeshRequest } from ".
 import type { IslandMetrics } from "./baked/grid.mjs";
 import type { KitCatalogMetrics } from "../dev/kit-catalog";
 import {
-  chooseOverview, createIsland, hubModels, isHub, legacyFitPoints, makeRoute, pathLegs, routeKey, terraceGapRatio,
+  chooseOverview, createIsland, hubModels, isHub, legacyFitPoints, makeRoute, pathLegs, routeKey, terraceGapRatio, warmTerraceOrder,
   type Island, type LegacyFit, type OverviewChoice, type Route,
 } from "./voxel-layout";
 import { voxelKinds, voxelMaterial, voxelTraceMaterial, type VoxelKind } from "./voxel-materials";
@@ -362,6 +362,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       root.className = "voxel-label";
       root.dataset.agentId = agent.agentId;
       root.dataset.main = String(main);
+      // N1 ciclo 2: out of layout until placeLabels first measures it (its text shaping costs 2-4 ms in the add that brings it)
+      root.style.display = "none";
       const title = document.createElement("span");
       title.className = "voxel-label-title";
       const meta = document.createElement("span");
@@ -556,6 +558,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       }
       const x = (project.x + 1) * width / 2;
       const y = (1 - project.y) * height / 2;
+      root.style.display = "";
       if (!label.width) {
         label.width = root.offsetWidth;
         label.height = root.offsetHeight;
@@ -1650,6 +1653,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       agents.prepare("main", recipes.get("observatorio")!);
       // fixes-e: the other recipes' walkable cells (~25 ms each) here too, not on the first frame of an add.
       for (const recipe of recipes.values()) if (recipe.id !== HUB_RECIPE) agents.warm(recipe);
+      // N1 ciclo 2: the terrace order of every recipe (bridges) here too, not on the add that brings a hub and its first agent.
+      for (const recipe of recipes.values()) { warmTerraceOrder(recipe); life.warm(recipe); }
       uploadTextures();
       // fixes-e: the other recipes go up a few MB per frame behind whatever an island is waiting for; Main is up already.
       if (!qaStageAll && qaPrefetch) meshes.prefetch(recipes.values());

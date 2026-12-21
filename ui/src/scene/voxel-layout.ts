@@ -468,9 +468,23 @@ export function legacyFitPoints(main: Island, models: IslandModel[], recipeOf: (
   const points = framed.flatMap(islandBounds);
   for (const island of placed) {
     const parent = byId.get(island.model.parentId ?? "");
-    if (parent && ids.has(parent.model.agentId) && ids.has(island.model.agentId)) points.push(...makeRoute(parent, island).points);
+    if (parent && ids.has(parent.model.agentId) && ids.has(island.model.agentId)) points.push(...legacyRoute(parent, island).points);
   }
   return Object.assign(points, { speaker: byId.get(focus.focusId ?? "")?.center });
+}
+
+/** The bridges of the legacy fit, kept while the same two islands sit at the same places (every add asks for all of them again). */
+const legacyRoutes = new Map<string, Route>();
+function legacyRoute(from: Island, to: Island): Route {
+  const key = [from.model.agentId, from.recipe.id, from.center.x, from.center.y, from.center.z,
+    to.model.agentId, to.recipe.id, to.center.x, to.center.y, to.center.z].join("|");
+  let route = legacyRoutes.get(key);
+  if (!route) {
+    if (legacyRoutes.size >= 256) legacyRoutes.clear();
+    route = makeRoute(from, to);
+    legacyRoutes.set(key, route);
+  }
+  return route;
 }
 
 export interface OverviewInput {
@@ -646,6 +660,11 @@ function terraceOrder(recipe: MeshedRecipe): { order: Int32Array; reach: Float64
     terraceOrders.set(recipe, cached);
   }
   return cached;
+}
+
+/** Works out the terrace order of a recipe ahead of its first bridge (boot warm-up): the sort is the cost of a cold `makeRoute`. */
+export function warmTerraceOrder(recipe: MeshedRecipe): void {
+  terraceOrder(recipe);
 }
 
 const hitX: [number, number] = [0, 0], hitZ: [number, number] = [0, 0];
