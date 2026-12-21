@@ -81,7 +81,7 @@ const sub = (w, key) => w.islands.find((i) => i.agentId === `role:${ROLES[key].k
 
 try {
   await esbuild.build({ entryPoints: [join(root, "ui/src/view-models.ts")], bundle: true, format: "esm", platform: "node", outfile: out, logLevel: "silent" });
-  const { worldModel, islandIdOf, islandRelay, resourceLines, cornerModel, contextLine, contextTitle } = await import(pathToFileURL(out).href);
+  const { worldModel, islandIdOf, islandRelay, resourceLines, cornerModel, contextLine, contextTitle, islandCard, modelLabel, skillLabel } = await import(pathToFileURL(out).href);
 
   check("merge", () => {
     const one = session([agent("t1", "tester")]);
@@ -277,6 +277,80 @@ try {
     const base = session([agent("t1", "tester")]);
     const withCtx = { ...base, context: cv(245002, 400000, 61, "ok") };
     eq(JSON.stringify(worldModel(withCtx, NOW)), JSON.stringify(worldModel(base, NOW)));
+  });
+
+  // ---- N2: the island card ----
+  const plug = (r, plugin) => ({ ...ROLES[r], plugin });
+  check("n2-island-card", () => {
+    // Main: its model and its skills, no plugin
+    const s = session([], {});
+    s.agents[0].model = "claude-opus-5-5-20261201";
+    s.agents[0].skills = ["gaisser-agents:software-team", "pdf"];
+    const m = islandCard(s, "main", NOW);
+    eq(m.kind, "main");
+    eq(m.plugin, null);
+    eq(m.agentName, null);
+    eq(m.usedModel, "claude-opus-5-5");
+    eq(m.skills.join(","), "pdf,software-team");
+    eq(m.title, worldModel(s, NOW).main.name);
+    // a role of a plugin: texts of the sign, plugin and name, union of the instances and of the role total
+    const a1 = agent("a1", "arch", { role: plug("arch", "gaisser-agents"), model: "claude-sonnet-5-5", skills: ["gaisser-agents:x", "y"], activity: "done" });
+    const a2 = agent("a2", "arch", { role: plug("arch", "gaisser-agents"), model: "<synthetic>", skills: ["y", "z"], startedAt: NOW - 5 * MIN, activity: "running", activitySince: NOW - MIN });
+    const w = session([a1, a2], { roleTotals: [{ ...rt("software-architect", 2, 0, 0), skills: ["gaisser-agents:old"] }] });
+    const r = islandCard(w, "role:software-architect", NOW);
+    const isl = sub(worldModel(w, NOW), "arch");
+    eq(r.kind, "plugin");
+    eq(r.plugin, "gaisser-agents");
+    eq(r.agentName, "software-architect");
+    eq(r.title, isl.name);
+    eq(r.statusText, isl.statusText);
+    eq(r.timeText, isl.timeText);
+    eq(r.tokensText, isl.tokensText);
+    eq(r.mark, "work");
+    eq(r.usedModel, null, "the representative is the working one, with a synthetic model");
+    eq(r.skills.join(","), "old,x,y,z");
+    eq(r.skillsPartial, false);
+    // a built-in: no plugin
+    const b = islandCard(session([agent("t1", "tester")]), "role:software-test-engineer", NOW);
+    eq(b.kind, "builtin");
+    eq(b.plugin, null);
+    eq(b.agentName, "software-test-engineer");
+    eq(b.skills.length, 0);
+    // partial reading
+    const p = session([agent("t1", "tester")], { roleTotals: [{ ...rt("software-test-engineer", 1, 0, 0), tokensPartial: true }] });
+    eq(islandCard(p, "role:software-test-engineer", NOW).skillsPartial, true);
+    // unknown islands and hubs have no card
+    eq(islandCard(w, "role:nope", NOW), null);
+    eq(islandCard(w, "hub:software", NOW), null);
+    eq(islandCard(null, "main", NOW), null);
+  });
+
+  check("n2-model-label", () => {
+    eq(modelLabel("claude-opus-5-5-20261201"), "claude-opus-5-5");
+    eq(modelLabel("claude-opus-5-5"), "claude-opus-5-5");
+    eq(modelLabel("<synthetic>"), null);
+    eq(modelLabel("gpt-x"), null);
+    eq(modelLabel(""), null);
+    eq(modelLabel(null), null);
+    eq(modelLabel("claude"), null);
+    eq(modelLabel("claude-Opus"), null);
+    eq(modelLabel("claude-" + "a".repeat(41)), null);
+  });
+
+  check("n2-skill-label", () => {
+    eq(skillLabel("a:b:c"), "c");
+    eq(skillLabel("pdf"), "pdf");
+    eq(skillLabel("gaisser-agents:software-team"), "software-team");
+  });
+
+  check("n2-card-privacy", () => {
+    const secret = { description: "SECRET-DESC", target: "C:\\x", toolName: "SECRET-TOOL" };
+    const s = session([agent("a1", "arch", { ...secret, role: plug("arch", "gaisser-agents"), skills: ["p:q"] })], { title: "SECRET-TITLE", displayName: "SECRET-TITLE" });
+    s.agents[0] = { ...s.agents[0], ...secret };
+    for (const id of ["main", "role:software-architect"]) {
+      const json = JSON.stringify(islandCard(s, id, NOW));
+      for (const bad of ["SECRET-DESC", "SECRET-TOOL", "C:\\x", "SECRET-TITLE"]) ok(!json.includes(bad), `${id} leaks ${bad}`);
+    }
   });
 } finally {
   rmSync(dir, { recursive: true, force: true });

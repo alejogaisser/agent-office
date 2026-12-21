@@ -3,7 +3,7 @@ import type { QuotaUpdate } from "./types";
 import type { OptionsStatus } from "./types"; // S8
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { listen as tauriListen, type UnlistenFn } from "@tauri-apps/api/event";
-import type { Delta, ResourceUsage, Snapshot, StoryView } from "./types";
+import type { AgentCard, Delta, ResourceUsage, Snapshot, StoryView } from "./types";
 
 // Fase 1: in DEV only, `?fixture=islas` swaps the host for a scripted fake (dev/fixture.ts). In production the
 // condition is a constant false, so the dynamic import and the script are dropped from the bundle.
@@ -67,6 +67,11 @@ export function dismissSession(sessionId: string): Promise<boolean> {
 /** Fase 1: the story of one session (ids and numbers; the chat lines are templates). Null when unknown. */
 export function getStory(sessionId: string): Promise<StoryView | null> {
   return invoke<StoryView | null>("get_story", { sessionId });
+}
+
+/** N2: the definition of an agent in the installed plugin, read on demand (once per card opening, never per delta). */
+export function getAgentCard(plugin: string | null, name: string): Promise<AgentCard> {
+  return invoke<AgentCard>("get_agent_card", { plugin, name });
 }
 
 export type UsageAction = "card" | "pill" | "marker" | "tab" | "goto-claude";

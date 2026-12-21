@@ -1,0 +1,237 @@
+// N2: the island card. A plate (same look as the corner block and the island signs) with what an agent does,
+// its model, the skills it called and its prompt, folded. The description, the model and the prompt come from
+// the agent's definition in the installed plugin (`get_agent_card`, read once per opening, never per delta);
+// the state, the used model and the skill names come from the session model. Only `textContent`: nothing here
+// is ever parsed as markup, and no path reaches the screen.
+import type { AgentCard } from "./types";
+import { el } from "./ui-kit";
+import type { IslandCardModel } from "./view-models";
+
+const MARKS = { work: "●", wait: "○", done: "✓" } as const;
+
+const TEXT = {
+  loading: "Leyendo el plugin…",
+  main: "El agente principal de la sesión. No tiene definición en un plugin.",
+  builtin: "Agente integrado de Claude Code: no tiene definición en un plugin.",
+  missing: "No encontré su definición en los plugins instalados.",
+  unreadable: "No pude leer su definición.",
+  notInstalled: "Su plugin no está instalado.",
+  outside: "Su plugin está fuera de ~/.claude/plugins: no lo leo.",
+  noDescription: "Su definición no trae descripción.",
+  noSkills: "Ninguna por ahora",
+  partial: "Puede faltar alguna: la sesión se leyó en parte.",
+  truncated: "Recortado a 32 KB.",
+} as const;
+
+export interface CardTimings {
+  openMs: number[];
+  updateMs: number[];
+  promptMs: number[];
+  /** The definition arriving and painting (the answer of `get_agent_card`). */
+  arriveMs: number[];
+}
+
+type Fetcher = (plugin: string | null, name: string) => Promise<AgentCard>;
+type Def = AgentCard | "loading";
+
+const kb = (bytes: number): string => `${(bytes / 1024).toFixed(1).replace(".", ",")} KB`;
+
+export class IslandCard {
+  private model: IslandCardModel | null = null;
+  private def: Def | null = null;
+  private sig = "";
+  private token = 0;
+  private closers: Array<() => void> = [];
+  private promptOpen = false;
+  private promptFilled = false;
+  private readonly t: CardTimings = { openMs: [], updateMs: [], promptMs: [], arriveMs: [] };
+
+  private box: HTMLElement | null = null;
+  private parts!: {
+    mark: HTMLElement; title: HTMLElement; meta: HTMLElement; what: HTMLElement; model: HTMLElement;
+    skills: HTMLElement; skillsNote: HTMLElement; prompt: HTMLElement;
+  };
+
+  constructor(private readonly root: HTMLElement, private readonly fetchDef: Fetcher) {}
+
+  get openId(): string | null {
+    return this.model?.islandId ?? null;
+  }
+
+  onClose(cb: () => void): void {
+    this.closers.push(cb);
+  }
+
+  /** DEV only: the cost of each opening, update and prompt unfolding, in ms (`performance.now`, layout forced). */
+  timings(): CardTimings {
+    return { openMs: [...this.t.openMs], updateMs: [...this.t.updateMs], promptMs: [...this.t.promptMs], arriveMs: [...this.t.arriveMs] };
+  }
+
+  open(m: IslandCardModel): void {
+    if (this.model?.islandId === m.islandId) {
+      this.update(m);
+      return;
+    }
+    const started = performance.now();
+    const token = ++this.token;
+    this.model = m;
+    this.sig = JSON.stringify(m);
+    this.promptOpen = false;
+    this.promptFilled = false;
+    this.build();
+    if (m.kind === "main") {
+      this.def = null;
+    } else {
+      this.def = "loading";
+      this.fetchDef(m.plugin, m.agentName!).then(
+        (card) => this.arrive(token, card),
+        () => this.arrive(token, { status: "unreadable", description: null, model: null, prompt: null, promptBytes: 0, promptTruncated: false, plugin: null, version: null }),
+      );
+    }
+    this.paint();
+    this.measure(this.t.openMs, started);
+  }
+
+  update(m: IslandCardModel | null): void {
+    if (!m) {
+      this.close();
+      return;
+    }
+    if (!this.model || m.islandId !== this.model.islandId) return;
+    const sig = JSON.stringify(m);
+    if (sig === this.sig) return;
+    const started = performance.now();
+    this.sig = sig;
+    this.model = m;
+    this.paint();
+    this.measure(this.t.updateMs, started);
+  }
+
+  close(): void {
+    if (!this.model) return;
+    this.token++;
+    this.model = null;
+    this.def = null;
+    this.sig = "";
+    this.box = null;
+    this.root.replaceChildren();
+    for (const cb of this.closers) cb();
+  }
+
+  private measure(into: number[], started: number): void {
+    if (!import.meta.env.DEV) return;
+    this.box?.getBoundingClientRect(); // layout and text shaping count: that is what the user waits for
+    into.push(performance.now() - started);
+  }
+
+  private arrive(token: number, card: AgentCard): void {
+    if (token !== this.token || !this.model) return; // the card moved on to another island, or closed
+    const started = performance.now();
+    this.def = card;
+    this.paint();
+    this.measure(this.t.arriveMs, started);
+  }
+
+  private build(): void {
+    const mark = el("span", "voxel-card__mark");
+    mark.setAttribute("aria-hidden", "true");
+    const title = el("h2", "voxel-card__title");
+    title.id = "voxel-card-title";
+    const close = el("button", "voxel-card__close", "Cerrar");
+    close.type = "button";
+    close.setAttribute("aria-label", "Cerrar la ficha");
+    close.addEventListener("click", () => this.close());
+    const head = el("header", "voxel-card__head");
+    head.append(mark, title, close);
+    const meta = el("p", "voxel-card__meta");
+    const what = el("p", "voxel-card__text");
+    const model = el("p", "voxel-card__text");
+    const skills = el("div", "voxel-card__skills");
+    const skillsNote = el("p", "voxel-card__note");
+    const prompt = el("div", "voxel-card__sec");
+    const box = el("section", "voxel-card");
+    box.setAttribute("role", "dialog");
+    box.setAttribute("aria-modal", "false");
+    box.setAttribute("aria-labelledby", "voxel-card-title");
+    box.append(
+      head, meta,
+      this.section("Qué hace", what),
+      this.section("Modelo", model),
+      this.section("Skills usadas", skills, skillsNote),
+      prompt,
+    );
+    this.box = box;
+    this.parts = { mark, title, meta, what, model, skills, skillsNote, prompt };
+    this.root.replaceChildren(box);
+  }
+
+  private section(label: string, ...body: HTMLElement[]): HTMLElement {
+    const sec = el("div", "voxel-card__sec");
+    sec.append(el("h3", "voxel-card__label", label), ...body);
+    return sec;
+  }
+
+  private paint(): void {
+    const m = this.model;
+    const box = this.box;
+    if (!m || !box) return;
+    const p = this.parts;
+    box.dataset.mark = m.mark;
+    p.mark.textContent = MARKS[m.mark];
+    p.title.textContent = m.title;
+    p.meta.textContent = `${m.statusText} · ${m.timeText} · ${m.tokensText}`;
+    const def = this.def;
+    const card = def && def !== "loading" ? def : null;
+    p.what.textContent = m.kind === "main" ? TEXT.main : this.whatText(def);
+    const models = [card?.model ? `${card.model} en el plugin` : null, m.usedModel ? `${m.usedModel} en uso` : null].filter(Boolean);
+    p.model.textContent = models.length ? models.join(" · ") : "Sin dato todavía";
+    p.skills.replaceChildren(...(m.skills.length ? m.skills.map((s) => el("span", "voxel-card__skill", s)) : [el("span", "voxel-card__none", TEXT.noSkills)]));
+    p.skillsNote.textContent = m.skillsPartial ? TEXT.partial : "";
+    p.skillsNote.hidden = !m.skillsPartial;
+    this.paintPrompt(card);
+  }
+
+  private whatText(def: Def | null): string {
+    if (!def || def === "loading") return TEXT.loading;
+    switch (def.status) {
+      case "ok": return def.description || TEXT.noDescription;
+      case "builtin": return TEXT.builtin;
+      case "missing": return TEXT.missing;
+      case "unreadable": return TEXT.unreadable;
+      case "notInstalled": return TEXT.notInstalled;
+      case "outside": return TEXT.outside;
+    }
+  }
+
+  /** The prompt block exists only for a definition that came back with a prompt; its text is set on first unfolding. */
+  private paintPrompt(card: AgentCard | null): void {
+    const host = this.parts.prompt;
+    if (!card || card.status !== "ok" || card.prompt === null) {
+      host.replaceChildren();
+      host.hidden = true;
+      return;
+    }
+    if (!host.hidden && host.firstChild && host.dataset.bytes === String(card.promptBytes)) return;
+    host.hidden = false;
+    host.dataset.bytes = String(card.promptBytes);
+    const details = el("details", "voxel-card__details");
+    const summary = el("summary", "voxel-card__summary", `Ver prompt · ${kb(card.promptBytes)}`);
+    const pre = el("pre", "voxel-card__prompt");
+    details.open = this.promptOpen;
+    details.append(summary, pre);
+    const fill = (): void => {
+      if (this.promptFilled) return;
+      const started = performance.now();
+      pre.textContent = card.prompt;
+      this.promptFilled = true;
+      this.measure(this.t.promptMs, started);
+    };
+    details.addEventListener("toggle", () => {
+      this.promptOpen = details.open;
+      if (details.open) fill();
+    });
+    const notes = [card.plugin ? `De ${card.plugin}${card.version ? ` ${card.version}` : ""}, solo lectura.` : null, card.promptTruncated ? TEXT.truncated : null]
+      .filter((x): x is string => x !== null);
+    host.replaceChildren(details, ...notes.map((n) => el("p", "voxel-card__note", n)));
+  }
+}

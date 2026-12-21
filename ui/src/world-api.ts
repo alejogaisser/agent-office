@@ -36,6 +36,11 @@ export interface WorldApi {
   setAmbient(fps: number, on: boolean): void;
   setMinimized(m: boolean): void;
   requestRender(): void;
+  /**
+   * N2: a click on an island or on its sign (left button, no modifiers, no drag) reports the island id (`main` or
+   * `role:<key>`). A team hub reports nothing. A double click still flies to the island.
+   */
+  onPick(cb: (islandId: string) => void): void;
   resize(): void;
   debug(): WorldDebug;
 }

@@ -28,6 +28,8 @@ export interface RoleInfo {
   color: string;
   team: string | null;
   room: string;
+  /** N2: the plugin the agent type came from (`gaisser-agents` in `gaisser-agents:software-architect`); absent for Main and built-ins. */
+  plugin?: string | null;
 }
 
 export interface AgentView {
@@ -46,6 +48,8 @@ export interface AgentView {
   spawnDepth: number;
   /** Counted tokens in tenths (5-hour formula): (input + cacheWrite + output) * 10 + cacheRead. */
   countedTenths?: number;
+  /** N2: names of the skills it called (the card shows the part after the last `:`); never text. */
+  skills?: string[];
 }
 
 export type TaskStatus = "pending" | "in_progress" | "completed";
@@ -116,6 +120,8 @@ export interface RoleTotal {
   doneWorkedMs: number;
   countedTenths: number;
   tokensPartial: boolean;
+  /** N2: union of the skill names of every instance of the role. */
+  skills?: string[];
 }
 
 export interface SessionView {
@@ -446,4 +452,19 @@ export type UndoVariant = "exact" | "edited" | "equivalent" | "missing";
 export interface UndoOutcome {
   variant: UndoVariant;
   wrote: boolean;
+}
+
+/** N2: how the plugin lookup of an agent definition ended (mirror of `agent_def::CardStatus`, camelCase). */
+export type CardStatus = "ok" | "builtin" | "notInstalled" | "missing" | "outside" | "unreadable";
+
+/** N2: the definition of an agent in the installed plugin (mirror of `agent_def::AgentCard`). Never has a path. */
+export interface AgentCard {
+  status: CardStatus;
+  description: string | null;
+  model: string | null;
+  prompt: string | null;
+  promptBytes: number;
+  promptTruncated: boolean;
+  plugin: string | null;
+  version: string | null;
 }

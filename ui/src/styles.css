@@ -706,3 +706,74 @@ body:has(.voxel-canvas) dialog.odialog .oactions::before {
 .voxel-corner__ctx[data-level="warn"] > .voxel-corner__ctxbar > .voxel-corner__ctxfill { background: var(--ctx-warn); }
 .voxel-corner__ctx[data-level="high"] > .voxel-corner__ctxbar > .voxel-corner__ctxfill { background: var(--ctx-high); }
 .voxel-corner__res { display: grid; gap: var(--space-1); border-top: var(--hair) solid var(--line-strong); padding-top: var(--space-1); margin-top: var(--space-1); color: var(--text-2); font-size: var(--fs-label); }
+
+/* N2: the island card, a plate in the style of the corner block and the island signs (top left, the one free corner). */
+#island-card { display: contents; }
+
+.voxel-card {
+  position: fixed;
+  z-index: 7;
+  left: 16px;
+  top: 16px;
+  display: grid;
+  gap: var(--space-3);
+  width: min(360px, calc(100vw - 32px));
+  max-height: calc(100vh - 200px);
+  overflow: auto;
+  padding: 9px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 0;
+  background: var(--surface);
+  color: var(--text);
+  font: 13px/1.4 var(--mono);
+  text-align: left;
+  overflow-wrap: anywhere;
+  pointer-events: auto;
+}
+
+.voxel-card :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+.voxel-card__head { display: flex; align-items: baseline; gap: 6px; }
+.voxel-card__mark { color: var(--voxel-wait); }
+.voxel-card[data-mark="work"] .voxel-card__mark { color: var(--accent-strong); }
+.voxel-card[data-mark="done"] .voxel-card__mark { color: var(--text); }
+.voxel-card__title { flex: 1; min-width: 0; margin: 0; font: inherit; font-size: 14px; font-weight: 400; }
+
+.voxel-card__close {
+  flex: none;
+  padding: 0 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: 0;
+  background: var(--surface);
+  color: var(--text-2);
+  font: inherit;
+  font-size: var(--fs-label);
+  cursor: pointer;
+}
+.voxel-card__close:hover { background: var(--surface-2); border-color: var(--text-2); }
+
+.voxel-card__meta,
+.voxel-card__text,
+.voxel-card__note { margin: 0; }
+.voxel-card__meta { color: var(--text-2); font-size: var(--fs-label); }
+.voxel-card__note { color: var(--text-2); font-size: var(--fs-label); }
+
+.voxel-card__sec { display: grid; gap: var(--space-1); border-top: var(--hair) solid var(--line-strong); padding-top: var(--space-2); }
+.voxel-card__label { margin: 0; color: var(--text-2); font: inherit; font-size: var(--fs-label); font-weight: 400; }
+
+.voxel-card__skills { display: flex; flex-wrap: wrap; gap: var(--space-1); }
+.voxel-card__skill { padding: 0 6px; border: 1px solid var(--line); color: var(--text); font-size: var(--fs-label); }
+.voxel-card__none { color: var(--text-2); }
+
+.voxel-card__summary { color: var(--text); cursor: pointer; }
+.voxel-card__prompt {
+  max-height: 40vh;
+  margin: var(--space-2) 0 0;
+  overflow: auto;
+  border-top: var(--hair) solid var(--line);
+  padding-top: var(--space-2);
+  color: var(--text-2);
+  font: inherit;
+  font-size: var(--fs-label);
+  white-space: pre-wrap;
+}
