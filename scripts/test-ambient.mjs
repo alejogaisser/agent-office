@@ -940,7 +940,8 @@ const cases = {
     try {
       await page.clock.runFor(3000);
       const s = await stats(page);
-      const far = s.details.filter((d) => d.level === "far").map((d) => d.id);
+      // N1: the hubs ("hub:<team>") are islands of the scene but not agents: only agent islands count here
+      const far = s.details.filter((d) => d.level === "far" && !d.id.startsWith("hub:")).map((d) => d.id);
       expect(far.length > 0, `sin islas far (${JSON.stringify(s.lod)})`);
       const wet = s.spray.islands.filter((i) => far.includes(i.id)).map((i) => i.id);
       expect(!wet.length, `gotas en islas far: ${wet.join(",")}`);
@@ -1006,24 +1007,56 @@ const cases = {
       const { context, page } = await open(browser);
       try {
         const s = await stats(page);
-        const shown = s.details.filter((d) => d.level !== "far").map((d) => d.id).sort();
+        const shown = s.details.filter((d) => d.level !== "far" && !d.id.startsWith("hub:")).map((d) => d.id).sort();
         const drawn = s.agents.map((a) => a.id).sort();
         expect(shown.length > 0, "sin islas near/mid");
         expect(JSON.stringify(drawn) === JSON.stringify(shown), `personajes ${drawn.join(",")} ≠ islas near/mid ${shown.join(",")}`);
-        note = `${drawn.length} personajes en ${s.details.length} islas`;
+        note = `${drawn.length} personajes en ${s.details.filter((d) => !d.id.startsWith("hub:")).length} islas`;
       } finally { await context.close(); }
     }
     const { context, page } = await open(browser, { fixture: "lod", query: "&pose=overview", at: 3000 });
     try {
       await page.clock.runFor(3000);
       const s = await stats(page);
-      const far = s.details.filter((d) => d.level === "far").map((d) => d.id);
-      const near = s.details.filter((d) => d.level !== "far").map((d) => d.id).sort();
+      const far = s.details.filter((d) => d.level === "far" && !d.id.startsWith("hub:")).map((d) => d.id);
+      const near = s.details.filter((d) => d.level !== "far" && !d.id.startsWith("hub:")).map((d) => d.id).sort();
       expect(far.length > 0, `sin islas far (${JSON.stringify(s.lod)})`);
       const onFar = s.agents.filter((a) => far.includes(a.id)).map((a) => a.id);
       expect(!onFar.length, `personajes en islas far: ${onFar.join(",")}`);
       expect(JSON.stringify(s.agents.map((a) => a.id).sort()) === JSON.stringify(near), `lod: ${s.agents.length} personajes, ${near.length} near/mid`);
       return `${note}; lod overview: ${far.length} far, ${s.agents.length} personajes`;
+    } finally { await context.close(); }
+  },
+  // N1: one hub (plaza island, id "hub:<team>") per team that has an island hanging from Main: it appears with the first one,
+  // goes with the last, and has no label, character or work cube. `--fixture lod` adds one island at a time with `__ao.setCount`.
+  async "n1.hubs"(browser) {
+    const { context, page } = await open(browser, { fixture: "lod", query: "&staged=1", at: 3000 });
+    try {
+      const wanted = (n) => page.evaluate((count) => {
+        const direct = window.__ao.world().islands.slice(0, Math.max(0, count - 1)).filter((i) => i.parentId === "main");
+        return [...new Set(direct.map((i) => "hub:" + i.team))].sort();
+      }, n);
+      const seen = async (n) => {
+        await page.evaluate((count) => window.__ao.setCount(count), n);
+        await page.clock.runFor(2500);
+        const s = await stats(page);
+        const hubs = s.cuts.map((c) => c.id).filter((id) => id.startsWith("hub:")).sort();
+        const want = await wanted(n);
+        expect(JSON.stringify(hubs) === JSON.stringify(want), `con ${n} islas: nudos ${hubs.join(",")} ≠ ${want.join(",")}`);
+        expect(!s.agents.some((a) => a.id.startsWith("hub:")), `personaje en un nudo con ${n} islas`);
+        const labels = await page.evaluate(() => [...document.querySelectorAll(".voxel-label")].map((l) => l.dataset.agentId ?? ""));
+        expect(!labels.some((id) => id.startsWith("hub:")), `cartel en un nudo con ${n} islas`);
+        return hubs.length;
+      };
+      const up = [];
+      for (let n = 1; n <= 12; n++) up.push(await seen(n));
+      expect(up[0] === 0 && up.at(-1) >= 3, `nudos al crecer: ${up.join(",")}`);
+      const down = [];
+      for (let n = 11; n >= 1; n--) down.push(await seen(n));
+      expect(down.at(-1) === 0, `quedan nudos con 0 islas: ${down.join(",")}`);
+      const s = await stats(page);
+      expect(!s.cuts.some((c) => c.id.startsWith("hub:") && c.mark === "work"), "un nudo con marca de trabajo");
+      return `nudos al crecer ${up.join(",")}, al bajar ${down.join(",")}; sin cartel ni personaje`;
     } finally { await context.close(); }
   },
   // AC24: work walks (≥1 block in 5 s, always on walkable cells); «En espera» sits with a bouncing «!»; done sleeps;
@@ -1135,7 +1168,8 @@ const cases = {
       await page.clock.runFor(9);
       await page.clock.runFor(16);
       const s0 = await stats(page);
-      const id = s0.events.rising[0];
+      // N1: a new agent may rise together with its team hub ("hub:<team>"): the island under test is the agent's, the total counts both
+      const id = s0.events.rising.find((x) => !x.startsWith("hub:"));
       expect(id, `ninguna isla subiendo: ${JSON.stringify(s0.events)}`);
       expect(s0.lifts[id] <= -0.9 * RISE_DEPTH, `arranca en ${s0.lifts[id]}`);
       const cut = s0.cuts.find((c) => c.id === id);
@@ -1150,7 +1184,7 @@ const cases = {
       expect(during.every((x) => x.v.dust > 0), `sin polvo en ${during.filter((x) => !x.v.dust).map(at).join(",")}`);
       const after = list.filter((x) => at(x) >= RISE_MS + DUST_MS);
       expect(after.length && after.every((x) => x.v.dust === 0), `polvo tras ${RISE_MS + DUST_MS} ms`);
-      expect(list.at(-1).v.total === before + 1, `total.rise ${before} → ${list.at(-1).v.total}`);
+      expect(list.at(-1).v.total === before + s0.events.rising.length, `total.rise ${before} → ${list.at(-1).v.total} (${s0.events.rising.length} subiendo)`);
       return `${id}: ${s0.lifts[id].toFixed(1)} → 0 a ${at(arrival)} ms, polvo ${Math.max(...list.map((x) => x.v.dust))} cubos máx., 0 desde ${RISE_MS + DUST_MS} ms`;
     } finally { await context.close(); }
   },
@@ -1180,12 +1214,16 @@ const cases = {
   async "f10d.relay-new"(browser) {
     const { context, page } = await open(browser, { at: 9000 });
     try {
+      // N1: a new agent may bring its team hub with it: the relay flies over every leg (`stats().legs`)
       const pick = () => {
         const s = window.__aoScene.stats();
-        const id = s.events.rising[0] ?? null;
-        const route = id ? s.routes.find((r) => r.to === id || r.from === id) : null;
+        const id = s.events.rising.find((x) => !x.startsWith("hub:")) ?? null;
+        const legs = s.legs.map(([from, to]) => {
+          const route = s.routes.find((r) => (r.from === from && r.to === to) || (r.from === to && r.to === from));
+          return { shown: route?.shown ?? 0, total: route?.total ?? 0 };
+        });
         return { packets: s.packets, pulses: s.pulses, expansions: s.expansions, id, messengers: s.events.messengers,
-          bird: s.events.birds[0]?.progress ?? null, shown: route?.shown ?? null, total: route?.total ?? null };
+          bird: s.events.birds[0]?.progress ?? null, legs };
       };
       await page.clock.runFor(900);
       const first = await page.evaluate(pick);
@@ -1197,19 +1235,26 @@ const cases = {
       expect(arrival, "el paquete no llegó en 2,6 s");
       const ms = arrival.t - created.t;
       expect(ms <= 1450, `llega ${ms} ms después de crearse (máx. 1450)`);
-      const growing = list.filter((x) => x.t >= created.t && x.v.shown !== null && x.v.shown < x.v.total);
+      const incomplete = (v) => v.legs.some((leg) => leg.shown < leg.total);
+      const growing = list.filter((x) => x.t >= created.t && x.v.legs.length && incomplete(x.v));
       expect(growing.length, "nunca se vio el puente a medio construir");
-      const whole = list.find((x) => x.t >= created.t && x.v.shown !== null && x.v.shown === x.v.total);
+      const whole = list.find((x) => x.t >= created.t && x.v.legs.length && !incomplete(x.v));
       expect(whole && whole.t <= arrival.t, `el puente se completa a ${whole?.t} ms, después de la llegada (${arrival.t})`);
       const overlap = growing.filter((x) => x.v.messengers > 0);
       expect(overlap.length, "el mensajero no despega mientras se construye el puente");
-      const ahead = overlap.filter((x) => x.v.bird > x.v.shown / x.v.total + 1e-9);
+      // the bird flies the legs laid one after the other (a short straight run joins them over the hub, ≤ 3 % of the flight):
+      // it is never ahead of the tip of what is built so far; with one leg the bound is exact
+      const behind = (v) => {
+        const shown = v.legs.reduce((sum, leg) => sum + leg.shown, 0), total = v.legs.reduce((sum, leg) => sum + leg.total, 0);
+        return v.bird <= shown / total + (v.legs.length > 1 ? 0.03 : 1e-9);
+      };
+      const ahead = overlap.filter((x) => !behind(x.v));
       expect(!ahead.length, `el pájaro pasa la punta del puente: ${JSON.stringify(ahead[0]?.v)}`);
       const launch = list.find((x) => x.v.messengers > 0).t - created.t;
       // fixes-e: the scene's own measure (packet created → landing) agrees with the sampled one.
       const times = (await stats(page)).relayTimes;
       expect(times.fresh.length > 0 && Math.abs(times.fresh.at(-1) - ms) <= 20, `relayTimes.fresh=${JSON.stringify(times.fresh)} frente a ${ms} ms muestreados`);
-      return `${created.v.id} (relayTimes ${times.fresh.at(-1).toFixed(0)} ms): despega a ${launch} ms con el puente a ${overlap[0].v.shown}/${overlap[0].v.total}, puente completo a ${whole.t - created.t} ms, llega a ${ms} ms`;
+      return `${created.v.id} (relayTimes ${times.fresh.at(-1).toFixed(0)} ms, ${created.v.legs.length} tramos): despega a ${launch} ms con el puente a ${overlap[0].v.legs.map((leg) => `${leg.shown}/${leg.total}`).join(" + ")}, puente completo a ${whole.t - created.t} ms, llega a ${ms} ms`;
     } finally { await context.close(); }
   },
   // fixes-d · AC25: a relay to an existing island (bridge already built) keeps landing TRAVEL_MS after its packet.
@@ -1321,7 +1366,8 @@ const cases = {
       // F10b: no float (no island is sunk until F10d), no wind, no spray.
       // F10d: no float; only finished islands sit at their final sink (−SINK), with no animation.
       const marks = await page.evaluate(() => { const w = window.__ao.world(); return Object.fromEntries([w.main, ...w.islands].map((i) => [i.agentId, i.mark])); });
-      const sunk = Object.entries(s.lifts).filter(([, y]) => y !== 0);
+      // N1: the hubs ("hub:<team>") are not agents and have no mark in the world: they stay out of this check
+      const sunk = Object.entries(s.lifts).filter(([id, y]) => y !== 0 && !id.startsWith("hub:"));
       expect(sunk.every(([id, y]) => marks[id] === "done" && Math.abs(y + SINK) < 1e-9), `lifts=${JSON.stringify(s.lifts)}`);
       expect(Object.entries(marks).every(([id, mark]) => mark !== "done" || Math.abs(s.lifts[id] + SINK) < 1e-9), `done sin hundir ${JSON.stringify(s.lifts)}`);
       expect(s.wind === 0, `wind=${s.wind}`);
