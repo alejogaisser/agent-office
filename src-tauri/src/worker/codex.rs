@@ -7,7 +7,14 @@ use std::path::PathBuf;
 
 const FALLBACK_MS: i64 = 15_000;
 const PATH_DEBOUNCE_MS: i64 = 100;
-const NEXT_BATCH_MS: i64 = 1;
+const NEXT_BATCH_MS: i64 = 10;
+const MIN_RESCAN_MS: i64 = 1_000;
+
+#[derive(PartialEq, Eq)]
+enum ScanIssue {
+    Skipped { io: u64, linked: bool },
+    Root(std::io::ErrorKind),
+}
 
 pub(super) struct CodexHost {
     reader: IncrementalReader,
@@ -17,6 +24,8 @@ pub(super) struct CodexHost {
     next_emit: i64,
     dirty: bool,
     next_scan: i64,
+    last_scan: i64,
+    scan_issue: Option<ScanIssue>,
     next_batch: i64,
     next_projection: i64,
 }
@@ -32,6 +41,8 @@ impl CodexHost {
             next_emit: now,
             dirty: false,
             next_scan: now,
+            last_scan: now.saturating_sub(MIN_RESCAN_MS),
+            scan_issue: None,
             next_batch: i64::MAX,
             next_projection: i64::MAX,
         }
@@ -49,7 +60,11 @@ impl CodexHost {
                 if let Some(watcher) = &mut self.watcher {
                     watcher.ensure(change == Change::Root);
                 }
-                self.next_scan = self.next_scan.min(now + PATH_DEBOUNCE_MS);
+                if change == Change::Root {
+                    self.reader.request_history_scan();
+                }
+                let floor = self.last_scan.saturating_add(MIN_RESCAN_MS);
+                self.next_scan = self.next_scan.min((now + PATH_DEBOUNCE_MS).max(floor));
             }
         }
     }
@@ -81,32 +96,44 @@ impl CodexHost {
         if now < self.deadline() {
             return None;
         }
-        let refresh = now
-            >= self
-                .next_scan
-                .min(self.next_batch)
-                .min(self.next_projection);
+        let mut refresh = now >= self.next_projection;
         if now >= self.next_scan {
+            refresh = true;
+            self.last_scan = now;
             self.next_scan = now + FALLBACK_MS;
             if let Some(watcher) = &mut self.watcher {
                 watcher.ensure(false);
             }
-            match self.reader.rescan(now, cfg) {
+            let issue = match self.reader.rescan(now, cfg) {
                 Ok(stats) if stats.skipped_io > 0 || stats.linked_root => {
-                    crate::logging::log(&format!(
-                        "codex scan skipped_io={} linked_root={}",
-                        stats.skipped_io, stats.linked_root
-                    ))
+                    Some(ScanIssue::Skipped {
+                        io: stats.skipped_io,
+                        linked: stats.linked_root,
+                    })
                 }
-                Err(err) => crate::logging::log(&format!("codex root scan error={:?}", err.kind())),
-                _ => {}
+                Err(err) => Some(ScanIssue::Root(err.kind())),
+                _ => None,
+            };
+            if issue != self.scan_issue {
+                self.scan_issue = issue;
+                if let Some(issue) = &self.scan_issue {
+                    match issue {
+                        ScanIssue::Skipped { io, linked } => crate::logging::log(&format!(
+                            "codex scan skipped_io={io} linked_root={linked}"
+                        )),
+                        ScanIssue::Root(kind) => {
+                            crate::logging::log(&format!("codex root scan error={kind:?}"))
+                        }
+                    }
+                }
             }
             if self.reader.has_pending() {
                 self.next_batch = now;
             }
         }
         if now >= self.next_batch {
-            let stats = self.reader.update(now, UPDATE_BYTES);
+            let stats = self.reader.update(now, UPDATE_BYTES, cfg);
+            refresh |= stats.projection_changed;
             self.next_batch = if self.reader.has_pending() {
                 now + NEXT_BATCH_MS
             } else {
@@ -223,23 +250,43 @@ mod tests {
             &path,
             format!("{{\"timestamp\":\"2026-12-01T11:00:00Z\",\"type\":\"session_meta\",\"payload\":{{\"id\":\"{id}\"}}}}\n"),
         ).unwrap();
+        let private = "PRIV_B1_DONT_PROJECT";
+        let mut synthetic = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        writeln!(
+            synthetic,
+            "{{\"timestamp\":\"2026-12-01T11:00:01Z\",\"type\":\"response_item\",\"payload\":{{\"type\":\"message\",\"content\":\"{private}\"}}}}"
+        ).unwrap();
+        drop(synthetic);
         let time = office_core::line::parse_ts("2026-12-01T11:00:10Z");
         let mut host = CodexHost::new(tmp.clone(), time, |_| {});
         let initial = host.advance(time, &cfg).unwrap();
         assert_eq!(initial.sessions_upserted.len(), 1);
         assert!(initial.sessions_upserted[0].agents.is_empty());
         assert_eq!(initial.agents_upserted.len(), 1);
+        let json = serde_json::to_string(&initial).unwrap();
+        assert!(!json.contains(private) && !json.contains("rollout-"));
+        let json = serde_json::to_string(host.snapshot()).unwrap();
+        assert!(!json.contains(private) && !json.contains("rollout-"));
         assert_eq!(host.snapshot().sessions[0].status, SessionStatus::Idle);
 
         let mut legacy = host.snapshot().sessions[0].clone();
         legacy.id = id.into();
         legacy.title = "Claude".into();
         legacy.provider = None;
-        let mut joined = Snapshot {
+        let legacy_snapshot = Snapshot {
             sessions: vec![legacy.clone()],
             ..Snapshot::default()
         };
-        host.append_to(&mut joined);
+        let (reply, result) = std::sync::mpsc::channel();
+        let (requests, inbox) = std::sync::mpsc::channel();
+        assert!(requests
+            .send(super::super::WorkerMsg::Snapshot(reply))
+            .is_ok());
+        let super::super::WorkerMsg::Snapshot(reply) = inbox.recv().unwrap() else {
+            panic!("expected snapshot request");
+        };
+        super::super::reply_snapshot(legacy_snapshot, Some(&host), reply);
+        let joined = result.recv().unwrap();
         assert_eq!(joined.sessions.len(), 2);
         assert_eq!(joined.sessions[0], legacy);
         assert_eq!(joined.sessions[1].id, format!("codex:{id}"));
@@ -260,6 +307,24 @@ mod tests {
         let delta = host.advance(time + 1100, &cfg).unwrap();
         assert_eq!(delta.sessions_upserted[0].status, SessionStatus::Working);
         assert_eq!(delta.agents_upserted[0].1.activity, Activity::Thinking);
+
+        let before = host.snapshot().clone();
+        let mut after = before.clone();
+        let agent = &mut after.sessions[0].agents[0];
+        agent.id = "replacement-agent".to_owned();
+        after.sessions[0].title = "Synthetic update".to_owned();
+        let patch = diff(&before, &after);
+        assert_eq!(patch.agents_removed.len(), 1);
+        assert!(patch.sessions_upserted[0].agents.is_empty());
+        let mut reconstructed = patch.sessions_upserted[0].clone();
+        reconstructed.agents = before.sessions[0].agents.clone();
+        for (_, id) in patch.agents_removed {
+            reconstructed.agents.retain(|agent| agent.id != id);
+        }
+        for (_, agent) in patch.agents_upserted {
+            reconstructed.agents.push(agent);
+        }
+        assert_eq!(reconstructed, after.sessions[0]);
 
         fs::remove_file(&path).unwrap();
         host.changed(Change::Paths(vec![path]), time + 1200);

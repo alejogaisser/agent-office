@@ -42,6 +42,13 @@ fn count(d: &Delta) -> usize {
         + d.spawned.len()
 }
 
+fn reply_snapshot(mut snapshot: Snapshot, codex: Option<&codex::CodexHost>, reply: Sender<Snapshot>) {
+    if let Some(codex) = codex {
+        codex.append_to(&mut snapshot);
+    }
+    let _ = reply.send(snapshot);
+}
+
 pub fn run(app: AppHandle, cfg: Config, rx: Receiver<WorkerMsg>, mut watcher: Option<OfficeWatcher>) {
     let poll_working = cfg.poll_fallback_ms.max(250) as i64;
     // Fase 1: the sessions dismissed by hand live in the usage folder (ids and numbers only); loaded before the scan.
@@ -137,11 +144,7 @@ pub fn run(app: AppHandle, cfg: Config, rx: Receiver<WorkerMsg>, mut watcher: Op
                 }
             }
             Ok(WorkerMsg::Snapshot(reply)) => {
-                let mut snapshot = office.snapshot();
-                if let Some(codex) = &codex {
-                    codex.append_to(&mut snapshot);
-                }
-                let _ = reply.send(snapshot);
+                reply_snapshot(office.snapshot(), codex.as_ref(), reply);
             }
             Ok(WorkerMsg::Dismiss { session_id, reply }) => {
                 let (result, delta) = office.dismiss(&session_id, now_ms());

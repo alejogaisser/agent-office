@@ -1,4 +1,3 @@
-import { visibleDelta, visibleSnapshot } from "./session-presentation";
 // Fase 1: the whole window is the voxel world. This file wires the data to the three surfaces the scene lane
 // provides (`createWorld`, `createHud`, `createChat`; contract in world-api.ts) and keeps every rule of the
 // waits and the control (S13/S14) through panel.ts, control.ts and perm-card.ts. It draws nothing itself,
@@ -7,6 +6,7 @@ import { visibleDelta, visibleSnapshot } from "./session-presentation";
 // Elements it expects in index.html (found by id; any missing one is created at the end of <body>):
 //   canvas#scene, #overlay, #hud, #chat, main#view (the layer, hidden by default), #notices (live region,
 //   banner and note) and, optional, #empty (the «no hay sesiones» text).
+import { visibleDelta, visibleSnapshot } from "./session-presentation";
 import "./theme"; // v3: the design tokens become CSS custom properties first, before anything draws.
 import "./styles.css";
 import {

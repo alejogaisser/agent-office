@@ -90,7 +90,8 @@ jobs:
         run: npm run test:scene
       - name: test:codex-presentation
         if: success() || failure()
-        run: node scripts/test-codex-presentation.mjs
+        working-directory: ui
+        run: npm run test:codex-presentation
       - name: arbol limpio
         if: success() || failure()
         run: |
