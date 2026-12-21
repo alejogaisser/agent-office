@@ -29,8 +29,8 @@ export interface Route {
 // around its hub. Directions are screen compass degrees from FRONT_ANGLE towards the left of the screen (+ is left).
 export const HUB_PREFIX = "hub:";
 export const FRONT_ANGLE = Math.atan2(OVERVIEW_DIRECTION.z, OVERVIEW_DIRECTION.x);
-export const TEAM_COMPASS: Record<string, number> = { software: 90, general: -90, content: 0, product: 180, game: 135 };
-export const SPARE_COMPASS = [-45, 45, -135];
+export const TEAM_COMPASS: Record<string, number> = { software: 90, general: -90, content: -45, product: 135, game: -135 };
+export const SPARE_COMPASS = [45, 0, 180];
 /** Free space between the edges of two islands along the line of their centres, by class of pair. */
 export const GAP = { mainHub: 30, link: 22, team: 18, other: 28 } as const;
 /** The fan of a team around its hub, as headings (°) off the Main→hub axis, tried in this order; ring 2 sits RING_STEP further. */

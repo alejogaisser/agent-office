@@ -207,7 +207,7 @@ function measure(built, [width, height]) {
   const round = (n, k = 2) => Number(n.toFixed(k));
   return {
     rule, overBudget, budget: budget === undefined ? null : round(budget), everything: everything == null ? null : round(everything), distance: round(pose.offset.length()), mainPx: round(Math.max(...ys) - Math.min(...ys)),
-    lod: counts, lodById: lod, cropped, hubCropped, framed: framed.size, labelMin: round(labelMin),
+    lod: counts, lodById: lod, cropped, hubCropped, framed: framed.size, framedIds: [...framed], labelMin: round(labelMin),
   };
 }
 
@@ -221,6 +221,8 @@ for (const [name, spec] of Object.entries(FIXTURES)) {
     minTeamGap: Number(minTeamGap(islands).toFixed(2)), crossings: crossings(islands),
     sizes: Object.fromEntries(sizes.map((size) => [size.join("x"), measure(built, size)])),
     stats: before,
+    // every agent in turn as the active (and focused) one: the overview depends on it
+    sweep: Object.fromEntries(spec.map(([id]) => [id, Object.fromEntries(sizes.map((size) => [size.join("x"), measure({ ...built, activeId: id }, size)]))])),
   };
 }
 const totals = { crossings: 0, bridgesAtMainMax: 0, bridgesAtMainSum: 0, waivedRuns: 0, distanceSum: 0, distanceMax: 0, overBudget: 0, runs: 0, rules: {} };
