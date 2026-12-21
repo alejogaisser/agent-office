@@ -122,6 +122,10 @@ export function createLife(scene: Scene, geometry: BufferGeometry) {
   let puffStats = { count: 0, cubes: 0, meanX: 0, top: 0, minBottom: 0 };
 
   return {
+    /** Finds the emitters of a recipe ahead of its first island (boot warm-up). */
+    warm(recipe: LifeIsland["recipe"]) {
+      if (!emitters.has(recipe.id)) emitters.set(recipe.id, sprayEmitters(recipe));
+    },
     /** The islands on screen; emitters are found once per recipe. */
     setRecipes(islands: LifeIsland[]) {
       list = islands;

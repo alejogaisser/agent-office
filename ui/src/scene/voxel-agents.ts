@@ -343,6 +343,8 @@ export const AGENT_STYLES: Record<RecipeId, Style> = {
   archivo: { shirt: 0x2aa5b5, pants: 0x34405a, hat: "beret", hatTone: 0x23566b, trim: 0x23566b, tool: "book", toolTone: 0x8a5a33 },
   puesto: { shirt: 0xb39a55, pants: 0x4b4636, hat: "explorer", hatTone: 0xd5b071, trim: 0x6d5a35, tool: "spyglass", toolTone: 0xd8ad45 },
   refugio: { shirt: 0x5aa8e6, pants: 0x34405a, hat: "hood", hatTone: 0x8fa4b8, trim: 0x8fa4b8, tool: "none", toolTone: 0xffffff },
+  // The hub island has no agent; the entry only keeps the record total over RecipeId.
+  plaza: { shirt: 0x5aa8e6, pants: 0x34405a, hat: "hood", hatTone: 0x8fa4b8, trim: 0x8fa4b8, tool: "none", toolTone: 0xffffff },
 };
 const SKINS = [0xf1c9a0, 0xe0b088, 0xc28d62, 0x9c6b47];
 const HAIRS = [0x3b2a1e, 0x5a3c24, 0xd8b25a, 0x2b2b33];

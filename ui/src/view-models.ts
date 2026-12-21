@@ -76,6 +76,8 @@ export interface IslandModel {
   timeText: string;
   tokensText: string;
   startedAt: number;
+  /** N1: team from the core (`role.team`); null on Main. */
+  team: string | null;
 }
 
 export interface WorldModel {
@@ -201,6 +203,7 @@ function islandOf(a: AgentView, now: number): IslandModel {
     timeText: clock(end - a.startedAt),
     tokensText: `${tokensShort((a.countedTenths ?? 0) / 10)} tokens`,
     startedAt: a.startedAt,
+    team: a.id === "main" ? null : (a.role.team ?? "general"),
   };
 }
 
@@ -265,6 +268,7 @@ function roleIsland(s: SessionView, key: string, group: AgentView[], rt: RoleTot
     timeText: clock(doneWorked + open),
     tokensText: `${tokensShort(tenths / 10)} tokens`,
     startedAt: Math.min(...group.map((a) => a.startedAt)),
+    team: rep.role.team ?? "general",
   };
 }
 
@@ -274,7 +278,7 @@ export function worldModel(s: SessionView, now: number): WorldModel {
     ? islandOf(mainAgent, now)
     : {
         agentId: "main", parentId: null, roleKey: "main", name: "Claude", mark: "wait", statusText: agentStatus("sleeping"),
-        timeText: clock(now - s.startedAt), tokensText: "0 tokens", startedAt: s.startedAt,
+        timeText: clock(now - s.startedAt), tokensText: "0 tokens", startedAt: s.startedAt, team: null,
       };
   const groups = new Map<string, AgentView[]>();
   for (const a of s.agents) {

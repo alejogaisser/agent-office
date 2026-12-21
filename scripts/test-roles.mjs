@@ -81,7 +81,7 @@ for (const role of composedRoles) {
   });
   check(`${role}.drips`, () => {
     const d = measure.dripStats(features);
-    ok(d.count >= (role === "refugio" ? 4 : 8), `${d.count} goteos`);
+    ok(d.count >= (role === "refugio" ? 4 : role === "plaza" ? 6 : 8), `${d.count} goteos`);
     ok(d.distinct >= 5, `${d.distinct} largos distintos`);
     ok(d.max >= 14, `máximo ${d.max}`);
   });
@@ -90,7 +90,8 @@ for (const role of composedRoles) {
     ok(t.pct >= 40, `y = 0 en ${t.pct.toFixed(1)} % de las columnas de roca`);
     ok(t.gaps.every((g) => g <= 3), `huecos al borde ${t.gaps.join(",")}`);
   });
-  check(`${role}.windows`, () => {
+  // The hub plaza has no buildings: no windows to count.
+  if (role !== "plaza") check(`${role}.windows`, () => {
     const n = measure.countCodes(grid, m.window);
     ok(n >= 12, `${n} ventanas`);
   });
@@ -100,7 +101,7 @@ for (const role of composedRoles) {
   });
   check(`${role}.height`, () => {
     const h = measure.heights(grid).height;
-    ok(h <= 62, `alto ${h}`);
+    ok(h <= (role === "plaza" ? 40 : 62), `alto ${h}`);
   });
 
   if (role === "estudio") {
@@ -202,6 +203,22 @@ for (const role of composedRoles) {
     check("refugio.fountain", () => ok(r.fountain.water >= 5, `${r.fountain.water} celdas de agua a ≤4 del centro`));
     check("refugio.rim", () => ok(r.rim.pct >= 60, `piedra clara en ${r.rim.pct.toFixed(1)} % del borde`));
     check("refugio.bowl", () => ok(r.bowl.pct >= 50, `limestone en ${r.bowl.pct.toFixed(1)} % de las caras de la panza`));
+  }
+  if (role === "plaza") {
+    const p = measure.plaza(grid, features);
+    check("plaza.fountain", () => {
+      ok(p.fountain.water >= 40, `${p.fountain.water} celdas de agua a ≤4 del centro`);
+      ok(p.fountain.high >= 2, `${p.fountain.high} celdas de agua con y ≥ 3`);
+    });
+    check("plaza.lanterns", () => ok(p.lanterns.count >= 5 && p.lanterns.onPillar >= 4,
+      `${p.lanterns.count} celdas lantern, ${p.lanterns.onPillar} sobre pilares de 2×2`));
+    check("plaza.waterfall", () => ok(p.waterfall.some((f) => f.length >= 14 && f.tail && f.fed),
+      `caídas ${p.waterfall.map((f) => `${f.length}${f.tail ? "+bruma" : ""}${f.fed ? "" : " sin fuente"}`).join(",")}`));
+    check("plaza.palette", () => {
+      const bad = new Set();
+      for (const v of grid.cells) if (v && !materialKind[v]) bad.add(v);
+      ok(!bad.size, `códigos fuera de material: ${[...bad].join(",")}`);
+    });
   }
   tops.set(role, measure.topCodes(grid, features));
   console.log(JSON.stringify({ role, ...measure.roleSummary(role, island) }));
