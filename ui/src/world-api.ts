@@ -24,8 +24,20 @@ export interface WorldDebug {
   buildMs: number;
 }
 
+/** N7: side of the edge arrow that triggered a session change: -1 = left (older), 1 = right (newer). */
+export type TravelDir = -1 | 1;
+
 export interface WorldApi {
-  setWorld(m: WorldModel | null): void;
+  /**
+   * N7: when `travel` is given and `sessionId` changes between two non-null models, the scene flies through the
+   * clouds toward that side before swapping the world. Without `travel` (or with the same session) it acts as always.
+   */
+  setWorld(m: WorldModel | null, travel?: TravelDir): void;
+  /**
+   * N7: neighbour sessions, nearest first. The scene prepares their layout in idle time (at most 6 kept, LRU)
+   * and never draws them. Cheap to call repeatedly; stale jobs are dropped.
+   */
+  preload(models: WorldModel[]): void;
   /**
    * `spawn` goes parent -> island; `return` and `report` go island -> parent and the destination pulses.
    * A `spawn` toward an island that just arrived in `setWorld` triggers the expansion: the island builds

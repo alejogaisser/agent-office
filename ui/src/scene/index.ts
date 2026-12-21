@@ -9,7 +9,7 @@ import {
   MIN_DISTANCE, MIN_ELEVATION, OVERVIEW_DIRECTION, type CameraPose,
 } from "./voxel-camera";
 import type { IslandModel, WorldModel } from "../view-models";
-import type { CreateWorld, RelayEvent, WorldApi } from "../world-api";
+import type { CreateWorld, RelayEvent, TravelDir, WorldApi } from "../world-api";
 import { createVoxelBeam, type VoxelBeamStrip } from "./voxel-beam";
 import { initVoxelDebug } from "./voxel-debug";
 import { islandMeshes, STAGE_BYTES, TINTS, type StageStats } from "./voxel-islands";
@@ -145,9 +145,12 @@ interface Label {
   height: number;
 }
 
+/** HUD zones the DOM labels dodge. N7: `button.voxel-edge` are the edge arrows (tramo A). */
+const RESERVED = ".voxel-corner, .voxel-tools, .voxel-sessions, .voxel-dialog, .voxel-history, .voxel-card, button.voxel-edge";
+
 function fallBack(): WorldApi {
   return {
-    setWorld() {}, relay() {}, focus() {}, setAmbient() {}, setMinimized() {}, requestRender() {}, resize() {}, onPick() {},
+    setWorld() {}, preload() {}, relay() {}, focus() {}, setAmbient() {}, setMinimized() {}, requestRender() {}, resize() {}, onPick() {},
     debug: () => ({ calls: 0, voxels: 0, islands: 0, packets: 0, pulses: 0, expansions: 0, frames: 0, fit: "WebGL no disponible", buildMs: 0 }),
   };
 }
@@ -539,9 +542,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   function placeLabels(): void {
     const boxes: DOMRect[] = [];
     const offset = canvas.getBoundingClientRect();
-    const reserved = Array.from(overlay.parentElement?.querySelectorAll(
-      ".voxel-corner, .voxel-tools, .voxel-sessions, .voxel-dialog, .voxel-history, .voxel-card",
-    ) ?? [])
+    const reserved = Array.from(overlay.parentElement?.querySelectorAll(RESERVED) ?? [])
       .map((box) => box.getBoundingClientRect())
       .filter(({ width, height }) => width > 0 && height > 0)
       .map(({ left, top, width, height }) => new DOMRect(left - offset.left, top - offset.top, width, height));
@@ -1337,7 +1338,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     }
   }
 
-  function setWorld(next: WorldModel | null): void {
+  // N7 Paso 0: `_travel` is accepted but unused until tramo B; without it, setWorld behaves as before.
+  function setWorld(next: WorldModel | null, _travel?: TravelDir): void {
     if (!meshReady) {
       latestWorld = next;
       if (!meshError) pending.push(() => setWorld(next));
@@ -1559,6 +1561,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
 
   const api: WorldApi = {
     setWorld,
+    preload() {}, // N7 Paso 0 stub; tramo B fills it in.
     relay,
     focus(id) {
       if (!meshReady) {
