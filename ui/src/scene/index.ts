@@ -18,11 +18,11 @@ import { buildRoleBatch, isMeshBatch, type MeshBatch, type MeshRequest } from ".
 import type { IslandMetrics } from "./baked/grid.mjs";
 import type { KitCatalogMetrics } from "../dev/kit-catalog";
 import {
-  createIsland, makeRoute, routeKey, terraceGapRatio,
-  type Island, type Route,
+  chooseOverview, createIsland, hubModels, isHub, legacyFitPoints, makeRoute, pathLegs, routeKey, terraceGapRatio,
+  type Island, type LegacyFit, type OverviewChoice, type Route,
 } from "./voxel-layout";
 import { voxelKinds, voxelMaterial, voxelTraceMaterial, type VoxelKind } from "./voxel-materials";
-import { recipeId, recipeIds, type Block, type RecipeId } from "./voxel-recipes";
+import { HUB_RECIPE, recipeId, recipeIds, type Block, type RecipeId } from "./voxel-recipes";
 import { createVoxelSky } from "./voxel-sky";
 import { applyAtmosphere } from "./voxel-atmosphere";
 import { getAtmosphere, onAtmosphere, setAtmosphere, type AtmosphereId } from "../atmosphere";
@@ -69,10 +69,16 @@ interface BootStatus {
   error: string;
 }
 
+/** One bridge of a relay, walked from the island it leaves (N1: Main to an agent goes over the team hub: two legs). */
+interface Leg {
+  route: Route;
+  reverse: boolean;
+}
+
 interface Relay {
   from: string;
   to: string;
-  path: Route;
+  legs: Leg[];
   start: number;
   outbound: boolean;
   arrived: boolean;
@@ -326,6 +332,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     && ["hero", "overview", "main-close", "island-close"].includes(pose);
   orbit.enableDamping = !reduced.matches;
   let activeRelay: Diagnostics["relay"] = null;
+  /** DEV: the bridges the active relay flies, in order, each as [from, to, walked backwards]. */
+  let activeLegs: [string, string, boolean][] = [];
   let activePulse: string | null = null;
   let activePulseTone: Diagnostics["pulseTone"] = null;
   let diagnosticRoutes: Diagnostics["routes"] = [];
@@ -381,22 +389,19 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     }
   }
 
-  function collectFit(): Island[] {
-    if (!model) return [];
-    const first = islands.get(model.main.agentId);
-    if (!first) return [];
-    if (islands.size <= 12 || (import.meta.env.DEV && useCapturePose && pose === "overview")) {
-      return [...islands.values()];
+  /** The points a44cc42 would have framed for this session: the budget of the overview (voxel-layout.ts, chooseOverview). */
+  let legacyFit: { key: string; fit: LegacyFit } | undefined;
+  let layoutVersion = 0;
+  let framing: (Omit<OverviewChoice, "pose" | "ids"> & { ids: number }) | null = null;
+  function legacyBudget(): LegacyFit {
+    const main = islands.get(model?.main.agentId ?? "");
+    if (!model || !main) return Object.assign([], {}) as LegacyFit;
+    const key = `${layoutVersion}|${model.activeAgentId}|${focus}`;
+    if (legacyFit?.key !== key) {
+      const recipeOf = (agent: IslandModel) => recipes.get(recipeId(agent.roleKey, false))!;
+      legacyFit = { key, fit: legacyFitPoints(main, model.islands, recipeOf, { activeId: model.activeAgentId, focusId: focus }) };
     }
-    const result = new Set<Island>([first]);
-    for (const target of [model.activeAgentId, focus]) {
-      let island = islands.get(target ?? "");
-      while (island && !result.has(island)) {
-        result.add(island);
-        island = islands.get(island.model.parentId ?? "");
-      }
-    }
-    return [...result];
+    return legacyFit.fit;
   }
 
   /** `user`: a flight the person asked for (double click, Home) also runs with the ambient off. */
@@ -407,19 +412,25 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     if (import.meta.env.DEV && useCapturePose) {
       const main = islands.get(model?.main.agentId ?? "");
       if (pose === "hero" || pose === "main-close") featured = main;
-      if (pose === "island-close") featured = [...islands.values()].find((island) => island !== main);
+      if (pose === "island-close") featured = [...islands.values()].find((island) => island !== main && !isHub(island.model.agentId));
       close ||= pose === "main-close" || pose === "island-close";
-    }
-    const relevant = featured ? [featured] : collectFit();
-    const points = relevant.flatMap(islandBounds);
-    const ids = new Set(relevant.map((island) => island.model.agentId));
-    for (const route of routes.values()) {
-      if (ids.has(route.from) && ids.has(route.to)) points.push(...route.points);
     }
     const view = mode === "island" || keepHeading
       ? camera.position.clone().sub(orbit.target).normalize() : OVERVIEW_DIRECTION;
     const speaker = featured ? undefined : islands.get(focus ?? "")?.center;
-    const to = fitPerspective(points, view, camera.aspect, height >= 680, speaker, close);
+    let to: CameraPose;
+    if (featured) {
+      to = fitPerspective(islandBounds(featured), view, camera.aspect, height >= 680, speaker, close);
+      framing = null;
+    } else {
+      // N1: the overview keeps Main as big as the old layout did; whatever does not fit stays out of the frame.
+      const choice = chooseOverview({ islands, routes: routes.values(), legacy: legacyBudget(), activeId: model?.activeAgentId ?? null,
+        focusId: focus, view, aspect: camera.aspect, tall: height >= 680, speaker,
+        all: import.meta.env.DEV && useCapturePose && pose === "overview" });
+      to = choice.pose;
+      framing = { rule: choice.rule, overBudget: choice.overBudget, used: choice.used, budget: choice.budget,
+        everything: choice.everything, ids: choice.ids.length };
+    }
     orbit.maxDistance = Math.max(MAX_DISTANCE, to.offset.length(), camera.position.distanceTo(orbit.target));
     const from = { target: orbit.target.clone(), offset: camera.position.clone().sub(orbit.target) };
     const same = from.target.distanceToSquared(to.target) + from.offset.distanceToSquared(to.offset) < 1e-5;
@@ -526,6 +537,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       return id === model?.main.agentId ? 0 : id === model?.activeAgentId ? 1 : id === focus ? 2 : island.model.mark === "done" ? 4 : 3;
     }
     for (const island of ordered) {
+      // N1: a hub has no label (it still hides what stands behind it, below)
+      if (island.hub !== null) continue;
       const label = labels.get(island.model.agentId)!;
       const { root } = label;
       root.style.visibility = "hidden";
@@ -785,13 +798,20 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       const points = route.points;
       const { colors, strength, beacons, gapRatio } = routeLighting(route);
       const building = route.building;
-      const progress = building === null ? 1 : clamp((now - building) / BUILD);
+      const progress = building === null ? 1 : clamp((now - building) / (route.buildSpan ?? BUILD));
       const count = Math.ceil(points.length * progress);
-      const transfers = queued.filter((item) => item.path === route).map((item) => ({
-        outbound: item.outbound,
-        reverse: item.from !== route.from,
-        travel: eventProgress(item.start, now, TRAVEL),
-      }));
+      const transfers = queued.flatMap((item) => {
+        const at = item.legs.findIndex((leg) => leg.route === route);
+        if (at < 0) return [];
+        const global = eventProgress(item.start, now, TRAVEL);
+        if (item.legs.length === 1) return [{ outbound: item.outbound, reverse: item.legs[0].reverse, travel: global }];
+        // N1: the packet flies the legs one after the other; each leg's lights follow its own share of the flight
+        const total = item.legs.reduce((n, leg) => n + leg.route.points.length, 0);
+        const before = item.legs.slice(0, at).reduce((n, leg) => n + leg.route.points.length, 0);
+        const local = clamp((global * total - before) / points.length);
+        if ((local >= 1 && at < item.legs.length - 1) || (local <= 0 && at > 0)) return [];
+        return [{ outbound: item.outbound, reverse: item.legs[at].reverse, travel: local }];
+      });
       const first = transfers[0];
       const idle = route.fixtureOnly ? fixtureLantern : idleLantern;
       let lit = 0, pulsing = 0;
@@ -844,7 +864,10 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
         instance++;
         visibleBeacons++;
       }
-      if (progress === 1) route.building = null;
+      if (progress === 1) {
+        route.building = null;
+        route.buildSpan = undefined;
+      }
       diagnosticRoutes.push({
         from: route.from, to: route.to, fixtureOnly: route.fixtureOnly,
         shown: count, total: points.length, beacons: visibleBeacons, gapRatio, lit, pulse: pulsing,
@@ -899,7 +922,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     let focused = (mode === "island" ? islands.get(selectedIsland ?? "") : undefined)
       ?? islands.get(focus ?? "") ?? main;
     if (import.meta.env.DEV && useCapturePose) {
-      focused = pose === "island-close" ? [...islands.values()].find((island) => island !== main) ?? main : main;
+      focused = pose === "island-close" ? [...islands.values()].find((island) => island !== main && island.hub === null) ?? main : main;
     }
     if (mode === "manual") {
       let nearest = Infinity;
@@ -948,17 +971,21 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     if (existing) existing.length = 0;
     movingLamps.length = 0;
     activeRelay = null;
+    activeLegs = [];
     activePulse = null;
     activePulseTone = null;
     for (const item of queued) {
       if (now < item.start) continue;
-      const { from, to, path } = item;
+      const { from, to, legs } = item;
       const travel = eventProgress(item.start, now, TRAVEL);
       const origin = islands.get(from)?.center;
       const destination = islands.get(to)?.center;
       if (!origin || !destination) continue;
       const tone = item.outbound ? "gold" : "violet";
-      if (!item.arrived) activeRelay = { from, to, progress: travel, tone };
+      if (!item.arrived) {
+        activeRelay = { from, to, progress: travel, tone };
+        activeLegs = legs.map((leg): [string, string, boolean] => [leg.route.from, leg.route.to, leg.reverse]);
+      }
       // F10d: the packet rides a messenger bird (voxel-events.ts); here only its arrival.
       if (travel >= 1 && !item.arrived) {
         item.arrived = true;
@@ -968,7 +995,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
         pulses++;
         pulsesUntil.set(to, { end: now + PULSE, outbound: item.outbound });
         // A returned packet lands with sparkles at the bridge's end, on the exact arrival time.
-        const end = to === path.to ? path.points.at(-1) : path.points[0];
+        const last = legs[legs.length - 1];
+        const end = last.reverse ? last.route.points[0] : last.route.points.at(-1);
         if (!item.outbound && end) events.sparkle(to, item.start + TRAVEL, end);
         worldDirty = true;
       }
@@ -1089,7 +1117,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     // fixes-e: an island's walk (its spots and loop, 4–16 ms) is worked out from its second hidden frame, one step per frame,
     // so its first visible frame does not pay for it.
     for (const [id, island] of islands) {
-      if (meshes.ready(id) || walkReady.has(id)) continue;
+      if (island.hub !== null || meshes.ready(id) || walkReady.has(id)) continue;
       if (!hiddenSeen.has(id)) hiddenSeen.add(id);
       else {
         if (agents.prepareStep(id, island.recipe)) walkReady.add(id);
@@ -1123,7 +1151,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       + [...batch.values()].reduce((total, mesh) => total + mesh.count, 0)
       + [...islands.values()].reduce((total, island) => total + island.recipe.blocks.length / 4, 0);
     life.update(t, lifts, shownLevel, worldLive);
-    agents.update([...islands].map(([id, { model: agent, recipe, center, building }]) => ({ id, model: agent, recipe, center, building })),
+    agents.update([...islands].filter(([, island]) => island.hub === null)
+      .map(([id, { model: agent, recipe, center, building }]) => ({ id, model: agent, recipe, center, building })),
       lifts, shownLevel, t, clocks.agents);
     if (labelsDirty || building) placeLabels();
     // F10a: 12 steps per second, so the fake clock's ±3 ms between runs lands on the same frame (motion sheets).
@@ -1207,7 +1236,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   function rebuildRoutes(): void {
     const expected = new Set<string>();
     for (const island of islands.values()) {
-      const parent = islands.get(island.model.parentId ?? "");
+      // N1: a bridge starts at the island's anchor: Main for a hub, the team hub for a direct child, the parent below
+      const parent = islands.get(island.anchor ?? "");
       if (!parent) continue;
       const key = routeKey(parent.model.agentId, island.model.agentId);
       expected.add(key);
@@ -1242,7 +1272,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     model = next;
     let geometryChanged = !same;
     let marksChanged = false;
-    const desired = next ? [next.main, ...next.islands] : [];
+    // N1: one hub island per team with a direct child of Main, placed before the agents
+    const desired = next ? [next.main, ...hubModels(next.main, next.islands), ...next.islands] : [];
     const desiredIds = new Set(desired.map((agent) => agent.agentId));
     for (const [id, island] of islands) {
       if (desiredIds.has(id)) continue;
@@ -1265,15 +1296,17 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       // F10d: done → sinks (already done when first seen: sunk, no animation); done → work again: rises back.
       marks.set(agent.agentId, markEvent(marks.get(agent.agentId), prior ? prior.model.mark === "done" : undefined,
         agent.mark === "done", started, animatedNow));
-      const recipe = recipes.get(recipeId(agent.roleKey, agent.agentId === "main"))!;
+      const recipe = recipes.get(isHub(agent.agentId) ? HUB_RECIPE : recipeId(agent.roleKey, agent.agentId === "main"))!;
       const island = createIsland(islands, agent, recipe, started);
       islands.set(agent.agentId, island);
       if (!prior) (currentAdd ??= { ids: [], layoutMs: 0, frames: [] }).ids.push(agent.agentId);
-      geometryChanged ||= !prior || prior.recipe !== island.recipe || prior.model.parentId !== agent.parentId;
+      geometryChanged ||= !prior || prior.recipe !== island.recipe || prior.model.parentId !== agent.parentId
+        || prior.anchor !== island.anchor;
       marksChanged ||= prior?.model.mark !== agent.mark;
-      showLabel(agent);
+      if (island.hub === null) showLabel(agent);
     }
     if (geometryChanged) {
+      layoutVersion++;
       rebuildRoutes();
       meshes.reconcile(islands);
       life.setRecipes([...islands].map(([id, { recipe, center }]) => ({ id, recipe, center })));
@@ -1307,32 +1340,67 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     const spawn = event.kind === "spawn";
     const real = spawn ? to.model.parentId === from.model.agentId : from.model.parentId === to.model.agentId;
     if (!real && !(import.meta.env.DEV && event.fixtureOnly && to.model.parentId && to.model.parentId === from.model.parentId)) return;
-    const key = routeKey(event.fromAgentId, event.toAgentId);
-    const route = routes.get(key) ?? makeRoute(from, to, !real);
-    routes.set(key, route);
+    // N1: a real relay between Main and an agent flies over the team hub: one bridge per leg (pathLegs)
+    const legs: Leg[] = (real ? pathLegs(islands, event.fromAgentId, event.toAgentId) : [[event.fromAgentId, event.toAgentId] as [string, string]])
+      .map(([a, b]) => {
+        const key = routeKey(a, b);
+        const route = routes.get(key) ?? makeRoute(islands.get(a)!, islands.get(b)!, !real);
+        routes.set(key, route);
+        return { route, reverse: a !== route.from };
+      });
     const now = performance.now();
     lastSceneActivityAt = now;
     const animated = ambient && fps > 0 && !reduced.matches && !minimized;
-    const expanding = spawn && real && to.building === null && now - to.born < 1550 && route.points.length > 0;
+    const expanding = spawn && real && to.building === null && now - to.born < 1550 && legs.every((leg) => leg.route.points.length > 0);
     packets++;
     if (expanding) {
       expansions++;
+      // The islands of the path born with this relay rise with it: the team hub (first agent of a team) and the agent.
+      const ends = legs.map((leg) => leg.reverse ? leg.route.from : leg.route.to);
+      const fresh = legs.map((_, i) => {
+        const island = islands.get(ends[i]);
+        return !!island && i === legs.length - 1 ? true : !!island && island.building === null && now - island.born < 1550;
+      });
       // Once consumed, a repeated event cannot restart the same island during the birth window.
-      to.born = -Infinity;
+      for (const [i, id] of ends.entries()) if (fresh[i]) islands.get(id)!.born = -Infinity;
       if (animated) {
-        route.building = to.building = now;
-        events.rise(event.toAgentId, now);
+        // the new legs are built one after the other over BUILD in all, split by their points, so the tip moves evenly
+        const newLegs = legs.filter((_, i) => fresh[i]);
+        const total = newLegs.reduce((n, leg) => n + leg.route.points.length, 0);
+        let at = now;
+        for (const leg of newLegs) {
+          const span = newLegs.length === 1 ? BUILD : BUILD * leg.route.points.length / total;
+          leg.route.building = at;
+          leg.route.buildSpan = newLegs.length === 1 ? undefined : span;
+          at += span;
+        }
+        for (const [i, id] of ends.entries()) {
+          if (!fresh[i]) continue;
+          islands.get(id)!.building = now;
+          events.rise(id, now);
+        }
       }
     }
     if (animated) {
-      const start = Math.max(now, route.building === null ? now : route.building + LAUNCH);
+      const building = legs.find((leg) => leg.route.building !== null)?.route.building ?? null;
+      const start = Math.max(now, building === null ? now : building + LAUNCH);
       queued.push({
-        from: event.fromAgentId, to: event.toAgentId, path: route,
+        from: event.fromAgentId, to: event.toAgentId, legs,
         outbound: spawn,
         start, arrived: false, created: now, fresh: expanding,
       });
-      events.messenger({ from: event.fromAgentId, to: event.toAgentId, points: route.points,
-        reverse: event.fromAgentId !== route.from, start, outbound: spawn });
+      // the bird flies the legs as one line, in the direction of the flight; a short straight run joins the legs over the hub
+      const flight: Vector3[] = [];
+      for (const { route, reverse } of legs) {
+        const part = reverse ? [...route.points].reverse() : route.points;
+        const last = flight.at(-1);
+        if (last) {
+          const gap = last.distanceTo(part[0]);
+          for (let k = 1; k < Math.floor(gap / 1.5); k++) flight.push(last.clone().lerp(part[0], k / Math.floor(gap / 1.5)));
+        }
+        flight.push(...part);
+      }
+      events.messenger({ from: event.fromAgentId, to: event.toAgentId, points: flight, reverse: false, start, outbound: spawn });
     } else {
       pulses++;
       pulsesUntil.set(event.toAgentId, { end: now + PULSE, outbound: spawn });
@@ -1372,11 +1440,11 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     const links: Route[] = [];
     const seen = new Set<string>();
     let node = active;
-    while (node?.model.parentId && !seen.has(node.model.agentId)) {
+    while (node?.anchor && !seen.has(node.model.agentId)) {
       seen.add(node.model.agentId);
-      const link = routes.get(routeKey(node.model.agentId, node.model.parentId));
+      const link = routes.get(routeKey(node.model.agentId, node.anchor));
       if (link) links.push(link);
-      node = islands.get(node.model.parentId);
+      node = islands.get(node.anchor);
     }
     const status = (ok: boolean) => ok ? "ok" : "clip";
     return `main=${status(islandFit(first))} active=${status(islandFit(active))} route=${status(links.every((route) => route.points.every(inside)))}`;
@@ -1433,7 +1501,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     },
     requestRender() { schedule(); },
     resize,
-    debug() { return { calls, voxels, islands: islands.size, packets, pulses, expansions, frames, fit: fitStatus(), buildMs }; },
+    debug() { return { calls, voxels, islands: [...islands.values()].filter((island) => island.hub === null).length, packets, pulses, expansions, frames, fit: fitStatus(), buildMs }; },
   };
 
   controls.set(api, {
@@ -1582,7 +1650,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       // fixes-d: Main's walk (~100 ms) is worked out here, not on its first add (F11 measured a 71.7 ms hitch).
       agents.prepare("main", recipes.get("observatorio")!);
       // fixes-e: the other recipes' walkable cells (~25 ms each) here too, not on the first frame of an add.
-      for (const recipe of recipes.values()) agents.warm(recipe);
+      for (const recipe of recipes.values()) if (recipe.id !== HUB_RECIPE) agents.warm(recipe);
       uploadTextures();
       // fixes-e: the other recipes go up a few MB per frame behind whatever an island is waiting for; Main is up already.
       if (!qaStageAll && qaPrefetch) meshes.prefetch(recipes.values());
@@ -1839,6 +1907,21 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
           bottom: island.recipe.bottom, top: island.recipe.top,
         })),
         activeRelay,
+        // N1: the overview rule that was applied, the bridges the active relay flies, and where each island lands on screen
+        framing,
+        legs: activeLegs,
+        hiddenLabels,
+        screens: [...islands.values()].filter((island) => island.hub === null).map((island) => {
+          const xs: number[] = [], ys: number[] = [];
+          for (const point of islandBounds(raised(island))) {
+            const p = point.clone().project(camera);
+            xs.push((p.x + 1) / 2);
+            ys.push((1 - p.y) / 2);
+          }
+          const r = (v: number) => Math.round(v * 1000) / 1000;
+          const box = [r(Math.min(...xs)), r(Math.min(...ys)), r(Math.max(...xs)), r(Math.max(...ys))];
+          return { id: island.model.agentId, box, cropped: box[0] < 0 || box[1] < 0 || box[2] > 1 || box[3] > 1 };
+        }),
         routes: diagnosticRoutes.map((diagnostic) => {
           const route = routes.get(routeKey(diagnostic.from, diagnostic.to));
           const rest = route && routeRest.get(route);
