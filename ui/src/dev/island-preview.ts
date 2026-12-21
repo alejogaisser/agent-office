@@ -77,4 +77,21 @@ if (query.get("island") === "role") {
   (window as unknown as { __ao: typeof fixture }).__ao = fixture;
   if (query.get("staged") === "1") fixture.setCount(1);
   else world.setWorld(model);
+} else if (query.get("fixture") === "equipos") {
+  // N1: four teams and ten islands with Main (four hubs): software 3, general 2, product 3 (all done) and a content writer.
+  const agents: [string, string, boolean][] = [
+    ["software-architect", "software", false], ["software-engineer", "software", false], ["software-test-engineer", "software", false],
+    ["Explore", "general", false], ["general-purpose", "general", false],
+    ["product-discovery", "product", true], ["product-spec", "product", true], ["product-ux", "product", true],
+    ["content-writer", "content", false],
+  ];
+  world.setWorld({
+    ...preview, sessionId: "visual-equipos", title: "Equipos · 4 nudos", elapsedText: "",
+    main: { ...preview.main, name: "Main" },
+    islands: agents.map(([roleKey, team, done], index) => ({
+      ...preview.main, roleKey, agentId: `role:${roleKey}`, parentId: "main", name: roleKey, timeText: "0 min", team,
+      mark: done ? "done" as const : "wait" as const, startedAt: index + 1,
+    })),
+    activeAgentId: "role:software-engineer",
+  });
 } else world.setWorld(preview);

@@ -2,7 +2,7 @@
 // Deterministic screenshots of the island scene, from `vite dev`, for the agent (and humans) to look at.
 //
 //   node scripts/capture-web.mjs --fase f<n>|fixes[a-z]|n<n> [--pose hero,overview,main-close,island-close] [--at 45000]
-//     [--island-test 1 | --fixture lod | --kit 1 | --role <id>] [--labels 0] [--sky dia|atardecer] [--ambient 1]
+//     [--island-test 1 | --fixture lod|equipos | --kit 1 | --role <id>] [--labels 0] [--sky dia|atardecer] [--ambient 1]
 //     [--frames N --step ms] [--motion world=0,agents=0,orbit=1]
 //
 // fixes-a: `--fase fixes[a-z]?` is accepted too; the metrics line adds `boot=<source>` (worker, main or the failed state:
@@ -74,8 +74,8 @@ if (!/^\d+$/.test(atText)) usage("--at es un entero de milisegundos >= 0");
 const at = Number(atText);
 const testSeed = values.get("--island-test");
 const fixture = values.get("--fixture") ?? "islas";
-if (!["islas", "lod"].includes(fixture) || (testSeed && values.has("--fixture"))) {
-  usage("--fixture admite islas o lod y no se combina con --island-test");
+if (!["islas", "lod", "equipos"].includes(fixture) || (testSeed && values.has("--fixture"))) {
+  usage("--fixture admite islas, lod o equipos y no se combina con --island-test");
 }
 if (testSeed !== undefined && (!/^[1-9]\d*$/.test(testSeed) || Number(testSeed) > 0xffffffff)) {
   usage("--island-test requiere una semilla entre 1 y 4294967295");
@@ -293,13 +293,17 @@ async function capturePage(page, pose, errors) {
   const vac4 = mainHeight !== undefined && otherHeights.length
     ? ` vac4=${mainHeight}/${Math.max(...otherHeights)}=${(mainHeight / Math.max(...otherHeights)).toFixed(2)}` : "";
   const screen = s.mainScreen ? ` mainScreen=${s.mainScreen.join(",")}` : "";
-  const lodStats = s.lod ? ` lod=${s.lod.near}/${s.lod.mid}/${s.lod.far} shadow=${s.shadow?.id ?? ""}` : "";
+  // N1: the team hubs ("hub:<team>") are islands of the scene but not agents: lod= counts Main and the agents only
+  const lodOf = (level) => (s.details ?? []).filter((d) => !d.id.startsWith("hub:") && d.level === level).length;
+  const lodStats = s.lod ? ` lod=${lodOf("near")}/${lodOf("mid")}/${lodOf("far")} shadow=${s.shadow?.id ?? ""}` : "";
+  // N1: cropped= islands (Main and agents) with part of their box outside the canvas, hidden= labels that did not fit or are hidden
+  const cropStats = s.screens ? ` cropped=${s.screens.filter((i) => i.cropped).length} hidden=${s.hiddenLabels}` : "";
   // F10c: each drawn character's state and height on screen (px), e.g. `agents=main:walk:13.8`.
   const bootStats = ` boot=${s.boot ? s.boot.source ?? s.boot.state : "?"}`;
   const camStats = s.camera ? ` cam=${s.camera.position.map((v) => v.toFixed(2)).join(",")}` : "";
   const fogStats = s.waterFog === undefined ? "" : ` waterFog=${s.waterFog}`;
   const agentStats = s.agents?.length ? ` agents=${s.agents.map((a) => `${a.id}:${a.state}${a.bang ? "!" : ""}:${a.screenPx.toFixed(1)}`).join(",")}` : "";
-  console.log(`${captureName}-${pose} ${rel} sha256=${sha} tris=${s.tris} calls=${s.calls} voxels=${s.voxels} islands=${s.islands} labels=${labels} overlap=${s.overlap} atmosphere=${s.atmosphere} accentPct=${(s.accentPct ?? 0).toFixed(3)} ambientLive=${s.ambientLive} frames=${s.frames} fit=${s.fit} buildMs=0.0(reloj congelado)${bootStats}${camStats}${fogStats}${meshStats}${vac4}${screen}${lodStats}${agentStats}${previewStats}${kitStats}`);
+  console.log(`${captureName}-${pose} ${rel} sha256=${sha} tris=${s.tris} calls=${s.calls} voxels=${s.voxels} islands=${s.islands} labels=${labels} overlap=${s.overlap}${cropStats} atmosphere=${s.atmosphere} accentPct=${(s.accentPct ?? 0).toFixed(3)} ambientLive=${s.ambientLive} frames=${s.frames} fit=${s.fit} buildMs=0.0(reloj congelado)${bootStats}${camStats}${fogStats}${meshStats}${vac4}${screen}${lodStats}${agentStats}${previewStats}${kitStats}`);
   return { code: 0 };
 }
 
