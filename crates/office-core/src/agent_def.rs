@@ -231,16 +231,21 @@ fn stamp(p: &Path) -> Option<Stamp> {
     Some((m.len(), m.modified().ok()))
 }
 
+/// Most entries kept; past it the map starts over (a card is cheap to read again).
+const CACHE_MAX: usize = 256;
+
 #[derive(Debug, Clone)]
 struct CacheEntry {
     index: Stamp,
-    file: PathBuf,
-    file_stamp: Stamp,
+    /// What produced the answer: the `.md` for an `ok` card; for any other status, also the
+    /// plugin roots, their `agents` folders, manifests and the files that were scanned.
+    /// A path that did not exist is kept as `None`, so its appearance invalidates the entry.
+    watch: Vec<(PathBuf, Option<Stamp>)>,
     card: AgentCard,
 }
 
-/// Cards already read, by `(plugin, name)`. An entry is reused while the size and
-/// mtime of the index and of the `.md` stay the same (2 `metadata` per request).
+/// Cards already read, by `(plugin, name)`, `ok` or not. An entry is reused while the size and
+/// mtime of the index and of every watched path stay the same (a `metadata` each).
 #[derive(Default, Debug)]
 pub struct DefCache {
     map: HashMap<(String, String), CacheEntry>,
@@ -272,15 +277,20 @@ pub fn card(claude_dir: &Path, plugin: Option<&str>, name: &str, cache: &mut Def
     };
     let key = (plugin.to_string(), name.to_string());
     if let Some(e) = cache.map.get(&key) {
-        if e.index == index_stamp && stamp(&e.file) == Some(e.file_stamp) {
+        if e.index == index_stamp && e.watch.iter().all(|(p, s)| stamp(p) == *s) {
             return e.card.clone();
         }
     }
     cache.map.remove(&key);
-    let (card, found) = lookup(&plugins, &index_path, index_stamp, plugin, name);
-    if let (CardStatus::Ok, Some((file, file_stamp))) = (card.status, found) {
-        cache.map.insert(key, CacheEntry { index: index_stamp, file, file_stamp, card: card.clone() });
+    let mut paths: Vec<PathBuf> = Vec::new();
+    let card = lookup(&plugins, &index_path, index_stamp, plugin, name, &mut paths);
+    // stamps taken after the read: a change in between is seen on the next call
+    paths.dedup();
+    let watch = paths.into_iter().map(|p| { let s = stamp(&p); (p, s) }).collect();
+    if cache.map.len() >= CACHE_MAX {
+        cache.map.clear();
     }
+    cache.map.insert(key, CacheEntry { index: index_stamp, watch, card: card.clone() });
     card
 }
 
@@ -290,8 +300,9 @@ fn lookup(
     index_stamp: Stamp,
     plugin: &str,
     name: &str,
-) -> (AgentCard, Option<(PathBuf, Stamp)>) {
-    let none = |s| (AgentCard::bare(s), None);
+    watch: &mut Vec<PathBuf>,
+) -> AgentCard {
+    let none = |s| AgentCard::bare(s);
     if index_stamp.0 > INDEX_MAX_BYTES {
         return none(CardStatus::Unreadable);
     }
@@ -322,6 +333,7 @@ fn lookup(
                 }
                 seen += 1;
                 let Some(canon) = contained(&ins.path, &plugins_canon) else { continue };
+                watch.push(canon.join(".claude-plugin").join("plugin.json"));
                 let name_in_manifest = read_manifest(&canon)
                     .and_then(|m| m.get("name").and_then(Value::as_str).map(str::to_string));
                 if name_in_manifest.as_deref() == Some(plugin) {
@@ -338,12 +350,14 @@ fn lookup(
 
     let mut failure: Option<CardStatus> = None;
     for ins in &installs {
+        watch.push(ins.path.clone());
         let Some(root) = contained(&ins.path, &plugins_canon) else {
             failure.get_or_insert(CardStatus::Outside);
             continue;
         };
-        match find_agent(&root, &plugins_canon, name) {
+        match find_agent(&root, &plugins_canon, name, watch) {
             Found::File(file) => {
+                watch.push(file.clone());
                 let Some(fstamp) = stamp(&file) else {
                     failure.get_or_insert(CardStatus::Unreadable);
                     continue;
@@ -357,8 +371,7 @@ fn lookup(
                     continue;
                 };
                 let text = String::from_utf8_lossy(&bytes);
-                let card = build(&text, plugin, ins.version.clone());
-                return (card, Some((file, fstamp)));
+                return build(&text, plugin, ins.version.clone());
             }
             Found::Outside => {
                 failure.get_or_insert(CardStatus::Outside);
@@ -454,8 +467,11 @@ fn file_in(p: &Path, plugins_canon: &Path) -> Result<Option<PathBuf>, ()> {
     }
 }
 
-fn find_agent(root: &Path, plugins_canon: &Path, name: &str) -> Found {
+fn find_agent(root: &Path, plugins_canon: &Path, name: &str, watch: &mut Vec<PathBuf>) -> Found {
     let mut outside = false;
+    watch.push(root.to_path_buf());
+    watch.push(root.join("agents"));
+    watch.push(root.join(".claude-plugin").join("plugin.json"));
     let mut try_path = |p: &Path| -> Option<PathBuf> {
         match file_in(p, plugins_canon) {
             Ok(r) => r,
@@ -483,6 +499,7 @@ fn find_agent(root: &Path, plugins_canon: &Path, name: &str) -> Found {
                 continue;
             }
             let full = root.join(rel);
+            watch.push(full.clone());
             if full.is_dir() {
                 if let Ok(rd) = fs::read_dir(&full) {
                     for e in rd.flatten().take(SCAN_MAX) {
@@ -514,6 +531,7 @@ fn find_agent(root: &Path, plugins_canon: &Path, name: &str) -> Found {
             .collect();
         files.sort();
         for p in files.into_iter().take(SCAN_MAX) {
+            watch.push(p.clone());
             let Some(f) = try_path(&p) else { continue };
             let Some(bytes) = fs::metadata(&f).ok().filter(|m| m.len() <= FILE_MAX_BYTES).and_then(|_| read_limited(&f, FILE_MAX_BYTES))
             else {

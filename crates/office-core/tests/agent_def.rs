@@ -344,3 +344,40 @@ fn snapshot(dir: &Path) -> Vec<(String, Option<Vec<u8>>, Option<std::time::Syste
     walk(dir, &mut out);
     out
 }
+
+#[test]
+fn cached_misses_are_invalidated_when_what_they_lacked_appears() {
+    let t = Tree::new();
+    let mut cache = DefCache::default();
+    // no index at all: not installed
+    assert_eq!(card(t.claude(), Some(PLUGIN), "coder", &mut cache).status, CardStatus::NotInstalled);
+    // the plugin gets registered, but the agent file is not there yet
+    let root = t.install(PLUGIN, "1", "user", &[("other.md", &agent("Other", "opus", "x"))]);
+    assert_eq!(card(t.claude(), Some(PLUGIN), "coder", &mut cache).status, CardStatus::Missing);
+    // a second call is a cache hit: it must not see a file written behind the stamps
+    let file = root.join("agents").join("coder.md");
+    let agents_mtime = fs::metadata(root.join("agents")).unwrap().modified().unwrap();
+    fs::write(&file, agent("Now here", "opus", "body")).unwrap();
+    filetime::set_file_mtime(root.join("agents"), filetime::FileTime::from_system_time(agents_mtime)).unwrap();
+    assert_eq!(card(t.claude(), Some(PLUGIN), "coder", &mut cache).status, CardStatus::Missing, "from the cache");
+    // the folder changes (a file appears): the miss is read again
+    filetime::set_file_mtime(root.join("agents"), filetime::FileTime::from_unix_time(1_900_000_000, 0)).unwrap();
+    let c = card(t.claude(), Some(PLUGIN), "coder", &mut cache);
+    assert_eq!(c.status, CardStatus::Ok);
+    assert_eq!(c.description.as_deref(), Some("Now here"));
+}
+
+#[test]
+fn a_miss_is_invalidated_by_a_new_file_without_touching_mtimes() {
+    let t = Tree::new();
+    let root = t.install(PLUGIN, "1", "user", &[("other.md", &agent("Other", "opus", "x"))]);
+    let mut cache = DefCache::default();
+    assert_eq!(card(t.claude(), Some(PLUGIN), "coder", &mut cache).status, CardStatus::Missing);
+    fs::write(root.join("agents").join("coder.md"), agent("Appeared", "opus", "x")).unwrap();
+    assert_eq!(card(t.claude(), Some(PLUGIN), "coder", &mut cache).status, CardStatus::Ok);
+    // and a new index (the plugin installed later) turns a cached NotInstalled into a card
+    let mut c2 = DefCache::default();
+    assert_eq!(card(t.claude(), Some("later"), "x", &mut c2).status, CardStatus::NotInstalled);
+    t.install("later", "1", "user", &[("x.md", &agent("Late", "opus", "x"))]);
+    assert_eq!(card(t.claude(), Some("later"), "x", &mut c2).status, CardStatus::Ok);
+}
