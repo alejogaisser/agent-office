@@ -593,7 +593,7 @@ const cases = {
         }
         {
           const before = (await stats(page)).camera;
-          await dragWith(page, { ...how, px: 120, py: 60 });
+          await dragWith(page, { ...how, px: 24, py: 12 }); // small: the limit (10 cells) must not clamp it and add a depth part
           await page.clock.runFor(4000);
           const after = (await stats(page)).camera;
           const moved = sub3(after.target, before.target), f = [-cameraRight(before)[2], 0, cameraRight(before)[0]];
@@ -686,12 +686,20 @@ const cases = {
     try {
       await page.clock.runFor(3000);
       await page.focus("canvas#scene");
+      // the overview target is the middle of the fit and may start outside the zone: the pan never strays farther than that
+      let allowance = 0;
       const within = async (what) => {
         const { camera } = await stats(page);
-        expect(camera.pan.excess <= 1e-6, `${what}: exceso ${camera.pan.excess}`);
+        expect(camera.pan.excess <= allowance + 1e-6, `${what}: exceso ${camera.pan.excess} (permitido ${allowance})`);
         const [x, , z] = camera.target;
-        const near = Math.min(...camera.pan.rects.map((r) => Math.hypot(x - Math.min(Math.max(x, r.minX), r.maxX), z - Math.min(Math.max(z, r.minZ), r.maxZ))));
-        expect(near <= camera.pan.reach + 1e-6, `${what}: a ${near.toFixed(3)} de la isla más cercana (límite ${camera.pan.reach})`);
+        const seg = ({ ax, az, bx, bz }) => {
+          const dx = bx - ax, dz = bz - az, len2 = dx * dx + dz * dz, t = len2 > 0 ? Math.min(1, Math.max(0, ((x - ax) * dx + (z - az) * dz) / len2)) : 0;
+          return Math.hypot(x - (ax + dx * t), z - (az + dz * t));
+        };
+        const near = Math.min(...camera.pan.rects.map((r) => Math.hypot(x - Math.min(Math.max(x, r.minX), r.maxX), z - Math.min(Math.max(z, r.minZ), r.maxZ))),
+          ...camera.pan.segments.map(seg));
+        expect(camera.pan.reach === 10, `${what}: límite ${camera.pan.reach} y no 10`);
+        expect(near <= camera.pan.reach + allowance + 1e-6, `${what}: a ${near.toFixed(3)} de la isla o el puente más cercano (límite ${camera.pan.reach} + ${allowance})`);
         return camera;
       };
       const key = async (k, times) => {
@@ -701,6 +709,7 @@ const cases = {
         await page.clock.runFor(16);
       };
       const crosses = (screens) => screens.some(({ box }) => box[2] > 0 && box[0] < 1 && box[3] > 0 && box[1] < 1);
+      allowance = (await stats(page)).camera.pan.excess;
       const start = await within("inicio");
       const infos = [];
       for (let az = 0; az < 360; az += 90) {
@@ -734,7 +743,7 @@ const cases = {
           await page.evaluate(([x, z]) => window.__aoScene.panTo(x, z), [camera.target[0] + side * right[0] * 1000, camera.target[2] + side * right[2] * 1000]);
           await page.clock.runFor(100);
           const s = await stats(page);
-          expect(s.camera.pan.excess <= 1e-6, `panTo azimut ${az}: exceso ${s.camera.pan.excess}`);
+          expect(s.camera.pan.excess <= allowance + 1e-6, `panTo azimut ${az}: exceso ${s.camera.pan.excess} (permitido ${allowance})`);
           expect(crosses(s.screens), `azimut ${az}, lado ${side}, distancia ${s.camera.distance.toFixed(0)}: ninguna isla en cuadro`);
         }
       }

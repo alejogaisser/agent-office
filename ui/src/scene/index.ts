@@ -23,7 +23,7 @@ import {
 } from "./voxel-layout";
 import { voxelKinds, voxelMaterial, voxelTraceMaterial, type VoxelKind } from "./voxel-materials";
 import { HUB_RECIPE, recipeId, recipeIds, type Block, type RecipeId } from "./voxel-recipes";
-import { keyPanDelta, lateralAxis, lateralOnly, limitTarget, panExcess, panRects, PAN_REACH, type PanRect } from "./voxel-pan";
+import { keyPanDelta, lateralAxis, lateralOnly, limitTarget, panExcess, panZone, PAN_REACH, type PanZone } from "./voxel-pan";
 import { createVoxelSky } from "./voxel-sky";
 import { applyAtmosphere } from "./voxel-atmosphere";
 import { getAtmosphere, onAtmosphere, setAtmosphere, type AtmosphereId } from "../atmosphere";
@@ -324,12 +324,14 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   let selectedIsland: string | null = null;
   let flight: { from: CameraPose; to: CameraPose; start: number } | null = null;
   let lastInput = -Infinity, dragging = false, updatingOrbit = false, orbitMoving = false, followTimer = 0;
-  let panRectsAt = -1, panList: PanRect[] = [];
+  let panZoneAt = "", panList: PanZone = { rects: [], segments: [] };
   const panFrom = new Vector3();
-  const rectsNow = (): PanRect[] => {
-    if (panRectsAt !== layoutVersion) {
-      panList = panRects(islands.values());
-      panRectsAt = layoutVersion;
+  // the islands and the bridges (a relay may add a fixture bridge without moving an island, hence the count)
+  const rectsNow = (): PanZone => {
+    const stamp = layoutVersion + "|" + routes.size;
+    if (panZoneAt !== stamp) {
+      panList = panZone(islands.values(), routes.values());
+      panZoneAt = stamp;
     }
     return panList;
   };
@@ -1999,7 +2001,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
           colliding: [...islands.values()].filter((island) => liftedBox(island).containsPoint(camera.position)).length,
           flying: !!flight,
           coasting: orbitMoving,
-          pan: { reach: PAN_REACH, excess: panExcess(rectsNow(), orbit.target), rects: rectsNow() },
+          pan: { reach: PAN_REACH, excess: panExcess(rectsNow(), orbit.target), rects: rectsNow().rects, segments: rectsNow().segments },
         },
         settled: meshReady && meshes.pending() === 0 && !flight && !orbitMoving && !lodMoving && queued.length === 0 && pulsesUntil.size === 0
           && eventsActive === 0 && !events.busy()
