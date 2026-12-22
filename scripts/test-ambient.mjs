@@ -224,6 +224,31 @@ async function drag(page, px = 200, steps = 5) {
   return steps * 16;
 }
 
+/**
+ * N6: a drag of `px`,`py` from (x0, 200) in `steps` moves of 16 ms, with the given button and Shift held; it lets go while
+ * it still moves and returns the milliseconds the drag took.
+ */
+async function dragWith(page, { button = "left", shift = false, px = 120, py = 0, steps = 6, x0 = 320, y0 = 200 } = {}) {
+  await page.mouse.move(x0, y0);
+  if (shift) await page.keyboard.down("Shift");
+  await page.mouse.down({ button });
+  for (let i = 1; i <= steps; i++) {
+    await page.mouse.move(x0 + i * px / steps, y0 + i * py / steps);
+    await page.clock.runFor(16);
+  }
+  await page.mouse.up({ button });
+  if (shift) await page.keyboard.up("Shift");
+  return steps * 16;
+}
+
+/** N6: screen right of the camera, flat on the plane (from a `stats().camera`). */
+function cameraRight({ position, target }) {
+  const fx = target[0] - position[0], fz = target[2] - position[2], len = Math.hypot(fx, fz);
+  return [-fz / len, 0, fx / len];
+}
+const dot3 = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const sub3 = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+
 /** Center of Main on screen, in pixels of the 640x400 viewport. */
 async function mainCenter(page) {
   const [x0, y0, x1, y1] = (await stats(page)).mainScreen;
@@ -516,6 +541,441 @@ const cases = {
       expect(s.camera.flying === false, "la cámara sigue volando");
       expect(s.settled === true, "sin asentar");
       return "frames +0";
+    } finally { await context.close(); }
+  },
+  // N6: sideways pan (voxel-pan.ts). Right button or Shift+left drag, Shift+Left/Right, a limit near the islands, and the
+  // rest at 12 steps/s untouched. The `lod` fixture has 12 islands.
+  async "n6.drag"(browser) {
+    // The plain left drag still turns and leaves the target alone; a fresh page, with no pan inertia left to apply.
+    const turnOnly = async () => {
+      const { context, page } = await open(browser, { fixture: "lod", query: "&qa-ambient=0&pose=overview", at: 3000 });
+      try {
+        await page.clock.runFor(3000);
+        const before = (await stats(page)).camera;
+        await dragWith(page, { px: 120 });
+        await page.clock.runFor(4000);
+        const after = (await stats(page)).camera;
+        expect(turned(after.azimuth, before.azimuth) >= 2, `el arrastre izquierdo giró ${turned(after.azimuth, before.azimuth).toFixed(2)}°`);
+        expect(Math.hypot(...sub3(after.target, before.target)) < 1e-6, "el arrastre izquierdo movió el objetivo");
+        return `izquierdo gira ${turned(after.azimuth, before.azimuth).toFixed(1)}°`;
+      } finally { await context.close(); }
+    };
+    const { context, page } = await open(browser, { fixture: "lod", query: "&qa-ambient=0&pose=overview", at: 3000 });
+    try {
+      await page.clock.runFor(3000);
+      const notes = [];
+      // The vertical drags go first: the sub-threshold inertia a sideways drag leaves is applied by the next one.
+      for (const how of [{ button: "right" }, { button: "left", shift: true }]) {
+        const name = how.shift ? "Shift+izquierdo" : "derecho";
+        for (const [py, label] of [[60, "vertical"], [-60, "vertical hacia arriba"]]) {
+          const before = (await stats(page)).camera;
+          await dragWith(page, { ...how, px: 0, py });
+          await page.clock.runFor(4000);
+          const after = (await stats(page)).camera;
+          expect(Math.hypot(...sub3(after.target, before.target)) < 1e-6, `${name} ${label}: movió el objetivo ${JSON.stringify(sub3(after.target, before.target))} derecha ${JSON.stringify(cameraRight(before))} az ${before.azimuth} ${after.azimuth} el ${before.elevation} ${after.elevation} d ${before.distance} ${after.distance}`);
+          expect(turned(after.azimuth, before.azimuth) < 1e-3 && Math.abs(after.elevation - before.elevation) < 1e-3
+            && Math.abs(after.distance - before.distance) < 1e-3, `${name} ${label}: giró o cambió la distancia`);
+        }
+      }
+      for (const how of [{ button: "right" }, { button: "left", shift: true }]) {
+        const name = how.shift ? "Shift+izquierdo" : "derecho";
+        for (const [px, py, label] of [[120, 0, "a la derecha"], [-120, 0, "a la izquierda"]]) {
+          const before = (await stats(page)).camera;
+          await dragWith(page, { ...how, px, py });
+          await page.clock.runFor(4000);
+          const after = (await stats(page)).camera;
+          const moved = sub3(after.target, before.target), along = dot3(moved, cameraRight(before));
+          expect(px > 0 ? along < -1e-3 : along > 1e-3, `${name} ${label}: el objetivo se movió ${along.toFixed(4)} sobre la derecha de cámara`);
+          expect(Math.abs(moved[1]) < 1e-6, `${name} ${label}: target.y cambió ${moved[1]}`);
+          expect(turned(after.azimuth, before.azimuth) < 1e-3 && Math.abs(after.elevation - before.elevation) < 1e-3
+            && Math.abs(after.distance - before.distance) < 1e-3, `${name} ${label}: giró o cambió la distancia`);
+          notes.push(`${name} ${label} ${along.toFixed(2)}`);
+        }
+        {
+          const before = (await stats(page)).camera;
+          await dragWith(page, { ...how, px: 24, py: 12 }); // small: the limit (10 cells) must not clamp it and add a depth part
+          await page.clock.runFor(4000);
+          const after = (await stats(page)).camera;
+          const moved = sub3(after.target, before.target), f = [-cameraRight(before)[2], 0, cameraRight(before)[0]];
+          expect(Math.abs(dot3(moved, f)) < 1e-6, `${name} en diagonal: componente de profundidad ${dot3(moved, f)}`);
+          expect(Math.abs(dot3(moved, cameraRight(before))) > 1e-3, `${name} en diagonal: no se desplazó`);
+          expect(turned(after.azimuth, before.azimuth) < 1e-3 && Math.abs(after.elevation - before.elevation) < 1e-3
+            && Math.abs(after.distance - before.distance) < 1e-3, `${name} en diagonal: giró`);
+        }
+      }
+      await page.evaluate(() => {
+        window.__contextmenu = null;
+        document.addEventListener("contextmenu", (e) => { window.__contextmenu = e.defaultPrevented; });
+      });
+      await page.mouse.click(320, 200, { button: "right" });
+      const prevented = await page.evaluate(() => window.__contextmenu);
+      expect(prevented === true, `contextmenu defaultPrevented=${prevented}`);
+      notes.push(await turnOnly());
+      return notes.join("; ");
+    } finally { await context.close(); }
+  },
+  async "n6.keys"(browser) {
+    const { context, page } = await open(browser, { query: "&qa-ambient=0" });
+    try {
+      await page.focus("canvas#scene");
+      await page.evaluate(() => window.__aoScene.focus(null));
+      await page.clock.runFor(4000);
+      const shiftKey = async (key) => {
+        await page.keyboard.down("Shift");
+        await page.keyboard.press(key);
+        await page.keyboard.up("Shift");
+        await page.clock.runFor(16);
+      };
+      for (const [key, sign] of [["ArrowLeft", -1], ["ArrowRight", 1]]) {
+        const before = (await stats(page)).camera, frames = (await stats(page)).frames;
+        await shiftKey(key);
+        const after = (await stats(page)).camera, right = cameraRight(before);
+        const moved = sub3(after.target, before.target);
+        const want = right.map((v) => v * sign * 0.1 * before.distance);
+        expect(Math.hypot(...sub3(moved, want)) < 1e-6, `Shift+${key} movió ${moved.map((v) => v.toFixed(4))} (esperado ${want.map((v) => v.toFixed(4))})`);
+        expect((await stats(page)).frames > frames, `Shift+${key} no dibujó en el siguiente rAF`);
+        expect(turned(after.azimuth, before.azimuth) < 1e-6 && Math.abs(after.distance - before.distance) < 1e-6, `Shift+${key} giró`);
+      }
+      {
+        const before = (await stats(page)).camera;
+        await page.keyboard.press("ArrowLeft");
+        await page.clock.runFor(16);
+        const after = (await stats(page)).camera;
+        expect(Math.abs(turned(after.azimuth, before.azimuth) - 10) < 1e-3, `la flecha sola giró ${turned(after.azimuth, before.azimuth)}°`);
+        expect(Math.hypot(...sub3(after.target, before.target)) < 1e-9, "la flecha sola movió el objetivo");
+      }
+      {
+        const e0 = (await stats(page)).camera;
+        await page.keyboard.press("ArrowUp");
+        await page.clock.runFor(16);
+        const e1 = (await stats(page)).camera;
+        await page.keyboard.press("ArrowDown");
+        await page.clock.runFor(16);
+        await shiftKey("ArrowUp");
+        const e2 = (await stats(page)).camera;
+        expect(Math.abs(e1.elevation - e0.elevation) > 0.5, "la flecha arriba no inclinó");
+        expect(Math.abs(e2.elevation - e1.elevation) < 1e-6, `Shift+Arriba inclinó ${e2.elevation.toFixed(3)} y la flecha sola ${e1.elevation.toFixed(3)}`);
+        expect(Math.hypot(...sub3(e2.target, e0.target)) < 1e-9, "Shift+Arriba movió el objetivo");
+        await shiftKey("ArrowDown");
+        await shiftKey("ArrowDown");
+        const e3 = (await stats(page)).camera;
+        expect(Math.hypot(...sub3(e3.target, e0.target)) < 1e-9, "Shift+Abajo movió el objetivo");
+        expect(Math.abs(e3.elevation - e0.elevation) > 0.5 || e3.elevation <= 80.5, "Shift+Abajo no inclinó");
+      }
+      {
+        const before = (await stats(page)).camera;
+        await page.keyboard.down("Shift");
+        await page.keyboard.press("+");
+        await page.keyboard.up("Shift");
+        await page.clock.runFor(16);
+        const after = (await stats(page)).camera;
+        expect(Math.abs(after.distance * 1.12 - before.distance) < 1e-6 || after.distance <= 12.01, `Shift++ cambió la distancia ${before.distance}→${after.distance}`);
+        expect(Math.hypot(...sub3(after.target, before.target)) < 1e-9, "Shift++ movió el objetivo");
+        const target = after.target;
+        await shiftKey("Home");
+        expect(Math.hypot(...sub3((await stats(page)).camera.target, target)) < 1e-6, "Shift+Inicio movió el objetivo al instante");
+        expect((await stats(page)).camera.flying, "Shift+Inicio no voló como Inicio");
+      }
+      const label = await page.evaluate(() => document.querySelector("canvas#scene").getAttribute("aria-label"));
+      expect(label.includes("Mayús+flechas") && label.includes("desplazar"), `aria-label=${label}`);
+      return "Shift+←/→ panean 0,1·distancia; Shift+↑/↓, Shift++ y Shift+Inicio como hoy";
+    } finally { await context.close(); }
+  },
+  async "n6.limits"(browser) {
+    const { context, page } = await open(browser, { fixture: "lod", query: "&qa-ambient=0&pose=overview", at: 3000 });
+    try {
+      await page.clock.runFor(3000);
+      await page.focus("canvas#scene");
+      // the overview target is the middle of the fit and may start outside the zone: the pan never strays farther than that
+      let allowance = 0;
+      const within = async (what) => {
+        const { camera } = await stats(page);
+        expect(camera.pan.excess <= allowance + 1e-6, `${what}: exceso ${camera.pan.excess} (permitido ${allowance})`);
+        const [x, , z] = camera.target;
+        const seg = ({ ax, az, bx, bz }) => {
+          const dx = bx - ax, dz = bz - az, len2 = dx * dx + dz * dz, t = len2 > 0 ? Math.min(1, Math.max(0, ((x - ax) * dx + (z - az) * dz) / len2)) : 0;
+          return Math.hypot(x - (ax + dx * t), z - (az + dz * t));
+        };
+        const near = Math.min(...camera.pan.rects.map((r) => Math.hypot(x - Math.min(Math.max(x, r.minX), r.maxX), z - Math.min(Math.max(z, r.minZ), r.maxZ))),
+          ...camera.pan.segments.map(seg));
+        expect(camera.pan.reach === 10, `${what}: límite ${camera.pan.reach} y no 10`);
+        expect(near <= camera.pan.reach + allowance + 1e-6, `${what}: a ${near.toFixed(3)} de la isla o el puente más cercano (límite ${camera.pan.reach} + ${allowance})`);
+        return camera;
+      };
+      const key = async (k, times) => {
+        await page.keyboard.down("Shift");
+        for (let i = 0; i < times; i++) await page.keyboard.press(k);
+        await page.keyboard.up("Shift");
+        await page.clock.runFor(16);
+      };
+      const crosses = (screens) => screens.some(({ box }) => box[2] > 0 && box[0] < 1 && box[3] > 0 && box[1] < 1);
+      allowance = (await stats(page)).camera.pan.excess;
+      const start = await within("inicio");
+      const infos = [];
+      for (let az = 0; az < 360; az += 90) {
+        if (az > 0) await page.evaluate(() => window.__aoScene.orbit(90));
+        await page.clock.runFor(100);
+        for (let i = 0; i < 3; i++) {
+          await dragWith(page, { button: "right", px: 600, x0: 20, steps: 12 });
+          await page.clock.runFor(3000);
+          await within(`azimut ${az}, derecha ${i}`);
+          await dragWith(page, { button: "right", px: -600, x0: 620, steps: 12 });
+          await page.clock.runFor(3000);
+          await within(`azimut ${az}, izquierda ${i}`);
+        }
+        await key("ArrowLeft", 40);
+        await within(`azimut ${az}, Shift+← ×40`);
+        await key("ArrowRight", 80);
+        await within(`azimut ${az}, Shift+→ ×80`);
+        await key("ArrowLeft", 40);
+        infos.push(az);
+      }
+      // the target against the limit on each side, at a distance of about 100
+      for (let i = 0; i < 12; i++) {
+        if ((await stats(page)).camera.distance <= 100) break;
+        await page.keyboard.press("+");
+      }
+      await page.clock.runFor(16);
+      for (let az = 0; az < 360; az += 90) {
+        if (az > 0) await page.evaluate(() => window.__aoScene.orbit(90));
+        for (const side of [1, -1]) {
+          const { camera } = await stats(page), right = cameraRight(camera);
+          await page.evaluate(([x, z]) => window.__aoScene.panTo(x, z), [camera.target[0] + side * right[0] * 1000, camera.target[2] + side * right[2] * 1000]);
+          await page.clock.runFor(100);
+          const s = await stats(page);
+          expect(s.camera.pan.excess <= allowance + 1e-6, `panTo azimut ${az}: exceso ${s.camera.pan.excess} (permitido ${allowance})`);
+          expect(crosses(s.screens), `azimut ${az}, lado ${side}, distancia ${s.camera.distance.toFixed(0)}: ninguna isla en cuadro`);
+        }
+      }
+      // minimum zoom: nothing collides while sweeping both ways
+      for (let i = 0; i < 40; i++) await page.keyboard.press("+");
+      for (let az = 0; az < 360; az += 90) {
+        if (az > 0) await page.evaluate(() => window.__aoScene.orbit(90));
+        for (const [k, times] of [["ArrowLeft", 40], ["ArrowRight", 80], ["ArrowLeft", 40]]) {
+          for (let i = 0; i < times; i++) {
+            await page.keyboard.down("Shift");
+            await page.keyboard.press(k);
+            await page.keyboard.up("Shift");
+            expect((await stats(page)).camera.colliding === 0, `azimut ${az}: la cámara entró en una isla con ${k} ${i + 1}`);
+          }
+        }
+      }
+      // pushed against the limit and let go, the target stays put
+      for (let i = 0; i < 6; i++) await page.keyboard.press("-");
+      await dragWith(page, { button: "right", px: 600, x0: 20, steps: 12 });
+      await dragWith(page, { button: "right", px: 600, x0: 20, steps: 12 });
+      await page.clock.runFor(3000);
+      const rest = (await stats(page)).camera.target;
+      await page.clock.runFor(5000);
+      const later = (await stats(page)).camera.target;
+      expect(Math.hypot(...sub3(later, rest)) <= 1e-3, `el objetivo siguió ${Math.hypot(...sub3(later, rest))} en 5 s`);
+      return `inicio con exceso ${start.pan.excess.toFixed(3)}, ${infos.length} azimuts dentro de ${start.pan.reach}`;
+    } finally { await context.close(); }
+  },
+  async "n6.rest"(browser) {
+    const notes = [];
+    for (const [name, how] of [["derecho", { px: 200, steps: 10 }], ["contra el límite", { px: 600, x0: 20, steps: 10, repeat: 3 }],
+      ["vertical", { px: 0, py: 200, steps: 10 }], ["Shift+izquierdo", { px: 200, steps: 10, button: "left", shift: true }]]) {
+      const { context, page } = await open(browser, { query: "&qa-ambient=0" });
+      try {
+        const before = (await stats(page)).camera.target;
+        for (let i = 0; i < (how.repeat ?? 1); i++) await dragWith(page, { button: "right", ...how });
+        await page.clock.runFor(5000);
+        const d = await delta(page, 30000);
+        const s = await stats(page);
+        expect(d === 0, `${name}: frames +${d} tras soltar`);
+        expect(s.camera.coasting === false, `${name}: sigue deslizando`);
+        expect(s.settled === true, `${name}: sin asentar`);
+        notes.push(`${name} +0${Math.hypot(...sub3(s.camera.target, before)) > 0.01 ? "" : " (sin mover)"}`);
+      } finally { await context.close(); }
+    }
+    return notes.join("; ");
+  },
+  async "n6.cadence"(browser) {
+    const { context, page } = await open(browser);
+    try {
+      await page.evaluate(() => window.__aoScene.setAmbient(24, true));
+      await page.clock.runFor(16000);
+      const idle = await delta(page, 1000);
+      expect(idle >= 11 && idle <= 13, `reposo: ${idle} cuadros/s`);
+      const before = (await stats(page)).frames;
+      await dragWith(page, { button: "right", px: 300, steps: 30 });
+      const during = (await stats(page)).frames - before;
+      expect(during >= 27, `arrastre: ${during} cuadros en 480 ms (esperado ≥27)`);
+      const glide = await delta(page, 300);
+      expect(glide >= 16, `inercia: ${glide} cuadros en 300 ms (esperado ≥16)`);
+      await page.clock.runFor(14800);
+      const after = await delta(page, 1000);
+      expect(after >= 11 && after <= 13, `a los 15,1 s: ${after} cuadros/s`);
+      return `reposo ${idle}, arrastre ${during}/480 ms, inercia ${glide}/300 ms, +15 s ${after}`;
+    } finally { await context.close(); }
+  },
+  async "n6.reduced"(browser) {
+    const { context, page } = await open(browser, { query: "&qa-ambient=0", reducedMotion: "reduce" });
+    try {
+      await page.focus("canvas#scene");
+      await dragWith(page, { button: "right", px: 200, steps: 10 });
+      const released = (await stats(page)).camera.target;
+      await page.clock.runFor(300);
+      const glide = Math.hypot(...sub3((await stats(page)).camera.target, released));
+      expect(glide <= 0.01, `tras soltar el objetivo siguió ${glide.toFixed(4)} en 300 ms`);
+      const before = (await stats(page)).camera;
+      await page.keyboard.down("Shift");
+      await page.keyboard.press("ArrowRight");
+      await page.keyboard.up("Shift");
+      await page.clock.runFor(16);
+      const after = (await stats(page)).camera;
+      const want = cameraRight(before).map((v) => v * 0.1 * before.distance);
+      expect(Math.hypot(...sub3(sub3(after.target, before.target), want)) < 1e-6, "Shift+→ no movió el paso de siempre");
+      await page.clock.runFor(4000);
+      const d = await delta(page, 30000);
+      expect(d === 0, `frames +${d} en 30 s de reposo`);
+      return `inercia ${glide.toFixed(4)}, frames +0`;
+    } finally { await context.close(); }
+  },
+  async "n6.click"(browser) {
+    const { context, page } = await open(browser, { query: "&qa-ambient=0" });
+    try {
+      await page.evaluate(() => {
+        const canvas = document.querySelector("canvas#scene");
+        window.__n6 = { clicks: [], downs: [] };
+        canvas.addEventListener("pointerdown", (e) => window.__n6.downs.push({ x: e.clientX, y: e.clientY }));
+        canvas.addEventListener("click", (e) => window.__n6.clicks.push({ button: e.button, shiftKey: e.shiftKey, x: e.clientX, y: e.clientY }));
+      });
+      const log = () => page.evaluate(() => JSON.parse(JSON.stringify(window.__n6)));
+      const same = (a, b) => Math.hypot(...sub3(a.target, b.target)) < 1e-9 && turned(a.azimuth, b.azimuth) < 1e-9;
+      let before = (await stats(page)).camera;
+      await page.mouse.click(320, 200);
+      await page.clock.runFor(1000);
+      let seen = await log(), after = (await stats(page)).camera;
+      expect(seen.clicks.length === 1 && seen.clicks[0].button === 0 && seen.clicks[0].shiftKey === false, `clic izquierdo: ${JSON.stringify(seen.clicks)}`);
+      expect(same(before, after), "el clic izquierdo movió la cámara");
+      await page.mouse.click(320, 200, { button: "right" });
+      await page.clock.runFor(1000);
+      seen = await log();
+      after = (await stats(page)).camera;
+      expect(seen.clicks.length === 1, `el clic derecho generó click (${seen.clicks.length})`);
+      expect(same(before, after), "el clic derecho movió la cámara");
+      await dragWith(page, { px: 20, steps: 4 });
+      await page.clock.runFor(4000);
+      seen = await log();
+      expect(seen.clicks.length === 2 && seen.clicks[1].button === 0, `arrastre izquierdo: ${JSON.stringify(seen.clicks)}`);
+      const moved = Math.hypot(seen.clicks[1].x - seen.downs[2].x, seen.clicks[1].y - seen.downs[2].y);
+      expect(moved >= 6, `entre pointerdown y click ${moved} px`);
+      await dragWith(page, { px: 40, steps: 4, button: "left", shift: true });
+      await page.clock.runFor(4000);
+      seen = await log();
+      expect(seen.clicks.length === 3 && seen.clicks[2].shiftKey === true, `Shift+arrastre: ${JSON.stringify(seen.clicks[2])}`);
+      return `clic sin movimiento 1 click; derecho 0; arrastre ${moved} px con click; Shift+arrastre con shiftKey`;
+    } finally { await context.close(); }
+  },
+  async "n6.retake"(browser) {
+    let note = "";
+    {
+      const { context, page } = await open(browser, { query: "&qa-ambient=0" });
+      try {
+        await page.evaluate(() => window.__aoScene.focus(null));
+        await page.clock.runFor(4000);
+        const home = (await stats(page)).camera.target;
+        let t = await dragWith(page, { button: "right", px: 160 });
+        await page.clock.runFor(2000 - t);
+        const panned = (await stats(page)).camera.target;
+        expect(Math.hypot(...sub3(panned, home)) > 0.1, "el paneo no movió el objetivo");
+        await page.focus("canvas#scene");
+        await page.keyboard.press("Home");
+        await page.clock.runFor(100);
+        expect((await stats(page)).camera.flying, "Inicio no voló");
+        await page.clock.runFor(900);
+        const back = (await stats(page)).camera.target;
+        expect(Math.hypot(...sub3(back, home)) < 0.05, `Inicio dejó el objetivo a ${Math.hypot(...sub3(back, home)).toFixed(3)} del inicial`);
+        note = `Inicio vuelve a ${Math.hypot(...sub3(back, home)).toFixed(3)}`;
+      } finally { await context.close(); }
+    }
+    {
+      const { context, page } = await open(browser, { query: "&qa-ambient=0" });
+      try {
+        await page.evaluate(() => window.__aoScene.focus(null));
+        await page.clock.runFor(4000);
+        await dragWith(page, { button: "right", px: 160 });
+        // The pan inertia keeps the last input fresh for a few seconds: wait for it to end, then change the focus.
+        await page.clock.runFor(4000);
+        expect((await stats(page)).camera.coasting === false, "el paneo sigue deslizando a +4 s");
+        const settled = (await stats(page)).camera.target;
+        await page.evaluate(() => window.__aoScene.focus("coder1"));
+        for (let t = 0; t < 3900;) {
+          await page.clock.runFor(100);
+          t += 100;
+          const s = await stats(page);
+          expect(!s.camera.flying, `voló a +${t} ms del cambio de foco`);
+          expect(s.camera.target.every((v, i) => Math.abs(v - settled[i]) < 1e-6), `el objetivo cambió a +${t} ms del cambio de foco`);
+        }
+        await page.clock.runFor(4600);
+        const s = await stats(page);
+        const moved = Math.hypot(...s.camera.target.map((v, i) => v - settled[i]));
+        expect(s.camera.flying || moved > 0.5, "a +8 500 ms del cambio de foco no siguió a Coder");
+        note += `; retoma ${s.camera.flying ? "volando" : moved.toFixed(1)}`;
+      } finally { await context.close(); }
+    }
+    {
+      const { context, page } = await open(browser, { query: "&qa-ambient=0" });
+      try {
+        await page.evaluate(() => window.__aoScene.focus(null));
+        await page.clock.runFor(4000);
+        await dragWith(page, { button: "right", px: 60 });
+        await page.clock.runFor(4000);
+        const { x, y } = await mainCenter(page);
+        await page.mouse.dblclick(x, y);
+        await page.clock.runFor(1500);
+        const s = (await stats(page)).camera;
+        expect(s.mode === "island" && s.selectedIsland === "main", `doble clic tras paneo: mode=${s.mode} isla=${s.selectedIsland}`);
+        note += "; doble clic a Main";
+      } finally { await context.close(); }
+    }
+    {
+      const { context, page } = await open(browser, { fixture: "lod", query: "&qa-ambient=0&staged=1&pose=overview", at: 3000 });
+      try {
+        await page.evaluate(() => window.__ao.setCount(6));
+        await page.clock.runFor(4000);
+        await page.mouse.move(320, 200);
+        await page.mouse.down({ button: "right" });
+        for (let i = 1; i <= 6; i++) {
+          await page.mouse.move(320 + i * 20, 200);
+          await page.clock.runFor(16);
+        }
+        await page.clock.runFor(3000);
+        const before = (await stats(page)).camera.target;
+        await page.evaluate(() => window.__ao.setCount(7));
+        await page.clock.runFor(3000);
+        const after = (await stats(page)).camera.target;
+        await page.mouse.up({ button: "right" });
+        expect(Math.hypot(...sub3(after, before)) < 1e-6, `una isla nueva movió el objetivo ${Math.hypot(...sub3(after, before))}`);
+        note += "; isla nueva sin mover";
+      } finally { await context.close(); }
+    }
+    return note;
+  },
+  async "n6.selection"(browser) {
+    const { context, page } = await open(browser, { query: "&qa-ambient=0" });
+    try {
+      await page.evaluate(() => {
+        const probe = document.createElement("p");
+        probe.id = "n6-probe";
+        probe.textContent = "texto de prueba para la seleccion";
+        probe.style.cssText = "position:fixed;left:0;top:0;z-index:0;margin:0;pointer-events:none;color:transparent";
+        document.body.append(probe);
+        const range = document.createRange();
+        range.selectNodeContents(probe);
+        const selection = getSelection();
+        selection.removeAllRanges();
+        selection.addRange(range);
+      });
+      const before = await page.evaluate(() => getSelection().toString());
+      expect(before.includes("texto de prueba"), `la selección de partida: «${before}»`);
+      await dragWith(page, { button: "left", shift: true, px: 120, y0: 300 });
+      await page.clock.runFor(1000);
+      const after = await page.evaluate(() => getSelection().toString());
+      expect(after === before, `Shift+arrastre cambió la selección: «${after}»`);
+      return "selección intacta";
     } finally { await context.close(); }
   },
   async "atmosphere.invalid"(browser) {

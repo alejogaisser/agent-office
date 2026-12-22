@@ -23,6 +23,7 @@ import {
 } from "./voxel-layout";
 import { voxelKinds, voxelMaterial, voxelTraceMaterial, type VoxelKind } from "./voxel-materials";
 import { HUB_RECIPE, recipeId, recipeIds, type Block, type RecipeId } from "./voxel-recipes";
+import { keyPanDelta, lateralAxis, lateralOnly, limitTarget, panExcess, panZone, PAN_REACH, type PanZone } from "./voxel-pan";
 import { createVoxelSky } from "./voxel-sky";
 import { applyAtmosphere } from "./voxel-atmosphere";
 import { getAtmosphere, onAtmosphere, setAtmosphere, type AtmosphereId } from "../atmosphere";
@@ -194,7 +195,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   const camera = new PerspectiveCamera(FIELD_OF_VIEW, 1, 0.5, 2400);
   camera.position.copy(OVERVIEW_DIRECTION).multiplyScalar(70);
   const orbit = new OrbitControls(camera, canvas);
-  orbit.enablePan = false;
+  orbit.enablePan = true;
+  orbit.screenSpacePanning = false;
   orbit.minDistance = MIN_DISTANCE;
   orbit.maxDistance = MAX_DISTANCE;
   orbit.minPolarAngle = Math.PI / 2 - MAX_ELEVATION;
@@ -202,7 +204,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   // F10a: a longer glide after letting go (0.15 stopped in a few frames).
   orbit.dampingFactor = 0.06;
   canvas.tabIndex = 0;
-  canvas.setAttribute("aria-label", "Cámara de las islas. Flechas para girar, más y menos para acercar o alejar, Inicio para volver.");
+  canvas.setAttribute("aria-label", "Cámara de las islas. Flechas para girar, Mayús+flechas izquierda y derecha para desplazar, más y menos para acercar o alejar, Inicio para volver. Clic derecho o Mayús+arrastre también desplazan.");
   const geometry = new BoxGeometry(1, 1, 1);
   const phase = { value: 0 };
   const traceMaterial = voxelTraceMaterial();
@@ -324,6 +326,17 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   let selectedIsland: string | null = null;
   let flight: { from: CameraPose; to: CameraPose; start: number } | null = null;
   let lastInput = -Infinity, dragging = false, updatingOrbit = false, orbitMoving = false, followTimer = 0;
+  let panZoneAt = "", panList: PanZone = { rects: [], segments: [] };
+  const panFrom = new Vector3();
+  // the islands and the bridges (a relay may add a fixture bridge without moving an island, hence the count)
+  const rectsNow = (): PanZone => {
+    const stamp = layoutVersion + "|" + routes.size;
+    if (panZoneAt !== stamp) {
+      panList = panZone(islands.values(), routes.values());
+      panZoneAt = stamp;
+    }
+    return panList;
+  };
   // F10a: the animation switches (motion-prefs.ts); the automatic turn counts its idle time from `orbitArmed`.
   let motion: MotionPrefs = getMotion();
   let orbitArmed = performance.now();
@@ -469,6 +482,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     updatingOrbit = false;
     orbitMoving = false;
     labelsDirty = true;
+    panFrom.copy(orbit.target);
   }
 
   function syncCamera(): void {
@@ -495,6 +509,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       updatingOrbit = true;
       orbitMoving = orbit.update();
       updatingOrbit = false;
+      holdPan(); // the last, sub-threshold steps of the inertia do not fire `change`
       syncCamera();
       labelsDirty = true;
     }
@@ -671,7 +686,27 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     cancelFollow();
   }
 
+  // N6: the pan only goes sideways (screen right, flat) and stays within PAN_REACH of the nearest island.
+  function holdPan(): void {
+    const lateral = lateralOnly(panFrom, orbit.target, lateralAxis(camera.position, orbit.target));
+    const held = limitTarget(rectsNow(), panFrom, lateral);
+    if (!held.equals(orbit.target)) {
+      const shift = held.clone().sub(orbit.target);
+      orbit.target.add(shift);
+      camera.position.add(shift);
+    }
+    panFrom.copy(orbit.target);
+  }
+
+  function panByKey(key: string): void {
+    const offset = camera.position.clone().sub(orbit.target);
+    const next = orbit.target.clone().add(keyPanDelta(key, camera.position, orbit.target));
+    applyPose({ target: limitTarget(rectsNow(), orbit.target, next), offset });
+  }
+
   orbit.addEventListener("start", () => {
+    // N6: a new gesture ends the old pan inertia; otherwise the leftover pan offset moves the view on the next plain click
+    (orbit as unknown as { _panOffset?: Vector3 })._panOffset?.set(0, 0, 0);
     dragging = true;
     manualInput();
     if (ambientLive) schedule();
@@ -681,6 +716,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     lastSceneActivityAt = lastInput = performance.now();
   });
   orbit.addEventListener("change", () => {
+    holdPan();
     if (updatingOrbit) return;
     manualInput();
     syncCamera();
@@ -697,6 +733,11 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     if (event.key === "Home") {
       mode = "overview";
       aim(false, false, true);
+      return;
+    }
+    if (event.shiftKey && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
+      panByKey(event.key);
+      schedule();
       return;
     }
     const offset = new Spherical().setFromVector3(camera.position.clone().sub(orbit.target));
@@ -1903,6 +1944,13 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
         applyPose({ target: orbit.target.clone(), offset });
         schedule();
       },
+      /** N6: moves the target to (x, z), limited like a pan; for tests to reach an edge. */
+      panTo(x: number, z: number) {
+        manualInput();
+        applyPose({ target: limitTarget(rectsNow(), orbit.target, new Vector3(x, orbit.target.y, z)),
+          offset: camera.position.clone().sub(orbit.target) });
+        schedule();
+      },
       stats: () => ({
         ...api.debug(),
         ambientLive,
@@ -2006,6 +2054,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
           colliding: [...islands.values()].filter((island) => liftedBox(island).containsPoint(camera.position)).length,
           flying: !!flight,
           coasting: orbitMoving,
+          pan: { reach: PAN_REACH, excess: panExcess(rectsNow(), orbit.target), rects: rectsNow().rects, segments: rectsNow().segments },
         },
         settled: meshReady && meshes.pending() === 0 && !flight && !orbitMoving && !lodMoving && queued.length === 0 && pulsesUntil.size === 0
           && eventsActive === 0 && !events.busy()
