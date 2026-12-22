@@ -81,7 +81,7 @@ const html = `<!doctype html><html><head><meta charset="utf-8"><style>
   .ask { margin-top: 36px; font-size: 26px; color: #f3d27a; }
 </style></head><body><div class="grid">${tiles.join("")}${legend}</div></body></html>`;
 
-const browser = await playwright.chromium.launch();
+const browser = await playwright.chromium.launch({ args: ["--use-angle=swiftshader"] });
 let code = 0;
 try {
   const page = await browser.newPage({ viewport: { width: 1600, height: 900 }, deviceScaleFactor: 1 });

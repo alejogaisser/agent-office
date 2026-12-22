@@ -58,7 +58,7 @@ async function ensureVite() {
 }
 
 await ensureVite();
-const browser = await playwright.chromium.launch();
+const browser = await playwright.chromium.launch({ args: ["--use-angle=swiftshader"] });
 let mainBuild = 0, mainTotal = 0, mainFrames = 0, allBuild = 0, ok = true;
 const f1 = (v) => v.toFixed(1);
 try {

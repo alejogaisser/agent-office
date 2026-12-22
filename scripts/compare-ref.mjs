@@ -87,7 +87,7 @@ const html = `<!doctype html><html><head><meta charset="utf-8"><style>
   <ul>${features.map((f) => `<li>${escape(f)}</li>`).join("")}</ul>
 </body></html>`;
 
-const browser = await playwright.chromium.launch();
+const browser = await playwright.chromium.launch({ args: ["--use-angle=swiftshader"] });
 let code = 0;
 try {
   const page = await browser.newPage({ viewport: { width: 1600, height: 900 }, deviceScaleFactor: 1 });

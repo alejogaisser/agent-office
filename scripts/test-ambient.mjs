@@ -2277,7 +2277,7 @@ const cases = {
 let failed = 0;
 try {
   await ensureVite();
-  const browser = await playwright.chromium.launch();
+  const browser = await playwright.chromium.launch({ args: ["--use-angle=swiftshader"] });
   try {
     const only = process.argv[2];
     for (const [name, run] of Object.entries(cases)) {
