@@ -147,7 +147,14 @@ pub fn run(app: AppHandle, cfg: Config, rx: Receiver<WorkerMsg>, mut watcher: Op
                 reply_snapshot(office.snapshot(), codex.as_ref(), reply);
             }
             Ok(WorkerMsg::Dismiss { session_id, reply }) => {
-                let (result, delta) = office.dismiss(&session_id, now_ms());
+                let (result, delta) = if office_core::codex::session_uuid(&session_id).is_some() {
+                    match &mut codex {
+                        Some(codex) => codex.dismiss(&session_id, now_ms(), office.config_and_dismissals().1),
+                        None => (DismissResult::NotFound, None),
+                    }
+                } else {
+                    office.dismiss(&session_id, now_ms())
+                };
                 log(&format!("dismiss {result:?}"));
                 emit(delta, visible, &mut dirty);
                 notifier.observe(&office.current_waits(), now_ms());
@@ -161,7 +168,8 @@ pub fn run(app: AppHandle, cfg: Config, rx: Receiver<WorkerMsg>, mut watcher: Op
         }
         let now = now_ms();
         if let Some(codex) = &mut codex {
-            emit(codex.advance(now, office.config()), visible, &mut dirty);
+            let (cfg, dismissals) = office.config_and_dismissals();
+            emit(codex.advance(now, cfg, dismissals), visible, &mut dirty);
         }
         if !pending.is_empty() && now - first_pending >= DEBOUNCE_MS {
             let paths: Vec<PathBuf> = pending.drain().collect();

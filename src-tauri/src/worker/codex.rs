@@ -1,7 +1,9 @@
 //! Host-side state for Codex. IPC can read the cached projection in constant I/O.
 use crate::watcher::codex::{Change, CodexWatcher};
 use office_core::codex::{IncrementalReader, UPDATE_BYTES};
-use office_core::{Config, Delta, SessionView, Snapshot};
+use office_core::{
+    Config, Delta, DismissResult, Dismissals, SessionStatus, SessionView, Snapshot, WaitReason,
+};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -92,7 +94,12 @@ impl CodexHost {
         &self.snapshot
     }
 
-    pub(super) fn advance(&mut self, now: i64, cfg: &Config) -> Option<Delta> {
+    pub(super) fn advance(
+        &mut self,
+        now: i64,
+        cfg: &Config,
+        dismissals: &mut Dismissals,
+    ) -> Option<Delta> {
         if now < self.deadline() {
             return None;
         }
@@ -145,10 +152,11 @@ impl CodexHost {
         }
 
         if refresh {
-            let snapshot = self.reader.snapshot(now, cfg);
+            let mut snapshot = self.reader.snapshot(now, cfg);
             self.reader.prune(now, cfg, &snapshot);
             self.next_projection =
                 IncrementalReader::next_deadline(&snapshot, now, cfg).unwrap_or(i64::MAX);
+            hide_dismissed(&mut snapshot, dismissals);
             self.dirty |= snapshot.sessions != self.snapshot.sessions;
             self.snapshot = snapshot;
         }
@@ -164,6 +172,48 @@ impl CodexHost {
         self.next_emit = now + PATH_DEBOUNCE_MS;
         Some(delta)
     }
+
+    /// «Dar por terminada», with the rules of `Office::dismiss`.
+    pub(super) fn dismiss(
+        &mut self,
+        id: &str,
+        now: i64,
+        dismissals: &mut Dismissals,
+    ) -> (DismissResult, Option<Delta>) {
+        let Some(index) = self.snapshot.sessions.iter().position(|s| s.id == id) else {
+            return (DismissResult::NotFound, None);
+        };
+        let session = &self.snapshot.sessions[index];
+        let asks = matches!(&session.wait, Some(w) if w.reason != WaitReason::Finished);
+        if asks || session.status == SessionStatus::Working {
+            return (DismissResult::Busy, None);
+        }
+        dismissals.insert(id, now, session.last_activity_at);
+        self.snapshot.sessions.remove(index);
+        self.dirty = false;
+        let mut delta = diff(&self.published, &self.snapshot);
+        // `get_snapshot` may have shown it before its first delta went out: always name it.
+        if !delta.sessions_removed.iter().any(|removed| removed == id) {
+            delta.sessions_removed.push(id.to_owned());
+        }
+        self.published = self.snapshot.clone();
+        self.next_emit = now + PATH_DEBOUNCE_MS;
+        (DismissResult::Dismissed, Some(delta))
+    }
+}
+
+/// Keeps dismissed sessions out until they show newer activity, which forgets the dismissal.
+fn hide_dismissed(snapshot: &mut Snapshot, dismissals: &mut Dismissals) {
+    snapshot.sessions.retain(|session| {
+        let Some(entry) = dismissals.get(&session.id) else {
+            return true;
+        };
+        let back = session.last_activity_at > entry.mark;
+        if back {
+            dismissals.remove(&session.id);
+        }
+        back
+    });
 }
 
 fn diff(previous: &Snapshot, current: &Snapshot) -> Delta {
@@ -259,7 +309,9 @@ mod tests {
         drop(synthetic);
         let time = office_core::line::parse_ts("2026-12-01T11:00:10Z");
         let mut host = CodexHost::new(tmp.clone(), time, |_| {});
-        let initial = host.advance(time, &cfg).unwrap();
+        let initial = host
+            .advance(time, &cfg, &mut Dismissals::default())
+            .unwrap();
         assert_eq!(initial.sessions_upserted.len(), 1);
         assert!(initial.sessions_upserted[0].agents.is_empty());
         assert_eq!(initial.agents_upserted.len(), 1);
@@ -303,8 +355,12 @@ mod tests {
         file.write_all(b"{\"timestamp\":\"2026-12-01T11:00:11Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\",\"turn_id\":\"fresh\"}}\n").unwrap();
         drop(file);
         host.changed(Change::Paths(vec![path.clone()]), time + 1000);
-        assert!(host.advance(time + 1000, &cfg).is_none());
-        let delta = host.advance(time + 1100, &cfg).unwrap();
+        assert!(host
+            .advance(time + 1000, &cfg, &mut Dismissals::default())
+            .is_none());
+        let delta = host
+            .advance(time + 1100, &cfg, &mut Dismissals::default())
+            .unwrap();
         assert_eq!(delta.sessions_upserted[0].status, SessionStatus::Working);
         assert_eq!(delta.agents_upserted[0].1.activity, Activity::Thinking);
 
@@ -328,12 +384,267 @@ mod tests {
 
         fs::remove_file(&path).unwrap();
         host.changed(Change::Paths(vec![path]), time + 1200);
-        let removed = host.advance(time + 1300, &cfg).unwrap();
+        let removed = host
+            .advance(time + 1300, &cfg, &mut Dismissals::default())
+            .unwrap();
         assert_eq!(removed.sessions_removed, vec![format!("codex:{id}")]);
         assert!(host.snapshot().sessions.is_empty());
         drop(host);
         for dir in tmp.join(relative).ancestors().skip(1).take(4) {
             fs::remove_dir(dir).unwrap();
         }
+    }
+}
+
+#[cfg(test)]
+mod dismiss_tests {
+    use super::*;
+    use office_core::line::parse_ts;
+    use office_core::{Office, SystemProbe};
+    use std::fs;
+    use std::io::Write;
+    use std::path::Path;
+
+    const UUID: &str = "abababab-1111-4111-8111-111111111111";
+    const OTHER: &str = "cdcdcdcd-2222-4222-8222-222222222222";
+
+    /// Invented folders: the Codex sessions, a Claude dir and `dismissed.json`.
+    struct Env {
+        dir: PathBuf,
+        now: i64,
+    }
+
+    impl Env {
+        fn new(name: &str) -> Self {
+            let nanos = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+            let dir = std::env::temp_dir().join(format!(
+                "agent-office-codex-{name}-{}-{nanos}",
+                std::process::id()
+            ));
+            fs::create_dir_all(dir.join("sessions/2026/12/01")).unwrap();
+            let env = Self {
+                dir,
+                now: parse_ts("2026-12-01T11:00:10Z"),
+            };
+            let meta = format!(
+                r#"{{"timestamp":"2026-12-01T11:00:00Z","type":"session_meta","payload":{{"id":"{UUID}"}}}}"#
+            );
+            fs::write(env.rollout(), meta + "\n").unwrap();
+            env
+        }
+
+        fn rollout(&self) -> PathBuf {
+            self.dir.join(format!(
+                "sessions/2026/12/01/rollout-2026-12-01T11-00-00-{UUID}.jsonl"
+            ))
+        }
+
+        fn dismissed(&self) -> PathBuf {
+            self.dir.join("dismissed.json")
+        }
+
+        fn dismissals(&self) -> Dismissals {
+            Dismissals::load(&self.dismissed(), self.now, true)
+        }
+
+        fn host(&self) -> CodexHost {
+            CodexHost::new(self.dir.join("sessions"), self.now, |_| {})
+        }
+
+        fn event(&self, sec: u8, kind: &str) {
+            append(
+                &self.rollout(),
+                &format!(
+                    r#"{{"timestamp":"2026-12-01T11:00:{sec:02}Z","type":"event_msg","payload":{{"type":"{kind}","turn_id":"turno-{sec}"}}}}"#
+                ),
+            );
+        }
+
+        /// One finished turn: the session waits, paused.
+        fn pause(&self) {
+            append(
+                &self.rollout(),
+                r#"{"timestamp":"2026-12-01T11:00:01Z","type":"event_msg","payload":{"type":"task_started","turn_id":"uno"}}"#,
+            );
+            append(
+                &self.rollout(),
+                r#"{"timestamp":"2026-12-01T11:00:02Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"uno"}}"#,
+            );
+        }
+
+        /// A finished Claude session with the same UUID as the Codex one.
+        fn claude(&self) -> Office {
+            let project = self.dir.join("claude/projects/C--inventado");
+            fs::create_dir_all(&project).unwrap();
+            let path = project.join(format!("{UUID}.jsonl"));
+            fs::write(
+                &path,
+                concat!(
+                    r#"{"type":"user","timestamp":"2026-12-01T11:00:00Z","cwd":"C:\\inventado","message":{"role":"user","content":"hola"}}"#,
+                    "\n",
+                    r#"{"type":"assistant","timestamp":"2026-12-01T11:00:02Z","message":{"id":"m","stop_reason":"end_turn","content":[{"type":"text","text":"ok"}]}}"#,
+                    "\n",
+                ),
+            )
+            .unwrap();
+            let written = std::time::Duration::from_millis(self.now as u64 - 8_000);
+            fs::OpenOptions::new()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(std::time::UNIX_EPOCH + written)
+                .unwrap();
+            let cfg = Config {
+                claude_dir: self.dir.join("claude"),
+                use_session_registry: false,
+                ..Config::default()
+            };
+            let mut office = Office::new(cfg, Box::new(SystemProbe));
+            office.set_dismissals(self.dismissals());
+            office.initial_scan(self.now);
+            assert_eq!(office.snapshot().sessions.len(), 1);
+            office
+        }
+    }
+
+    impl Drop for Env {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn append(path: &Path, line: &str) {
+        let mut file = fs::OpenOptions::new().append(true).open(path).unwrap();
+        writeln!(file, "{line}").unwrap();
+    }
+
+    fn listed(host: &CodexHost) -> Vec<String> {
+        let mut snapshot = Snapshot::default();
+        host.append_to(&mut snapshot);
+        snapshot.sessions.into_iter().map(|s| s.id).collect()
+    }
+
+    #[test]
+    fn dismissed_codex_session_returns_only_with_new_activity() {
+        let env = Env::new("return");
+        env.pause();
+        let cfg = Config::default();
+        let id = format!("codex:{UUID}");
+        let mut dismissals = env.dismissals();
+        let mut host = env.host();
+        host.advance(env.now, &cfg, &mut dismissals).unwrap();
+
+        let (result, delta) = host.dismiss(&id, env.now, &mut dismissals);
+        assert_eq!(result, DismissResult::Dismissed);
+        assert_eq!(delta.unwrap().sessions_removed, vec![id.clone()]);
+        assert!(listed(&host).is_empty());
+        assert!(env.dismissals().get(&id).is_some());
+
+        append(
+            &env.rollout(),
+            r#"{"timestamp":"2026-12-01T11:00:11Z","type":"future_unknown_format","payload":{}}"#,
+        );
+        host.changed(Change::Paths(vec![env.rollout()]), env.now + 1_000);
+        assert!(host
+            .advance(env.now + 1_100, &cfg, &mut dismissals)
+            .is_none());
+        assert!(listed(&host).is_empty());
+
+        env.event(12, "task_started");
+        host.changed(Change::Paths(vec![env.rollout()]), env.now + 2_000);
+        let delta = host
+            .advance(env.now + 2_100, &cfg, &mut dismissals)
+            .unwrap();
+        assert_eq!(delta.sessions_upserted[0].id, id);
+        assert_eq!(listed(&host), vec![id.clone()]);
+        assert!(env.dismissals().get(&id).is_none());
+    }
+
+    #[test]
+    fn dismiss_before_the_first_delta_still_removes_the_session() {
+        let env = Env::new("unpublished");
+        env.pause();
+        let cfg = Config::default();
+        let id = format!("codex:{UUID}");
+        let mut dismissals = env.dismissals();
+        let mut host = env.host();
+        host.next_emit = env.now + 60_000;
+        assert!(host.advance(env.now, &cfg, &mut dismissals).is_none());
+        assert_eq!(listed(&host), vec![id.clone()]);
+
+        let (result, delta) = host.dismiss(&id, env.now, &mut dismissals);
+        assert_eq!(result, DismissResult::Dismissed);
+        assert_eq!(delta.unwrap().sessions_removed, vec![id]);
+    }
+
+    #[test]
+    fn codex_dismiss_refusals_leave_the_file_alone() {
+        let env = Env::new("refusals");
+        env.event(1, "task_started");
+        let cfg = Config::default();
+        let id = format!("codex:{UUID}");
+        let mut dismissals = env.dismissals();
+        dismissals.insert("inventada", env.now, 0);
+        let mut host = env.host();
+        host.advance(env.now, &cfg, &mut dismissals).unwrap();
+
+        let saved = fs::read(env.dismissed()).unwrap();
+        let (result, delta) = host.dismiss(&id, env.now, &mut dismissals);
+        assert_eq!((result, delta), (DismissResult::Busy, None));
+        let unknown = format!("codex:{OTHER}");
+        let (result, delta) = host.dismiss(&unknown, env.now, &mut dismissals);
+        assert_eq!((result, delta), (DismissResult::NotFound, None));
+        assert_eq!(fs::read(env.dismissed()).unwrap(), saved);
+
+        append(
+            &env.rollout(),
+            r#"{"timestamp":"2026-12-01T11:00:02Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"turno-1"}}"#,
+        );
+        host.changed(Change::Paths(vec![env.rollout()]), env.now + 1_000);
+        host.advance(env.now + 1_100, &cfg, &mut dismissals)
+            .unwrap();
+        let (result, _) = host.dismiss(&id, env.now + 1_100, &mut dismissals);
+        assert_eq!(result, DismissResult::Dismissed);
+        let saved = fs::read(env.dismissed()).unwrap();
+        let (result, delta) = host.dismiss(&id, env.now + 1_200, &mut dismissals);
+        assert_eq!((result, delta), (DismissResult::NotFound, None));
+        assert_eq!(fs::read(env.dismissed()).unwrap(), saved);
+    }
+
+    #[test]
+    fn codex_and_claude_dismissals_share_the_file_and_survive_a_restart() {
+        let env = Env::new("restart");
+        env.pause();
+        let id = format!("codex:{UUID}");
+        {
+            let mut office = env.claude();
+            let mut host = env.host();
+            let (cfg, dismissals) = office.config_and_dismissals();
+            host.advance(env.now, cfg, dismissals).unwrap();
+            let (result, _) = host.dismiss(&id, env.now, dismissals);
+            assert_eq!(result, DismissResult::Dismissed);
+            assert_eq!(office.snapshot().sessions[0].id, UUID);
+        }
+        {
+            let mut office = env.claude();
+            let mut host = env.host();
+            for later in [0, FALLBACK_MS] {
+                let (cfg, dismissals) = office.config_and_dismissals();
+                assert!(host.advance(env.now + later, cfg, dismissals).is_none());
+                assert!(listed(&host).is_empty());
+            }
+            assert_eq!(office.dismiss(UUID, env.now).0, DismissResult::Dismissed);
+            assert_eq!(env.dismissals().ids(), vec![UUID.to_string(), id.clone()]);
+        }
+
+        // The other way round: hiding the Claude session keeps the Codex one.
+        fs::remove_file(env.dismissed()).unwrap();
+        let mut office = env.claude();
+        assert_eq!(office.dismiss(UUID, env.now).0, DismissResult::Dismissed);
+        let mut host = env.host();
+        let (cfg, dismissals) = office.config_and_dismissals();
+        host.advance(env.now, cfg, dismissals).unwrap();
+        assert_eq!(listed(&host), vec![id]);
+        assert!(office.snapshot().sessions.is_empty());
     }
 }
