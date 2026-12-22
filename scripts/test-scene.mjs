@@ -54,7 +54,7 @@ writeFileSync(entry, [
   `export { detailFor, pickDetail } from ${src("voxel-islands.ts")};`,
   `export { FAN, FRONT_ANGLE, GAP, HUB_PREFIX, RING_STEP, SPARE_COMPASS, TEAM_COMPASS, anchorOf, chooseOverview, clearance, createIsland, gapOf, hubId, hubModels, isHub, layoutStats, legacyFitPoints, makeRoute, pathLegs, support } from ${src("voxel-layout.ts")};`,
   `export { FIELD_OF_VIEW, OVERVIEW_DIRECTION, fitPerspective, hitIsland, islandBox, islandBounds, keepCameraClear } from ${src("voxel-camera.ts")};`,
-  `export { PAN_KEY_STEP, PAN_REACH, keyPanDelta, lateralAxis, lateralOnly, limitTarget, panExcess, panRects } from ${src("voxel-pan.ts")};`,
+  `export { PAN_KEY_STEP, PAN_REACH, keyPanDelta, lateralAxis, lateralOnly, limitTarget, panExcess, panRects, panSegments, panZone } from ${src("voxel-pan.ts")};`,
   `export { recipeIds } from ${src("voxel-recipes.ts")};`,
   `export { voxelKinds } from ${src("voxel-materials.ts")};`,
   `export { islandSurfaces } from ${src("voxel-surfaces.ts")};`,
@@ -827,7 +827,7 @@ check("camera.hit", () => {
   ok(cut === 100, `cut bajo el bloque: ${cut}`);
 });
 
-// N6: the pan limit and the keyboard step (voxel-pan.ts), pure.
+// N6: the pan limit (islands and bridges) and the keyboard step (voxel-pan.ts), pure.
 const panFixtures = () => [
   ...["a", "b", "c", "d"].map((k) => buildFixture(FIXTURES[k])),
   buildFixture(FIXTURES.equipos),
@@ -835,39 +835,48 @@ const panFixtures = () => [
 ];
 check("pan.limit", () => {
   const next = random(606), reach = scene.PAN_REACH;
-  const rectDist = (rects, x, z) => Math.min(...rects.map((r) => Math.hypot(x - Math.min(Math.max(x, r.minX), r.maxX), z - Math.min(Math.max(z, r.minZ), r.maxZ))));
+  const segDist = (s, x, z) => {
+    const dx = s.bx - s.ax, dz = s.bz - s.az, len2 = dx * dx + dz * dz;
+    const t = len2 > 0 ? Math.min(1, Math.max(0, ((x - s.ax) * dx + (z - s.az) * dz) / len2)) : 0;
+    return Math.hypot(x - (s.ax + dx * t), z - (s.az + dz * t));
+  };
+  const zoneDist = (zone, x, z) => Math.min(
+    ...zone.rects.map((r) => Math.hypot(x - Math.min(Math.max(x, r.minX), r.maxX), z - Math.min(Math.max(z, r.minZ), r.maxZ))),
+    ...zone.segments.map((seg) => segDist(seg, x, z)));
   let cases = 0, outside = 0;
-  const empty = scene.panRects([]);
+  const empty = scene.panZone([]);
   for (let i = 0; i < 200; i++) {
     const p = new Vector3((next() - 0.5) * 200, 1 + next(), (next() - 0.5) * 200);
     const q = scene.limitTarget(empty, new Vector3(), p);
     ok(Math.abs(Math.hypot(q.x, q.z) - Math.min(reach, Math.hypot(p.x, p.z))) < 1e-6 && q.y === p.y, "sin islas el límite no es el disco de PAN_REACH");
   }
   panFixtures().forEach((islands, index) => {
-    const rects = scene.panRects(islands.values());
-    const xs = rects.flatMap((r) => [r.minX, r.maxX]), zs = rects.flatMap((r) => [r.minZ, r.maxZ]);
+    const rects = scene.panZone(islands.values(), routesOf(islands)), start0 = new Vector3(rects.rects[0].minX, 0, rects.rects[0].minZ);
+    ok(rects.segments.length > 0 || islands.size < 2, "caso " + index + ": sin tramos de puente");
+    const xs = rects.rects.flatMap((r) => [r.minX, r.maxX]).concat(rects.segments.flatMap((q) => [q.ax, q.bx]));
+    const zs = rects.rects.flatMap((r) => [r.minZ, r.maxZ]).concat(rects.segments.flatMap((q) => [q.az, q.bz]));
     const x0 = Math.min(...xs) - reach, x1 = Math.max(...xs) + reach, z0 = Math.min(...zs) - reach, z1 = Math.max(...zs) + reach;
     const grid = [];
     for (let i = 0; i <= 40; i++) for (let j = 0; j <= 40; j++) {
       const x = x0 + (x1 - x0) * i / 40, z = z0 + (z1 - z0) * j / 40;
-      if (rectDist(rects, x, z) <= reach) grid.push([x, z]);
+      if (zoneDist(rects, x, z) <= reach) grid.push([x, z]);
     }
     const cell = Math.hypot((x1 - x0) / 40, (z1 - z0) / 40);
     const point = () => new Vector3(x0 - 40 + next() * (x1 - x0 + 80), next() * 10, z0 - 40 + next() * (z1 - z0 + 80));
     for (let n = 0; n < 6; n++) {
       const p = point(), start = point(), at = (v) => scene.panExcess(rects, v);
       cases++;
-      const got = scene.limitTarget(rects, new Vector3(rects[0].minX, 0, rects[0].minZ), p);
+      const got = scene.limitTarget(rects, start0, p);
       ok(got.y === p.y, "y cambió");
       if (at(p) === 0) {
         ok(got === p || (got.x === p.x && got.z === p.z), `caso ${index}: un punto dentro cambió`);
       } else {
         outside++;
-        ok(Math.abs(rectDist(rects, got.x, got.z) - reach) < 1e-6, `caso ${index}: sale a ${rectDist(rects, got.x, got.z)} y no a ${reach}`);
+        ok(Math.abs(zoneDist(rects, got.x, got.z) - reach) < 1e-6, `caso ${index}: sale a ${zoneDist(rects, got.x, got.z)} y no a ${reach}`);
         const d = Math.hypot(got.x - p.x, got.z - p.z), best = Math.min(...grid.map(([x, z]) => Math.hypot(x - p.x, z - p.z)));
         ok(best >= d - 1e-6 && best <= d + cell, `caso ${index}: fuerza bruta ${best} contra ${d}`);
       }
-      const again = scene.limitTarget(rects, new Vector3(rects[0].minX, 0, rects[0].minZ), got);
+      const again = scene.limitTarget(rects, start0, got);
       ok(Math.hypot(again.x - got.x, again.z - got.z) < 1e-6, "aplicarlo dos veces da otra cosa");
       const e = at(start), moved = scene.limitTarget(rects, start, p);
       ok(at(moved) <= e + 1e-6, `caso ${index}: el exceso subió de ${e} a ${at(moved)}`);
@@ -876,6 +885,44 @@ check("pan.limit", () => {
     }
   });
   return `${cases} puntos (${outside} fuera) sobre F-a…F-d, equipos y ${SEEDS.length} semillas, y el disco sin islas`;
+});
+
+// N6: the zone stays connected: from Main, steps of limitTarget towards the centre of each island along its chain of anchors reach it.
+check("pan.connected", () => {
+  const STEP = 10;
+  let islandsChecked = 0, worst = 0, worstId = "";
+  panFixtures().forEach((islands, index) => {
+    const zone = scene.panZone(islands.values(), routesOf(islands)), main = islands.get("main");
+    if (!main) return;
+    for (const island of islands.values()) {
+      if (island === main) continue;
+      const chain = [];
+      for (let at = island; at; at = islands.get(at.anchor ?? "")) chain.unshift(at);
+      ok(chain[0] === main, `caso ${index}: ${island.model.agentId} no cuelga de Main`);
+      let cur = new Vector3(main.center.x, 0, main.center.z), steps = 0, path = 0, last = main;
+      for (const hop of chain.slice(1)) {
+        path += Math.hypot(hop.center.x - last.center.x, hop.center.z - last.center.z);
+        last = hop;
+      }
+      const limit = Math.ceil(path / STEP) + 2 * chain.length;
+      for (const hop of chain.slice(1)) {
+        const goal = new Vector3(hop.center.x, 0, hop.center.z);
+        for (let guard = 0; guard < 400 && cur.distanceTo(goal) > 1e-6 && steps <= limit; guard++) {
+          const toward = goal.clone().sub(cur), len = toward.length();
+          const next = cur.clone().addScaledVector(toward, Math.min(STEP, len) / len);
+          const moved = scene.limitTarget(zone, cur, next);
+          ok(scene.panExcess(zone, moved) <= 1e-6, `caso ${index}: sale de la zona`);
+          cur = moved;
+          steps++;
+        }
+      }
+      ok(cur.distanceTo(new Vector3(island.center.x, 0, island.center.z)) < 1e-6 && steps <= limit,
+        `caso ${index}: ${island.model.agentId} sin llegar en ${limit} pasos (${steps}, a ${cur.x.toFixed(1)},${cur.z.toFixed(1)})`);
+      if (steps / limit > worst) { worst = steps / limit; worstId = `${island.model.agentId} ${steps}/${limit}`; }
+      islandsChecked++;
+    }
+  });
+  return `${islandsChecked} islas alcanzadas desde Main en pasos de ${STEP} celdas; peor ${worstId}`;
 });
 
 check("pan.keys", () => {
