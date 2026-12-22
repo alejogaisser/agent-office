@@ -161,7 +161,8 @@ pub enum LineEvent {
     Compact {
         ts: i64,
     },
-    /// A `Skill` tool call; only the validated name is kept (never its arguments).
+    /// A skill the agent used: a `Skill` call, a `/command` typed by the person or a `Read` of its `SKILL.md`.
+    /// Only the validated name is kept (never its arguments nor any other text).
     SkillUsed {
         name: String,
         ts: i64,
@@ -242,7 +243,8 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Lenient<T> {
 }
 
 enum Content {
-    Text,
+    /// A plain string. The text is dropped; only the skill name of a typed `/command` survives it.
+    Text(Option<String>),
     Blocks(Vec<Lenient<Block>>),
     Other,
 }
@@ -255,8 +257,8 @@ impl<'de> Deserialize<'de> for Content {
             fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
                 f.write_str("string or array")
             }
-            fn visit_str<E>(self, _: &str) -> Result<Content, E> {
-                Ok(Content::Text)
+            fn visit_str<E>(self, s: &str) -> Result<Content, E> {
+                Ok(Content::Text(slash_skill(s)))
             }
             fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Content, A::Error> {
                 let mut v = Vec::new();
@@ -502,6 +504,31 @@ pub fn skill_name(raw: &str) -> Option<String> {
         return None;
     }
     Some(s.to_string())
+}
+
+/// The skill behind a typed `/command`: the content starts with `<command-message>…</command-message>` and goes on
+/// with `<command-name>/name</command-name>`. Built-ins (`/model`) start at `<command-name>` and do not match, and
+/// neither do tags quoted in the middle of a message. `<command-args>` is never looked at.
+fn slash_skill(content: &str) -> Option<String> {
+    let rest = content.strip_prefix("<command-message>")?;
+    let (_, rest) = rest.split_once("</command-message>")?;
+    let rest = rest.trim_start().strip_prefix("<command-name>/")?;
+    let (name, _) = rest.split_once("</command-name>")?;
+    skill_name(name)
+}
+
+/// The skill whose definition a path points to: `…/skills/<name>/SKILL.md`, with either separator. Agents get skills
+/// as a path in their brief and read them instead of calling `Skill`.
+fn skill_of_file(path: &str) -> Option<String> {
+    let mut parts = path.rsplit(['/', '\\']);
+    if parts.next()? != "SKILL.md" {
+        return None;
+    }
+    let name = parts.next()?;
+    if parts.next()? != "skills" {
+        return None;
+    }
+    skill_name(name)
 }
 
 fn target_for(name: &str, i: &Input) -> Option<String> {
@@ -781,10 +808,10 @@ pub fn parse_line(bytes: &[u8]) -> Result<Vec<LineEvent>, ParseError> {
                         let detail_id = id.clone();
                         let mut plan_evs = Vec::new();
                         plan_events(&name, &input, &id, ts, &mut plan_evs);
-                        let skill = if name == "Skill" {
-                            sv(&input.skill).or_else(|| sv(&input.command)).and_then(skill_name)
-                        } else {
-                            None
+                        let skill = match name.as_str() {
+                            "Skill" => sv(&input.skill).or_else(|| sv(&input.command)).and_then(skill_name),
+                            "Read" => sv(&input.file_path).and_then(skill_of_file),
+                            _ => None,
                         };
                         let handback = if name == "SubagentHandback" {
                             input.message.as_ref().and_then(|m| m.0.clone())
@@ -813,7 +840,12 @@ pub fn parse_line(bytes: &[u8]) -> Result<Vec<LineEvent>, ParseError> {
                 }
             } else {
                 match msg.content {
-                    Some(Content::Text) => out.push(LineEvent::UserPrompt { ts }),
+                    Some(Content::Text(skill)) => {
+                        out.push(LineEvent::UserPrompt { ts });
+                        if let Some(name) = skill {
+                            out.push(LineEvent::SkillUsed { name, ts });
+                        }
+                    }
                     Some(Content::Blocks(blocks)) => {
                         // a create's result carries the new task id; only trusted when it is the only result
                         let results: Vec<&str> = blocks

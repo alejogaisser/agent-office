@@ -261,3 +261,120 @@ fn plugin_of_and_role_plugin() {
     assert_eq!(role_for(Some("p:custom-thing"), false).plugin.as_deref(), Some("p"));
     assert_eq!(role_for(Some("p:custom-thing"), false).key, "custom-thing");
 }
+
+/// The shape Claude Code writes when a skill or an own command is typed with `/`.
+fn slash(ts: i64, name: &str, args: &str) -> String {
+    let content = format!(
+        "<command-message>{name}</command-message>\n<command-name>/{name}</command-name>\n<command-args>{args}</command-args>"
+    );
+    user_text(ts, &content)
+}
+
+fn user_text(ts: i64, content: &str) -> String {
+    json!({"type":"user","timestamp":iso(ts),"cwd":CWD,"message":{"role":"user","content":content}}).to_string()
+}
+
+fn skill_events(line: &str) -> (Vec<String>, bool) {
+    let evs = parse_line(line.as_bytes()).unwrap();
+    let names = evs
+        .iter()
+        .filter_map(|e| match e {
+            LineEvent::SkillUsed { name, .. } => Some(name.clone()),
+            _ => None,
+        })
+        .collect();
+    (names, evs.iter().any(|e| matches!(e, LineEvent::UserPrompt { .. })))
+}
+
+#[test]
+fn typed_slash_commands_count_as_skills() {
+    for name in ["gaisser-agents:content-team", "carrusel"] {
+        let line = slash(1_800_000_000_000, name, ARGS_SENTINEL);
+        assert_eq!(skill_events(&line), (vec![name.to_string()], true), "{name}");
+        assert!(!format!("{:?}", parse_line(line.as_bytes()).unwrap()).contains(ARGS_SENTINEL));
+    }
+    // without arguments
+    let bare = user_text(1, "<command-message>pdf</command-message>\n<command-name>/pdf</command-name>");
+    assert_eq!(skill_events(&bare), (vec!["pdf".to_string()], true));
+}
+
+#[test]
+fn other_user_texts_are_prompts_but_not_skills() {
+    for content in [
+        // built-ins start at the name
+        "<command-name>/model</command-name>\n<command-message>model</command-message>\n<command-args></command-args>",
+        "<command-name>/reload-plugins</command-name>",
+        // the tags quoted in the middle of a message, or after leading text
+        "mira esto: <command-message>pdf</command-message>\n<command-name>/pdf</command-name>",
+        "\n<command-message>pdf</command-message>\n<command-name>/pdf</command-name>",
+        "<command-message>pdf</command-message> y despues <command-name>/pdf</command-name>",
+        // unfinished, without the slash, or with a name that is not one
+        "<command-message>pdf</command-message>\n<command-name>/pdf",
+        "<command-message>pdf",
+        "<command-message>pdf</command-message>\n<command-name>pdf</command-name>",
+        "<command-message>x</command-message>\n<command-name>/con espacios</command-name>",
+        "<command-message>x</command-message>\n<command-name>/../x</command-name>",
+        "<command-message>x</command-message>\n<command-name>/</command-name>",
+    ] {
+        assert_eq!(skill_events(&user_text(1, content)), (vec![], true), "{content:?}");
+    }
+}
+
+#[test]
+fn reading_a_skill_file_counts_as_using_it() {
+    let read = |path: &str| skill_events(&tool_use(1, "r", "Read", json!({"file_path":path}))).0;
+    for path in [
+        "C:\\sim\\plugins\\gaisser-agents\\skills\\software-devops\\SKILL.md",
+        "/sim/plugins/gaisser-agents/skills/software-devops/SKILL.md",
+        "C:\\sim/skills\\software-devops/SKILL.md",
+        "skills/software-devops/SKILL.md",
+    ] {
+        assert_eq!(read(path), ["software-devops"], "{path}");
+    }
+    for path in [
+        "/sim/skills/SKILL.md",
+        "/sim/otra/x/SKILL.md",
+        "/sim/skills/x/references/y.md",
+        "/sim/skills/x/SKILL.md.bak",
+        "/sim/skills/con espacios/SKILL.md",
+        "/sim/skills/../SKILL.md",
+        "/sim/mis-skills/x/SKILL.md",
+        "SKILL.md",
+    ] {
+        assert!(read(path).is_empty(), "{path}");
+    }
+    // only a read: writing or searching a skill file is not using it
+    for tool in ["Write", "Edit", "Grep", "Glob"] {
+        let line = tool_use(1, "w", tool, json!({"file_path":"/sim/skills/pdf/SKILL.md","pattern":"skills/pdf/SKILL.md"}));
+        assert!(skill_events(&line).0.is_empty(), "{tool}");
+    }
+}
+
+#[test]
+fn slash_and_read_skills_reach_only_their_agent_and_no_text_leaks() {
+    const TEXT_SENTINEL: &str = "N2-TYPED-TEXT-SENTINEL";
+    let env = Env::new();
+    let real = now_ms();
+    let t0 = real - 120_000;
+    let read = |ts, id: &str, skill: &str| tool_use(ts, id, "Read", json!({"file_path":format!("C:\\sim\\skills\\{skill}\\SKILL.md")}));
+    append(
+        &env.main,
+        &[
+            slash(t0, "gaisser-agents:content-team", &format!("{ARGS_SENTINEL} {}", "x".repeat(100_000))),
+            user_text(t0 + 100, &format!("{TEXT_SENTINEL} <command-message>no</command-message>\n<command-name>/no</command-name>")),
+            slash(t0 + 200, "carrusel", ARGS_SENTINEL),
+            read(t0 + 500, "r0", "software-diagrammer"),
+            spawn_line(t0 + 1_000, "tA", json!({})),
+        ],
+    );
+    env.sub("a1", ARCH, "tA", &[user_text(t0 + 1_500, TEXT_SENTINEL), read(t0 + 2_000, "r1", "software-db-engineer")]);
+    let evs = parse_line(user_text(1, TEXT_SENTINEL).as_bytes()).unwrap();
+    assert!(!format!("{evs:?}").contains(TEXT_SENTINEL), "the text never reaches the events");
+    let o = env.scan(real);
+    let s = session(&o);
+    assert_eq!(skills_of(&s, "main"), ["gaisser-agents:content-team", "carrusel", "software-diagrammer"]);
+    assert_eq!(skills_of(&s, "a1"), ["software-db-engineer"]);
+    let json = serde_json::to_string(&o.snapshot()).unwrap();
+    assert!(!json.contains(ARGS_SENTINEL), "the arguments of a command never reach the snapshot");
+    assert!(!json.contains(TEXT_SENTINEL), "the text of the person never reaches the snapshot");
+}
