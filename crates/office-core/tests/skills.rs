@@ -239,7 +239,7 @@ fn session_without_skill_serializes_without_the_key() {
     append(&env.main, &[prompt(t0), spawn_line(t0 + 1_000, "tA", json!({}))]);
     env.sub("a1", "Explore", "tA", &[prompt(t0 + 1_500), tool_use(t0 + 2_000, "r", "Read", json!({"file_path":"a"}))]);
     let json = serde_json::to_string(&session(&env.scan(real))).unwrap();
-    assert!(!json.contains("\"skills\""), "no skills: same JSON as before");
+    assert!(!json.contains("\"skills\":"), "no skills: same JSON as before");
     assert!(!json.contains("\"plugin\""), "no plugin on Main or built-in roles");
 }
 
