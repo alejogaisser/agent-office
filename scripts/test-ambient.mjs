@@ -2195,11 +2195,14 @@ const cases = {
         // the preload: no frames while it runs, no periodic work after
         const frames = (await stats(page)).frames;
         await page.evaluate(() => window.__ao.preload([0, 2, 3]));
-        for (let i = 0; i < 100 && (await stats(page)).preload.cached < 3; i++) {
+        for (let i = 0; i < 300; i++) {
+          const { cached, pending } = (await stats(page)).preload;
+          if (cached >= 3 && pending === 0) break;
           await page.clock.runFor(100);
           await sleep(30);
         }
         const s = await stats(page);
+        expect(s.preload.pending === 0, `precarga: quedan ${s.preload.pending} pasos`);
         expect(s.preload.cached === 3, `precarga: ${s.preload.cached} de 3 en el caché`);
         expect(s.frames === frames, `la precarga dibujó ${s.frames - frames} cuadros`);
         const slices = s.preload.slices;
