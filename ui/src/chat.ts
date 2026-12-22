@@ -37,6 +37,7 @@ export const createChat: CreateChat = (root) => {
   const reduce = window.matchMedia("(prefers-reduced-motion: reduce)");
   const queue: ChatLine[] = [];
   let lines = new Map<string, ChatLine>();
+  let noLines = "";
   let current: HTMLElement | null = null;
   let waiting: HTMLElement | null = null;
   let waitingKey = "";
@@ -65,7 +66,7 @@ export const createChat: CreateChat = (root) => {
     const scroll = history.scrollTop;
     const items = Array.from(lines.values(), historyLine);
     list.replaceChildren(...items);
-    if (items.length === 0) list.append(el("li", "voxel-history__empty", "Todavía no hay mensajes"));
+    if (items.length === 0) list.append(el("li", "voxel-history__empty", noLines || "Todavía no hay mensajes"));
     history.scrollTop = scroll;
   }
 
@@ -160,7 +161,8 @@ export const createChat: CreateChat = (root) => {
       }
       nextSpeech();
     },
-    setHistory(entries) {
+    setHistory(entries, emptyText = "Todavía no hay mensajes") {
+      noLines = emptyText;
       lines = new Map(entries.map((line) => [line.key, line]));
       if (!history.hidden) drawHistory();
     },

@@ -6,7 +6,7 @@
 // Elements it expects in index.html (found by id; any missing one is created at the end of <body>):
 //   canvas#scene, #overlay, #hud, #chat, main#view (the layer, hidden by default), #notices (live region,
 //   banner and note) and, optional, #empty (the «no hay sesiones» text).
-import { visibleDelta, visibleSnapshot } from "./session-presentation";
+import { providerLabel, providerOf } from "./session-presentation";
 import "./theme"; // v3: the design tokens become CSS custom properties first, before anything draws.
 import "./styles.css";
 import {
@@ -221,7 +221,7 @@ function updateEmpty(): void {
   const empty = document.getElementById("empty");
   if (!empty) return;
   const none = !store.error && store.sessions.size === 0;
-  empty.textContent = none ? "No hay sesiones abiertas. Abrí Claude Code en un proyecto y aparece acá." : (store.error ?? "");
+  empty.textContent = none ? "No hay sesiones abiertas. Abrí Claude Code o Codex en un proyecto y aparece acá." : (store.error ?? "");
   empty.hidden = !none && !store.error;
 }
 
@@ -254,6 +254,10 @@ async function loadHistory(force = false): Promise<void> {
     chat.setHistory([]);
     return;
   }
+  if (providerOf(s) === "codex") {
+    chat.setHistory([], "Codex no informa historial"); // N8B-B2: the core keeps no story of it: nothing to ask for
+    return;
+  }
   const changed = await feed.load(s, force);
   if (changed || force || store.selectedId === s.id) chat.setHistory(feed.lines(s));
 }
@@ -263,14 +267,14 @@ async function toggleHistory(): Promise<void> {
   chat.toggleHistory();
 }
 
-function localLine(sessionId: string, text: string): ChatLine {
+function localLine(sessionId: string, speaker: string, text: string): ChatLine {
   return {
     key: `local:${sessionId}:${Date.now()}`,
     sessionId,
     speakerAgentId: "main",
     roleKey: "main",
-    speaker: "Claude",
-    text: `Claude: ${text}`,
+    speaker,
+    text: `${speaker}: ${text}`,
     time: hhmm(Date.now()),
     live: true,
     urgent: true,
@@ -279,8 +283,9 @@ function localLine(sessionId: string, text: string): ChatLine {
 
 /** «Dar por terminada»: the core hides it (the delta removes it); if it refused, the chat says why. */
 async function dismiss(id: string): Promise<void> {
+  const tool = providerLabel(providerOf(store.sessions.get(id) ?? {})); // read before: the delta may remove it
   const done = await dismissSession(id).catch(() => false);
-  if (!done) chat.say(feed.addLocal(id, localLine(id, "No se pudo dar por terminada: volvió a trabajar.")));
+  if (!done) chat.say(feed.addLocal(id, localLine(id, tool, "No se pudo dar por terminada: volvió a trabajar.")));
 }
 
 chat.onSpeaker((agentId) => world.focus(islandIdOf(store.selected(), agentId)));
@@ -423,9 +428,9 @@ window.addEventListener("resize", () => world.resize());
 
 // ---- deltas, snapshot, window state ----
 
-function onDeltaMsg(received: Delta): void {
-  const d = visibleDelta(received);
-  if (!d) return;
+const deltaMs: number[] = []; // N8B-B2, DEV only: what each delta's repaint took
+
+function onDeltaMsg(d: Delta): void {
   if (isHidden()) {
     store.pendingHandoffs = [];
     return;
@@ -435,7 +440,9 @@ function onDeltaMsg(received: Delta): void {
   feed.forget(d.sessionsRemoved);
   const sel = store.selected();
   const fresh = feed.push(d.story);
+  const started = import.meta.env.DEV ? performance.now() : 0;
   refreshAll();
+  if (import.meta.env.DEV) deltaMs.push(performance.now() - started);
   if (!sel) {
     chat.setHistory([]);
     return;
@@ -449,7 +456,7 @@ function onDeltaMsg(received: Delta): void {
 }
 
 async function reloadSnapshot(): Promise<void> {
-  store.load(visibleSnapshot(await getSnapshot()));
+  store.load(await getSnapshot());
   feed.invalidate();
   const sel = store.selected();
   for (const s of store.sessions.values()) sayPermission(s, true); // what already waits is not news
@@ -573,6 +580,7 @@ if (import.meta.env.DEV) {
     story: () => historyLines(),
     corner: () => lastCorner,
     world: () => lastWorld,
+    deltaMs: () => [...deltaMs],
   };
   (window as unknown as { __aoCard: unknown }).__aoCard = {
     timings: () => card.timings(),

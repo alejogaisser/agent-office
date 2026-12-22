@@ -897,3 +897,7 @@ body:has(.voxel-history:not([hidden])) .voxel-edges--right { right: calc(16px + 
 .codex-limits .codex-row p { margin: var(--space-3) 0 var(--space-2); overflow-wrap: anywhere; }
 .codex-limits .codex-row:first-child p { margin-top: 0; }
 .codex-limits .phelp { margin: var(--space-3) 0 0; }
+
+/* N8B-B2: the tool of each session, always as text (never a color or an icon alone). */
+.voxel-edge__state:has(.voxel-edge__tool) { flex-wrap: wrap; column-gap: var(--space-2); }
+.voxel-edge__tool { color: var(--text-2); white-space: nowrap; }
