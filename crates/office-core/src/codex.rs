@@ -1,6 +1,7 @@
 //! Reduce local Codex rollouts to path-free session views.
 mod incremental;
 mod line;
+mod project;
 
 pub use incremental::{IncrementalReader, UpdateStats, UPDATE_BYTES};
 
@@ -19,6 +20,11 @@ use std::fs::{self, File, Metadata, OpenOptions, ReadDir};
 use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+
+/// The UUID of a `codex:<uuid>` session id, or nothing for any other id.
+pub fn session_uuid(id: &str) -> Option<&str> {
+    id.strip_prefix("codex:").filter(|uuid| line::uuid(uuid))
+}
 
 /// Path-free diagnostics for a Codex scan.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -904,7 +910,11 @@ fn session(
         id: format!("codex:{}", root.identity.id),
         title: "Codex".into(),
         display_name: None,
-        project: "Codex".into(),
+        project: root
+            .identity
+            .project
+            .clone()
+            .unwrap_or_else(|| "Codex".into()),
         cwd: String::new(),
         git_branch: None,
         status,
