@@ -81,7 +81,7 @@ const sub = (w, key) => w.islands.find((i) => i.agentId === `role:${ROLES[key].k
 
 try {
   await esbuild.build({ entryPoints: [join(root, "ui/src/view-models.ts")], bundle: true, format: "esm", platform: "node", outfile: out, logLevel: "silent" });
-  const { worldModel, islandIdOf, islandRelay, resourceLines, cornerModel, codexWindow, contextLine, contextTitle, islandCard, modelLabel, skillLabel } = await import(pathToFileURL(out).href);
+  const { worldModel, islandIdOf, islandRelay, resourceLines, cornerModel, contextLine, contextTitle, islandCard, modelLabel, skillLabel } = await import(pathToFileURL(out).href);
 
   check("merge", () => {
     const one = session([agent("t1", "tester")]);
@@ -488,7 +488,7 @@ try {
     eq(neighbors(m, 10).join(","), "e,c,f,b,g,a");
     eq(neighbors(end, 4).join(","), "b,a");
     eq(neighbors(edgeModel([], null), 4).length, 0);
-
+  });
   // ---- N4: the 5-hour and weekly limits of the corner block ----
   check("n4-corner", () => {
     const claude = (estimatedPercent, resetsAt = NOW + 120 * MIN) => ({
