@@ -115,9 +115,13 @@ export function detailFor(pixels: number, previous: number | undefined): number 
   return 1;
 }
 
+/** The coarsest level of a team hub. It is half as wide as an island, so by size on screen alone it went far at about half the
+ * distance, and in 4-block cubes the plaza is a plain box. Mid costs 1.4k triangles more per hub (Main's mid is 37k). */
+export const HUB_COARSEST = 1;
+
 /** The level `update()` draws: a close view (`shadow`, the shadow focus) spends full geometry, the rest never does. */
-export function pickDetail(pixels: number, previous: number | undefined, shadow: boolean): number {
-  return Math.max(shadow ? 0 : 1, detailFor(pixels, previous));
+export function pickDetail(pixels: number, previous: number | undefined, shadow: boolean, coarsest = 2): number {
+  return Math.min(coarsest, Math.max(shadow ? 0 : 1, detailFor(pixels, previous)));
 }
 
 export interface StageStats {
@@ -374,14 +378,14 @@ export function islandMeshes(scene: Scene, surfaces: ReturnType<typeof islandSur
       return current === undefined ? undefined : steps[current];
     },
     /** `fresh` (N7, under the clouds): picks the level as a first draw would, without the hysteresis of the one it had. */
-    update(id: string, pixels: number, now: number, animate: boolean, shadow: boolean, fresh = false) {
+    update(id: string, pixels: number, now: number, animate: boolean, shadow: boolean, fresh = false, coarsest = 2) {
       const instance = instances.get(id)!;
       instance.pixels = pixels;
       const previous = instance.current;
       if (instance.outgoing !== null && (!animate || now - instance.started >= blendMs)) instance.outgoing = null;
       if (instance.outgoing === null) {
         // A close view spends full geometry on its focus island.
-        const next = pickDetail(pixels, fresh ? undefined : previous, shadow);
+        const next = pickDetail(pixels, fresh ? undefined : previous, shadow, coarsest);
         instance.current = next;
         if (animate && previous !== undefined && previous !== next) {
           instance.outgoing = previous;
