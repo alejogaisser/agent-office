@@ -6,7 +6,9 @@
 //   node scripts/test-edges.mjs [case,case]        (or `npm run test:edges [case,case]` from ui/)
 //
 // Cases: n7.render, n7.privacy, n7.click, n7.right-click, n7.blink, n7.focus-kept, n7.more, n7.keys, n7.keys-blocked,
-// n7.drag, n7.layout, n7.rest, n7.ambient, n7.sheets. Output: `CHECK <name> ok` or `FAIL <name>: <why>`; exit 1 if any fails.
+// n7.drag, n7.layout, n7.rest, n7.ambient, n7.sheets.
+// QA (union A+B, edge cases): n7.qa-repeat, n7.qa-gone, n7.qa-counts, n7.qa-codex-privacy, n7.qa-card, n7.qa-pan,
+// n7.qa-hidden, n7.qa-notify, n7.qa-dblclick. Output: `CHECK <name> ok` or `FAIL <name>: <why>`; exit 1 if any fails.
 // `n7.sheets` writes the PNG sheets to target/qa-n7a/ (or TEST_EDGES_OUT). Port: TEST_EDGES_PORT (default 5173); it
 // reuses a vite that answers there or starts one and stops it on exit. Playwright comes from ui/ or from NODE_PATH.
 import path from "node:path";
@@ -267,7 +269,7 @@ const cases = {
       expect((await sessionId(page)) === r0, `Ctrl+→ fue a ${await sessionId(page)} (esperado ${r0})`);
       const l0 = (await sideIds(page, "left"))[0];
       await page.keyboard.press("Control+ArrowLeft");
-      await page.clock.runFor(300);
+      await page.clock.runFor(3000 /* QA (union A+B): let the trip end; the canvas keys are ignored while it lasts */);
       expect((await sessionId(page)) === l0, `Ctrl+← fue a ${await sessionId(page)} (esperado ${l0})`);
       // the arrow alone turns, Shift+arrow pans: neither changes the session
       const here = await sessionId(page);
@@ -492,6 +494,447 @@ const cases = {
     }
     return `${written.length} hojas en ${path.relative(repo, OUT)}`;
   },
+};
+
+// --- QA (tester, N7 union A+B): edge cases the criteria do not cover, on the HUD fixture with a test-only hook ----------
+// The served dev/fixture.ts gets a few lines appended (page.route): the delta emitter, the fixture store, the host events
+// and, with window.__qaCodex, a made-up Codex session in the snapshot. No production file is touched.
+const QA_HOOK = `
+;window.__qa = { emit, sessions: () => structuredClone([...state.sessions.values()]) };
+const __listen = fixtureListen;
+fixtureListen = (ev, cb) => { (window.__qaEvents ??= {})[ev] = cb; return __listen(ev, cb); };
+const __snap = snapshotNow;
+snapshotNow = () => {
+  const s = __snap();
+  if (window.__qaCodex && !s.sessions.some((x) => x.provider === "codex")) {
+    const from = s.sessions.find((x) => x.id === "fx-islas");
+    s.sessions.push({ ...structuredClone(from), id: "codex:qa-snap", provider: "codex", displayName: "CODEX-SNAP", startedAt: from.startedAt + 1 });
+  }
+  return s;
+};`;
+
+async function openQa(browser, { query = six, reducedMotion = "no-preference", codex = false, finishScript = true } = {}) {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1, timezoneId: "UTC", locale: "es-AR", reducedMotion });
+  const page = await context.newPage();
+  const errors = [];
+  const logs = [];
+  page.on("pageerror", (e) => errors.push(String(e.message ?? e)));
+  page.on("console", (m) => logs.push(m.text()));
+  if (codex) await context.addInitScript(() => { window.__qaCodex = true; });
+  await page.route(/\/src\/dev\/fixture\.ts/, async (route) => {
+    const res = await route.fetch();
+    await route.fulfill({ response: res, body: (await res.text()) + QA_HOOK });
+  });
+  await page.clock.install({ time: T0 });
+  await page.clock.pauseAt(T0 + 1000);
+  await page.goto(`${base}/?fixture=islas&pose=overview${query}`);
+  const deadline = Date.now() + 90000;
+  for (;;) {
+    const ready = await page.evaluate(() => window.__qa && window.__ao?.world?.()?.sessionId && window.__aoScene?.stats().meshReady).catch(() => false);
+    if (ready) break;
+    if (Date.now() > deadline) throw new Check("la escena no cargó");
+    await sleep(100);
+  }
+  await page.evaluate(() => document.fonts.ready.then(() => true));
+  await page.clock.fastForward(finishScript ? AFTER_SCRIPT : AT);
+  for (let i = 0; i < 60; i++) {
+    await page.clock.runFor(1000);
+    if (await page.evaluate(() => window.__aoScene.stats().settled && !document.querySelector(".voxel-dialog--live"))) break;
+  }
+  return { context, page, errors, logs };
+}
+
+const travel = (page) => page.evaluate(() => window.__aoScene.stats().travel);
+const state = (page) => page.evaluate(() => {
+  const s = window.__aoScene.stats();
+  return { phase: s.travel.phase, scene: s.travel.session, target: s.travel.target, swaps: s.travel.swaps, veil: s.travel.veilVisible,
+    hud: window.__ao.world()?.sessionId ?? null, opacity: document.querySelector("#overlay").style.opacity, islands: s.islands, cam: s.camera };
+});
+async function until(page, phase, limit = 200) {
+  for (let i = 0; i < limit; i++) {
+    if ((await travel(page)).phase === phase) return;
+    await page.clock.runFor(32);
+  }
+  throw new Check(`el viaje no llegó a «${phase}» (está en ${(await travel(page)).phase})`);
+}
+async function rested(page, tag) {
+  await until(page, "idle", 600).catch((e) => { throw new Check(`${tag}: ${e.message}`); });
+  await page.clock.runFor(600);
+  const s = await state(page);
+  expect(!s.veil && s.opacity === "" && s.scene === s.hud, `${tag}: en reposo quedó ${JSON.stringify({ ...s, cam: undefined })}`);
+  return s;
+}
+const camDiff = (a, b) => Math.max(...a.position.map((v, i) => Math.abs(v - b.position[i])), ...a.target.map((v, i) => Math.abs(v - b.target[i])));
+const clickNow = (page, id) => page.evaluate((i) => document.querySelector(`[data-fid="voxel-edge:${i}"]`).click(), id);
+const emit = (page, part) => page.evaluate((p) => window.__qa.emit({ sessionsUpserted: [], sessionsRemoved: [], agentsUpserted: [], agentsRemoved: [], spawned: [], handoffs: [], ...p }), part);
+/** Upserts a copy of `from` as `id` with `patch`. */
+const upsert = (page, id, patch = {}, from = "fx-extra-4") => page.evaluate(([i, p, f]) => {
+  const all = window.__qa.sessions();
+  const s = structuredClone(all.find((x) => x.id === i) ?? all.find((x) => x.id === f) ?? all[0]);
+  Object.assign(s, { id: i }, p);
+  window.__qa.emit({ sessionsUpserted: [{ ...s, agents: [] }], sessionsRemoved: [], agentsUpserted: s.agents.map((a) => [i, a]), agentsRemoved: [], spawned: [], handoffs: [] });
+}, [id, patch, from]);
+const edges = (page) => page.evaluate(() => [...document.querySelectorAll(".voxel-edge")].map((b) => ({
+  fid: b.dataset.fid, blink: b.dataset.blink, state: b.dataset.state, text: b.textContent, aria: b.getAttribute("aria-label"), title: b.title })));
+
+Object.assign(cases, {
+  async "n7.qa-repeat"(browser) {
+    const { context, page, errors } = await openQa(browser, { query: "&sessions=8&qa-ambient=0" });
+    try {
+      // the same target three times and then Ctrl+arrow repeated, all before the swap: one swap, the last destination
+      let s0 = (await state(page)).swaps;
+      await clickNow(page, "fx-extra-2");
+      await page.clock.runFor(80);
+      await clickNow(page, "fx-extra-3");
+      await clickNow(page, "fx-extra-3").catch(() => {});
+      await page.keyboard.press("Control+ArrowRight");
+      await page.keyboard.press("Control+ArrowRight");
+      expect((await travel(page)).phase === "out", `fase ${(await travel(page)).phase}`);
+      let s = await rested(page, "repetidos en out");
+      expect(s.swaps === s0 + 1, `repetidos en out: swaps +${s.swaps - s0}`);
+      const note = [`out: destino ${s.hud}`];
+      // back to the origin before the swap: it ends where it started
+      const origin = s.hud;
+      s0 = s.swaps;
+      await page.keyboard.press("Control+ArrowLeft");
+      await page.clock.runFor(80);
+      await page.keyboard.press("Control+ArrowRight");
+      s = await rested(page, "ida y vuelta antes del cambio");
+      expect(s.hud === origin && s.scene === origin && s.islands > 0, `ida y vuelta: ${s.hud} (origen ${origin}), ${s.islands} islas`);
+      note.push(`ida y vuelta: swaps +${s.swaps - s0}`);
+      // held Ctrl+arrow (key repeat) across several phases
+      await page.focus("#scene");
+      await page.keyboard.down("Control");
+      for (let i = 0; i < 12; i++) { await page.keyboard.down("ArrowLeft"); await page.clock.runFor(150); }
+      await page.keyboard.up("ArrowLeft");
+      await page.keyboard.up("Control");
+      s = await rested(page, "Ctrl+← sostenida");
+      // during `in`, another one chains
+      s0 = s.swaps;
+      await page.keyboard.press("Control+ArrowRight");
+      await until(page, "in");
+      await page.keyboard.press("Control+ArrowRight");
+      s = await rested(page, "encadenado en in");
+      expect(s.swaps === s0 + 2, `encadenado: swaps +${s.swaps - s0}`);
+      const c = s.cam;
+      await drag(page, [640, 400], [-60, 0]);
+      expect(Math.abs((await state(page)).cam.azimuth - c.azimuth) > 0.5, "tras los viajes el arrastre ya no gira");
+      expect(!errors.length, errors.join("; "));
+      return note.join(", ");
+    } finally { await context.close(); }
+  },
+  async "n7.qa-gone"(browser) {
+    const { context, page, errors } = await openQa(browser);
+    try {
+      const gone = (id) => emit(page, { sessionsRemoved: [id] });
+      // the destination closes before the swap
+      await clickNow(page, "fx-extra-3");
+      await page.clock.runFor(100);
+      await gone("fx-extra-3");
+      let s = await rested(page, "destino cerrado en out");
+      expect(s.hud !== "fx-extra-3" && s.scene === s.hud, `quedó en ${s.scene}`);
+      const notes = [`destino cerrado en out -> ${s.hud}`];
+      // the destination closes while coming down: chains to another one
+      const next = (await sideIds(page, "right"))[0] ?? (await sideIds(page, "left"))[0];
+      await clickNow(page, next);
+      await until(page, "in");
+      await gone(next);
+      s = await rested(page, "destino cerrado en in");
+      expect(s.hud !== next, `quedó en la sesión cerrada ${next}`);
+      notes.push(`cerrado en in -> ${s.hud}`);
+      // the origin closes before the swap
+      const from = s.hud;
+      const to = (await sideIds(page, "right"))[0] ?? (await sideIds(page, "left"))[0];
+      await clickNow(page, to);
+      await page.clock.runFor(100);
+      await gone(from);
+      s = await rested(page, "origen cerrado en out");
+      expect(s.hud === to, `origen cerrado: quedó en ${s.hud}, esperado ${to}`);
+      // every session closes mid-trip
+      const other = (await sideIds(page, "right"))[0] ?? (await sideIds(page, "left"))[0];
+      await clickNow(page, other);
+      await page.clock.runFor(200);
+      const ids = await page.evaluate(() => window.__qa.sessions().map((x) => x.id));
+      await emit(page, { sessionsRemoved: ids });
+      await page.clock.runFor(1500);
+      s = await state(page);
+      expect(s.hud === null && s.phase === "idle" && !s.veil && s.opacity === "" && s.islands === 0, `0 sesiones a mitad del viaje: ${JSON.stringify({ ...s, cam: undefined })}`);
+      expect((await edges(page)).length === 0, "0 sesiones: quedaron flechas");
+      await page.keyboard.press("Control+ArrowRight");
+      await page.clock.runFor(300);
+      // the first session to come back appears directly, and the camera answers
+      await page.evaluate(() => { window.__qa.emit({ sessionsUpserted: [{ id: "fx-back", provider: "claude", project: "back", displayName: "Vuelta", title: "x", status: "working", stale: false, startedAt: Date.now(), lastActivityAt: Date.now(), wait: null, tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, partial: false }, agents: [] }], sessionsRemoved: [], agentsUpserted: [], agentsRemoved: [], spawned: [], handoffs: [] }); });
+      await page.clock.runFor(1500);
+      s = await state(page);
+      expect(s.phase === "idle" && s.opacity === "", `sesión nueva tras 0: ${s.phase}`);
+      notes.push(`0 sesiones a mitad -> mundo vacío; la siguiente: ${s.hud}`);
+      expect(!errors.length, errors.join("; "));
+      return notes.join(", ");
+    } finally { await context.close(); }
+  },
+  async "n7.qa-counts"(browser) {
+    const { context, page, errors } = await openQa(browser, { query: "&sessions=8&qa-ambient=0" });
+    try {
+      // 8 base + 4: the right side overflows
+      for (let k = 20; k < 24; k++) await upsert(page, `fx-more-${k}`, { displayName: `Extra ${k}`, startedAt: Date.now() + k, wait: null, status: "working" });
+      await page.clock.runFor(500);
+      let all = await edges(page);
+      const more = () => all.find((e) => e.fid === "voxel-edge-more:right");
+      expect(more()?.text === "+5" && more().blink === "false", `+N derecha: ${JSON.stringify(more())}`);
+      // a permission pending in a hidden session
+      await upsert(page, "fx-more-23", { wait: { reason: "permission", since: 1 } });
+      await page.clock.runFor(500);
+      all = await edges(page);
+      expect(more().blink === "true" && /pide permiso/.test(more().aria), `+N con permiso oculto: ${JSON.stringify(more())}`);
+      const anim = await page.evaluate(() => getComputedStyle(document.querySelector('[data-fid="voxel-edge-more:right"]')).animationName);
+      expect(anim !== "none", "+N con permiso no anima");
+      const left = await sideIds(page, "left"), right = await sideIds(page, "right");
+      expect(left.length <= 3 && right.length === 3, `${left.length}/${right.length}`);
+      // «+N» walks to the hidden ones until the permission one shows its own arrow
+      await page.evaluate(() => document.querySelector('[data-fid="voxel-edge-more:right"]').click());
+      await rested(page, "+N");
+      // exactly one session: no arrows, the keys do nothing
+      const here = (await state(page)).hud;
+      await emit(page, { sessionsRemoved: await page.evaluate((h) => window.__qa.sessions().map((x) => x.id).filter((i) => i !== h), here) });
+      await page.clock.runFor(1000);
+      expect((await edges(page)).length === 0, "1 sesión: quedaron flechas");
+      const t0 = await travel(page);
+      await page.focus("#scene");
+      await page.keyboard.press("Control+ArrowRight");
+      await page.keyboard.press("Control+ArrowLeft");
+      await page.clock.runFor(500);
+      const s = await state(page);
+      expect(s.hud === here && s.swaps === t0.swaps && s.phase === "idle", "1 sesión: Ctrl+flecha hizo algo");
+      expect(!errors.length, errors.join("; "));
+      return "+5 sin parpadeo; permiso oculto parpadea en «+5»; 1 sesión sin flechas";
+    } finally { await context.close(); }
+  },
+  async "n7.qa-codex-privacy"(browser) {
+    const { context, page, errors, logs } = await openQa(browser, { codex: true });
+    try {
+      const names = async () => (await page.evaluate(() => document.querySelector("#edges").outerHTML + [...document.querySelectorAll(".voxel-slot, .voxel-paused")].map((e) => e.outerHTML).join("")));
+      // a Codex session in the snapshot (reloaded as after a notice) and one in a delta
+      await page.evaluate(() => window.__qaEvents["office://notify-click"]?.({ sessionId: null }));
+      await page.clock.runFor(500);
+      await upsert(page, "codex:qa-delta", { provider: "codex", displayName: "CODEX-DELTA" });
+      await upsert(page, "qa-codex-provider", { provider: "codex", displayName: "CODEX-PROVIDER" });
+      await page.clock.runFor(500);
+      expect(await page.evaluate(() => window.__qa.sessions().some((s) => s.provider === "codex")), "la sesión Codex no llegó al fixture");
+      let html = await names();
+      expect(!/CODEX/i.test(html), "una sesión Codex aparece en las flechas");
+      // secrets in every text field, through live deltas, on a visible and on a hidden session
+      for (const id of ["fx-extra-2", "fx-extra-3", "fx-extra-4"]) {
+        await page.evaluate((i) => {
+          const s = window.__qa.sessions().find((x) => x.id === i);
+          s.title = "SECRET-TITLE"; s.waitDetail = "SECRET-DETAIL"; s.lastPrompt = "SECRET-PROMPT";
+          for (const a of s.agents) { a.description = "SECRET-AGENT"; a.activity = "SECRET-ACT"; a.name = "SECRET-NAME"; }
+          window.__qa.emit({ sessionsUpserted: [{ ...s, agents: [] }], sessionsRemoved: [], agentsUpserted: s.agents.map((a) => [i, a]), agentsRemoved: [], spawned: [], handoffs: [] });
+        }, id);
+      }
+      // same display name twice: the detail tells them apart without any title
+      await upsert(page, "fx-twin", { displayName: "Proyecto 4", title: "SECRET-TWIN", startedAt: Date.now() });
+      await page.clock.runFor(500);
+      html = await names();
+      expect(!/SECRET|Which option/.test(html), `secreto en las flechas: ${/.{30}(SECRET|Which option).{30}/.exec(html)?.[0]}`);
+      await page.focus("#scene");
+      for (let i = 0; i < 3; i++) { await page.keyboard.press("Control+ArrowRight"); await rested(page, "codex/privacidad"); }
+      const hud = (await state(page)).hud;
+      expect(!hud.includes("codex"), `se viajó a ${hud}`);
+      expect(!/SECRET|CODEX/.test(await page.evaluate(() => document.querySelector("#edges").outerHTML)), "secreto tras viajar");
+      const bad = logs.filter((l) => /SECRET|CODEX-|Proyecto|Which option/.test(l));
+      expect(!bad.length, `consola con nombres o secretos: ${bad.length}`);
+      expect(!errors.length, errors.join("; "));
+      return `Codex (snapshot y delta) sin flecha; 0 secretos en flechas y consola (${logs.length} líneas)`;
+    } finally { await context.close(); }
+  },
+  async "n7.qa-card"(browser) {
+    const { context, page, errors } = await openQa(browser);
+    try {
+      await page.evaluate(() => window.__aoCard.open("main"));
+      await page.clock.runFor(500);
+      expect(await hasCard(page), "no abrió la ficha");
+      const b = await edgeBox(page, "voxel-edge:fx-extra-3");
+      await page.mouse.click(b.cx, b.cy);
+      await page.clock.runFor(100);
+      expect(!(await hasCard(page)), "la ficha siguió abierta al viajar");
+      expect((await travel(page)).phase === "out", "no viajó");
+      // a click on the scene during the trip opens nothing
+      await page.mouse.click(640, 400);
+      await page.mouse.dblclick(640, 420);
+      await page.clock.runFor(100);
+      expect(!(await hasCard(page)), "un clic durante el viaje abrió una ficha");
+      await rested(page, "ficha");
+      // Ctrl+arrow with the card open and the focus inside it
+      await page.evaluate(() => window.__aoCard.open("main"));
+      await page.clock.runFor(500);
+      await page.evaluate(() => document.querySelector(".voxel-card button")?.focus());
+      await page.keyboard.press("Control+ArrowLeft");
+      await page.clock.runFor(100);
+      expect(!(await hasCard(page)) && (await travel(page)).phase === "out", "Ctrl+← con la ficha abierta");
+      await rested(page, "ficha teclado");
+      // the selected session closes by itself with its card open (no selectSession involved)
+      await page.evaluate(() => window.__aoCard.open("main"));
+      await page.clock.runFor(500);
+      const here = (await state(page)).hud;
+      await emit(page, { sessionsRemoved: [here] });
+      await page.clock.runFor(100);
+      const after = await hasCard(page);
+      await rested(page, "cierre con ficha");
+      expect(!errors.length, errors.join("; "));
+      return `al cerrarse la sesión elegida con la ficha abierta, la ficha ${after ? "QUEDA ABIERTA y pasa a mostrar la sesión nueva" : "se cierra"}`;
+    } finally { await context.close(); }
+  },
+  async "n7.qa-pan"(browser) {
+    const results = [];
+    const reference = await openQa(browser);
+    let ref;
+    try {
+      await reference.page.focus("#scene");
+      await reference.page.keyboard.press("Control+ArrowRight");
+      ref = (await rested(reference.page, "referencia")).cam;
+    } finally { await reference.context.close(); }
+    const scenario = async (name, before, during, after) => {
+      const { context, page, errors } = await openQa(browser);
+      try {
+        await page.focus("#scene");
+        await before?.(page);
+        await page.keyboard.press("Control+ArrowRight");
+        await page.clock.runFor(100);
+        await during?.(page);
+        await until(page, "idle", 600);
+        await after?.(page);
+        await page.clock.runFor(3000);
+        const s = await state(page);
+        results.push(`${name}: desvío ${camDiff(ref, s.cam).toFixed(4)}`);
+        expect(s.opacity === "" && !s.veil && !errors.length, `${name}: ${errors.join("; ")}`);
+        return { page, diff: camDiff(ref, s.cam) };
+      } finally { await context.close(); }
+    };
+    const down = async (page, button) => { await page.mouse.move(640, 400); await page.mouse.down({ button }); for (let i = 1; i <= 5; i++) { await page.mouse.move(640 - i * 30, 400); await page.clock.runFor(16); } };
+    const diffs = {};
+    const run = async (n, ...f) => { diffs[n] = (await scenario(n, ...f)).diff; };
+    await run("inercia de giro", async (p) => { await down(p, "left"); await p.mouse.up(); });
+    await run("inercia de paneo", async (p) => { await down(p, "right"); await p.mouse.up({ button: "right" }); });
+    await run("Shift+flecha, rueda y arrastres durante el viaje", null, async (p) => {
+      await p.keyboard.press("Shift+ArrowRight");
+      await p.keyboard.press("ArrowUp");
+      await p.keyboard.press("Home");
+      await p.mouse.move(640, 400);
+      await p.mouse.wheel(0, 600);
+      await drag(p, [640, 400], [-120, 30]);
+      await drag(p, [640, 400], [-120, 30], { button: "right" });
+    });
+    await run("paneo sostenido al viajar, suelta durante", (p) => down(p, "right"), async (p) => { await p.mouse.move(300, 300); await p.mouse.up({ button: "right" }); },
+      async (p) => { await p.mouse.move(900, 600, { steps: 5 }); });
+    await run("paneo sostenido, suelta al llegar", (p) => down(p, "right"), async (p) => { await p.mouse.move(300, 300); },
+      async (p) => { await p.mouse.up({ button: "right" }); await p.mouse.move(900, 600, { steps: 5 }); });
+    await run("giro sostenido, suelta al llegar", (p) => down(p, "left"), async (p) => { await p.mouse.move(300, 300); },
+      async (p) => { await p.mouse.up(); await p.mouse.move(900, 600, { steps: 5 }); });
+    const off = Object.entries(diffs).filter(([, d]) => d > 1e-3);
+    expect(!off.length, `la cámara no quedó en la vista general: ${results.join("; ")}`);
+    return results.join("; ");
+  },
+  async "n7.qa-hidden"(browser) {
+    const notes = [];
+    const hide = (page, hidden) => page.evaluate((h) => {
+      Object.defineProperty(document, "hidden", { configurable: true, get: () => h });
+      document.dispatchEvent(new Event("visibilitychange"));
+    }, hidden);
+    const { context, page, errors } = await openQa(browser);
+    try {
+      let dest = "fx-extra-3";
+      for (const at of ["out", "hold", "in"]) {
+        await clickNow(page, dest);
+        if (at === "out") await page.clock.runFor(100); else await until(page, at);
+        await hide(page, true);
+        await page.clock.runFor(5000);
+        const h = await state(page);
+        await hide(page, false);
+        await page.clock.runFor(1000);
+        const s = await rested(page, `oculta en ${at}`);
+        expect(h.phase === "idle" && s.hud === dest && s.scene === dest && s.islands > 0, `oculta en ${at}: oculta=${h.phase}, quedó ${s.scene}`);
+        notes.push(`oculta en ${at}: done`);
+        dest = (await sideIds(page, "left"))[0] ?? (await sideIds(page, "right"))[0];
+      }
+      // host minimized (office://minimized) in the middle of a trip
+      for (const at of ["out", "in"]) {
+        const min = (m) => page.evaluate((v) => window.__qaEvents["office://minimized"](v), m);
+        await clickNow(page, dest);
+        if (at === "out") await page.clock.runFor(100); else await until(page, at);
+        await min(true);
+        await page.clock.runFor(5000);
+        const h = await state(page);
+        await min(false);
+        await page.clock.runFor(2000);
+        const s = await rested(page, `minimizada en ${at}`);
+        expect(s.hud === dest, `minimizada en ${at}: quedó ${s.hud}`);
+        notes.push(`minimizada en ${at}: minimizada fase ${h.phase}, al volver termina`);
+        dest = (await sideIds(page, "left"))[0] ?? (await sideIds(page, "right"))[0];
+      }
+      // reduced motion switched on mid-trip
+      await clickNow(page, dest);
+      await page.clock.runFor(100);
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      await page.clock.runFor(200);
+      let s = await rested(page, "reducido a mitad");
+      expect(s.hud === dest, `reducido a mitad: ${s.hud}`);
+      dest = (await sideIds(page, "left"))[0] ?? (await sideIds(page, "right"))[0];
+      const swaps = s.swaps;
+      await clickNow(page, dest);
+      s = await state(page);
+      expect(s.phase === "idle" && s.scene === dest && s.swaps === swaps, `con movimiento reducido: ${s.phase} ${s.scene}`);
+      notes.push("reducido: directo y corta el viaje en curso");
+      expect(!errors.length, errors.join("; "));
+      return notes.join("; ");
+    } finally { await context.close(); }
+  },
+  async "n7.qa-notify"(browser) {
+    const { context, page, errors } = await openQa(browser);
+    try {
+      const notify = (id) => page.evaluate((i) => window.__qaEvents["office://notify-click"]({ sessionId: i }), id);
+      await notify("fx-extra-2");
+      await page.clock.runFor(100);
+      { const q = await state(page); expect(q.phase === "out", `el aviso no viaja: ${JSON.stringify({ ...q, cam: undefined })}, errores ${errors.join("; ")}`); }
+      await notify("fx-extra-1");
+      let s = await rested(page, "avisos");
+      expect(s.hud === "fx-extra-1", `quedó ${s.hud}`);
+      // with a layer open: the notice closes it and travels
+      await page.evaluate(() => document.querySelector('[data-fid="voxel-options"]').click());
+      await page.clock.runFor(300);
+      await notify("fx-extra-2");
+      await page.clock.runFor(100);
+      s = await state(page);
+      const phase = s.phase;
+      s = await rested(page, "aviso con capa");
+      expect(s.hud === "fx-extra-2", `quedó ${s.hud}`);
+      expect(!errors.length, errors.join("; "));
+      return `aviso durante otro viaje gana el último; con Opciones abierta: fase ${phase} al pedirlo`;
+    } finally { await context.close(); }
+  },
+});
+
+// QA: the N2 card moves the left column of arrows (body:has(.voxel-card)) between the two clicks of a double click.
+cases["n7.qa-dblclick"] = async function (browser) {
+  const out = [];
+  for (const size of [[1280, 800], [900, 600], [900, 600, 520, 320], [640, 400]]) {
+    for (const query of ["&qa-ambient=0", six]) {
+      const { context, page } = await open(browser, { query, size: size.slice(0, 2), finishScript: true });
+      try {
+        const [x0, y0, x1, y1] = (await stats(page)).mainScreen;
+        // a fixed point on Main (its left side) when given, else the centre of its box
+        const x = size[2] ?? Math.round((x0 + x1) / 2 * size[0]), y = size[3] ?? Math.round((y0 + y1) / 2 * size[1]);
+        const here = await sessionId(page);
+        await page.mouse.dblclick(x, y);
+        await page.clock.runFor(2500);
+        const s = await stats(page);
+        const now = await sessionId(page);
+        const tag = `${size[0]}x${size[1]} ${query === six ? "6" : "2"} sesiones, doble clic en Main (${x},${y})`;
+        out.push(`${tag}: ${now === here ? `queda (isla ${s.camera.selectedIsland})` : `VIAJA a ${now}`}`);
+      } finally { await context.close(); }
+    }
+  }
+  expect(!out.some((o) => o.includes("VIAJA")), out.join("; "));
+  return out.join("; ");
 };
 
 let failed = 0;

@@ -838,6 +838,7 @@ body:has(.voxel-history:not([hidden])) .voxel-edges--right { right: calc(16px + 
   pointer-events: auto;
 }
 .voxel-edges--right .voxel-edge { flex-direction: row-reverse; text-align: right; }
+[data-held="true"] > .voxel-edges .voxel-edge { pointer-events: none; }
 .voxel-edge:hover { border-color: var(--text-2); }
 .voxel-edge:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 

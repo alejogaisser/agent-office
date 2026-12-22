@@ -46,6 +46,9 @@ function moreButton(side: "left" | "right", count: number, id: string, blink: bo
   return b;
 }
 
+/** The longest pause between the two clicks of a double click (the Windows default). */
+const DOUBLE_CLICK_MS = 500;
+
 export function createEdges(root: HTMLElement): Edges {
   const navs = {
     left: el("nav", "voxel-edges voxel-edges--left"),
@@ -55,6 +58,15 @@ export function createEdges(root: HTMLElement): Edges {
   navs.right.setAttribute("aria-label", "Sesiones a la derecha");
   for (const nav of [navs.left, navs.right]) nav.hidden = true;
   root.append(navs.left, navs.right);
+  // A click on an island opens its card and moves the left arrows, maybe under the pointer: the second click of a double
+  // click must still reach the scene.
+  let held = 0;
+  document.addEventListener("pointerdown", (event) => {
+    if (!(event.target instanceof HTMLCanvasElement)) return;
+    root.dataset.held = "true";
+    window.clearTimeout(held);
+    held = window.setTimeout(() => { delete root.dataset.held; }, DOUBLE_CLICK_MS);
+  }, { capture: true, passive: true });
   let sig = "";
   return {
     render(m, go) {
