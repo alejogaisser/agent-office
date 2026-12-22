@@ -522,6 +522,108 @@ try {
     const mixed = corner(claude(38), both);
     ok(!/79/.test([mixed.windowText.replace(/se libera ~\d\d:\d\d/, ""), ...mixed.codexLines].join(" ")), "the two tools are never added");
   });
+
+  // ---- N8B-B2: a Codex session next to Claude's ----
+  const b2Vm = await import(pathToFileURL(out).href);
+  const outNames = join(dir, "session-name.mjs");
+  await esbuild.build({ entryPoints: [join(root, "ui/src/session-name.ts")], bundle: true, format: "esm", platform: "node", outfile: outNames, logLevel: "silent" });
+  const { sessionNames } = await import(pathToFileURL(outNames).href);
+  const CX1 = "codex:00000000-0000-4000-8000-000000000001";
+  const CX2 = "codex:00000000-0000-4000-8000-000000000002";
+  // shaped like the core's: no displayName, cwd, skills or story; the folder name in `project`
+  const cx = (id, project, startedAt, o = {}) =>
+    session([], { id, title: "SECRET-TITLE", displayName: null, project, cwd: "", provider: "codex", startedAt, ...o });
+
+  check("b2-names", () => {
+    const names = sessionNames([cx(CX1, "demo", NOW - 5 * MIN)]);
+    eq(names.get(CX1).title, "demo");
+    eq(sessionNames([cx(CX1, "Codex", NOW)]).get(CX1).title, "Codex", "the fallback of the core");
+
+    const same = [cx(CX1, "demo", NOW - 5 * MIN), cx(CX2, "demo", NOW - 4 * MIN)];
+    const claude = sv("c1", NOW - 3 * MIN, { displayName: null, project: "C:\\x\\otro" });
+    const mixed = [cx(CX1, "demo", NOW - 5 * MIN), sv("c1", NOW - 4 * MIN, { displayName: null, project: "C:\\x\\demo" })];
+    for (const list of [same, mixed]) {
+      const n = sessionNames(list);
+      for (const s of list) ok(/^Inicio \d\d:\d\d:\d\d$/.test(n.get(s.id).detail), `detail: ${n.get(s.id).detail}`);
+      const m = edgeModel(edgeInputs([...list, sv("me", NOW)]), "me");
+      eq(new Set(m.left.map((a) => a.aria)).size, 2, "distinct aria");
+    }
+    // no shared name between the tools: Claude's names are the ones without Codex
+    const alone = [claude, sv("c2", NOW - 2 * MIN)];
+    const before = sessionNames(alone);
+    const after = sessionNames([...alone, cx(CX1, "demo", NOW)]);
+    for (const s of alone) eq(JSON.stringify(after.get(s.id)), JSON.stringify(before.get(s.id)));
+
+    eq(edgeInputs([cx(CX1, "demo", NOW)])[0].source, "codex");
+    const arrows = edgeModel(edgeInputs([cx(CX1, "demo", NOW - MIN), sv("me", NOW)]), "me").left;
+    eq(arrows[0].source, "codex");
+    ok(!arrows[0].aria.includes("Codex"), "the model's aria does not name the tool (edge-arrows.ts adds it)");
+    eq(worldModel(cx(CX1, "demo", NOW), NOW).main.name, "Codex");
+    const noMain = cx(CX1, "demo", NOW - MIN, { agents: [] });
+    eq(worldModel(noMain, NOW).main.name, "Codex");
+    eq(worldModel(sv("c", NOW - MIN, { agents: [] }), NOW).main.name, "Claude");
+    ok(b2Vm.cornerModel(cx(CX1, "demo", NOW - 5 * MIN), null, NOW).sessionText.startsWith("Codex · "), "corner");
+    ok(b2Vm.cornerModel(sv("c", NOW - 5 * MIN), null, NOW).sessionText.startsWith("Claude · "), "corner of Claude");
+    eq(b2Vm.cornerModel(null, null, NOW).sessionText, "Sin sesión");
+    ok(b2Vm.cornerModel(cx(CX1, "demo", NOW - 5 * MIN), null, NOW).activeText.startsWith("Codex "), "the active Main");
+    const paused = b2Vm.hotbarModel([cx(CX1, "demo", NOW - MIN, { status: "waiting", wait: { reason: "finished", since: NOW } })], null, NOW).paused;
+    eq(paused[0].meta, "Codex · en pausa recién");
+  });
+
+  check("b2-privacy", () => {
+    const secret = (id, role) => agent(id, role, { description: "SECRET-AGENT", target: "SECRET-TARGET", toolName: "SECRET-TOOL", model: "gpt-5.1-codex", activity: "writing" });
+    const s = cx(CX1, "demo", NOW - 10 * MIN, {
+      cwd: "C:\\SECRET-CWD", waitDetail: { kind: "tool", tool: "SECRET-DETAIL", command: "SECRET-COMMAND", target: null, truncated: false },
+      agents: [secret("main", "main"), secret("a1", "coder")],
+    });
+    const other = sv("me", NOW);
+    // ids are keys of the models, never a text: look only at what is shown
+    const texts = (v, out = []) => {
+      if (Array.isArray(v)) v.forEach((x) => texts(x, out));
+      else if (v && typeof v === "object") {
+        for (const [k, x] of Object.entries(v)) if (!["sessionId", "moreLeftId", "moreRightId", "order"].includes(k)) texts(x, out);
+      } else if (typeof v === "string") out.push(v);
+      return out;
+    };
+    const shown = texts([
+      edgeModel(edgeInputs([s, other]), "me"), worldModel(s, NOW), b2Vm.islandCard(s, "main", NOW),
+      b2Vm.islandCard(s, `role:${ROLES.coder.key}`, NOW), b2Vm.hotbarModel([{ ...s, status: "waiting", wait: { reason: "finished", since: NOW } }], null, NOW),
+    ]).join(" | ");
+    ok(!shown.includes("SECRET"), `leaks: ${shown}`);
+    ok(!shown.includes("00000000-0000-4000"), `shows the uuid: ${shown}`);
+  });
+
+  check("b2-optional", () => {
+    const bare = (o) => {
+      const a = agent("a1", "coder", o);
+      delete a.model;
+      delete a.skills;
+      delete a.countedTenths;
+      return a;
+    };
+    const s = cx(CX1, "demo", NOW - MIN, { agents: [bare({ activity: "writing" })] });
+    for (const k of ["roleTotals", "tasks", "context", "skills", "countedTenths", "displayName"]) delete s[k];
+    const card = b2Vm.islandCard(s, `role:${ROLES.coder.key}`, NOW);
+    const main = b2Vm.islandCard(s, "main", NOW);
+    eq(card.kind, "codex");
+    eq(main.kind, "codex");
+    eq(main.title, "Codex");
+    eq(card.plugin, null);
+    eq(card.usedModel, null);
+    eq(b2Vm.islandCard({ ...s, agents: [agent("a1", "coder", { model: "o4-mini" })] }, card.islandId, NOW).usedModel, "o4-mini");
+    // `stage`, `plugin`, `usedModel` and friends are nullable by contract: look at every string and number
+    const walk = (v) => {
+      if (typeof v === "string") ok(!/undefined|null|NaN/.test(v), v);
+      else if (typeof v === "number") ok(Number.isFinite(v), "not a finite number");
+      else if (v === undefined) ok(false, "undefined value");
+      else if (v) Object.values(v).forEach(walk);
+    };
+    walk([worldModel(s, NOW), card, main, b2Vm.cornerModel(s, null, NOW)]);
+    for (const id of ["gpt-5.1-codex", "gpt-5", "codex-mini-latest", "o3", "o4-mini"]) eq(b2Vm.codexModelLabel(id), id);
+    for (const id of [null, undefined, "", "claude-opus-5-5", "gpt-", "o", "opus", "C:\\gpt-5", "gpt-5/x", "gpt 5", `gpt-${"x".repeat(40)}`]) {
+      eq(b2Vm.codexModelLabel(id), null, String(id));
+    }
+  });
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }

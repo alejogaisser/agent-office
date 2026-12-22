@@ -6,7 +6,7 @@
 // resetsAt, generatedAt) is an offset in ms from the script start (the same basis as `t`); it becomes epoch ms here.
 // Durations (workedMs, elapsedMs, sessionElapsedMs) are not shifted.
 //
-// Query: `fixture=islas`, `loop=1` (repeat), `speed=2` (play faster), `sessions=N` (N7: 2-8, extra static sessions), `roles=1` (Fase 1.1: after the first run, each role
+// Query: `fixture=islas`, `loop=1` (repeat), `speed=2` (play faster), `sessions=N` (N7: 2-8, extra static sessions), `codex=1` (N8B-B2: two Codex sessions), `roles=1` (Fase 1.1: after the first run, each role
 // is called a second time: `islas-roles.ndjson`, offsets from the same script start; 6 relays). The script is the one
 // `simulate.mjs --scenario islas` plays (phases 1-6; `--repeat` plays the roles tail), plus `fixtureOnly` sibling legs
 // the real data never has.
@@ -153,6 +153,69 @@ function extraSessions(sessions: Snapshot["sessions"]): Snapshot["sessions"] {
   });
 }
 
+// N8B-B2: `&codex=1` adds two static, invented Codex sessions shaped like the core's (no displayName, cwd, skills or
+// story; context without a limit): one working, in a folder named like the Claude one, and one paused. With it, the tests
+// get `__aoDelta(delta)`, `__aoCalls()` (invocations by command) and `__aoRefuse` (ids `dismiss_session` refuses).
+const withCodex = query.get("codex") === "1";
+const CODEX_IDS = ["codex:00000000-0000-4000-8000-000000000001", "codex:00000000-0000-4000-8000-000000000002"];
+const calls: Record<string, number> = {};
+if (withCodex) {
+  Object.assign(window as unknown as Record<string, unknown>, {
+    __aoDelta: (d: Delta): void => emit(structuredClone(d)),
+    __aoCalls: (): Record<string, number> => ({ ...calls }),
+    __aoRefuse: [] as string[],
+  });
+}
+
+function codexSessions(sessions: Snapshot["sessions"]): Snapshot["sessions"] {
+  const from = sessions.find((x) => x.id === "fx-islas");
+  const main = from?.agents.find((a) => a.id === "main");
+  if (!from || !main || !withCodex) return [];
+  const agent = (id: string, key: string, label: string, team: string | null, activity: AgentView["activity"], model: string | null): AgentView => ({
+    ...structuredClone(main),
+    id,
+    parentId: id === "main" ? null : "main",
+    role: { ...main.role, key, label, team, room: key },
+    description: "SECRET-CODEX-AGENT",
+    target: "SECRET-CODEX-TARGET",
+    activity,
+    model,
+    skills: [],
+    spawnDepth: id === "main" ? 0 : 1,
+  });
+  const session = (id: string, project: string, startedAt: number, agents: AgentView[]): Snapshot["sessions"][number] => ({
+    id,
+    title: "SECRET-CODEX-TITLE",
+    displayName: null,
+    project,
+    cwd: "",
+    gitBranch: null,
+    status: "working",
+    wait: null,
+    waitDetail: null,
+    source: "mtime",
+    provider: "codex",
+    startedAt,
+    lastActivityAt: from.lastActivityAt - 5000,
+    agents,
+    archivedDone: 0,
+    activeTeams: [],
+    storyRev: 0,
+    countedTenths: 420_000,
+    context: { usedTokens: 84_000, limitTokens: null, percent: null, level: null },
+  });
+  const working = session(CODEX_IDS[0], "islas", from.startedAt + 60_000, [
+    agent("main", "main", "Main", null, "delegating", "gpt-5.1-codex"),
+    agent("cx-coder", "software-engineer", "Coder", "software", "writing", "gpt-5.1-codex-mini"),
+    agent("cx-writer", "content-writer", "Writer", "content", "reading", "o4-mini"),
+    agent("cx-unknown", "subagent", "Subagente", null, "thinking", null),
+  ]);
+  const paused = session(CODEX_IDS[1], "taller-demo", from.startedAt - 30 * 60_000, [agent("main", "main", "Main", null, "waiting", "gpt-5.1-codex")]);
+  paused.status = "waiting";
+  paused.wait = { reason: "finished", since: from.startedAt };
+  return [working, paused];
+}
+
 function play(first: boolean): void {
   base = Date.now();
   story = [];
@@ -161,7 +224,7 @@ function play(first: boolean): void {
   const snap = shift(head.snapshot!, base);
   for (const s of snap.sessions) for (const a of s.agents) decorate(a);
   if (first) {
-    snap.sessions.push(...extraSessions(snap.sessions));
+    snap.sessions.push(...extraSessions(snap.sessions), ...codexSessions(snap.sessions));
     state.load(snap);
   } else emit(snapshotAsDelta(snap));
   for (const m of rest) {
@@ -173,6 +236,7 @@ function play(first: boolean): void {
   timers.push(window.setTimeout(() => {
     liveSkill = true;
     for (const s of state.sessions.values()) {
+      if (s.provider === "codex") continue; // N8B-B2: Codex reports no skills
       const a = s.agents.find((x) => x.role.key === "software-architect");
       if (a) emit(decorated({ sessionsUpserted: [], sessionsRemoved: [], agentsUpserted: [[s.id, structuredClone(a)]], agentsRemoved: [], spawned: [], handoffs: [] }));
     }
@@ -243,6 +307,7 @@ function quota(): QuotaUpdate {
 
 /** Stands in for Tauri's `invoke`. Unknown commands reject so a missing stub is loud. */
 export async function fixtureInvoke(cmd: string, args?: Record<string, unknown>): Promise<unknown> {
+  if (withCodex) calls[cmd] = (calls[cmd] ?? 0) + 1;
   switch (cmd) {
     case "get_snapshot": return snapshotNow();
     case "get_ambient_fps": return 12;
@@ -265,6 +330,7 @@ export async function fixtureInvoke(cmd: string, args?: Record<string, unknown>)
       };
     case "dismiss_session": {
       const id = String(args?.sessionId ?? "");
+      if (withCodex && (window as unknown as { __aoRefuse: string[] }).__aoRefuse.includes(id)) return false;
       emit({ sessionsUpserted: [], sessionsRemoved: [id], agentsUpserted: [], agentsRemoved: [], spawned: [], handoffs: [] });
       return true;
     }

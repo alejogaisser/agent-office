@@ -801,7 +801,7 @@ body:has(.voxel-canvas) dialog.odialog .oactions::before {
 #edges { display: contents; }
 
 .voxel-edges {
-  --edge-w: 184px;
+  --edge-w: 208px;
   --edge-gap: 8px;
   position: fixed;
   z-index: 6;
@@ -878,6 +878,11 @@ body:has(.voxel-history:not([hidden])) .voxel-edges--right { right: calc(16px + 
 @media (prefers-reduced-motion: reduce) {
   .voxel-edge[data-blink="true"], .voxel-edge[data-blink="true"] .voxel-edge__mark, .voxel-edge--more[data-blink="true"] .voxel-edge__plus { animation: none; }
 }
+/* A low window: the column ends above the tallest corner (context, Claude and Codex limits); if it does not fit, it
+   starts at the top and never leaves the window. */
+@media (max-height: 743px) {
+  .voxel-edges { top: 16px; height: calc(100vh - 279px); transform: none; justify-content: safe flex-end; }
+}
 @media (max-width: 660px) {
   .voxel-edges { --edge-w: 132px; }
 }
@@ -897,3 +902,7 @@ body:has(.voxel-history:not([hidden])) .voxel-edges--right { right: calc(16px + 
 .codex-limits .codex-row p { margin: var(--space-3) 0 var(--space-2); overflow-wrap: anywhere; }
 .codex-limits .codex-row:first-child p { margin-top: 0; }
 .codex-limits .phelp { margin: var(--space-3) 0 0; }
+
+/* N8B-B2: the tool of each session, always as text (never a color or an icon alone). */
+.voxel-edge__state:has(.voxel-edge__tool) { flex-wrap: wrap; column-gap: var(--space-2); }
+.voxel-edge__tool { color: var(--text-2); white-space: nowrap; }

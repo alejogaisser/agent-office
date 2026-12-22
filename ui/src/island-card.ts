@@ -12,6 +12,9 @@ const MARKS = { work: "●", wait: "○", done: "✓" } as const;
 const TEXT = {
   loading: "Leyendo el plugin…",
   main: "El agente principal de la sesión. No tiene definición en un plugin.",
+  codexMain: "El agente principal de la sesión.",
+  codex: "Codex no trae la definición de sus agentes.",
+  codexSkills: "Codex no informa skills",
   builtin: "No viene de un plugin: es un agente integrado de Claude Code o uno de usuario o de proyecto.",
   missing: "No encontré su definición en los plugins instalados.",
   unreadable: "No pude leer su definición.",
@@ -81,18 +84,8 @@ export class IslandCard {
     const token = ++this.token;
     this.model = m;
     this.sig = JSON.stringify(m);
-    this.promptOpen = false;
-    this.promptFilled = false;
     this.build();
-    if (m.kind === "main") {
-      this.def = null;
-    } else {
-      this.def = "loading";
-      this.fetchDef(m.plugin, m.agentName!).then(
-        (card) => this.arrive(token, card),
-        () => this.arrive(token, { status: "unreadable", description: null, model: null, prompt: null, promptBytes: 0, promptTruncated: false, plugin: null, version: null }),
-      );
-    }
+    this.load(m, token);
     this.paint();
     this.measure(this.t.openMs, started);
   }
@@ -109,7 +102,10 @@ export class IslandCard {
     if (import.meta.env.DEV) this.box?.getBoundingClientRect();
     const started = performance.now();
     this.sig = sig;
+    // N8B-B2: the selected session closed and the open card now shows one of the other tool: drop or ask again
+    const otherTool = (m.kind === "codex") !== (this.model.kind === "codex");
     this.model = m;
+    if (otherTool) this.load(m, ++this.token);
     this.paint();
     this.measure(this.t.updateMs, started);
   }
@@ -123,6 +119,21 @@ export class IslandCard {
     this.box = null;
     this.root.replaceChildren();
     for (const cb of this.closers) cb();
+  }
+
+  /** The definition of the island shown: asked for once, and never for Main or for a Codex island. */
+  private load(m: IslandCardModel, token: number): void {
+    this.promptOpen = false;
+    this.promptFilled = false;
+    if (m.kind === "main" || m.kind === "codex") {
+      this.def = null;
+      return;
+    }
+    this.def = "loading";
+    this.fetchDef(m.plugin, m.agentName!).then(
+      (card) => this.arrive(token, card),
+      () => this.arrive(token, { status: "unreadable", description: null, model: null, prompt: null, promptBytes: 0, promptTruncated: false, plugin: null, version: null }),
+    );
   }
 
   private measure(into: number[], started: number): void {
@@ -195,13 +206,15 @@ export class IslandCard {
     setText(p.meta, `${m.statusText} · ${m.timeText} · ${m.tokensText}`);
     const def = this.def;
     const card = def && def !== "loading" ? def : null;
-    setText(p.what, m.kind === "main" ? TEXT.main : this.whatText(def));
+    const codex = m.kind === "codex";
+    const codexWhat = m.islandId === "main" ? TEXT.codexMain : TEXT.codex;
+    setText(p.what, codex ? codexWhat : m.kind === "main" ? TEXT.main : this.whatText(def));
     const models = [card?.model ? `${card.model} en el plugin` : null, m.usedModel ? `${m.usedModel} en uso` : null].filter(Boolean);
     setText(p.model, models.length ? models.join(" · ") : "Sin dato todavía");
-    const skills = JSON.stringify(m.skills);
+    const skills = JSON.stringify([codex, m.skills]);
     if (p.skills.dataset.sig !== skills) {
       p.skills.dataset.sig = skills;
-      p.skills.replaceChildren(...(m.skills.length ? m.skills.map((s) => el("span", "voxel-card__skill", s)) : [el("span", "voxel-card__none", TEXT.noSkills)]));
+      p.skills.replaceChildren(...(m.skills.length ? m.skills.map((s) => el("span", "voxel-card__skill", s)) : [el("span", "voxel-card__none", codex ? TEXT.codexSkills : TEXT.noSkills)]));
     }
     setText(p.skillsNote, m.skillsPartial ? TEXT.partial : "");
     p.skillsNote.hidden = !m.skillsPartial;
