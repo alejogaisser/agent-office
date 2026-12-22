@@ -3,7 +3,8 @@
 // words) lives here and nowhere else; the scene, the HUD and the chat only draw these models. No state, no DOM,
 // no parsing. (The card models of the old dashboard went away with the cards.)
 import type { ControlUi } from "./control";
-import { sessionName } from "./session-name";
+import { sessionName, sessionNames } from "./session-name";
+import { providerLabel, providerOf, type Provider } from "./session-presentation";
 import type { RelayEvent } from "./world-api";
 import {
   WORKING,
@@ -186,22 +187,22 @@ export function contextLine(c: ContextView | null | undefined): CornerContext | 
 
 export const contextTitle = "Contra el punto de autocompactación por defecto";
 
-function agentName(a: AgentView | undefined): string {
+function agentName(a: AgentView | undefined, provider: Provider = "claude"): string {
   if (!a) return "Agente";
-  return a.id === "main" ? "Claude" : a.role.label;
+  return a.id === "main" ? providerLabel(provider) : a.role.label;
 }
 
 function agentOf(s: SessionView, id: string | null | undefined): AgentView | undefined {
   return id ? s.agents.find((a) => a.id === id) : undefined;
 }
 
-function islandOf(a: AgentView, now: number): IslandModel {
+function islandOf(a: AgentView, now: number, provider: Provider): IslandModel {
   const end = a.activity === "done" ? a.lastActivityAt : now;
   return {
     agentId: a.id,
     parentId: a.id === "main" ? null : (a.parentId ?? "main"),
     roleKey: a.role.key,
-    name: agentName(a),
+    name: agentName(a, provider),
     mark: markOf(a.activity),
     statusText: agentStatus(a.activity),
     timeText: clock(end - a.startedAt),
@@ -266,7 +267,7 @@ function roleIsland(s: SessionView, key: string, group: AgentView[], rt: RoleTot
     agentId: `role:${key}`,
     parentId: islandIdOf(s, rep.parentId ?? "main"),
     roleKey: key,
-    name: calls > 1 ? `${agentName(rep)} x${calls}` : agentName(rep),
+    name: calls > 1 ? `${agentName(rep, providerOf(s))} x${calls}` : agentName(rep, providerOf(s)),
     mark,
     statusText: agentStatus(rep.activity),
     timeText: clock(doneWorked + open),
@@ -279,9 +280,9 @@ function roleIsland(s: SessionView, key: string, group: AgentView[], rt: RoleTot
 export function worldModel(s: SessionView, now: number): WorldModel {
   const mainAgent = agentOf(s, "main");
   const main: IslandModel = mainAgent
-    ? islandOf(mainAgent, now)
+    ? islandOf(mainAgent, now, providerOf(s))
     : {
-        agentId: "main", parentId: null, roleKey: "main", name: "Claude", mark: "wait", statusText: agentStatus("sleeping"),
+        agentId: "main", parentId: null, roleKey: "main", name: providerLabel(providerOf(s)), mark: "wait", statusText: agentStatus("sleeping"),
         timeText: clock(now - s.startedAt), tokensText: "0 tokens", startedAt: s.startedAt, team: null,
       };
   const groups = new Map<string, AgentView[]>();
@@ -335,7 +336,8 @@ export interface IslandCardModel {
   statusText: string;
   timeText: string;
   tokensText: string;
-  kind: "main" | "plugin" | "builtin";
+  /** N8B-B2: `codex` for every island of a Codex session, Main included (no definition to ask for). */
+  kind: "main" | "plugin" | "builtin" | "codex";
   plugin: string | null;
   agentName: string | null;
   usedModel: string | null;
@@ -348,6 +350,12 @@ export function modelLabel(id: string | null | undefined): string | null {
   if (!id) return null;
   const short = id.replace(/-\d{8}$/, "");
   return /^claude-[a-z0-9-]{1,40}$/.test(short) ? short : null;
+}
+
+/** N8B-B2: the model id of a Codex session (`gpt-*`, `codex-*`, `o<n>*`); null for anything else (paths, spaces, long texts). */
+export function codexModelLabel(id: string | null | undefined): string | null {
+  if (!id || id.length > 40) return null;
+  return /^(?:(?:gpt|codex)-[a-z0-9.-]+|o\d[a-z0-9.-]*)$/.test(id) ? id : null;
 }
 
 /** The short name of a skill: the part after the last `:` (`gaisser-agents:software-team` -> `software-team`). */
@@ -368,13 +376,15 @@ function skillNames(...lists: (readonly string[] | undefined)[]): string[] {
 export function islandCard(s: SessionView | null, islandId: string, now: number): IslandCardModel | null {
   if (!s) return null;
   const w = worldModel(s, now);
+  const codex = providerOf(s) === "codex";
+  const label = codex ? codexModelLabel : modelLabel;
   if (islandId === "main") {
     const a = agentOf(s, "main");
     const m = w.main;
     return {
       islandId, title: m.name, mark: m.mark, statusText: m.statusText, timeText: m.timeText, tokensText: m.tokensText,
-      kind: "main", plugin: null, agentName: null, usedModel: modelLabel(a?.model), skills: skillNames(a?.skills),
-      skillsPartial: a?.tokens.partial ?? false,
+      kind: codex ? "codex" : "main", plugin: null, agentName: null, usedModel: label(a?.model), skills: skillNames(a?.skills),
+      skillsPartial: !codex && (a?.tokens.partial ?? false),
     };
   }
   const m = w.islands.find((i) => i.agentId === islandId);
@@ -384,22 +394,26 @@ export function islandCard(s: SessionView | null, islandId: string, now: number)
   if (group.length === 0) return null;
   const rep = representative(group);
   const rt = s.roleTotals?.find((r) => r.key === key);
-  const plugin = rep.role.plugin ?? null;
+  const plugin = codex ? null : (rep.role.plugin ?? null);
   return {
     islandId, title: m.name, mark: m.mark, statusText: m.statusText, timeText: m.timeText, tokensText: m.tokensText,
-    kind: plugin ? "plugin" : "builtin", plugin, agentName: key, usedModel: modelLabel(rep.model),
-    skills: skillNames(rt?.skills, ...group.map((a) => a.skills)), skillsPartial: rt?.tokensPartial ?? false,
+    kind: codex ? "codex" : plugin ? "plugin" : "builtin", plugin, agentName: key, usedModel: label(rep.model),
+    skills: skillNames(rt?.skills, ...group.map((a) => a.skills)), skillsPartial: !codex && (rt?.tokensPartial ?? false),
   };
 }
 
 export function hotbarModel(all: SessionView[], selectedId: string | null, now: number): HotbarModel {
   const active: HotbarSlot[] = [];
   const paused: HotbarModel["paused"] = [];
+  const names = sessionNames(all);
   const sorted = [...all].sort((a, b) => a.startedAt - b.startedAt || a.id.localeCompare(b.id));
   for (const s of sorted) {
     if (s.stale || s.status === "closed") continue;
     if (s.wait?.reason === "finished") {
-      paused.push({ sessionId: s.id, title: sessionName(s).title, meta: now - s.wait.since < 60_000 ? "en pausa recién" : `en pausa hace ${clock(now - s.wait.since)}` });
+      const name = names.get(s.id)!;
+      const twin = name.detail.startsWith("Inicio ") ? ` · ${name.detail.toLowerCase()}` : ""; // two sessions of one folder
+      const since = now - s.wait.since < 60_000 ? "en pausa recién" : `en pausa hace ${clock(now - s.wait.since)}`;
+      paused.push({ sessionId: s.id, title: name.title, meta: `${providerLabel(providerOf(s))} · ${since}${twin}` });
     } else if (s.status === "working" || s.wait) {
       active.push({
         sessionId: s.id,
@@ -738,9 +752,11 @@ export function cornerModel(s: SessionView | null, quota: QuotaSnapshot | null, 
   }
   if (!s) return { sessionText: "Sin sesión", activeText: null, tokensText: "0 tokens", windowText, codexLines: codexLines(codex, now), resourceLines: resourceLines(res), context: null };
   const active = activeAgent(s);
+  const provider = providerOf(s);
+  const age = now - s.startedAt < 60_000 ? "Sesión recién iniciada" : `Sesión ${clock(now - s.startedAt)}`;
   return {
-    sessionText: now - s.startedAt < 60_000 ? "Sesión recién iniciada" : `Sesión ${clock(now - s.startedAt)}`,
-    activeText: active ? `${agentName(active)} ${clock(now - active.startedAt)}` : null,
+    sessionText: `${providerLabel(provider)} · ${age}`,
+    activeText: active ? `${agentName(active, provider)} ${clock(now - active.startedAt)}` : null,
     tokensText: `${tokensShort((s.countedTenths ?? 0) / 10)} tokens`,
     windowText,
     codexLines: codexLines(codex, now),

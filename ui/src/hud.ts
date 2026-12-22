@@ -84,7 +84,6 @@ export const createHud: CreateHud = (root) => {
   const cornerLabels = ["session", "active", "tokens", "window"]
     .map((name) => el("span", `voxel-corner__${name}`));
   const ctxBox = el("span", "voxel-corner__ctx");
-  ctxBox.title = contextTitle;
   ctxBox.hidden = true;
   const ctxText = el("span", "voxel-corner__ctxtext");
   const ctxBar = el("span", "voxel-corner__ctxbar");
@@ -165,6 +164,12 @@ export const createHud: CreateHud = (root) => {
       const ctx = model.context;
       if (ctxBox.hidden !== (ctx === null)) ctxBox.hidden = ctx === null;
       if (ctx) {
+        // N8B-B2: the title explains the percentage; without one (Codex, unknown model) there is nothing to explain
+        const title = ctx.level === null ? null : contextTitle;
+        if (ctxBox.getAttribute("title") !== title) {
+          if (title === null) ctxBox.removeAttribute("title");
+          else ctxBox.title = title;
+        }
         if (ctxText.textContent !== ctx.text) ctxText.textContent = ctx.text;
         const level = ctx.level ?? "none";
         if (ctxBox.dataset.level !== level) ctxBox.dataset.level = level;

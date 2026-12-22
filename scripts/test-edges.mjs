@@ -716,12 +716,14 @@ Object.assign(cases, {
       // a Codex session in the snapshot (reloaded as after a notice) and one in a delta
       await page.evaluate(() => window.__qaEvents["office://notify-click"]?.({ sessionId: null }));
       await page.clock.runFor(500);
-      await upsert(page, "codex:qa-delta", { provider: "codex", displayName: "CODEX-DELTA" });
-      await upsert(page, "qa-codex-provider", { provider: "codex", displayName: "CODEX-PROVIDER" });
+      await upsert(page, "codex:qa-delta", { provider: "codex", displayName: "CODEX-DELTA", title: "SECRET-CODEX", waitDetail: "SECRET-CODEX" });
+      await upsert(page, "qa-codex-provider", { provider: "codex", displayName: "CODEX-PROVIDER", title: "SECRET-CODEX" });
       await page.clock.runFor(500);
       expect(await page.evaluate(() => window.__qa.sessions().some((s) => s.provider === "codex")), "la sesión Codex no llegó al fixture");
       let html = await names();
-      expect(!/CODEX/i.test(html), "una sesión Codex aparece en las flechas");
+      // N8B-B2: Codex sessions have their arrow, with the folder's name and the tool, and nothing else of theirs
+      expect(/CODEX-(DELTA|PROVIDER)/.test(html) && /voxel-edge__tool">Codex</.test(html), "ninguna sesión Codex aparece en las flechas");
+      expect(!/SECRET/.test(html), "el título de una sesión Codex aparece en las flechas");
       // secrets in every text field, through live deltas, on a visible and on a hidden session
       for (const id of ["fx-extra-2", "fx-extra-3", "fx-extra-4"]) {
         await page.evaluate((i) => {
@@ -738,13 +740,11 @@ Object.assign(cases, {
       expect(!/SECRET|Which option/.test(html), `secreto en las flechas: ${/.{30}(SECRET|Which option).{30}/.exec(html)?.[0]}`);
       await page.focus("#scene");
       for (let i = 0; i < 3; i++) { await page.keyboard.press("Control+ArrowRight"); await rested(page, "codex/privacidad"); }
-      const hud = (await state(page)).hud;
-      expect(!hud.includes("codex"), `se viajó a ${hud}`);
-      expect(!/SECRET|CODEX/.test(await page.evaluate(() => document.querySelector("#edges").outerHTML)), "secreto tras viajar");
+      expect(!/SECRET/.test(await page.evaluate(() => document.querySelector("#edges").outerHTML)), "secreto tras viajar");
       const bad = logs.filter((l) => /SECRET|CODEX-|Proyecto|Which option/.test(l));
       expect(!bad.length, `consola con nombres o secretos: ${bad.length}`);
       expect(!errors.length, errors.join("; "));
-      return `Codex (snapshot y delta) sin flecha; 0 secretos en flechas y consola (${logs.length} líneas)`;
+      return `Codex (snapshot y delta) con flecha y herramienta; 0 secretos en flechas y consola (${logs.length} líneas)`;
     } finally { await context.close(); }
   },
   async "n7.qa-card"(browser) {

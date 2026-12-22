@@ -2,6 +2,7 @@
 // The name on an arrow comes from `sessionNames()` only (never `SessionView.title`, which can carry a prompt,
 // and never `waitDetail`). `EdgeInput` is the contract for N8: another source only has to build these inputs.
 import { sessionNames } from "./session-name";
+import { providerOf } from "./session-presentation";
 import type { SessionView } from "./types";
 import type { TravelDir } from "./world-api";
 
@@ -14,7 +15,7 @@ export interface EdgeInput {
   detail: string;
   startedAt: number;
   state: EdgeState;
-  /** Where the session comes from («claude» today); the arrows do not depend on it. */
+  /** N8B-B2: the tool the session comes from (`providerOf`); the order and the sides do not depend on it. */
   source: string;
 }
 
@@ -25,6 +26,8 @@ export interface EdgeArrow {
   state: EdgeState;
   stateText: string;
   side: "left" | "right";
+  /** N8B-B2: as in `EdgeInput.source`; `aria` does not name it (edge-arrows.ts adds it). */
+  source: string;
   /** 0 = the nearest to the selected session. */
   rank: number;
   blink: boolean;
@@ -72,7 +75,7 @@ export function edgeInputs(sessions: Iterable<SessionView>): EdgeInput[] {
   const names = sessionNames(all);
   return all.map((s) => {
     const name = names.get(s.id)!;
-    return { id: s.id, title: name.title, detail: name.detail, startedAt: s.startedAt, state: stateOf(s), source: "claude" };
+    return { id: s.id, title: name.title, detail: name.detail, startedAt: s.startedAt, state: stateOf(s), source: providerOf(s) };
   });
 }
 
@@ -85,7 +88,7 @@ function arrow(input: EdgeInput, side: "left" | "right", rank: number): EdgeArro
   const stateText = STATE_TEXT[input.state];
   const who = input.detail ? `${input.title} (${input.detail})` : input.title;
   return {
-    sessionId: input.id, title: input.title, detail: input.detail, state: input.state, stateText, side, rank,
+    sessionId: input.id, title: input.title, detail: input.detail, state: input.state, stateText, side, rank, source: input.source,
     blink: input.state === "permission", aria: `Ir a la sesión ${who}: ${stateText}`,
   };
 }

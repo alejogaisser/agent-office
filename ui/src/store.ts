@@ -1,3 +1,4 @@
+import { providerOf } from "./session-presentation";
 import type { AgentView, Delta, Handoff, SessionView, Snapshot } from "./types";
 
 export interface Changes {
@@ -29,10 +30,10 @@ export class Store {
     if (this.sessions.has(id)) this.selectedId = id;
   }
 
-  /** Sessions that wait on a question or a permission, longest wait first. */
+  /** Sessions that wait on a question or a permission, longest wait first. Claude only (N8B-B2): there is nothing to answer in Codex. */
   waitingForUser(): SessionView[] {
     return [...this.sessions.values()]
-      .filter((s) => s.wait && s.wait.reason !== "finished" && s.status !== "closed")
+      .filter((s) => s.wait && s.wait.reason !== "finished" && s.status !== "closed" && providerOf(s) !== "codex")
       .sort((a, b) => a.wait!.since - b.wait!.since || a.id.localeCompare(b.id));
   }
 
