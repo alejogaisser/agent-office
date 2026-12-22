@@ -8,7 +8,7 @@ export default defineConfig({
       server.middlewares.use((request, _response, next) => {
         const incoming: typeof request & { url?: string } = request;
         const url = new URL(incoming.url ?? "/", "http://localhost");
-        if (url.pathname === "/" && (["test", "role"].includes(url.searchParams.get("island") ?? "") || ["lod", "equipos"].includes(url.searchParams.get("fixture") ?? "")
+        if (url.pathname === "/" && (["test", "role"].includes(url.searchParams.get("island") ?? "") || ["lod", "equipos", "viaje"].includes(url.searchParams.get("fixture") ?? "")
           || url.searchParams.get("kit") === "1")) {
           incoming.url = `/island-preview.html${url.search}`;
         }
