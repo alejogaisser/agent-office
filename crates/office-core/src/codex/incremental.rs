@@ -91,25 +91,26 @@ impl IncrementalReader {
         let entries = fs::read_dir(&self.root).map_err(|err| io::Error::from(err.kind()))?;
         let cutoff = now.saturating_sub(retention_ms(cfg));
         let history_scan = now >= self.next_history_scan;
-        let mut paths = discover(entries, &mut stats, (!history_scan).then_some(cutoff));
+        let found = discover(entries, &mut stats, (!history_scan).then_some(cutoff));
         if history_scan {
             if stats.skipped_io == 0 {
                 self.indexed.clear();
             }
             self.next_history_scan = now.saturating_add(HISTORY_SCAN_MS);
         }
-        for (path, id) in &paths {
-            self.indexed
-                .entry(id.clone())
-                .or_default()
-                .insert(path.clone());
+        // An old rollout nobody follows only needs its place in the index. The stat of
+        // `discover` already says so; checking its four directories again made a full scan
+        // of thousands of files hold the worker for seconds.
+        let mut paths: BTreeSet<PathBuf> = self.files.keys().cloned().collect();
+        for (path, id, meta) in found {
+            self.indexed.entry(id).or_default().insert(path.clone());
+            if !Stamp::new(&meta).older_than(cutoff) {
+                paths.insert(path);
+            }
         }
         self.requested_parents.clear();
-        paths.extend(self.files.keys().map(|path| (path.clone(), String::new())));
-        paths.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-        paths.dedup_by(|a, b| a.0 == b.0);
         let mut changed = Vec::new();
-        for (path, _) in paths {
+        for path in paths {
             match candidate_metadata(&self.root, &path) {
                 Ok(Some(meta)) => {
                     let stamp = Stamp::new(&meta);
@@ -516,6 +517,8 @@ fn path_id<'a>(root: &Path, path: &'a Path) -> Option<&'a str> {
 }
 
 fn candidate_metadata(root: &Path, path: &Path) -> io::Result<Option<Metadata>> {
+    #[cfg(test)]
+    tests::CANDIDATES.with(|count| count.set(count.get() + 1));
     let ancestors: Vec<_> = path.ancestors().skip(1).take(4).collect();
     for dir in ancestors.into_iter().rev() {
         if !dir.starts_with(root)
@@ -618,6 +621,10 @@ mod tests {
     use super::*;
     use crate::model::{Activity, SessionStatus};
     use std::io::Write;
+
+    thread_local! {
+        pub(super) static CANDIDATES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
 
     const ROOT: &str = "11111111-1111-4111-8111-111111111111";
     const OTHER: &str = "22222222-2222-4222-8222-222222222222";
@@ -921,6 +928,56 @@ mod tests {
             .0;
         assert_eq!(reader.snapshot(now, &cfg), expected);
         assert_eq!(expected.sessions[0].status, SessionStatus::Working);
+    }
+
+    #[test]
+    fn full_scan_checks_only_recent_and_followed_rollouts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = Config::default();
+        let now = time(9);
+        let old = filetime::FileTime::from_unix_time(now / 1000 - 30 * 86_400, 0);
+        for n in 0..50 {
+            let id = format!("55555555-5555-4555-8555-{n:012}");
+            let path = put(tmp.path(), "01", &id, meta(&id, 0));
+            filetime::set_file_mtime(path, old).unwrap();
+        }
+        let live = put(tmp.path(), "01", ROOT, meta(ROOT, 0));
+        let mut reader = IncrementalReader::new(tmp.path().to_owned());
+        CANDIDATES.with(|count| count.set(0));
+        reader.rescan(now, &cfg).unwrap();
+        assert_eq!(CANDIDATES.with(|count| count.get()), 1);
+        assert_eq!(reader.indexed.len(), 51);
+        assert_eq!(reader.update(now, UPDATE_BYTES, &cfg).files_opened, 1);
+
+        // A followed rollout is still checked after its mtime falls behind the cutoff.
+        filetime::set_file_mtime(&live, old).unwrap();
+        reader.request_history_scan();
+        CANDIDATES.with(|count| count.set(0));
+        reader.rescan(now, &cfg).unwrap();
+        assert_eq!(CANDIDATES.with(|count| count.get()), 1);
+        assert!(reader.files.contains_key(&live));
+    }
+
+    /// Cost of the full scan with 5000 old rollouts; run with `--release -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "measurement"]
+    fn full_scan_cost() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = Config::default();
+        let now = time(9);
+        let old = filetime::FileTime::from_unix_time(now / 1000 - 30 * 86_400, 0);
+        for n in 0..5000 {
+            let id = format!("55555555-5555-4555-8555-{n:012}");
+            let path = put(tmp.path(), &format!("{:02}", n % 20 + 1), &id, meta(&id, 0));
+            filetime::set_file_mtime(path, old).unwrap();
+        }
+        let mut reader = IncrementalReader::new(tmp.path().to_owned());
+        for _ in 0..3 {
+            reader.request_history_scan();
+            let started = std::time::Instant::now();
+            reader.rescan(now, &cfg).unwrap();
+            println!("full scan of 5000: {} ms", started.elapsed().as_millis());
+        }
     }
 
     #[test]
