@@ -18,6 +18,11 @@
 // `atmosphere`, `accentPct` and `ambientLive`.
 // F8: `--role <id>` loads the isolated role view (`island=role&role=<id>&labels=0`, one island in Main's slot, no labels)
 // and writes <fase>-role-<id>-<pose>.png. `--labels 0` hides the labels in any mode and adds the suffix `-nolabels`.
+// N7: `--fixture viaje` (scene alone, four sessions: 0 Uno, 1 lod, 2 equipos, 3 grande) takes `--session k` (default 1) and
+// `--travel k` (loads session --session, flies to k on the fake clock — the direction is the one of the index, wrapped
+// modulo 4 — and waits for the trip to end; with `--frames` the flight is what the sheet shows, one frame every --step).
+// `--pin <ms>` makes the picture be taken at exactly --at + <ms> of fake time, by a forced redraw, whatever path led
+// there (a direct load and a trip give the same pixels). `--canvas 1` shoots only the canvas (names get `-canvas`).
 // Method: Playwright with a fake clock (page.clock): install, pauseAt, fastForward to --at ms of the fixture script,
 // then runFor until the scene settles. Date.now, performance.now, timers and requestAnimationFrame are all fake, so the
 // same frame comes out byte for byte. Also fixed: viewport 1280x800 at DPR 1, UTC, es-AR, CSS animations disabled, and a
@@ -43,7 +48,7 @@ const PORT = 5173;
 const base = `http://localhost:${PORT}`;
 const T0 = Date.parse("2026-12-17T12:00:00Z");
 const ROLES = ["estudio", "taller", "banco", "radar", "archivo", "puesto", "refugio", "plaza"];
-const USAGE = "uso: node scripts/capture-web.mjs --fase f<n>|fixes[a-z]|n<n> [--pose hero,overview,main-close,island-close] [--at 45000] [--island-test 1 | --fixture lod | --kit 1 | --role <id>] [--labels 0] [--sky dia|atardecer] [--ambient 1] [--frames 1..60 --step 1..5000] [--motion world=0,agents=0,orbit=1] [--stage all]";
+const USAGE = "uso: node scripts/capture-web.mjs --fase f<n>|fixes[a-z]|n<n> [--pose hero,overview,main-close,island-close] [--at 45000] [--island-test 1 | --fixture lod | --kit 1 | --role <id>] [--labels 0] [--sky dia|atardecer] [--ambient 1] [--frames 1..60 --step 1..5000] [--motion world=0,agents=0,orbit=1] [--stage all] [--fixture viaje --session 0..3 --travel 0..3 --pin ms] [--canvas 1]";
 const CELL = { width: 426, height: 266 };
 /** F10d: `--frames` plays this many ms before --at on the fake clock instead of jumping (see capturePage). */
 const LEAD = 12000;
@@ -58,7 +63,7 @@ function usage(msg) {
 
 // --- arguments (validated before opening anything) ---
 const argv = process.argv.slice(2);
-const known = new Set(["--fase", "--pose", "--at", "--island-test", "--fixture", "--kit", "--role", "--labels", "--sky", "--ambient", "--frames", "--step", "--motion", "--stage"]);
+const known = new Set(["--fase", "--pose", "--at", "--island-test", "--fixture", "--kit", "--role", "--labels", "--sky", "--ambient", "--frames", "--step", "--motion", "--stage", "--session", "--travel", "--pin", "--canvas"]);
 const values = new Map();
 for (let i = 0; i < argv.length; i++) {
   if (!known.has(argv[i])) usage(`argumento desconocido: ${argv[i]}`);
@@ -74,9 +79,28 @@ if (!/^\d+$/.test(atText)) usage("--at es un entero de milisegundos >= 0");
 const at = Number(atText);
 const testSeed = values.get("--island-test");
 const fixture = values.get("--fixture") ?? "islas";
-if (!["islas", "lod", "equipos"].includes(fixture) || (testSeed && values.has("--fixture"))) {
-  usage("--fixture admite islas, lod o equipos y no se combina con --island-test");
+if (!["islas", "lod", "equipos", "viaje"].includes(fixture) || (testSeed && values.has("--fixture"))) {
+  usage("--fixture admite islas, lod, equipos o viaje y no se combina con --island-test");
 }
+// N7: the trip fixture options
+const indexOf = (name) => {
+  const text = values.get(name);
+  if (text !== undefined && !/^[0-3]$/.test(text)) usage(`${name} es un entero entre 0 y 3`);
+  return text === undefined ? undefined : Number(text);
+};
+const session = indexOf("--session");
+const travelTo = indexOf("--travel");
+if ((session !== undefined || travelTo !== undefined) && fixture !== "viaje") usage("--session y --travel solo van con --fixture viaje");
+const from = session ?? 1;
+const pinText = values.get("--pin");
+if (pinText !== undefined && !/^\d+$/.test(pinText)) usage("--pin es un entero de milisegundos >= 0");
+const pin = pinText === undefined ? undefined : Number(pinText);
+if (pin !== undefined && values.has("--frames")) usage("--pin no se combina con --frames");
+const canvasValue = values.get("--canvas");
+if (canvasValue !== undefined && canvasValue !== "1") usage("--canvas admite solo el valor 1");
+const canvasOnly = canvasValue === "1";
+/** N7: the direction of a trip from session `from` to `to`: +1 to a later one, -1 to an earlier one, wrapping modulo 4. */
+const tripDir = (a, b) => ((b - a + 4) % 4 === 3 ? -1 : 1);
 if (testSeed !== undefined && (!/^[1-9]\d*$/.test(testSeed) || Number(testSeed) > 0xffffffff)) {
   usage("--island-test requiere una semilla entre 1 y 4294967295");
 }
@@ -103,7 +127,8 @@ const baseName = (role !== undefined ? `${fase}-role-${role}` : kit ? `${fase}-k
 const stageValue = values.get("--stage");
 if (stageValue !== undefined && stageValue !== "all") usage("--stage admite solo el valor all");
 const stageTag = stageValue === "all" ? "-stageall" : "";
-const captureName = (labelsValue === "0" && role === undefined ? `${baseName}-nolabels` : baseName) + stageTag;
+const tripTag = fixture === "viaje" ? `-s${from}${travelTo !== undefined ? `-t${travelTo}` : ""}` : "";
+const captureName = (labelsValue === "0" && role === undefined ? `${baseName}-nolabels` : baseName) + stageTag + tripTag + (canvasOnly ? "-canvas" : "");
 const poses = (values.get("--pose") ?? (testSeed || kit || role ? (role ? "main-close" : "hero") : POSES.join(","))).split(",").filter(Boolean);
 if (!poses.length) usage("--pose vacía");
 const framesText = values.get("--frames");
@@ -236,7 +261,8 @@ async function capturePage(page, pose, errors) {
       window.cancelAnimationFrame = (id) => window.clearTimeout(id);
     }, TICK);
   }
-  const source = role ? `island=role&role=${role}` : kit ? "kit=1" : testSeed ? `island=test&seed=${testSeed}` : `fixture=${fixture}`;
+  const source = role ? `island=role&role=${role}` : kit ? "kit=1" : testSeed ? `island=test&seed=${testSeed}`
+    : fixture === "viaje" ? `fixture=viaje&session=${from}` : `fixture=${fixture}`;
   const restOff = ambientValue === "1" || frames > 0 ? "" : "&qa-ambient=0";
   await page.goto(`${base}/?${source}${noLabels ? "&labels=0" : ""}&pose=${pose}&sky=${sky}${restOff}${motionQuery}${stageValue === "all" ? "&qa-stage=all" : ""}`);
   // Real-time polling from Node: waitForFunction would use the fake requestAnimationFrame.
@@ -262,11 +288,33 @@ async function capturePage(page, pose, errors) {
     const lead = Math.min(at, LEAD);
     await page.clock.fastForward(at - lead);
     await page.clock.runFor(lead);
+    if (travelTo !== undefined) await page.evaluate(([k, dir]) => window.__ao.travel(k, dir), [travelTo, tripDir(from, travelTo)]);
     return sequence(page, pose, errors);
   }
   await page.clock.fastForward(at);
-  await page.clock.runFor(3000);
   const stats = () => page.evaluate(() => window.__aoScene.stats());
+  let spent = 0;
+  if (travelTo !== undefined) {
+    await page.evaluate(([k, dir]) => window.__ao.travel(k, dir), [travelTo, tripDir(from, travelTo)]);
+    // 100 ms steps of fake time until the trip is over; `spent` counts them against --pin
+    for (let i = 0; i < 100; i++) {
+      await page.clock.runFor(100);
+      spent += 100;
+      if ((await stats()).travel.phase === "idle") break;
+    }
+  }
+  if (pin !== undefined) {
+    // N7: the last frame at exactly --at + --pin, the same for a direct load and for a trip that ended earlier
+    if (spent > pin) { process.stderr.write(`${pose}: el viaje tardó ${spent} ms, más que --pin ${pin}\n`); return { code: 3 }; }
+    await page.clock.fastForward(pin - spent);
+    await page.evaluate(() => window.__aoScene.redraw());
+    await page.clock.runFor(200);
+    // whatever frames ran after the first redraw (a direct load keeps staging, a trip does not), the world's clock (leaves
+    // sway on 1/12 s steps) must be the same in the last one: jump a second ahead and draw once more, settled.
+    await page.clock.fastForward(1000);
+    await page.evaluate(() => window.__aoScene.redraw());
+    await page.clock.runFor(100);
+  } else await page.clock.runFor(3000);
   let s = await stats();
   for (let i = 0; i < 20 && !s.settled; i++) {
     await page.clock.runFor(500);
@@ -277,7 +325,7 @@ async function capturePage(page, pose, errors) {
   if (errors.length) { process.stderr.write(`${pose}: errores de página:\n${errors.map((e) => `  ${e}`).join("\n")}\n`); return { code: 5 }; }
   const labels = await page.evaluate(() => [...document.querySelectorAll(".voxel-label")]
     .filter((el) => getComputedStyle(el).visibility === "visible").length);
-  const png = await page.screenshot({ animations: "disabled" });
+  const png = await shoot(page);
   const dir = path.join(repo, "target", "qa-visual");
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, `${captureName}-${pose}.png`);
@@ -307,6 +355,14 @@ async function capturePage(page, pose, errors) {
   return { code: 0 };
 }
 
+/** N7: the page, or only the canvas (everything else hidden, so the DOM signs and the HUD stay out of it). */
+async function shoot(page) {
+  if (!canvasOnly) return page.screenshot({ animations: "disabled" });
+  await page.addStyleTag({ content: "body *{visibility:hidden !important}canvas.voxel-canvas{visibility:visible !important}" });
+  const box = await page.locator("canvas.voxel-canvas").boundingBox();
+  return page.screenshot({ animations: "disabled", clip: box });
+}
+
 /** F10a: N frames every `step` ms from --at (no settling: events in flight are the point), then the contact sheet. */
 async function sequence(page, pose, errors) {
   const dir = path.join(repo, "target", "qa-visual");
@@ -318,11 +374,11 @@ async function sequence(page, pose, errors) {
     const s = await page.evaluate(() => window.__aoScene.stats());
     if (s.fit === "WebGL no disponible") { process.stderr.write(`${pose}: WebGL no disponible\n`); return { code: 4 }; }
     if (errors.length) { process.stderr.write(`${pose}: errores de página:\n${errors.map((e) => `  ${e}`).join("\n")}\n`); return { code: 5 }; }
-    const png = await page.screenshot({ animations: "disabled" });
+    const png = await shoot(page);
     const name = `${captureName}-${pose}-seq-${String(i).padStart(2, "0")}.png`;
     fs.writeFileSync(path.join(dir, name), png);
     shots.push(png);
-    console.log(`${name} t=${at + (i + 1) * step} sha256=${crypto.createHash("sha256").update(png).digest("hex")} frames=${s.frames} flying=${s.camera?.flying} settled=${s.settled}`);
+    console.log(`${name} t=${at + (i + 1) * step} sha256=${crypto.createHash("sha256").update(png).digest("hex")} frames=${s.frames} flying=${s.camera?.flying} settled=${s.settled}${s.travel ? ` travel=${s.travel.phase}:${s.travel.cover.toFixed(2)}` : ""}`);
   }
   const sheet = await contactSheet(page.context(), shots);
   const file = path.join(dir, `${captureName}-${pose}-seq.png`);
