@@ -12,7 +12,7 @@ import type { IslandModel, WorldModel } from "../view-models";
 import type { CreateWorld, RelayEvent, TravelDir, WorldApi } from "../world-api";
 import { createVoxelBeam, type VoxelBeamStrip } from "./voxel-beam";
 import { initVoxelDebug } from "./voxel-debug";
-import { islandMeshes, STAGE_BYTES, TINTS, type StageStats } from "./voxel-islands";
+import { HUB_COARSEST, islandMeshes, STAGE_BYTES, TINTS, type StageStats } from "./voxel-islands";
 import type { MeshedRecipe } from "./voxel-mesh";
 import { buildRoleBatch, isMeshBatch, type MeshBatch, type MeshRequest } from "./voxel-mesh-batch";
 import type { IslandMetrics } from "./baked/grid.mjs";
@@ -1090,7 +1090,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     lodMoving = false;
     for (const [id, island] of islands) {
       const pixels = focalPixels * Math.max(...island.recipe.footprint) / Math.max(1, island.center.distanceTo(eye));
-      const state = meshes.update(id, pixels, now, !reduced.matches && !trip, island === focused, trip !== null);
+      const state = meshes.update(id, pixels, now, !reduced.matches && !trip, island === focused, trip !== null,
+        island.hub === null ? undefined : HUB_COARSEST);
       lodMoving ||= state.blending;
       if (state.changedShadow) renderer.shadowMap.needsUpdate = true;
     }

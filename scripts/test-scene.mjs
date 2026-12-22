@@ -51,7 +51,7 @@ const entry = join(dir, "entry.ts");
 writeFileSync(entry, [
   `export { meshBlocks, meshRecipeData } from ${src("voxel-mesh.ts")};`,
   `export { buildRoleBatch, isMeshBatch, meshRoleIsland, meshTransferables } from ${src("voxel-mesh-batch.ts")};`,
-  `export { detailFor, pickDetail } from ${src("voxel-islands.ts")};`,
+  `export { detailFor, HUB_COARSEST, pickDetail } from ${src("voxel-islands.ts")};`,
   `export { FAN, FRONT_ANGLE, GAP, HUB_PREFIX, RING_STEP, SPARE_COMPASS, TEAM_COMPASS, anchorOf, chooseOverview, clearance, createIsland, gapOf, hubId, hubModels, isHub, layoutStats, legacyFitPoints, makeRoute, pathLegs, support } from ${src("voxel-layout.ts")};`,
   `export { FIELD_OF_VIEW, OVERVIEW_DIRECTION, fitPerspective, hitIsland, islandBox, islandBounds, keepCameraClear } from ${src("voxel-camera.ts")};`,
   `export { PAN_KEY_STEP, PAN_REACH, keyPanDelta, lateralAxis, lateralOnly, limitTarget, panExcess, panRects, panSegments, panZone } from ${src("voxel-pan.ts")};`,
@@ -108,6 +108,8 @@ check("lod.pick", () => {
       ok(loose >= 1, `sin sombra pickDetail(${pixels}, ${previous}) = 0`);
       ok(loose === Math.max(1, scene.detailFor(pixels, previous)), `sin sombra (${pixels}, ${previous}) = ${loose}`);
       ok(scene.pickDetail(pixels, previous, true) === scene.detailFor(pixels, previous), `con sombra (${pixels}, ${previous})`);
+      // a team hub never drops to the 4-block cubes (a plain box), and otherwise follows the same rule as an island
+      ok(scene.pickDetail(pixels, previous, false, scene.HUB_COARSEST) === 1, `nudo (${pixels}, ${previous}) fuera de mid`);
     }
   }
 });
