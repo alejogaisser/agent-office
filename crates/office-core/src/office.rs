@@ -1291,6 +1291,11 @@ impl Office {
         &self.cfg
     }
 
+    /// Lends both at once to the Codex host: this `Office` stays the only owner of `dismissed.json`.
+    pub fn config_and_dismissals(&mut self) -> (&Config, &mut Dismissals) {
+        (&self.cfg, &mut self.dismissals)
+    }
+
     pub fn parse_stats(&self) -> ParseStats {
         let mut t = ParseStats::default();
         for s in self.sessions.values() {

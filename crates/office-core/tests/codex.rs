@@ -1,5 +1,5 @@
 //! N8A integration tests. Every rollout is hand-written or assembled from synthetic metadata.
-use office_core::codex::{read_sessions, ReadStats};
+use office_core::codex::{read_sessions, IncrementalReader, ReadStats, UPDATE_BYTES};
 use office_core::line::parse_ts;
 use office_core::{
     Activity, Config, Office, ProcessProbe, SessionStatus, SessionView, Snapshot, WaitReason,
@@ -643,6 +643,8 @@ fn privacy_discards_transcript_values_and_preserves_input_bytes() {
     assert!(!output.contains("PRIV-"));
     assert!(!format!("{stats:?}").contains("PRIV-"));
     let s = session(&snapshot, ROOT);
+    assert_eq!(s.project, "proyecto-inventado");
+    assert_eq!(s.cwd, "");
     assert!(s.git_branch.is_none());
     assert!(s.display_name.is_none());
     assert!(s.wait_detail.is_none());
@@ -957,4 +959,100 @@ fn open_model_prefixes_require_a_suffix() {
     }
     append(&root, record(2, "turn_context", json!({"model":"o3"})));
     assert_eq!(model().as_deref(), Some("o3"));
+}
+
+fn folder_meta(id: &str, cwd: Value) -> String {
+    record(0, "session_meta", json!({"id":id,"source":"cli","cwd":cwd}))
+}
+
+#[test]
+fn project_never_carries_a_path() {
+    for cwd in [
+        r"C:\PRIV-A\PRIV-B\proyecto",
+        r"\\PRIV-SRV\PRIV-SHARE\PRIV-DIR\proyecto",
+        r"\\?\UNC\PRIV-SRV\PRIV-SHARE\proyecto",
+        "/PRIV-A/PRIV-B/proyecto",
+    ] {
+        let codex = Rollouts::new();
+        codex.put("01", ROOT, folder_meta(ROOT, json!(cwd)));
+        let now = parse_ts(&time(30));
+        let (scanned, stats) = codex.read_at(now);
+
+        let mut reader = IncrementalReader::new(codex.root().to_owned());
+        let found = reader.rescan(now, &codex.config).unwrap();
+        let update = reader.update(now, UPDATE_BYTES, &codex.config);
+        let cached = reader.snapshot(now, &codex.config);
+
+        assert!(!format!("{stats:?}{found:?}{update:?}").contains("PRIV-"));
+        for snapshot in [scanned, cached] {
+            let view = session(&snapshot, ROOT);
+            assert_eq!(view.project, "proyecto", "{cwd}");
+            assert_eq!(view.cwd, "");
+            let output = serde_json::to_string(&snapshot).unwrap();
+            for part in ["PRIV-", "/", "\\"] {
+                assert!(!output.contains(part), "{cwd}: {part}");
+                assert!(!view.project.contains(part), "{cwd}: {part}");
+            }
+        }
+    }
+}
+
+#[test]
+fn unusable_cwd_keeps_the_session() {
+    let codex = Rollouts::new();
+    codex.put("01", ROOT, meta(ROOT));
+    let (without, base) = codex.read();
+    assert_eq!(session(&without, ROOT).project, "Codex");
+    for cwd in [
+        Value::Null,
+        json!(7),
+        json!(true),
+        json!(["PRIV-A"]),
+        json!({"path":"PRIV-A"}),
+        json!(r"\\PRIV-SRV"),
+    ] {
+        codex.put("01", ROOT, folder_meta(ROOT, cwd.clone()));
+        let (snapshot, stats) = codex.read();
+        assert_eq!(session(&snapshot, ROOT).project, "Codex", "{cwd}");
+        assert_eq!(stats.lines.malformed, base.lines.malformed, "{cwd}");
+    }
+}
+
+#[test]
+fn project_comes_from_the_first_own_header() {
+    let codex = Rollouts::new();
+    let parent = folder_meta(ROOT, json!("/inventado/del-padre"));
+    let own = record(
+        4,
+        "session_meta",
+        json!({"id":FORK,"forked_from_id":ROOT,"cwd":"/inventado/del-fork"}),
+    );
+    for body in [own.clone() + &parent, parent.clone() + &own] {
+        codex.put("01", FORK, body);
+        assert_eq!(session(&codex.read().0, FORK).project, "del-fork");
+    }
+
+    let codex = Rollouts::new();
+    let root = codex.put("01", ROOT, parent);
+    codex.put(
+        "01",
+        CHILD,
+        record(
+            0,
+            "session_meta",
+            json!({
+                "id":CHILD,"cwd":"/inventado/del-hijo",
+                "source":{"subagent":{"thread_spawn":{"parent_thread_id":ROOT}}}
+            }),
+        ),
+    );
+    append(&root, folder_meta(ROOT, json!("/inventado/repetido")));
+    append(
+        &root,
+        record(1, "turn_context", json!({"cwd":"/inventado/del-turno"})),
+    );
+    let (snapshot, _) = codex.read();
+    let view = session(&snapshot, ROOT);
+    assert_eq!(view.agents.len(), 2);
+    assert_eq!(view.project, "del-padre");
 }
