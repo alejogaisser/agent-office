@@ -96,6 +96,12 @@ struct Meta {
     subagent_history_start_ordinal: Option<u64>,
 }
 
+/// Read apart from `Meta`: an unexpected `cwd` must not invalidate the header.
+#[derive(Deserialize)]
+struct Folder {
+    cwd: String,
+}
+
 #[derive(Deserialize)]
 struct Compaction {
     thread_id: Option<String>,
@@ -329,6 +335,8 @@ pub(super) struct Identity {
     pub forked: bool,
     pub history_start: Option<u64>,
     pub role: Option<String>,
+    /// Name of the working folder; the path itself is never kept.
+    pub project: Option<String>,
 }
 
 pub(super) struct Record {
@@ -542,6 +550,9 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Option<Record>, ()> {
                 inconsistent,
                 history_start: meta.subagent_history_start_ordinal,
                 role,
+                project: payload::<Folder>(bytes)
+                    .ok()
+                    .and_then(|folder| super::project::project_leaf(&folder.cwd)),
             }))
         }
         "turn_context" => {

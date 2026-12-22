@@ -44,11 +44,16 @@ pub fn sync_window_state(window: tauri::Window) {
     crate::apply_minimized(&window, crate::real_minimized(&window).unwrap_or(false), crate::Via::Sync);
 }
 
+/// Claude ids pass `safe_id`; a Codex `codex:<uuid>` is checked apart, so `safe_id` stays strict.
+fn dismissable_id(id: &str) -> bool {
+    office_core::usage::safe_id(id) || office_core::codex::session_uuid(id).is_some()
+}
+
 /// Fase 1: «Dar por terminada». True only when the core hid the session; false for an unknown or malformed id,
 /// or for a session that works or waits on a question or a permission (the UI says it came back to work).
 #[tauri::command]
 pub async fn dismiss_session(state: State<'_, AppState>, session_id: String) -> Result<bool, String> {
-    if !office_core::usage::safe_id(&session_id) {
+    if !dismissable_id(&session_id) {
         return Ok(false);
     }
     let (tx, rx) = channel();
@@ -196,4 +201,27 @@ impl QuotaHost {
 #[tauri::command]
 pub fn get_quota(state: State<'_, QuotaHost>) -> Result<QuotaUpdate, String> {
     state.current.lock().map(|value| value.clone()).map_err(|_| "quota unavailable".into())
+}
+
+#[cfg(test)]
+mod dismiss_tests {
+    use super::dismissable_id;
+
+    #[test]
+    fn dismiss_accepts_claude_and_codex_ids() {
+        let uuid = "abcdef01-1111-4111-8111-111111111111";
+        assert!(dismissable_id(uuid));
+        assert!(dismissable_id("sesion_inventada-1"));
+        assert!(dismissable_id(&format!("codex:{uuid}")));
+        for id in [
+            "codex:".to_string(),
+            r"codex:..\x".to_string(),
+            format!("codex:{uuid}x"),
+            format!("codex:{}", uuid.to_uppercase()),
+            format!("otro:{uuid}"),
+        ] {
+            assert!(!dismissable_id(&id), "{id}");
+        }
+        assert!(!office_core::usage::safe_id(&format!("codex:{uuid}")));
+    }
 }
