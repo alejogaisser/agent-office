@@ -193,6 +193,16 @@ pub struct SessionView {
     /// N3: contexto de Main (último mensaje contra el punto de autocompactación por defecto).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<crate::context::ContextView>,
+    /// Tool that produced the session. Legacy Claude payloads omit this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<SessionProvider>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SessionProvider {
+    Claude,
+    Codex,
 }
 
 /// Fase 1.1: what one role did in a session, summed over all its instances.
