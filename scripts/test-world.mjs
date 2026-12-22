@@ -81,7 +81,7 @@ const sub = (w, key) => w.islands.find((i) => i.agentId === `role:${ROLES[key].k
 
 try {
   await esbuild.build({ entryPoints: [join(root, "ui/src/view-models.ts")], bundle: true, format: "esm", platform: "node", outfile: out, logLevel: "silent" });
-  const { worldModel, islandIdOf, islandRelay, resourceLines, cornerModel, contextLine, contextTitle, islandCard, modelLabel, skillLabel } = await import(pathToFileURL(out).href);
+  const { worldModel, islandIdOf, islandRelay, resourceLines, cornerModel, codexWindow, contextLine, contextTitle, islandCard, modelLabel, skillLabel } = await import(pathToFileURL(out).href);
 
   check("merge", () => {
     const one = session([agent("t1", "tester")]);
@@ -488,6 +488,39 @@ try {
     eq(neighbors(m, 10).join(","), "e,c,f,b,g,a");
     eq(neighbors(end, 4).join(","), "b,a");
     eq(neighbors(edgeModel([], null), 4).length, 0);
+  });
+  // ---- N4: the 5-hour and weekly limits of the corner block ----
+  check("n4-corner", () => {
+    const claude = (estimatedPercent, resetsAt = NOW + 120 * MIN) => ({
+      status: "estimated", start: NOW - 180 * MIN, resetsAt, usage: { input: 0, cacheWrite: 0, cacheRead: 0, output: 0 },
+      countedTenths: 0, estimatedPercent, calibrationSamples: 1,
+    });
+    const win = (usedTenths, resetsAt = NOW + 60 * MIN) => ({ usedTenths, sampledAt: NOW - MIN, resetsAt });
+    const corner = (quota, codex, now = NOW, s = session([])) => cornerModel(s, quota, now, null, codex);
+    const json = (v) => JSON.stringify(v);
+
+    const c = corner(claude(38), null);
+    ok(/^Claude 5 h: ~38 % estimado · se libera ~\d\d:\d\d$/.test(c.windowText), c.windowText);
+    eq(corner(claude(38, null), null).windowText, "Claude 5 h: ~38 % estimado");
+    eq(corner(claude(null), null).windowText, null);
+    eq(corner(null, null).windowText, null);
+    eq(json(c.codexLines), "[]");
+
+    const both = { fiveHour: win(410), week: win(125) };
+    for (const s of [session([]), null]) {
+      eq(json(corner(null, both, NOW, s).codexLines), json(["Codex 5 h: 41 % observado", "Codex 7 d: 12,5 % observado"]));
+    }
+    eq(json(corner(null, { fiveHour: win(1045) }).codexLines), json(["Codex 5 h: 104,5 % observado", "Codex 7 d: sin dato"]));
+    eq(json(corner(null, { fiveHour: win(410, NOW), week: win(125) }).codexLines),
+      json(["Codex 5 h: sin dato", "Codex 7 d: 12,5 % observado"]), "expired at its reset");
+    eq(json(corner(null, {}).codexLines), "[]");
+    eq(json(corner(null, both, NOW + 60 * MIN).codexLines), "[]", "both expired");
+    eq(codexWindow(both, "week", NOW).usedTenths, 125);
+    eq(codexWindow(both, "week", NOW + 60 * MIN), null);
+    eq(codexWindow(null, "fiveHour", NOW), null);
+
+    const mixed = corner(claude(38), both);
+    ok(!/79/.test([mixed.windowText.replace(/se libera ~\d\d:\d\d/, ""), ...mixed.codexLines].join(" ")), "the two tools are never added");
   });
 } finally {
   rmSync(dir, { recursive: true, force: true });
