@@ -805,8 +805,7 @@ body:has(.voxel-canvas) dialog.odialog .oactions::before {
   --edge-gap: 8px;
   position: fixed;
   z-index: 6;
-  /* centered; in a low window, just above the tallest corner (context, Claude and Codex limits) */
-  top: max(112px, min(50%, 100vh - 372px));
+  top: 50%;
   transform: translateY(-50%);
   display: flex;
   flex-direction: column;
@@ -878,6 +877,11 @@ body:has(.voxel-history:not([hidden])) .voxel-edges--right { right: calc(16px + 
 }
 @media (prefers-reduced-motion: reduce) {
   .voxel-edge[data-blink="true"], .voxel-edge[data-blink="true"] .voxel-edge__mark, .voxel-edge--more[data-blink="true"] .voxel-edge__plus { animation: none; }
+}
+/* A low window: the column ends above the tallest corner (context, Claude and Codex limits); if it does not fit, it
+   starts at the top and never leaves the window. */
+@media (max-height: 743px) {
+  .voxel-edges { top: 16px; height: calc(100vh - 279px); transform: none; justify-content: safe flex-end; }
 }
 @media (max-width: 660px) {
   .voxel-edges { --edge-w: 132px; }

@@ -264,8 +264,8 @@ async function loadHistory(force = false): Promise<void> {
     chat.setHistory([], "Codex no informa historial"); // N8B-B2: the core keeps no story of it: nothing to ask for
     return;
   }
-  const changed = await feed.load(s, force);
-  if (changed || force || store.selectedId === s.id) chat.setHistory(feed.lines(s));
+  await feed.load(s, force);
+  if (store.selectedId === s.id) chat.setHistory(feed.lines(s));
 }
 
 async function toggleHistory(): Promise<void> {

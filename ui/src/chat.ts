@@ -39,6 +39,7 @@ export const createChat: CreateChat = (root) => {
   let lines = new Map<string, ChatLine>();
   let noLines = "";
   let current: HTMLElement | null = null;
+  let currentUrgent = false;
   let waiting: HTMLElement | null = null;
   let waitingKey = "";
   let waitingChoices: HTMLElement | null = null;
@@ -114,6 +115,7 @@ export const createChat: CreateChat = (root) => {
     copy.append(placeholder, output);
     body.append(copy);
     current = box;
+    currentUrgent = line.urgent === true;
     root.append(box);
     status.textContent = line.text.startsWith(prefix) ? line.text : prefix + line.text;
     speakerChanged?.(line.speakerAgentId);
@@ -162,8 +164,12 @@ export const createChat: CreateChat = (root) => {
       nextSpeech();
     },
     hush() {
+      // the answer to something the user just did is still theirs to read
+      const urgent = queue.filter((line) => line.urgent);
       queue.length = 0;
-      removeCurrent();
+      queue.push(...urgent);
+      if (!currentUrgent) removeCurrent();
+      nextSpeech();
     },
     setHistory(entries, emptyText = "Todavía no hay mensajes") {
       noLines = emptyText;

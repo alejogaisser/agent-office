@@ -5,7 +5,7 @@
 //
 //   node scripts/test-codex-view.mjs [case,case]        (or `npm run test:codex-view [case,case]` from ui/)
 //
-// Cases: b2.switch, b2.badge, b2.card, b2.actions, b2.edges, b2.layout, b2.rest, b2.cost (run it on a quiet machine).
+// Cases: b2.switch, b2.badge, b2.card, b2.actions, b2.edges, b2.layout, b2.low, b2.hush, b2.rest, b2.cost (run it on a quiet machine).
 // Output: `CHECK <name> ok` or `FAIL <name>: <why>`; exit 1 if any fails. `b2.layout` writes PNGs to target/qa-b2/ (or
 // TEST_CODEX_OUT). Port: TEST_CODEX_PORT (default 5173); it reuses a vite that answers there or starts one and stops
 // it on exit. Playwright comes from ui/ or from NODE_PATH.
@@ -509,6 +509,52 @@ const cases = {
       }
     }
     return `${notes.join(", ")}; PNG en ${path.relative(repo, OUT)}`;
+  },
+  /** Low windows: every arrow stays inside the window. */
+  async "b2.low"(browser) {
+    const notes = [];
+    for (const size of [[640, 400], [900, 500], [1280, 560]]) {
+      const { context, page } = await open(browser, { query: "&sessions=8&limites=ok&qa-ambient=0", size });
+      try {
+        const inside = async (state) => {
+          const out = await page.evaluate(() => [...document.querySelectorAll(".voxel-edge")].map((e) => e.getBoundingClientRect())
+            .filter((r) => r.width > 0 && (r.top < 0 || r.left < 0 || r.right > innerWidth || r.bottom > innerHeight)).length);
+          expect(out === 0, `${size.join("x")} ${state}: ${out} flechas fuera de la ventana`);
+        };
+        await inside("base");
+        await goArrow(page, CX);
+        await inside("Codex");
+        await page.evaluate(() => window.__aoCard.open("main"));
+        await page.clock.runFor(500);
+        await inside("con ficha");
+        await click(page, "#voxel-history-toggle");
+        await inside("con ficha e historial");
+        notes.push(size.join("x"));
+      } finally { await context.close(); }
+    }
+    return notes.join(", ");
+  },
+  /** Another session: the queued lines go away, the answer to the user's own action stays. Twins in «Pausa» differ. */
+  async "b2.hush"(browser) {
+    const { context, page } = await open(browser);
+    try {
+      await page.clock.runFor(60000); // the lines of the script end
+      const TWIN = "codex:00000000-0000-4000-8000-0000000000aa";
+      const now = await page.evaluate(() => Date.now());
+      const wait = { reason: "finished", since: now - 120_000 };
+      const paused = { status: "waiting", wait, project: "gemela" };
+      await emit(page, { sessionsUpserted: [await header(page, { ...paused, id: CX_PAUSED, startedAt: now - 900_000 }), await header(page, { ...paused, id: TWIN, startedAt: now - 800_000 })] });
+      await click(page, '[data-fid="voxel-pause"]');
+      const metas = await page.evaluate((ids) => ids.map((id) => document.querySelector(`[data-fid="voxel-dismiss:${id}"]`)?.parentElement.textContent), [CX_PAUSED, TWIN]);
+      expect(metas[0] && metas[1] && metas[0] !== metas[1], `filas gemelas: ${metas}`);
+      await page.evaluate((id) => window.__aoRefuse.push(id), CX_PAUSED);
+      await click(page, `[data-fid="voxel-dismiss:${CX_PAUSED}"]`);
+      const said = () => page.evaluate(() => document.querySelector(".voxel-dialog")?.textContent ?? "");
+      expect((await said()).includes("No se pudo dar por terminada"), `caja: ${await said()}`);
+      await click(page, `[data-fid="voxel-edge:${CX}"]`);
+      expect((await sessionId(page)) === CX, "no cambió de sesión");
+      expect((await said()).includes("No se pudo dar por terminada"), "el aviso se perdió al cambiar de sesión");
+    } finally { await context.close(); }
   },
   async "b2.rest"(browser) {
     const { context, page } = await open(browser);

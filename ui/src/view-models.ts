@@ -3,7 +3,7 @@
 // words) lives here and nowhere else; the scene, the HUD and the chat only draw these models. No state, no DOM,
 // no parsing. (The card models of the old dashboard went away with the cards.)
 import type { ControlUi } from "./control";
-import { sessionName } from "./session-name";
+import { sessionName, sessionNames } from "./session-name";
 import { providerLabel, providerOf, type Provider } from "./session-presentation";
 import type { RelayEvent } from "./world-api";
 import {
@@ -405,12 +405,15 @@ export function islandCard(s: SessionView | null, islandId: string, now: number)
 export function hotbarModel(all: SessionView[], selectedId: string | null, now: number): HotbarModel {
   const active: HotbarSlot[] = [];
   const paused: HotbarModel["paused"] = [];
+  const names = sessionNames(all);
   const sorted = [...all].sort((a, b) => a.startedAt - b.startedAt || a.id.localeCompare(b.id));
   for (const s of sorted) {
     if (s.stale || s.status === "closed") continue;
     if (s.wait?.reason === "finished") {
+      const name = names.get(s.id)!;
+      const twin = name.detail.startsWith("Inicio ") ? ` · ${name.detail.toLowerCase()}` : ""; // two sessions of one folder
       const since = now - s.wait.since < 60_000 ? "en pausa recién" : `en pausa hace ${clock(now - s.wait.since)}`;
-      paused.push({ sessionId: s.id, title: sessionName(s).title, meta: `${providerLabel(providerOf(s))} · ${since}` });
+      paused.push({ sessionId: s.id, title: name.title, meta: `${providerLabel(providerOf(s))} · ${since}${twin}` });
     } else if (s.status === "working" || s.wait) {
       active.push({
         sessionId: s.id,
