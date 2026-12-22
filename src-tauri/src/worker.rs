@@ -1,5 +1,7 @@
 //! One thread owns the Office. It blocks on `recv_timeout` until the nearest
 //! deadline, so there is no fixed tick. Emits are coalesced to one per 100 ms.
+mod codex;
+
 use crate::logging::log;
 use crate::toast;
 use crate::watcher::OfficeWatcher;
@@ -17,6 +19,7 @@ const IDLE_POLL_MS: i64 = 15_000;
 
 pub enum WorkerMsg {
     Paths(Vec<PathBuf>),
+    Codex(crate::watcher::codex::Change),
     Visible(bool),
     // codex: the quota worker uses the existing native toast thread.
     QuotaAlert(office_core::quota_alert::QuotaNotice),
@@ -39,6 +42,13 @@ fn count(d: &Delta) -> usize {
         + d.spawned.len()
 }
 
+fn reply_snapshot(mut snapshot: Snapshot, codex: Option<&codex::CodexHost>, reply: Sender<Snapshot>) {
+    if let Some(codex) = codex {
+        codex.append_to(&mut snapshot);
+    }
+    let _ = reply.send(snapshot);
+}
+
 pub fn run(app: AppHandle, cfg: Config, rx: Receiver<WorkerMsg>, mut watcher: Option<OfficeWatcher>) {
     let poll_working = cfg.poll_fallback_ms.max(250) as i64;
     // Fase 1: the sessions dismissed by hand live in the usage folder (ids and numbers only); loaded before the scan.
@@ -48,6 +58,12 @@ pub fn run(app: AppHandle, cfg: Config, rx: Receiver<WorkerMsg>, mut watcher: Op
         office.set_dismissals(Dismissals::load(&p, now_ms(), true));
     }
     let snap = office.initial_scan(now_ms());
+    let mut codex = crate::watcher::codex::sessions_root().and_then(|root| {
+        let tx = tauri::Manager::try_state::<crate::commands::AppState>(&app)?.tx.clone();
+        Some(codex::CodexHost::new(root, now_ms(), move |change| {
+            let _ = tx.send(WorkerMsg::Codex(change));
+        }))
+    });
     log(&format!("initial scan sessions={}", snap.sessions.len()));
     let mut notifier = Notifier::new(office.config().notify);
     notifier.seed(&office.current_waits());
@@ -71,6 +87,9 @@ pub fn run(app: AppHandle, cfg: Config, rx: Receiver<WorkerMsg>, mut watcher: Op
     loop {
         let now = now_ms();
         let mut wake = next_poll;
+        if let Some(codex) = &codex {
+            wake = wake.min(codex.deadline());
+        }
         if let Some(dl) = office.next_deadline_ms() {
             wake = wake.min(dl);
         }
@@ -119,8 +138,13 @@ pub fn run(app: AppHandle, cfg: Config, rx: Receiver<WorkerMsg>, mut watcher: Op
                     dirty = false;
                 }
             }
+            Ok(WorkerMsg::Codex(change)) => {
+                if let Some(codex) = &mut codex {
+                    codex.changed(change, now_ms());
+                }
+            }
             Ok(WorkerMsg::Snapshot(reply)) => {
-                let _ = reply.send(office.snapshot());
+                reply_snapshot(office.snapshot(), codex.as_ref(), reply);
             }
             Ok(WorkerMsg::Dismiss { session_id, reply }) => {
                 let (result, delta) = office.dismiss(&session_id, now_ms());
@@ -136,6 +160,9 @@ pub fn run(app: AppHandle, cfg: Config, rx: Receiver<WorkerMsg>, mut watcher: Op
             Err(RecvTimeoutError::Disconnected) => break,
         }
         let now = now_ms();
+        if let Some(codex) = &mut codex {
+            emit(codex.advance(now, office.config()), visible, &mut dirty);
+        }
         if !pending.is_empty() && now - first_pending >= DEBOUNCE_MS {
             let paths: Vec<PathBuf> = pending.drain().collect();
             emit(office.on_paths_changed(&paths, now), visible, &mut dirty);
