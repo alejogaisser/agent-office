@@ -364,6 +364,9 @@ const cases = {
         for (const [key, text] of Object.entries(wanted)) {
           await page.evaluate((k) => window.__aoCard.open(`role:${k}`), key);
           await page.clock.runFor(300);
+          // a card that does not open leaves the one before on screen: its text must not pass for this key
+          const openId = await page.evaluate(() => window.__aoCard.openId());
+          expect(openId === `role:${key}`, `${query} ${key}: la ficha no abrió (abierta: ${openId})`);
           // the first «Qué hace» paragraph of the card
           const what = await page.evaluate(() => document.querySelector(".voxel-card__text")?.textContent);
           expect(what === text, `${query} ${key}: ${JSON.stringify(what)}`);

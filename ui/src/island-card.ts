@@ -1,5 +1,5 @@
 // N2: the island card. A plate (same look as the corner block and the island signs) with what an agent does,
-// its model, the skills it called and its prompt, folded. The description, the model and the prompt come from
+// its model, the skills it used and its prompt, folded. The description, the model and the prompt come from
 // the agent's definition in the installed plugin (`get_agent_card`, read once per opening, never per delta);
 // the state, the used model and the skill names come from the session model. Only `textContent`: nothing here
 // is ever parsed as markup, and no path reaches the screen.

@@ -262,7 +262,7 @@ fn plugin_of_and_role_plugin() {
     assert_eq!(role_for(Some("p:custom-thing"), false).key, "custom-thing");
 }
 
-/// The shape Claude Code writes when a skill or an own command is typed with `/`.
+/// The shape Claude Code writes when a skill, an own command or a built-in prompt is typed with `/`.
 fn slash(ts: i64, name: &str, args: &str) -> String {
     let content = format!(
         "<command-message>{name}</command-message>\n<command-name>/{name}</command-name>\n<command-args>{args}</command-args>"
@@ -288,7 +288,8 @@ fn skill_events(line: &str) -> (Vec<String>, bool) {
 
 #[test]
 fn typed_slash_commands_count_as_skills() {
-    for name in ["gaisser-agents:content-team", "carrusel"] {
+    // `init` and `security-review` are built-ins that are a prompt: same shape as a skill, they count on purpose
+    for name in ["gaisser-agents:content-team", "carrusel", "init", "security-review"] {
         let line = slash(1_800_000_000_000, name, ARGS_SENTINEL);
         assert_eq!(skill_events(&line), (vec![name.to_string()], true), "{name}");
         assert!(!format!("{:?}", parse_line(line.as_bytes()).unwrap()).contains(ARGS_SENTINEL));
@@ -301,7 +302,7 @@ fn typed_slash_commands_count_as_skills() {
 #[test]
 fn other_user_texts_are_prompts_but_not_skills() {
     for content in [
-        // built-ins start at the name
+        // local built-ins start at the name
         "<command-name>/model</command-name>\n<command-message>model</command-message>\n<command-args></command-args>",
         "<command-name>/reload-plugins</command-name>",
         // the tags quoted in the middle of a message, or after leading text

@@ -83,7 +83,7 @@ pub struct AgentView {
     /// `tokens.counted_tenths()`, so the UI does not repeat the formula.
     #[serde(default)]
     pub counted_tenths: u64,
-    /// N2: names of the skills the agent called (names only, never their arguments).
+    /// N2: names of the skills the agent used (names only, never their arguments).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skills: Vec<String>,
 }

@@ -48,7 +48,7 @@ export interface AgentView {
   spawnDepth: number;
   /** Counted tokens in tenths (5-hour formula): (input + cacheWrite + output) * 10 + cacheRead. */
   countedTenths?: number;
-  /** N2: names of the skills it called (the card shows the part after the last `:`); never text. */
+  /** N2: names of the skills it used (the card shows the part after the last `:`); never text. */
   skills?: string[];
 }
 

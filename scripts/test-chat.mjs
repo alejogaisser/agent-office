@@ -53,12 +53,17 @@ try {
   });
 
   // ---- fixtures ----
-  const keys = ["main", "subagent", "zzz"];
+  // every role the core names: its table, the family rooms and the retired agents (old sessions keep their voice)
   const src = readFileSync(join(root, "crates/office-core/src/roles.rs"), "utf8");
-  const table = src.match(/const TABLE[\s\S]*?\n\];/)[0];
-  for (const m of table.matchAll(/&\[([^\]]*)\]/g)) for (const a of m[1].matchAll(/"([^"]+)"/g)) keys.push(a[1]);
-  const fam = src.match(/const KNOWN_FAMILY_ROLES[\s\S]*?\n\];/)[0];
-  for (const m of fam.matchAll(/\("(\w+)",\s*&\[([^\]]*)\]/g)) for (const r of m[2].matchAll(/"([^"]+)"/g)) keys.push(`${m[1]}-${r[1]}`);
+  const block = (name) => src.match(new RegExp(`const ${name}:[\\s\\S]*?\\n\\];`))?.[0] ?? "";
+  const quoted = (text) => [...text.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+  const named = {
+    TABLE: [...block("TABLE").matchAll(/&\[([^\]]*)\]/g)].flatMap((m) => quoted(m[1])),
+    KNOWN_FAMILY_ROLES: [...block("KNOWN_FAMILY_ROLES").matchAll(/\("(\w+)",\s*&\[([^\]]*)\]/g)].flatMap((m) => quoted(m[2]).map((r) => `${m[1]}-${r}`)),
+    RETIRED: quoted(block("RETIRED")),
+  };
+  for (const [name, found] of Object.entries(named)) ok(found.length, `no saqué ningún rol de ${name} en roles.rs: ¿cambió su forma?`);
+  const keys = [...new Set(["main", "subagent", "zzz", ...Object.values(named).flat()])];
 
   check("roles", () => {
     const general = new Set(["general-purpose", "subagent", "product-ux", "content-designer", "game-designer", "zzz"]);

@@ -507,8 +507,10 @@ pub fn skill_name(raw: &str) -> Option<String> {
 }
 
 /// The skill behind a typed `/command`: the content starts with `<command-message>…</command-message>` and goes on
-/// with `<command-name>/name</command-name>`. Built-ins (`/model`) start at `<command-name>` and do not match, and
-/// neither do tags quoted in the middle of a message. `<command-args>` is never looked at.
+/// with `<command-name>/name</command-name>`. Local built-ins (`/model`) start at `<command-name>` and do not match,
+/// and neither do tags quoted in the middle of a message. Built-ins that are a prompt (`/init`, `/security-review`)
+/// have the same shape as a skill and count as one on purpose: Claude Code offers them as such, and a list of
+/// exceptions would age. `<command-args>` is never looked at.
 fn slash_skill(content: &str) -> Option<String> {
     let rest = content.strip_prefix("<command-message>")?;
     let (_, rest) = rest.split_once("</command-message>")?;
