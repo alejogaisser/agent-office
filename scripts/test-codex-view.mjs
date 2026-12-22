@@ -514,6 +514,8 @@ const cases = {
     const { context, page } = await open(browser);
     try {
       await goArrow(page, CX);
+      // the script of the Claude session left lines queued: they must not play over this one
+      expect(!(await page.$(".voxel-dialog")), "habla la sesión anterior");
       await page.clock.runFor(2000);
       await settle(page);
       const f0 = (await stats(page)).frames;

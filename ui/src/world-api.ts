@@ -79,6 +79,8 @@ export interface ChatApi {
   say(line: ChatLine): void;
   /** N8B-B2: `emptyText` is what an empty history says (a tool without history says so). */
   setHistory(lines: ChatLine[], emptyText?: string): void;
+  /** Another session is on screen: drops the box and the lines still queued from the previous one. */
+  hush(): void;
   toggleHistory(open?: boolean): void;
   setWait(d: WaitDialog | null, choices: (host: HTMLElement) => void): void;
   onSpeaker(cb: (agentId: string) => void): void;

@@ -805,7 +805,8 @@ body:has(.voxel-canvas) dialog.odialog .oactions::before {
   --edge-gap: 8px;
   position: fixed;
   z-index: 6;
-  top: 50%;
+  /* centered; in a low window, just above the tallest corner (context, Claude and Codex limits) */
+  top: max(112px, min(50%, 100vh - 372px));
   transform: translateY(-50%);
   display: flex;
   flex-direction: column;

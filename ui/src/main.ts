@@ -231,7 +231,13 @@ function syncCard(): void {
   if (id !== null) card.update(islandCard(store.selected(), id, Date.now()));
 }
 
+let chatFor: string | null = null;
+
 function refreshAll(): void {
+  if (chatFor !== store.selectedId) {
+    chatFor = store.selectedId;
+    chat.hush();
+  }
   syncWorld();
   syncCard();
   renderHud();

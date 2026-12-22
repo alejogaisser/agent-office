@@ -161,6 +161,10 @@ export const createChat: CreateChat = (root) => {
       }
       nextSpeech();
     },
+    hush() {
+      queue.length = 0;
+      removeCurrent();
+    },
     setHistory(entries, emptyText = "Todavía no hay mensajes") {
       noLines = emptyText;
       lines = new Map(entries.map((line) => [line.key, line]));
