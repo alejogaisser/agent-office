@@ -84,6 +84,8 @@ export interface Preloader {
   /** It leaves the cache: the scene takes the layout over and mutates its bridges. */
   take(sessionId: string): void;
   size(): number;
+  /** Steps of work still to do: layouts to place and walks to work out. */
+  pending(): number;
   /** The neighbours, nearest first: the cached ones stay fresh, the rest get an idle job; older jobs are dropped. */
   request(models: WorldModel[]): void;
   clear(): void;
@@ -91,31 +93,36 @@ export interface Preloader {
 
 /**
  * The layouts of the neighbour sessions, worked out in slices of `sliceMs` whenever `later` says there is idle time (it
- * calls `run` with the time it has). Never asks for a frame: nothing here touches the scene.
+ * calls `run` with the time it has). Never asks for a frame: nothing here touches the scene. A layout is cached as soon as
+ * it is placed; then `walkStep` works out the walk of each island's character, one step per slice (true once it is done).
  */
 export function createPreloader(recipeOf: (agent: IslandModel) => MeshedRecipe, later: (run: (idleMs: number) => void) => void,
-  sliceMs = 4): Preloader {
+  sliceMs = 4, walkStep: (island: Island) => boolean = () => true): Preloader {
   const cache = new Map<string, PreparedWorld>();
   const stats = { hits: 0, misses: 0, slices: 0, sliceMaxMs: 0 };
   let jobs: { id: string; job: LayoutJob }[] = [];
+  let walks: Island[] = [];
   let queued = false;
   const queue = () => {
-    if (queued || !jobs.length) return;
+    if (queued || (!jobs.length && !walks.length)) return;
     queued = true;
     later(run);
   };
   function run(idleMs: number): void {
     queued = false;
     const next = jobs[0];
-    if (!next) return;
+    if (!next && !walks.length) return;
     const began = performance.now();
-    const done = next.job.step(Math.min(sliceMs, Math.max(1, idleMs)));
+    const done = next ? next.job.step(Math.min(sliceMs, Math.max(1, idleMs))) : false;
+    if (!next && walkStep(walks[0])) walks.shift();
     stats.slices++;
     stats.sliceMaxMs = Math.max(stats.sliceMaxMs, performance.now() - began);
     if (done) {
       jobs.shift();
       cache.delete(next.id);
-      cache.set(next.id, next.job.result());
+      const world = next.job.result();
+      cache.set(next.id, world);
+      walks.push(...[...world.islands.values()].filter((island) => island.hub === null));
       while (cache.size > PRELOAD_KEEP) cache.delete(cache.keys().next().value!);
     }
     queue();
@@ -125,6 +132,7 @@ export function createPreloader(recipeOf: (agent: IslandModel) => MeshedRecipe, 
     get: (m) => (cache.get(m.sessionId)?.sig === worldSignature(m) ? cache.get(m.sessionId) : undefined),
     take: (id) => { cache.delete(id); },
     size: () => cache.size,
+    pending: () => jobs.length + walks.length,
     request(models) {
       // the nearest is touched last, so it is the last to leave the cache
       for (const m of [...models].reverse()) {
@@ -140,6 +148,6 @@ export function createPreloader(recipeOf: (agent: IslandModel) => MeshedRecipe, 
       }));
       queue();
     },
-    clear() { jobs = []; },
+    clear() { jobs = []; walks = []; },
   };
 }

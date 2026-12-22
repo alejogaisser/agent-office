@@ -801,7 +801,7 @@ body:has(.voxel-canvas) dialog.odialog .oactions::before {
 #edges { display: contents; }
 
 .voxel-edges {
-  --edge-w: 184px;
+  --edge-w: 208px;
   --edge-gap: 8px;
   position: fixed;
   z-index: 6;

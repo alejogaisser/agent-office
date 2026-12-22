@@ -343,7 +343,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   // new session (aim() keeps it up to date); `tripWorld` is where it goes; `tripFocus` a focus that arrived before the swap.
   let trip: Trip | null = null, tripWorld: WorldModel | null = null, tripLayout: LayoutJob | null = null;
   let tripBase: CameraPose = { target: new Vector3(), offset: new Vector3() };
-  let tripSwapped = false, tripJustSwapped = false, tripPrepMs = 0, tripSwapMs = 0;
+  let tripSwapped = false, tripJustSwapped = false, tripSkipDraw = false, tripPrepMs = 0, tripSwapMs = 0;
   let tripFocus: { id: string | null } | null = null;
   const tripMeasured = new Set<string>();
   const tripStats = { phase: "idle" as TripState["phase"] | "idle", cover: 0, dir: 0, swaps: 0, swapCover: -1, lastHoldMs: 0, frames: 0,
@@ -354,7 +354,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     const idle = window.requestIdleCallback as typeof window.requestIdleCallback | undefined;
     if (idle) idle.call(window, (deadline) => run(deadline.timeRemaining()), { timeout: 1000 });
     else window.setTimeout(() => run(TRAVEL_PREP_SLICE_MS), 200);
-  });
+  }, TRAVEL_PREP_SLICE_MS, (island) => agents.prepareStep(island.model.agentId, island.recipe));
   let lastInput = -Infinity, dragging = false, updatingOrbit = false, orbitMoving = false, followTimer = 0;
   let panZoneAt = "", panList: PanZone = { rects: [], segments: [] };
   const panFrom = new Vector3();
@@ -1237,8 +1237,15 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     const interval = lastDrawAt ? started - lastDrawAt : 0;
     lastDrawAt = started;
     const moving = cameraFrame(now);
+    if (tripSkipDraw) {
+      // N7: the frame of the swap only takes the new world in; the clouds on screen stay, and the next frame builds it.
+      tripSkipDraw = false;
+      logTripFrame(performance.now() - started, 0, 0, interval);
+      schedule();
+      return;
+    }
     // fixes-e: a slice of the staged upload (buffers and programs of the islands still hidden), before anything draws.
-    // N7: under the clouds the compiles are spread (none in the frame of the swap, 6 in each of the next).
+    // N7: under the clouds the compiles are spread (none in the frame that builds the new world, 6 in each of the next).
     const compiles = trip ? (tripJustSwapped ? 0 : TRAVEL_COMPILES_PER_FRAME) : Infinity;
     tripJustSwapped = false;
     const staged = meshes.stage(qaStageAll ? Infinity : STAGE_BYTES, {
@@ -1257,6 +1264,9 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
         break;
       }
     }
+    // N7: under the clouds, the walks of the islands already up close: one step per frame, and their characters wait for it.
+    const walking = trip && tripSwapped ? pendingWalks()[0] : undefined;
+    if (walking) agents.prepareStep(walking.model.agentId, walking.recipe);
     const addShown = currentAdd?.ids.every((id) => !islands.has(id) || meshes.ready(id)) ?? false;
     // F10b: the living world hangs off the same phase as the water (12 steps per second, 0 without the ambient).
     // fixes-e: worldClocks() says what each switch stops.
@@ -1284,7 +1294,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       + [...batch.values()].reduce((total, mesh) => total + mesh.count, 0)
       + [...islands.values()].reduce((total, island) => total + island.recipe.blocks.length / 4, 0);
     life.update(t, lifts, shownLevel, worldLive);
-    agents.update([...islands].filter(([, island]) => island.hub === null)
+    agents.update([...islands].filter(([id, island]) => island.hub === null && (!trip || agents.prepared(id, island.recipe)))
       .map(([id, { model: agent, recipe, center, building }]) => ({ id, model: agent, recipe, center, building })),
       lifts, shownLevel, t, clocks.agents);
     if ((labelsDirty || building) && !(trip && tripStats.cover >= 1)) placeLabels();
@@ -1307,12 +1317,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       }
       if (currentAdd) recordAddFrame({ stageMs, buildMs: build, submitMs, totalMs: stageMs + build + submitMs,
         bytes: staged.bytes, tasks: staged.tasks, intervalMs: interval }, layout, addShown);
-      if (trip) { // N7: one record per frame of the trip, as the adds (the last 240)
-        tripStats.frames++;
-        tripStats.log.push({ phase: tripStats.phase, cover: tripStats.cover, stageMs, buildMs: build, submitMs,
-          totalMs: stageMs + build + submitMs, prepMs: tripPrepMs, intervalMs: interval });
-        if (tripStats.log.length > 240) tripStats.log.shift();
-      }
+      if (trip) logTripFrame(stageMs, build, submitMs, interval);
     }
     calls = renderer.info.render.calls;
     frames++;
@@ -1527,7 +1532,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     if (!trip) return;
     if (swap && !tripSwapped && tripWorld) swapWorld(layoutFor(tripWorld, Infinity)!, performance.now());
     trip = tripWorld = tripLayout = null;
-    tripSwapped = false;
+    tripSwapped = tripSkipDraw = false;
     tripStats.phase = "idle";
     tripStats.cover = 0;
     veil.set(0, 0, 0, 1, camera.aspect);
@@ -1538,10 +1543,25 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     schedule();
   }
 
-  /** The frame of the swap (H0): adopts the layout and builds the instances; compiles and signs follow under the clouds. */
+  /** One record per frame of the trip, as the adds (the last 240). */
+  function logTripFrame(stageMs: number, buildMs: number, submitMs: number, intervalMs: number): void {
+    tripStats.frames++;
+    tripStats.log.push({ phase: tripStats.phase, cover: tripStats.cover, stageMs, buildMs, submitMs,
+      totalMs: stageMs + buildMs + submitMs, prepMs: tripPrepMs, intervalMs });
+    if (tripStats.log.length > 240) tripStats.log.shift();
+  }
+
+  /** The islands close enough to show their character whose walk is not worked out yet (4–16 ms each, in two steps). */
+  const pendingWalks = (): Island[] => [...islands].filter(([id, island]) => {
+    if (island.hub !== null || agents.prepared(id, island.recipe)) return false;
+    const level = shownLevel(id);
+    return level !== undefined && level !== "far";
+  }).map(([, island]) => island);
+
+  /** The frame of the swap (H0): adopts the layout; the next one builds the instances, and compiles, walks and signs follow under the clouds. */
   function swapWorld(layout: PreparedWorld, now: number): void {
     const next = tripWorld!, began = performance.now();
-    tripSwapped = tripJustSwapped = true;
+    tripSwapped = tripJustSwapped = tripSkipDraw = true;
     trip!.swapAt = now;
     tripStats.swaps++;
     tripStats.swapCover = 1;
@@ -1576,7 +1596,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       if (layout && now >= holdStart) swapWorld(layout, now);
     } else measureLabels(TRAVEL_LABELS_PER_FRAME);
     tripPrepMs = performance.now() - prep - tripSwapMs;
-    const ready = tripSwapped && meshes.stageStats().hidden.length === 0 && [...labels].every(([id, { width }]) => width > 0 || tripMeasured.has(id));
+    const ready = tripSwapped && meshes.stageStats().hidden.length === 0 && pendingWalks().length === 0 && [...labels].every(([id, { width }]) => width > 0 || tripMeasured.has(id));
     const state = tripPhase(t, now, ready);
     if (state.phase === "in" && tripStats.phase !== "in") tripStats.lastHoldMs = now - holdStart;
     tripStats.phase = state.phase;
@@ -2268,7 +2288,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
         lifts: Object.fromEntries(lifts),
         // N7: the trip (phase `idle` at rest) and the layouts prepared ahead.
         travel: { ...tripStats, target: tripWorld?.sessionId ?? null, session: model?.sessionId ?? null, veilVisible: veil.mesh.visible },
-        preload: { cached: preloader.size(), ...preloader.stats },
+        preload: { cached: preloader.size(), pending: preloader.pending(), ...preloader.stats },
         wind: wind.value,
         ...life.stats(),
         agents: agents.stats(camera, height),
