@@ -13,7 +13,7 @@ use crate::model::{
     Activity, AgentView, RoleTotal, SessionProvider, SessionSource, SessionStatus, SessionView,
     Snapshot, Tokens, WaitInfo, WaitReason,
 };
-use crate::roles::{catalog, role_for, team_order};
+use crate::roles::{catalog, is_retired, role_for, team_order};
 use crate::tail::MAX_LINE;
 use crate::Config;
 use line::{Event, Identity, Record, Tool};
@@ -830,7 +830,8 @@ fn safe_role(role: &str) -> Option<String> {
         name.as_str(),
         "architect" | "coder" | "engineer" | "tester" | "Explore" | "Plan"
     );
-    (known_alias || rooms.contains(&name)).then_some(name)
+    // a retired agent has no room, but old installs still run it
+    (known_alias || rooms.contains(&name) || is_retired(&name)).then_some(name)
 }
 
 fn assemble<'a>(

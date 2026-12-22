@@ -1056,3 +1056,45 @@ fn project_comes_from_the_first_own_header() {
     assert_eq!(view.agents.len(), 2);
     assert_eq!(view.project, "del-padre");
 }
+
+#[test]
+fn retired_agents_keep_their_role_in_every_spelling() {
+    const RETIRED: [&str; 12] = [
+        "software-performance-reviewer",
+        "software-db-engineer",
+        "software-devops",
+        "software-diagrammer",
+        "software-docs-writer",
+        "product-spec",
+        "content-brand",
+        "content-writer",
+        "game-designer",
+        "game-network-engineer",
+        "game-programmer",
+        "game-technical-artist",
+    ];
+    // (the role of the rollout, the key it must show)
+    let mut cases: Vec<(String, &str)> = RETIRED
+        .iter()
+        .flat_map(|name| {
+            [name.to_string(), format!("gaisser-agents:{name}"), name.replace('-', "_")].map(|role| (role, *name))
+        })
+        .collect();
+    for invented in ["software-inventado", "gaisser-agents:content-inventado", "game_inventado", "content-other"] {
+        cases.push((invented.to_string(), "subagent"));
+    }
+
+    for (role, key) in cases {
+        let codex = Rollouts::new();
+        codex.put("01", ROOT, meta(ROOT));
+        codex.put("01", CHILD, child_meta(CHILD, ROOT, &role) + &child_event(17, 2, "task_started", "hijo"));
+        let (snapshot, _) = codex.read();
+        let agent = &session(&snapshot, ROOT).agents[1];
+        assert_eq!(agent.role.key, key, "{role}");
+        if key != "subagent" {
+            let team = key.split('-').next().unwrap();
+            assert_eq!(agent.role.team.as_deref(), Some(team), "{role}");
+            assert_eq!(agent.role.room, format!("{team}-other"), "{role}");
+        }
+    }
+}

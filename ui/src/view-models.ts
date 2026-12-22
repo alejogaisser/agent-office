@@ -340,6 +340,8 @@ export interface IslandCardModel {
   kind: "main" | "plugin" | "builtin" | "codex";
   plugin: string | null;
   agentName: string | null;
+  /** Set only for a retired agent of `gaisser-agents`: the card says so when no definition is installed. */
+  retired: RetiredInto | null;
   usedModel: string | null;
   skills: string[];
   skillsPartial: boolean;
@@ -363,6 +365,24 @@ export function skillLabel(full: string): string {
   return full.slice(full.lastIndexOf(":") + 1);
 }
 
+/** What took over the job of an agent that gaisser-agents 5.0.0 retired (`RETIRED` in the core's roles). */
+export type RetiredInto = "skill" | "codeReviewer" | "gameTeam";
+
+const RETIRED = new Map<string, RetiredInto>([
+  ["software-performance-reviewer", "codeReviewer"],
+  ["software-db-engineer", "skill"],
+  ["software-devops", "skill"],
+  ["software-diagrammer", "skill"],
+  ["software-docs-writer", "skill"],
+  ["product-spec", "skill"],
+  ["content-brand", "skill"],
+  ["content-writer", "skill"],
+  ["game-designer", "gameTeam"],
+  ["game-network-engineer", "gameTeam"],
+  ["game-programmer", "gameTeam"],
+  ["game-technical-artist", "gameTeam"],
+]);
+
 function skillNames(...lists: (readonly string[] | undefined)[]): string[] {
   const out = new Set<string>();
   for (const list of lists) for (const full of list ?? []) {
@@ -383,7 +403,7 @@ export function islandCard(s: SessionView | null, islandId: string, now: number)
     const m = w.main;
     return {
       islandId, title: m.name, mark: m.mark, statusText: m.statusText, timeText: m.timeText, tokensText: m.tokensText,
-      kind: codex ? "codex" : "main", plugin: null, agentName: null, usedModel: label(a?.model), skills: skillNames(a?.skills),
+      kind: codex ? "codex" : "main", plugin: null, agentName: null, retired: null, usedModel: label(a?.model), skills: skillNames(a?.skills),
       skillsPartial: !codex && (a?.tokens.partial ?? false),
     };
   }
@@ -398,6 +418,7 @@ export function islandCard(s: SessionView | null, islandId: string, now: number)
   return {
     islandId, title: m.name, mark: m.mark, statusText: m.statusText, timeText: m.timeText, tokensText: m.tokensText,
     kind: codex ? "codex" : plugin ? "plugin" : "builtin", plugin, agentName: key, usedModel: label(rep.model),
+    retired: plugin === "gaisser-agents" ? (RETIRED.get(key) ?? null) : null,
     skills: skillNames(rt?.skills, ...group.map((a) => a.skills)), skillsPartial: !codex && (rt?.tokensPartial ?? false),
   };
 }
