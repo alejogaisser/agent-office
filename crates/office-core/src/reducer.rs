@@ -49,7 +49,7 @@ pub struct AgentTracker {
     pub recent: VecDeque<Recent>,
     /// Main only: when the current turn closed. Survives the Waiting -> Sleeping tick.
     pub turn_ended_at: Option<i64>,
-    /// Names of the skills this agent called (validated, deduplicated, capped).
+    /// Names of the skills this agent used (validated, deduplicated, capped).
     pub skills: Vec<String>,
     seen_msg_ids: VecDeque<String>,
     prev: Option<(Activity, Option<String>, Option<String>)>,

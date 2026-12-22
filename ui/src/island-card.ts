@@ -1,11 +1,11 @@
 // N2: the island card. A plate (same look as the corner block and the island signs) with what an agent does,
-// its model, the skills it called and its prompt, folded. The description, the model and the prompt come from
+// its model, the skills it used and its prompt, folded. The description, the model and the prompt come from
 // the agent's definition in the installed plugin (`get_agent_card`, read once per opening, never per delta);
 // the state, the used model and the skill names come from the session model. Only `textContent`: nothing here
 // is ever parsed as markup, and no path reaches the screen.
 import type { AgentCard } from "./types";
 import { el } from "./ui-kit";
-import type { IslandCardModel } from "./view-models";
+import type { IslandCardModel, RetiredInto } from "./view-models";
 
 const MARKS = { work: "●", wait: "○", done: "✓" } as const;
 
@@ -25,6 +25,12 @@ const TEXT = {
   partial: "Puede faltar alguna: la sesión se leyó en parte.",
   truncated: "Recortado a 32 KB.",
 } as const;
+
+const RETIRED_TEXT: Record<RetiredInto, string> = {
+  skill: "Este agente se retiró del equipo. Ahora es una skill.",
+  codeReviewer: "Este agente se retiró del equipo. Ahora lo cubre Code reviewer.",
+  gameTeam: "Este agente se retiró del equipo. Ahora es parte de la skill game-team.",
+};
 
 export interface CardTimings {
   openMs: number[];
@@ -208,7 +214,7 @@ export class IslandCard {
     const card = def && def !== "loading" ? def : null;
     const codex = m.kind === "codex";
     const codexWhat = m.islandId === "main" ? TEXT.codexMain : TEXT.codex;
-    setText(p.what, codex ? codexWhat : m.kind === "main" ? TEXT.main : this.whatText(def));
+    setText(p.what, codex ? codexWhat : m.kind === "main" ? TEXT.main : this.whatText(def, m.retired));
     const models = [card?.model ? `${card.model} en el plugin` : null, m.usedModel ? `${m.usedModel} en uso` : null].filter(Boolean);
     setText(p.model, models.length ? models.join(" · ") : "Sin dato todavía");
     const skills = JSON.stringify([codex, m.skills]);
@@ -221,12 +227,12 @@ export class IslandCard {
     this.paintPrompt(card);
   }
 
-  private whatText(def: Def | null): string {
+  private whatText(def: Def | null, retired: RetiredInto | null): string {
     if (!def || def === "loading") return TEXT.loading;
     switch (def.status) {
       case "ok": return def.description || TEXT.noDescription;
       case "builtin": return TEXT.builtin;
-      case "missing": return TEXT.missing;
+      case "missing": return retired ? RETIRED_TEXT[retired] : TEXT.missing;
       case "unreadable": return TEXT.unreadable;
       case "notInstalled": return TEXT.notInstalled;
       case "outside": return TEXT.outside;

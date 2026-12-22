@@ -22,10 +22,32 @@ const TABLE: &[(&[&str], &str, &str, Option<&str>)] = &[
 
 /// Roles with their own room, per family (the suffix after the prefix).
 const KNOWN_FAMILY_ROLES: &[(&str, &[&str])] = &[
-    ("product", &["discovery", "reviewer", "spec", "ux"]),
-    ("content", &["brand", "designer", "qa", "scout", "writer"]),
-    ("game", &["designer", "network-engineer", "programmer", "qa", "technical-artist"]),
+    ("product", &["discovery", "reviewer", "ux"]),
+    ("content", &["designer", "qa", "scout"]),
+    ("game", &["qa"]),
 ];
+
+/// Agents that gaisser-agents 5.0.0 turned into skills or folded into another agent. Old sessions keep their label,
+/// color and team, but they have no room of their own: they fall in `<team>-other`.
+const RETIRED: &[&str] = &[
+    "software-performance-reviewer",
+    "software-db-engineer",
+    "software-devops",
+    "software-diagrammer",
+    "software-docs-writer",
+    "product-spec",
+    "content-brand",
+    "content-writer",
+    "game-designer",
+    "game-network-engineer",
+    "game-programmer",
+    "game-technical-artist",
+];
+
+/// Whether an agent name (without the plugin prefix) is one that gaisser-agents retired.
+pub fn is_retired(name: &str) -> bool {
+    RETIRED.contains(&name)
+}
 
 /// Teams in floor order (floor = index + 1): key, label.
 const TEAMS: &[(&str, &str)] = &[
@@ -114,7 +136,10 @@ pub fn role_for(agent_type: Option<&str>, is_main: bool) -> RoleInfo {
                 label: (*label).into(),
                 color: (*color).into(),
                 team: team.map(str::to_string),
-                room: keys[0].to_lowercase(),
+                room: match team {
+                    Some(team) if is_retired(keys[0]) => format!("{team}-other"),
+                    _ => keys[0].to_lowercase(),
+                },
                 plugin,
             };
         }
@@ -161,7 +186,7 @@ fn room_label(key: &str, team: &str) -> String {
 fn team_rooms(team: &str) -> Vec<RoomSpec> {
     let mut rooms: Vec<RoomSpec> = Vec::new();
     for (keys, label, color, t) in TABLE {
-        if *t == Some(team) {
+        if *t == Some(team) && !is_retired(keys[0]) {
             rooms.push(RoomSpec {
                 key: keys[0].to_lowercase(),
                 label: (*label).into(),

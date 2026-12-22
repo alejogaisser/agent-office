@@ -5,9 +5,6 @@
     {
       "agents": [
         {
-          "name": "content-brand"
-        },
-        {
           "name": "content-designer"
         },
         {
@@ -15,9 +12,6 @@
         },
         {
           "name": "content-scout"
-        },
-        {
-          "name": "content-writer"
         }
       ],
       "team": "content-team"
@@ -25,19 +19,7 @@
     {
       "agents": [
         {
-          "name": "game-designer"
-        },
-        {
-          "name": "game-network-engineer"
-        },
-        {
-          "name": "game-programmer"
-        },
-        {
           "name": "game-qa"
-        },
-        {
-          "name": "game-technical-artist"
         }
       ],
       "team": "game-team"
@@ -49,9 +31,6 @@
         },
         {
           "name": "product-reviewer"
-        },
-        {
-          "name": "product-spec"
         },
         {
           "name": "product-ux"
@@ -68,25 +47,10 @@
           "name": "software-code-reviewer"
         },
         {
-          "name": "software-db-engineer"
-        },
-        {
           "name": "software-debugger"
         },
         {
-          "name": "software-devops"
-        },
-        {
-          "name": "software-diagrammer"
-        },
-        {
-          "name": "software-docs-writer"
-        },
-        {
           "name": "software-engineer"
-        },
-        {
-          "name": "software-performance-reviewer"
         },
         {
           "name": "software-security-reviewer"

@@ -1,4 +1,4 @@
-use office_core::roles::role_for;
+use office_core::roles::{is_retired, role_for};
 
 #[test]
 fn role_mapping() {
@@ -57,7 +57,7 @@ fn roles_room_and_team() {
         (Some("general-purpose"), false, Some("general"), "general-purpose"),
         (Some("zzz"), false, Some("general"), "general-other"),
         (Some("product-market-analyst"), false, Some("product"), "product-other"),
-        (Some("content-writer"), false, Some("content"), "content-writer"),
+        (Some("content-writer"), false, Some("content"), "content-other"),
         (None, true, None, "boss"),
     ];
     for (ty, main, team, room) in cases {
@@ -79,7 +79,6 @@ fn catalog_complete() {
     };
     let sw: Vec<String> = [
         "architect", "engineer", "test-engineer", "debugger", "code-reviewer", "security-reviewer",
-        "performance-reviewer", "db-engineer", "devops", "diagrammer", "docs-writer",
     ]
     .iter()
     .map(|s| format!("software-{s}"))
@@ -89,12 +88,9 @@ fn catalog_complete() {
     let fam = |team: &str, roles: &[&str]| -> Vec<String> {
         roles.iter().map(|r| format!("{team}-{r}")).chain([format!("{team}-other")]).collect()
     };
-    assert_eq!(rooms("product"), fam("product", &["discovery", "reviewer", "spec", "ux"]));
-    assert_eq!(rooms("content"), fam("content", &["brand", "designer", "qa", "scout", "writer"]));
-    assert_eq!(
-        rooms("game"),
-        fam("game", &["designer", "network-engineer", "programmer", "qa", "technical-artist"])
-    );
+    assert_eq!(rooms("product"), fam("product", &["discovery", "reviewer", "ux"]));
+    assert_eq!(rooms("content"), fam("content", &["designer", "qa", "scout"]));
+    assert_eq!(rooms("game"), fam("game", &["qa"]));
     assert_eq!(rooms("general"), ["explore", "plan", "general-purpose", "general-other"]);
     // every role_for room exists in its team's catalog
     for ty in ["coder", "Explore", "zzz", "product-spec", "game-qa", "content-x", "software-foo"] {
@@ -112,4 +108,37 @@ fn team_of_new_island_cases() {
     assert_eq!(team("software-foo").as_deref(), Some("software"));
     assert_eq!(team("game-programmer").as_deref(), Some("game"));
     assert_eq!(team("gaisser-agents:product-spec").as_deref(), Some("product"));
+}
+
+#[test]
+fn retired_agents_keep_their_identity_without_a_room() {
+    // gaisser-agents 5.0.0: the values are written by hand, they are what old sessions showed before.
+    let retired = [
+        ("software-performance-reviewer", "Performance", "#E07A2E", "software"),
+        ("software-db-engineer", "DB engineer", "#3A8F8F", "software"),
+        ("software-devops", "DevOps", "#6C7A89", "software"),
+        ("software-diagrammer", "Diagrammer", "#C76FA8", "software"),
+        ("software-docs-writer", "Docs", "#9AA36B", "software"),
+        ("product-spec", "Spec", "#2A9D8F", "product"),
+        ("content-brand", "Brand", "#E76F9A", "content"),
+        ("content-writer", "Writer", "#E76F9A", "content"),
+        ("game-designer", "Designer", "#7B5EA7", "game"),
+        ("game-network-engineer", "Network Engineer", "#7B5EA7", "game"),
+        ("game-programmer", "Programmer", "#7B5EA7", "game"),
+        ("game-technical-artist", "Technical Artist", "#7B5EA7", "game"),
+    ];
+    let rooms: Vec<String> = office_core::roles::catalog().teams.into_iter().flat_map(|t| t.rooms).map(|r| r.key).collect();
+    for (name, label, color, team) in retired {
+        assert!(is_retired(name), "{name}");
+        for form in [name.to_string(), format!("gaisser-agents:{name}")] {
+            let r = role_for(Some(&form), false);
+            assert_eq!(
+                (r.key.as_str(), r.label.as_str(), r.color.as_str(), r.team.as_deref(), r.room.clone()),
+                (name, label, color, Some(team), format!("{team}-other")),
+                "{form}"
+            );
+        }
+        assert!(!rooms.iter().any(|k| k == name), "{name} still has a room");
+    }
+    assert!(!is_retired("software-engineer"));
 }

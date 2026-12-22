@@ -99,11 +99,12 @@ fn stairs_aligned() {
 }
 
 #[test]
-fn software_floor_preserves_fifteen_original_cells() {
+fn software_floor_fits_its_six_agents_in_three_rows() {
     let cat = catalog();
     let sw = cat.teams.iter().find(|t| t.key == "software").unwrap();
-    let original = sw.plan.cells.iter().filter(|c| c.rect.z < 34.0).count();
-    assert_eq!(original, 15);
-    assert_eq!(sw.plan.cells.len(), 20);
-    assert!((sw.plan.width - 26.5).abs() < EPS && (sw.plan.depth - 38.0).abs() < EPS);
+    // boss, stairs, six agents, Other and two lounges; the common zones start at z = 25.5
+    let above_common = sw.plan.cells.iter().filter(|c| c.rect.z < 25.5).count();
+    assert_eq!(above_common, 11);
+    assert_eq!(sw.plan.cells.len(), 16);
+    assert!((sw.plan.width - 26.5).abs() < EPS && (sw.plan.depth - 29.5).abs() < EPS);
 }

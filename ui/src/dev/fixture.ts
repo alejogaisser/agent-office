@@ -71,6 +71,27 @@ function decorate(a: AgentView): AgentView {
   if (a.role.key === "software-architect") a.skills = ["fixture-agents:diseno", "adr", ...(liveSkill ? [LIVE_SKILL] : [])];
   return a;
 }
+// `&retirados=1|instalados|ajeno` adds to fx-islas one idle agent per role gaisser-agents 5.0.0 retired, plus one it never
+// had (`software-nuevo`), all from the plugin `gaisser-agents` (`ajeno`: from another one). With `instalados` the stub
+// still finds their definition; otherwise it answers `missing`.
+const retiredCase = query.get("retirados");
+const RETIRED_KEYS = [
+  "software-performance-reviewer", "software-db-engineer", "software-devops", "software-diagrammer", "software-docs-writer",
+  "product-spec", "content-brand", "content-writer", "game-designer", "game-network-engineer", "game-programmer",
+  "game-technical-artist",
+];
+function retiredAgents(main: AgentView): AgentView[] {
+  if (retiredCase === null) return [];
+  const plugin = retiredCase === "ajeno" ? "otro-plugin" : "gaisser-agents";
+  return [...RETIRED_KEYS, "software-nuevo"].map((key) => {
+    const team = key.split("-")[0];
+    return {
+      ...structuredClone(main), id: `rt-${key}`, parentId: "main", skills: [], activity: "done", spawnDepth: 1,
+      role: { ...main.role, key, label: key, team, room: `${team}-other`, plugin },
+    };
+  });
+}
+
 function decorated(d: Delta): Delta {
   for (const [, a] of d.agentsUpserted) decorate(a);
   return d;
@@ -89,6 +110,9 @@ function agentCard(plugin: unknown, name: unknown): AgentCard {
   (window as unknown as { __aoFixture?: unknown }).__aoFixture = { cardCalls };
   const empty = { description: null, model: null, prompt: null, promptBytes: 0, promptTruncated: false, plugin: null, version: null };
   if (plugin == null) return { ...empty, status: "builtin" };
+  if (retiredCase === "instalados" && RETIRED_KEYS.includes(String(name))) {
+    return { ...empty, status: "ok", description: "Definicion de prueba de un agente retirado.", plugin: "gaisser-agents", version: "4.0.0" };
+  }
   if (name === "software-architect") {
     return {
       status: "ok", description: "Definicion de prueba del arquitecto del plugin de prueba.", model: "opus",
@@ -224,6 +248,9 @@ function play(first: boolean): void {
   const snap = shift(head.snapshot!, base);
   for (const s of snap.sessions) for (const a of s.agents) decorate(a);
   if (first) {
+    const islas = snap.sessions.find((x) => x.id === "fx-islas");
+    const main = islas?.agents.find((a) => a.id === "main");
+    if (islas && main) islas.agents.push(...retiredAgents(main));
     snap.sessions.push(...extraSessions(snap.sessions), ...codexSessions(snap.sessions));
     state.load(snap);
   } else emit(snapshotAsDelta(snap));

@@ -7,7 +7,7 @@
 //
 // Cases: n2.open-label, n2.open-island, n2.drag-no-open, n2.shift-no-open, n2.right-no-open, n2.hub-no-open, n2.dblclick,
 // n2.escape, n2.close-button, n2.session-switch, n2.prompt-lazy, n2.builtin, n2.main, n2.live, n2.privacy, n2.calls,
-// n2.frames-rest, n2.frames-ambient, n2.cost. Output: `CHECK <name> ok` or `FAIL <name>: <why>`; exit 1 if any fails.
+// n2.frames-rest, n2.frames-ambient, n2.cost, r5.retired. Output: `CHECK <name> ok` or `FAIL <name>: <why>`; exit 1 if any fails.
 // Vite: reuses one answering on http://localhost:5173/ or starts one and stops it on exit. Playwright is resolved with
 // createRequire from ui/ or from NODE_PATH (never run `playwright install`).
 import path from "node:path";
@@ -338,6 +338,42 @@ const cases = {
       expect(!(await page.evaluate(() => document.querySelector(".voxel-card__details") !== null)), "tiene sección Prompt");
       privacy(c);
     } finally { await context.close(); }
+  },
+  async "r5.retired"(browser) {
+    // the retired agents of gaisser-agents 5.0.0 (fixture `&retirados=`): what the card says instead of a definition
+    const intro = "Este agente se retiró del equipo. ";
+    const skill = `${intro}Ahora es una skill.`;
+    const reviewer = `${intro}Ahora lo cubre Code reviewer.`;
+    const game = `${intro}Ahora es parte de la skill game-team.`;
+    const missing = "No encontré su definición en los plugins instalados.";
+    const installed = "Definicion de prueba de un agente retirado.";
+    const retired = {
+      "software-performance-reviewer": reviewer, "software-db-engineer": skill, "software-devops": skill,
+      "software-diagrammer": skill, "software-docs-writer": skill, "product-spec": skill, "content-brand": skill,
+      "content-writer": skill, "game-designer": game, "game-network-engineer": game, "game-programmer": game,
+      "game-technical-artist": game,
+    };
+    const variants = [
+      ["1", { ...retired, "software-nuevo": missing }],
+      ["instalados", { "software-devops": installed, "game-programmer": installed }],
+      ["ajeno", { "software-performance-reviewer": missing, "software-devops": missing, "game-programmer": missing }],
+    ];
+    for (const [query, wanted] of variants) {
+      const { context, page, errors } = await open(browser, { query: `&qa-ambient=0&retirados=${query}` });
+      try {
+        for (const [key, text] of Object.entries(wanted)) {
+          await page.evaluate((k) => window.__aoCard.open(`role:${k}`), key);
+          await page.clock.runFor(300);
+          // a card that does not open leaves the one before on screen: its text must not pass for this key
+          const openId = await page.evaluate(() => window.__aoCard.openId());
+          expect(openId === `role:${key}`, `${query} ${key}: la ficha no abrió (abierta: ${openId})`);
+          // the first «Qué hace» paragraph of the card
+          const what = await page.evaluate(() => document.querySelector(".voxel-card__text")?.textContent);
+          expect(what === text, `${query} ${key}: ${JSON.stringify(what)}`);
+        }
+        expect(!errors.length, errors.join("; "));
+      } finally { await context.close(); }
+    }
   },
   async "n2.main"(browser) {
     const { context, page } = await open(browser, { query: "&qa-ambient=0" });
