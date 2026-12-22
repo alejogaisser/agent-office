@@ -349,6 +349,41 @@ function hueSat(css) {
 
 const allOn = () => { try { localStorage.setItem("ao.motion", JSON.stringify({ world: true, agents: true, autoOrbit: true })); } catch { /* ignore */ } };
 
+// --- N7: the trip between sessions, on `?fixture=viaje` (scene alone: 0 Uno, 1 lod, 2 equipos, 3 grande) ---
+const viaje = async (browser, query = "&session=1&qa-ambient=0", options = {}) => {
+  const opened = await open(browser, { fixture: "viaje", query, at: 1, ...options });
+  await settle(opened.page);
+  return opened;
+};
+/** Steps the fake clock 16 ms at a time (paced in real time, so the async compiles can land) until `test(stats)`. */
+async function stepUntil(page, test, why, limit = 500) {
+  for (let i = 0; i < limit; i++) {
+    const s = await stats(page);
+    if (test(s)) return s;
+    await page.clock.runFor(16);
+    await sleep(4);
+  }
+  throw new Check(why);
+}
+/** Plays a trip out in 16 ms steps; returns what each step saw. */
+async function fly(page, until = (s) => s.travel.phase === "idle") {
+  const seen = [];
+  for (let i = 0; i < 600; i++) {
+    const s = await stats(page);
+    seen.push({ phase: s.travel.phase, cover: s.travel.cover, swaps: s.travel.swaps, swapCover: s.travel.swapCover, frames: s.frames });
+    if (seen.length > 1 && until(s)) return { seen, last: s };
+    await page.clock.runFor(16);
+    await sleep(4);
+  }
+  throw new Check("el viaje no terminó en 600 pasos");
+}
+const alignTo = async (page, ms) => {
+  const now = await page.evaluate(() => Date.now());
+  await page.clock.fastForward(ms - now);
+};
+const order = (seen) => seen.map((x) => x.phase).filter((p, i, all) => p !== all[i - 1]).join(">");
+const worldOf = (s) => JSON.stringify(s.recipes.map(({ agentId, recipeId, x, z }) => [agentId, recipeId, x, z]).sort());
+
 // --- cases ---
 const cases = {
   async "ambient.on"(browser) {
@@ -1991,6 +2026,251 @@ const cases = {
       expect(!errors.length, errors.join("; "));
       return `alert + «Reintentar» sin rojo (${notice.colors.join(" ")}), ${tabs + 1} Tab + Enter → boot=worker/2, lod ${JSON.stringify(lod)} = normal`;
     } finally { await context.close(); }
+  },
+  // N7-AC12: the trip 1 → 2: phases in order, the swap under closed clouds, no input moves it, it ends on the direct view.
+  async "n7.trip"(browser) {
+    const { context, page, errors } = await viaje(browser);
+    try {
+      let s = await stats(page);
+      expect(s.travel.phase === "idle" && s.travel.veilVisible === false && s.travel.swaps === 0, `en reposo: ${JSON.stringify(s.travel)}`);
+      const center = await mainCenter(page);
+      await page.mouse.click(center.x, center.y);
+      await page.clock.runFor(100);
+      expect((await page.evaluate(() => window.__ao.picks())).join() === "main", "el clic en reposo no eligió a Main (sin esto, el resto no prueba nada)");
+      await page.evaluate(() => window.__ao.travel(2, 1));
+      await stepUntil(page, (x) => x.travel.phase === "out" && x.travel.cover > 0.1, "no pasó por out");
+      const before = (await stats(page)).camera;
+      await dragWith(page, { px: 200, steps: 5 });
+      await page.focus("canvas#scene");
+      for (const key of ["ArrowLeft", "ArrowUp", "Home", "+"]) await page.keyboard.press(key);
+      const mid = (await stats(page)).camera;
+      expect(turned(before.azimuth, mid.azimuth) < 1e-6, `el arrastre o las teclas giraron la cámara ${turned(before.azimuth, mid.azimuth)}°`);
+      expect(mid.mode === before.mode && mid.flying === false, `modo ${before.mode}→${mid.mode}, flying ${mid.flying}`);
+      const point = await mainCenter(page);
+      await page.mouse.click(point.x, point.y);
+      await page.mouse.dblclick(point.x, point.y);
+      s = await stats(page);
+      expect(s.camera.mode !== "island" && s.camera.selectedIsland === null, `doble clic eligió ${s.camera.selectedIsland} (modo ${s.camera.mode})`);
+      expect((await page.evaluate(() => window.__ao.picks())).length === 1, "un clic eligió una isla durante el viaje");
+      const { seen, last } = await fly(page);
+      expect(order(seen) === "out>hold>in>idle", `fases ${order(seen)}`);
+      expect(last.travel.swaps === 1 && last.travel.swapCover === 1, `swaps=${last.travel.swaps} swapCover=${last.travel.swapCover}`);
+      s = await settle(page);
+      const opacity = await page.evaluate(() => document.querySelector("#overlay").style.opacity);
+      expect(opacity === "" && s.travel.veilVisible === false, `overlay opacity «${opacity}», veilVisible ${s.travel.veilVisible}`);
+      expect(s.camera.mode === "overview" && s.camera.flying === false && s.settled, "no quedó en overview asentada");
+      // the same session loaded directly
+      const direct = await viaje(browser, "&session=2&qa-ambient=0");
+      try {
+        const d = (await stats(direct.page)).camera;
+        const gap = (a, b) => Math.hypot(...sub3(a, b));
+        const offsetOf = (c) => sub3(c.position, c.target);
+        expect(gap(d.target, s.camera.target) < 1e-6 && gap(offsetOf(d), offsetOf(s.camera)) < 1e-6,
+          `cámara distinta: target ${gap(d.target, s.camera.target)}, offset ${gap(offsetOf(d), offsetOf(s.camera))}`);
+      } finally { await direct.context.close(); }
+      // closed clouds hide both scenes: the same instant of the hold, going to 2 and going to 3, is the same picture
+      const shot = async (to) => {
+        const opened = await viaje(browser);
+        try {
+          await alignTo(opened.page, T0 + 100000);
+          await opened.page.evaluate((k) => window.__ao.travel(k, 1), to);
+          await stepUntil(opened.page, (x) => x.travel.phase === "hold", "no llegó al hold");
+          return crypto.createHash("sha256").update(await opened.page.screenshot({ animations: "disabled" })).digest("hex");
+        } finally { await opened.context.close(); }
+      };
+      const [two, three] = [await shot(2), await shot(3)];
+      expect(two === three, `en el hold, 1→2 (${two.slice(0, 12)}) y 1→3 (${three.slice(0, 12)}) se ven distinto`);
+      expect(!errors.length, errors.join("; "));
+      return `${order(seen)}, swapCover 1, sin entradas, cámara = ?session=2 (<1e-6), hold 1→2 = 1→3 (${two.slice(0, 12)})`;
+    } finally { await context.close(); }
+  },
+  // N7-AC13: retarget, chain, events of the destination, deltas, hidden window, reduced motion, null, the same session.
+  async "n7.trip-edges"(browser) {
+    const notes = [];
+    {
+      // retarget during out: one swap, ends on the last
+      const { context, page } = await viaje(browser);
+      try {
+        await page.evaluate(() => window.__ao.travel(2, 1));
+        await stepUntil(page, (x) => x.travel.phase === "out" && x.travel.cover > 0.1, "no pasó por out");
+        await page.evaluate(() => window.__ao.travel(3, 1));
+        const { last } = await fly(page);
+        expect(last.travel.swaps === 1 && last.travel.session === "viaje-grande" && last.islands === 25, `retarget: swaps=${last.travel.swaps} ${last.travel.session} islas=${last.islands}`);
+        notes.push("retarget swaps 1");
+      } finally { await context.close(); }
+    }
+    {
+      // another trip during in: chains with no jump of cover
+      const { context, page } = await viaje(browser);
+      try {
+        await page.evaluate(() => window.__ao.travel(2, 1));
+        const mid = await stepUntil(page, (x) => x.travel.phase === "in" && x.travel.cover < 0.8 && x.travel.cover > 0.2, "no pasó por in");
+        await page.evaluate(() => window.__ao.travel(3, -1));
+        const { seen, last } = await fly(page);
+        let jump = Math.abs(seen[0].cover - mid.travel.cover);
+        for (let i = 1; i < seen.length; i++) jump = Math.max(jump, Math.abs(seen[i].cover - seen[i - 1].cover));
+        expect(jump <= 0.1, `salto de cover ${jump.toFixed(3)} al encadenar`);
+        expect(last.travel.swaps === 2 && last.travel.session === "viaje-grande", `encadenado: swaps=${last.travel.swaps} ${last.travel.session}`);
+        notes.push(`encadena (salto máx ${jump.toFixed(3)})`);
+      } finally { await context.close(); }
+    }
+    {
+      // events of the destination during out do not animate the old world; a delta of it applies after the swap
+      const { context, page } = await viaje(browser);
+      try {
+        await page.evaluate(() => window.__ao.travel(2, 1));
+        const out = await stepUntil(page, (x) => x.travel.phase === "out" && x.travel.cover > 0.1, "no pasó por out");
+        await page.evaluate(() => window.__aoScene.relay({ kind: "spawn", fromAgentId: "main", toAgentId: "role:software-architect", atMs: 0 }));
+        await page.clock.runFor(48);
+        const after = await stats(page);
+        expect(after.packets === out.packets && after.activeRelay === null && after.events.birds.length === 0,
+          `relevo en out: packets ${out.packets}→${after.packets}, pájaros ${after.events.birds.length}`);
+        await page.evaluate(() => window.__ao.grow(2));
+        const { last } = await fly(page);
+        expect(last.islands === 11, `el delta del destino durante out dejó ${last.islands} islas (esperado 11)`);
+        notes.push("relevo descartado, delta aplicado (11 islas)");
+      } finally { await context.close(); }
+    }
+    {
+      // hidden window in the middle: done on the destination when it comes back
+      const { context, page } = await viaje(browser);
+      try {
+        await page.evaluate(() => window.__ao.travel(2, 1));
+        await stepUntil(page, (x) => x.travel.phase === "out" && x.travel.cover > 0.2, "no pasó por out");
+        await page.evaluate(() => {
+          Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
+          document.dispatchEvent(new Event("visibilitychange"));
+        });
+        let s = await stats(page);
+        expect(s.travel.phase === "idle" && s.travel.session === "viaje-equipos" && s.islands === 10, `oculta: ${s.travel.phase} ${s.travel.session} islas=${s.islands}`);
+        await page.evaluate(() => {
+          Object.defineProperty(document, "hidden", { configurable: true, get: () => false });
+          document.dispatchEvent(new Event("visibilitychange"));
+        });
+        await page.clock.runFor(1500);
+        s = await settle(page);
+        expect(s.travel.phase === "idle" && s.travel.swaps === 1 && s.camera.mode === "overview", "al volver no quedó en la sesión destino");
+        notes.push("ventana oculta: done");
+      } finally { await context.close(); }
+    }
+    {
+      // reduced motion: a direct switch, never out
+      const { context, page } = await viaje(browser, "&session=1&qa-ambient=0", { reducedMotion: "reduce" });
+      try {
+        await page.evaluate(() => window.__ao.travel(2, 1));
+        const s = await stats(page);
+        expect(s.travel.phase === "idle" && s.travel.swaps === 0 && s.islands === 10 && s.travel.session === "viaje-equipos", `reducido: ${JSON.stringify(s.travel)} islas=${s.islands}`);
+        await page.clock.runFor(500);
+        expect((await stats(page)).travel.phase === "idle", "con movimiento reducido pasó por un viaje");
+        notes.push("movimiento reducido: directo");
+      } finally { await context.close(); }
+    }
+    {
+      // setWorld(null) cancels; the same session does nothing
+      const { context, page } = await viaje(browser);
+      try {
+        await page.evaluate(() => window.__ao.travel(1));
+        await page.clock.runFor(300);
+        let s = await stats(page);
+        expect(s.travel.phase === "idle" && s.travel.swaps === 0, `misma sesión: ${JSON.stringify(s.travel)}`);
+        await page.evaluate(() => window.__ao.travel(2, 1));
+        await stepUntil(page, (x) => x.travel.phase === "out" && x.travel.cover > 0.2, "no pasó por out");
+        await page.evaluate(() => window.__ao.clear());
+        await page.clock.runFor(100);
+        s = await stats(page);
+        const opacity = await page.evaluate(() => document.querySelector("#overlay").style.opacity);
+        expect(s.travel.phase === "idle" && s.travel.veilVisible === false && s.islands === 0 && opacity === "" && s.travel.session === null,
+          `null: ${s.travel.phase} veil=${s.travel.veilVisible} islas=${s.islands} opacity «${opacity}»`);
+        notes.push("setWorld(null) cancela, la misma sesión no hace nada");
+      } finally { await context.close(); }
+    }
+    return notes.join("; ");
+  },
+  // N7-AC14: 60 fps only while it lasts, nothing at rest, the normal cadence after, and the preload never asks for a frame.
+  async "n7.cadence"(browser) {
+    let note = "";
+    {
+      const { context, page } = await viaje(browser);
+      try {
+        // the preload: no frames while it runs, no periodic work after
+        const frames = (await stats(page)).frames;
+        await page.evaluate(() => window.__ao.preload([0, 2, 3]));
+        for (let i = 0; i < 300; i++) {
+          const { cached, pending } = (await stats(page)).preload;
+          if (cached >= 3 && pending === 0) break;
+          await page.clock.runFor(100);
+          await sleep(30);
+        }
+        const s = await stats(page);
+        expect(s.preload.pending === 0, `precarga: quedan ${s.preload.pending} pasos`);
+        expect(s.preload.cached === 3, `precarga: ${s.preload.cached} de 3 en el caché`);
+        expect(s.frames === frames, `la precarga dibujó ${s.frames - frames} cuadros`);
+        const slices = s.preload.slices;
+        const quiet = await delta(page, 30000);
+        const after = await stats(page);
+        expect(quiet === 0 && after.preload.slices === slices, `tras precargar: ${quiet} cuadros y ${after.preload.slices - slices} tramos en 30 s`);
+        note = `precarga ${slices} tramos, 0 cuadros, sin trabajo periódico`;
+        // the trip: 60 fps while it lasts, nothing after
+        const start = after.frames;
+        await page.evaluate(() => window.__ao.travel(2, 1));
+        const { seen, last } = await fly(page);
+        const rate = (last.frames - start) / ((seen.length - 1) * 16 / 1000);
+        expect(rate >= 54, `durante el viaje ${rate.toFixed(1)} cuadros/s (esperado ≥ 54)`);
+        await page.clock.runFor(500);
+        const rest = await delta(page, 30000);
+        expect(rest === 0, `reposo tras done: ${rest} cuadros en 30 s`);
+        note += `; viaje ${rate.toFixed(1)} cuadros/s, reposo 0 en 30 s`;
+      } finally { await context.close(); }
+    }
+    {
+      const { context, page } = await viaje(browser, "&session=1");
+      try {
+        await page.evaluate(() => window.__ao.travel(2, 1));
+        await fly(page);
+        await page.clock.runFor(15100);
+        const rate = await delta(page, 1000);
+        expect(rate >= 11 && rate <= 13, `con el ambiente, 15,1 s después: ${rate} cuadros/s`);
+        note += `; ambiente ${rate} cuadros/s`;
+      } finally { await context.close(); }
+    }
+    return note;
+  },
+  // N7-AC15: a preloaded session arrives fast; without the preload the layout is made under the clouds, to the same positions.
+  async "n7.preload"(browser) {
+    let cached, cold, hold;
+    {
+      const { context, page } = await viaje(browser);
+      try {
+        await page.evaluate(() => window.__ao.preload([3]));
+        for (let i = 0; i < 100 && (await stats(page)).preload.cached < 1; i++) {
+          await page.clock.runFor(100);
+          await sleep(30);
+        }
+        const before = (await stats(page)).preload;
+        expect(before.cached === 1, "la sesión 3 no quedó en el caché");
+        await page.evaluate(() => window.__ao.travel(3, 1));
+        const { last } = await fly(page);
+        expect(last.preload.hits === before.hits + 1, `hits ${before.hits}→${last.preload.hits}`);
+        expect(last.travel.lastHoldMs <= 250, `lastHoldMs ${last.travel.lastHoldMs.toFixed(0)} ms (esperado ≤ 250)`);
+        cached = worldOf(await settle(page));
+        hold = last.travel.lastHoldMs;
+      } finally { await context.close(); }
+    }
+    {
+      const { context, page } = await viaje(browser, "&session=1&qa-ambient=0&qa-preload=0");
+      try {
+        await page.evaluate(() => window.__ao.preload([3]));
+        await page.clock.runFor(2000);
+        expect((await stats(page)).preload.cached === 0, "con qa-preload=0 hay caché");
+        await page.evaluate(() => window.__ao.travel(3, 1));
+        const { last } = await fly(page);
+        expect(last.preload.misses === 1 && last.preload.hits === 0, `misses ${last.preload.misses}, hits ${last.preload.hits}`);
+        expect(last.travel.swaps === 1 && last.travel.lastHoldMs < 1500, `en frío: swaps ${last.travel.swaps}, hold ${last.travel.lastHoldMs.toFixed(0)} ms`);
+        cold = worldOf(await settle(page));
+      } finally { await context.close(); }
+    }
+    expect(cached === cold, "las posiciones en frío no son las del caso precargado");
+    return `precargada: hold ${hold.toFixed(0)} ms (≤ 250); en frío: mismas posiciones (${JSON.parse(cold).length} islas)`;
   },
 };
 

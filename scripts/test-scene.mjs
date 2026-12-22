@@ -63,6 +63,9 @@ writeFileSync(entry, [
   `export { WIND_AMPLITUDE, islandLift, quantize, worldClocks } from ${src("voxel-motion.ts")};`,
   `export { STAGE_BYTES, stageTasks, takeStage } from ${src("voxel-islands.ts")};`,
   `export { voxelMaterial } from ${src("voxel-materials.ts")};`,
+  `export { TRAVEL_HOLD_MAX_MS, TRAVEL_HOLD_MIN_MS, TRAVEL_IN_MS, TRAVEL_OUT_MS, TRAVEL_RISE, TRAVEL_SLIDE, tripHoldStart, tripOffset, tripPhase } from ${src("voxel-travel.ts")};`,
+  `export { createCloudVeil } from ${src("voxel-veil.ts")};`,
+  `export { layoutJob, layoutSession, worldSignature } from ${src("voxel-preload.ts")};`,
   `export { BoxGeometry, Color, PerspectiveCamera, Ray, Scene, ShaderLib, Vector3 } from "three";`,
 ].join("\n"));
 const out = join(dir, "scene.mjs");
@@ -941,6 +944,173 @@ check("pan.keys", () => {
     cases++;
   }
   return `${cases} combinaciones de azimut y distancia`;
+});
+
+// --- N7: the trip between sessions (voxel-travel.ts), its cloud veil (voxel-veil.ts) and the layouts prepared ahead (voxel-preload.ts) ---
+check("travel.timeline", () => {
+  const { TRAVEL_OUT_MS: OUT, TRAVEL_HOLD_MIN_MS: MIN, TRAVEL_HOLD_MAX_MS: MAX, TRAVEL_IN_MS: IN } = scene;
+  const pose = { target: new Vector3(3, 1, -4), offset: new Vector3(40, 30, 50) };
+  let frames = 0;
+  for (const dir of [1, -1]) {
+    // ready only after 250 ms of hold
+    const trip = { dir, outStart: 1000, outFrom: 0, swapAt: null, inStart: null };
+    const phases = [];
+    let cover = -1, readyAt = 1000 + OUT + 250, firstIn = null;
+    for (let now = 1000; now < 1000 + OUT + MAX + IN + 100; now += 8, frames++) {
+      const s = scene.tripPhase(trip, now, now >= readyAt);
+      if (phases.at(-1) !== s.phase) phases.push(s.phase);
+      if (s.phase === "out") {
+        ok(s.cover >= cover, `out: cover baja de ${cover} a ${s.cover}`);
+        ok(s.cover < 1, "out: cover llegó a 1 antes del final");
+        ok(s.slide === 0 || Math.sign(s.slide) === dir, `out: slide ${s.slide} con dir ${dir}`);
+        ok(s.rise >= 0 && s.rise <= scene.TRAVEL_RISE, "out: rise fuera de rango");
+        cover = s.cover;
+      } else if (s.phase === "hold") {
+        ok(s.cover === 1 && s.slide === dir * scene.TRAVEL_SLIDE, "hold: no está cerrado");
+      } else if (s.phase === "in") {
+        if (firstIn === null) cover = 1;
+        firstIn ??= now;
+        ok(s.cover <= cover, `in: cover sube de ${cover} a ${s.cover}`);
+        ok(s.slide === 0 || Math.sign(s.slide) === -dir, `in: slide ${s.slide} con dir ${dir}`);
+        cover = s.cover;
+      } else {
+        ok(s.cover === 0 && s.slide === 0 && s.rise === 0, "done no es exactamente 0");
+      }
+    }
+    ok(phases.join() === "out,hold,in,done", `fases ${phases}`);
+    ok(firstIn - (1000 + OUT) >= 250 && firstIn - (1000 + OUT) < 250 + 8, `el hold terminó a ${firstIn - 1000 - OUT} ms (esperado 250: cuando está listo)`);
+    ok(trip.inStart === firstIn, "inStart no quedó anotado");
+    ok(scene.tripPhase({ ...trip, inStart: null }, 1000, false).cover === 0, "cover al empezar no es 0");
+    ok(scene.tripPhase({ ...trip, inStart: null }, 1000 + OUT, true).phase === "hold", "en el final de out no hay hold");
+    // hold: at least MIN even when ready, at most MAX even when never ready
+    const quick = { dir, outStart: 0, outFrom: 0, swapAt: null, inStart: null };
+    ok(scene.tripPhase(quick, OUT + MIN - 1, true).phase === "hold", "hold más corto que el mínimo");
+    ok(scene.tripPhase(quick, OUT + MIN, true).phase === "in" && quick.inStart === OUT + MIN, "hold no termina al estar listo");
+    const stuck = { dir, outStart: 0, outFrom: 0, swapAt: null, inStart: null };
+    ok(scene.tripPhase(stuck, OUT + MAX - 1, false).phase === "hold", "hold cortado antes del máximo");
+    ok(scene.tripPhase(stuck, OUT + MAX, false).phase === "in", "hold pasó el máximo");
+    // in: cover 0 from 70 % on, everything exactly 0 at the end, and the pose with no offset is the pose
+    ok(scene.tripPhase({ ...quick }, OUT + MIN + IN * 0.7, true).cover === 0, "in: cover no es 0 a 70 %");
+    const end = scene.tripPhase({ ...quick }, OUT + MIN + IN, true);
+    ok(end.phase === "done" && end.slide === 0 && end.rise === 0 && end.cover === 0, "el desplazamiento final no es exactamente 0");
+    const same = scene.tripOffset(pose, end.slide, end.rise);
+    ok(same.target.equals(pose.target) && same.offset.equals(pose.offset), "tripOffset(0, 0) mueve la pose");
+    // a chained trip starts on the cover and the camera it left
+    for (const c of [0.13, 0.5, 0.97]) {
+      const chained = { dir, outStart: 5000, outFrom: c, outSlide: -0.2, outRise: 0.1, swapAt: null, inStart: null };
+      const first = scene.tripPhase(chained, 5000, false);
+      ok(first.phase === "out" && first.cover === c && first.slide === -0.2 && first.rise === 0.1, `encadenado desde ${c}: ${JSON.stringify(first)}`);
+    }
+  }
+  // the offset: sideways along screen right (flat) and up, as shares of the distance
+  const moved = scene.tripOffset(pose, 0.55, 0.3), d = pose.offset.length();
+  const right = scene.lateralAxis(pose.target.clone().add(pose.offset), pose.target);
+  ok(Math.abs(moved.target.clone().sub(pose.target).dot(right) - 0.55 * d) < 1e-9 && Math.abs(moved.target.y - pose.target.y) < 1e-12, "slide no es lateral");
+  ok(Math.abs(moved.offset.y - pose.offset.y - 0.3 * d) < 1e-9 && moved.offset.x === pose.offset.x, "rise no es vertical");
+  return `2 direcciones, ${frames} cuadros de 8 ms: out → hold → in → done`;
+});
+
+check("veil.noise", () => {
+  const sky = scene.createVoxelSky(new Vector3(0, 1, 0), { value: 0 });
+  const veil = scene.createCloudVeil(sky);
+  const skyShader = sky.mesh.material.fragmentShader, veilShader = veil.mesh.material.fragmentShader;
+  for (const name of ["hash", "noise", "cloudShape"]) {
+    const body = (text) => new RegExp(`  float ${name}\\(vec2 p\\) \\{[\\s\\S]*?\\n  \\}\\n`).exec(text)?.[0];
+    const mine = body(veilShader);
+    ok(mine && mine.length > 60, `el velo no tiene ${name}`);
+    ok(skyShader.includes(mine), `${name} del velo no es subcadena del cielo`);
+  }
+  for (const name of ["sunDirection", "upper", "halo", "haloStrength", "cloudLight", "cloudShade"]) {
+    ok(veil.mesh.material.uniforms[name] === sky.mesh.material.uniforms[name], `${name} no se comparte por referencia`);
+  }
+  const material = veil.mesh.material;
+  ok(veil.mesh.renderOrder === 1000 && material.transparent && !material.depthTest && !material.depthWrite && !material.fog && !material.toneMapped, "el velo no se dibuja al final, sin profundidad ni niebla");
+  ok(veil.mesh.visible === false, "el velo está visible en reposo");
+  veil.set(0.4, 0.3, 0.2, 1, 1.6, 2);
+  ok(veil.mesh.visible && material.uniforms.veilCover.value === 0.4 && material.uniforms.veilDir.value === 1, "set no lo muestra");
+  veil.set(0, 0, 0, -1, 1.6);
+  ok(veil.mesh.visible === false, "con cover 0 queda visible");
+  veil.dispose();
+  sky.dispose();
+  return "hash, noise y cloudShape son subcadenas del cielo; 6 uniformes compartidos";
+});
+
+check("stage.compiles", () => {
+  const compile = (id) => ({ kind: "compile", id });
+  const upload = (bytes) => ({ kind: "upload", recipe: "estudio", level: 0, part: 0, name: "position", array: new Float32Array(bytes / 4), bytes });
+  const queue = () => [compile("a"), upload(100), compile("b"), compile("c"), upload(100), compile("d")];
+  const names = (tasks) => tasks.map((t) => (t.kind === "compile" ? t.id : "up")).join();
+  ok(names(scene.takeStage(queue(), Infinity)) === "a,up,b,c,up,d", "sin tope cambió");
+  ok(names(scene.takeStage(queue(), Infinity, () => false, 2)) === "a,up,b", `tope 2: ${names(scene.takeStage(queue(), Infinity, () => false, 2))}`);
+  ok(scene.takeStage(queue(), Infinity, () => false, 0).length === 0, "tope 0 tomó tareas");
+  const rest = queue();
+  scene.takeStage(rest, Infinity, () => false, 1);
+  ok(names(rest) === "up,b,c,up,d" || names(rest) === "b,c,up,d", `la cola quedó ${names(rest)}`);
+});
+
+/** The placement loop of `setWorld` as it was before N7 (parents first, `createIsland`, a bridge from each anchor), the reference of the layouts prepared ahead. */
+function placementLoop(world, recipeOf) {
+  const desired = [world.main, ...scene.hubModels(world.main, world.islands), ...world.islands];
+  const ids = new Set(desired.map((agent) => agent.agentId));
+  const islands = new Map(), remaining = [...desired];
+  while (remaining.length) {
+    const index = remaining.findIndex((agent) => !agent.parentId || islands.has(agent.parentId) || !ids.has(agent.parentId));
+    const [agent] = remaining.splice(Math.max(0, index), 1);
+    islands.set(agent.agentId, scene.createIsland(islands, agent, recipeOf(agent), 0));
+  }
+  const routes = new Map();
+  for (const island of islands.values()) {
+    const parent = islands.get(island.anchor ?? "");
+    if (parent) routes.set(JSON.stringify([parent.model.agentId, island.model.agentId].sort()), scene.makeRoute(parent, island));
+  }
+  return { islands, routes };
+}
+const worldOf = (spec, id = "n7") => ({ sessionId: id, title: "", elapsedText: "", stage: null, main: mainModel,
+  islands: spec.map(([agent, parent, team], i) => model(agent, parent, team, i + 1)), archived: 0, activeAgentId: null });
+
+check("preload.same-layout", () => {
+  const nested = roleRecipes.map((_, i) => [`hijo-${i}`, "main", "general"]);
+  roleRecipes.slice(0, 4).forEach((_, i) => nested.push([`nieto-${i}`, `hijo-${i}`, "general"]));
+  const cases = [...Object.entries(FIXTURES), ["nested", nested], ...SEEDS.map((seed) => [`semilla ${seed}`, randomSpec(seed)])];
+  let islandsTotal = 0, steps = 0;
+  for (const [name, spec] of cases) {
+    const world = worldOf(spec);
+    const indexOf = new Map(spec.map(([id], i) => [id, i]));
+    const recipeOf = (agent) => byId.get(agent.agentId === "main" ? "observatorio" : scene.isHub(agent.agentId) ? "plaza"
+      : roleRecipes[indexOf.get(agent.agentId) % roleRecipes.length]);
+    const reference = placementLoop(world, recipeOf);
+    const whole = scene.layoutSession(world, recipeOf, 0);
+    const job = scene.layoutJob(world, recipeOf, 0);
+    let slices = 1;
+    while (!job.step(0.2)) slices++;
+    steps += slices;
+    for (const [label, got] of [["layoutSession", whole], ["layoutJob de 0,2 ms", job.result()]]) {
+      ok(JSON.stringify([...got.islands.keys()]) === JSON.stringify([...reference.islands.keys()]), `${name}: orden de islas de ${label}`);
+      for (const [id, island] of reference.islands) {
+        const mine = got.islands.get(id);
+        ok(mine.center.x === island.center.x && mine.center.y === island.center.y && mine.center.z === island.center.z, `${name}: centro de ${id} (${label})`);
+        ok(mine.anchor === island.anchor && mine.hub === island.hub && mine.recipe === island.recipe && mine.born === island.born, `${name}: ancla o receta de ${id} (${label})`);
+      }
+      ok(JSON.stringify([...got.routes.keys()]) === JSON.stringify([...reference.routes.keys()]), `${name}: puentes de ${label}`);
+      for (const [key, route] of reference.routes) {
+        const mine = got.routes.get(key);
+        ok(mine.from === route.from && mine.to === route.to && mine.points.length === route.points.length
+          && mine.points.every((p, i) => p.x === route.points[i].x && p.y === route.points[i].y && p.z === route.points[i].z), `${name}: puente ${key} (${label})`);
+      }
+    }
+    islandsTotal += reference.islands.size;
+    ok(whole.sig === scene.worldSignature(world) && whole.sessionId === "n7", `${name}: firma o sesión`);
+  }
+  // the signature ignores texts and marks' texts, and moves with ids, parents, teams and recipes
+  const base = worldOf(FIXTURES.b), sig = scene.worldSignature(base);
+  const texts = { ...base, title: "otro", main: { ...base.main, statusText: "x" }, islands: base.islands.map((i) => ({ ...i, timeText: "9 min", tokensText: "1k", statusText: "y", name: "z" })) };
+  ok(scene.worldSignature(texts) === sig, "la firma cambia con los textos");
+  const edit = (change) => scene.worldSignature({ ...base, islands: base.islands.map((agent, i) => (i === 1 ? { ...agent, ...change } : agent)) });
+  for (const change of [{ agentId: "otro" }, { parentId: "architect" }, { team: "game" }, { roleKey: "software-engineer" }]) {
+    ok(edit(change) !== sig, `la firma ignora ${Object.keys(change)}`);
+  }
+  ok(scene.worldSignature({ ...base, islands: base.islands.slice(1) }) !== sig, "la firma ignora una isla que falta");
+  return `${cases.length} sesiones (${islandsTotal} islas), ${steps} tramos de 0,2 ms; centros, anclas y puentes idénticos`;
 });
 
 process.exit(failed ? 1 : 0);

@@ -9,7 +9,7 @@ import {
   MIN_DISTANCE, MIN_ELEVATION, OVERVIEW_DIRECTION, type CameraPose,
 } from "./voxel-camera";
 import type { IslandModel, WorldModel } from "../view-models";
-import type { CreateWorld, RelayEvent, WorldApi } from "../world-api";
+import type { CreateWorld, RelayEvent, TravelDir, WorldApi } from "../world-api";
 import { createVoxelBeam, type VoxelBeamStrip } from "./voxel-beam";
 import { initVoxelDebug } from "./voxel-debug";
 import { islandMeshes, STAGE_BYTES, TINTS, type StageStats } from "./voxel-islands";
@@ -25,6 +25,12 @@ import { voxelKinds, voxelMaterial, voxelTraceMaterial, type VoxelKind } from ".
 import { HUB_RECIPE, recipeId, recipeIds, type Block, type RecipeId } from "./voxel-recipes";
 import { keyPanDelta, lateralAxis, lateralOnly, limitTarget, panExcess, panZone, PAN_REACH, type PanZone } from "./voxel-pan";
 import { createVoxelSky } from "./voxel-sky";
+import { createCloudVeil } from "./voxel-veil";
+import {
+  TRAVEL_COMPILES_PER_FRAME, TRAVEL_HOLD_MAX_MS, TRAVEL_LABELS_PER_FRAME, TRAVEL_PREP_SLICE_MS, tripHoldStart,
+  tripOffset, tripPhase, type Trip, type TripState,
+} from "./voxel-travel";
+import { createPreloader, layoutJob, worldSignature, type LayoutJob, type PreparedWorld } from "./voxel-preload";
 import { applyAtmosphere } from "./voxel-atmosphere";
 import { getAtmosphere, onAtmosphere, setAtmosphere, type AtmosphereId } from "../atmosphere";
 import { islandSurfaces } from "./voxel-surfaces";
@@ -145,9 +151,12 @@ interface Label {
   height: number;
 }
 
+/** HUD zones the DOM labels dodge. N7: `button.voxel-edge` are the edge arrows (tramo A). */
+const RESERVED = ".voxel-corner, .voxel-tools, .voxel-sessions, .voxel-dialog, .voxel-history, .voxel-card, button.voxel-edge";
+
 function fallBack(): WorldApi {
   return {
-    setWorld() {}, relay() {}, focus() {}, setAmbient() {}, setMinimized() {}, requestRender() {}, resize() {}, onPick() {},
+    setWorld() {}, preload() {}, relay() {}, focus() {}, setAmbient() {}, setMinimized() {}, requestRender() {}, resize() {}, onPick() {},
     debug: () => ({ calls: 0, voxels: 0, islands: 0, packets: 0, pulses: 0, expansions: 0, frames: 0, fit: "WebGL no disponible", buildMs: 0 }),
   };
 }
@@ -216,6 +225,9 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   const worldPhase = { value: 0 };
   const sky = createVoxelSky(sunDirection, worldPhase);
   scene.add(sky.mesh);
+  // N7: the cloud bank of a trip between sessions, drawn last and hidden at rest (voxel-veil.ts).
+  const veil = createCloudVeil(sky);
+  scene.add(veil.mesh);
   const batch = new Map<VoxelKind, InstancedMesh>();
   const bucket = new Map<VoxelKind, { block: Block; x: number; y: number; z: number; color: Color }[]>();
   const working = new Color(1, 1, 1);
@@ -293,6 +305,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   const qaWorker = import.meta.env.DEV ? captureParams?.get("qa-worker") ?? null : null;
   // fixes-e: DEV `?qa-stage=all` uploads everything in one frame (the fixes-d behavior, for the hash bisection) and
   // `?qa-prefetch=0` skips the boot preload (so the staged upload of a new island can be watched).
+  // N7 DEV: `?qa-preload=0` ignores the layouts prepared ahead (every trip lays out under the clouds, the cold worst case).
+  const qaPreload = !(import.meta.env.DEV && captureParams?.get("qa-preload") === "0");
   const qaStageAll = import.meta.env.DEV && captureParams?.get("qa-stage") === "all";
   const qaPrefetch = !(import.meta.env.DEV && captureParams?.get("qa-prefetch") === "0");
   const measuredAdds: AddRecord[] = [];
@@ -325,6 +339,22 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   let mode: "overview" | "manual" | "island" = "overview";
   let selectedIsland: string | null = null;
   let flight: { from: CameraPose; to: CameraPose; start: number } | null = null;
+  // N7: a trip between sessions. `tripBase` is the pose its offsets apply to: the camera as it left, then the overview of the
+  // new session (aim() keeps it up to date); `tripWorld` is where it goes; `tripFocus` a focus that arrived before the swap.
+  let trip: Trip | null = null, tripWorld: WorldModel | null = null, tripLayout: LayoutJob | null = null;
+  let tripBase: CameraPose = { target: new Vector3(), offset: new Vector3() };
+  let tripSwapped = false, tripJustSwapped = false, tripSkipDraw = false, tripPrepMs = 0, tripSwapMs = 0;
+  let tripFocus: { id: string | null } | null = null;
+  const tripMeasured = new Set<string>();
+  const tripStats = { phase: "idle" as TripState["phase"] | "idle", cover: 0, dir: 0, swaps: 0, swapCover: -1, lastHoldMs: 0, frames: 0,
+    swapSections: {} as Record<string, number>, log: [] as Record<string, number | string>[] };
+  const recipeOf = (agent: IslandModel) => recipes.get(isHub(agent.agentId) ? HUB_RECIPE : recipeId(agent.roleKey, agent.agentId === "main"))!;
+  // N7: the layouts of the neighbour sessions, prepared ahead in idle time (voxel-preload.ts); it never asks for a frame.
+  const preloader = createPreloader(recipeOf, (run) => {
+    const idle = window.requestIdleCallback as typeof window.requestIdleCallback | undefined;
+    if (idle) idle.call(window, (deadline) => run(deadline.timeRemaining()), { timeout: 1000 });
+    else window.setTimeout(() => run(TRAVEL_PREP_SLICE_MS), 200);
+  }, TRAVEL_PREP_SLICE_MS, (island) => agents.prepareStep(island.model.agentId, island.recipe));
   let lastInput = -Infinity, dragging = false, updatingOrbit = false, orbitMoving = false, followTimer = 0;
   let panZoneAt = "", panList: PanZone = { rects: [], segments: [] };
   const panFrom = new Vector3();
@@ -433,7 +463,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       close ||= pose === "main-close" || pose === "island-close";
     }
     const view = mode === "island" || keepHeading
-      ? camera.position.clone().sub(orbit.target).normalize() : OVERVIEW_DIRECTION;
+      ? (trip ? tripBase.offset.clone() : camera.position.clone().sub(orbit.target)).normalize() : OVERVIEW_DIRECTION;
     const speaker = featured ? undefined : islands.get(focus ?? "")?.center;
     let to: CameraPose;
     if (featured) {
@@ -448,6 +478,11 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
         everything: choice.everything, ids: choice.ids.length };
     }
     orbit.maxDistance = Math.max(MAX_DISTANCE, to.offset.length(), camera.position.distanceTo(orbit.target));
+    if (trip) {
+      // N7: the trip owns the camera; it will end on this pose.
+      tripBase = to;
+      return;
+    }
     const from = { target: orbit.target.clone(), offset: camera.position.clone().sub(orbit.target) };
     const same = from.target.distanceToSquared(to.target) + from.offset.distanceToSquared(to.offset) < 1e-5;
     if (same) return;
@@ -492,6 +527,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   }
 
   function cameraFrame(now: number): boolean {
+    if (trip) return tripFrame(now);
     if (flight) {
       const t = reduced.matches ? 1 : clamp((now - flight.start) / FLIGHT_MS);
       const step = 1 - (1 - t) ** 3;
@@ -523,7 +559,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   }
 
   function autoOrbitEligible(now: number): boolean {
-    return autoOrbitLive() && ambientLive && !flight && !dragging && !orbitMoving && mode !== "island"
+    return autoOrbitLive() && ambientLive && !trip && !flight && !dragging && !orbitMoving && mode !== "island"
       && !(import.meta.env.DEV && useCapturePose) && now - Math.max(lastInput, orbitArmed) >= AUTO_IDLE_MS;
   }
 
@@ -541,9 +577,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   function placeLabels(): void {
     const boxes: DOMRect[] = [];
     const offset = canvas.getBoundingClientRect();
-    const reserved = Array.from(overlay.parentElement?.querySelectorAll(
-      ".voxel-corner, .voxel-tools, .voxel-sessions, .voxel-dialog, .voxel-history, .voxel-card",
-    ) ?? [])
+    const reserved = Array.from(overlay.parentElement?.querySelectorAll(RESERVED) ?? [])
       .map((box) => box.getBoundingClientRect())
       .filter(({ width, height }) => width > 0 && height > 0)
       .map(({ left, top, width, height }) => new DOMRect(left - offset.left, top - offset.top, width, height));
@@ -654,7 +688,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   canvas.addEventListener("click", (event) => {
     const down = pressed;
     pressed = null;
-    if (!down || pickListeners.length === 0 || event.button !== 0 || event.shiftKey || event.ctrlKey || event.metaKey) return;
+    if (!down || trip || pickListeners.length === 0 || event.button !== 0 || event.shiftKey || event.ctrlKey || event.metaKey) return;
     if (Math.hypot(event.clientX - down.x, event.clientY - down.y) > PICK_SLOP) return;
     const id = pickIslandAt(event.clientX, event.clientY);
     if (id !== null) for (const cb of pickListeners) cb(id);
@@ -729,6 +763,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     const keys = ["Home", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "+", "=", "-", "−"];
     if (event.altKey || event.ctrlKey || event.metaKey || !keys.includes(event.key)) return;
     event.preventDefault();
+    if (trip) return; // N7: the trip owns the camera
     manualInput();
     if (event.key === "Home") {
       mode = "overview";
@@ -756,6 +791,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
 
   const picker = new Raycaster();
   canvas.addEventListener("dblclick", (event) => {
+    if (trip) return; // N7: the trip owns the camera
     const rect = canvas.getBoundingClientRect();
     picker.setFromCamera(new Vector2(2 * (event.clientX - rect.left) / rect.width - 1,
       1 - 2 * (event.clientY - rect.top) / rect.height), camera);
@@ -1048,10 +1084,13 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       renderer.shadowMap.needsUpdate = true;
     }
     const focalPixels = height / (2 * Math.tan(MathUtils.degToRad(camera.fov / 2)));
+    // N7: during a trip the detail follows the pose it ends on (or leaves from), so it neither pops while the camera moves nor
+    // depends on the path (a session after a trip draws what the same session loaded directly draws).
+    const eye = trip ? tripBase.target.clone().add(tripBase.offset) : camera.position;
     lodMoving = false;
     for (const [id, island] of islands) {
-      const pixels = focalPixels * Math.max(...island.recipe.footprint) / Math.max(1, island.center.distanceTo(camera.position));
-      const state = meshes.update(id, pixels, now, !reduced.matches, island === focused);
+      const pixels = focalPixels * Math.max(...island.recipe.footprint) / Math.max(1, island.center.distanceTo(eye));
+      const state = meshes.update(id, pixels, now, !reduced.matches && !trip, island === focused, trip !== null);
       lodMoving ||= state.blending;
       if (state.changedShadow) renderer.shadowMap.needsUpdate = true;
     }
@@ -1193,16 +1232,26 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     }
     // A cadence timer owns one slot even if rAF stamps the callback before its deadline.
     if (cadence && slot === nextFrameAt) nextFrameAt += 1000 / cadence;
-    const measuring = measureBuild || currentAdd !== null;
+    const measuring = measureBuild || currentAdd !== null || trip !== null;
     const started = performance.now();
     const interval = lastDrawAt ? started - lastDrawAt : 0;
     lastDrawAt = started;
     const moving = cameraFrame(now);
+    if (tripSkipDraw) {
+      // N7: the frame of the swap only takes the new world in; the clouds on screen stay, and the next frame builds it.
+      tripSkipDraw = false;
+      logTripFrame(performance.now() - started, 0, 0, interval);
+      schedule();
+      return;
+    }
     // fixes-e: a slice of the staged upload (buffers and programs of the islands still hidden), before anything draws.
+    // N7: under the clouds the compiles are spread (none in the frame that builds the new world, 6 in each of the next).
+    const compiles = trip ? (tripJustSwapped ? 0 : TRAVEL_COMPILES_PER_FRAME) : Infinity;
+    tripJustSwapped = false;
     const staged = meshes.stage(qaStageAll ? Infinity : STAGE_BYTES, {
       render: (stageScene) => withPixel(() => renderer.render(stageScene, camera)),
       compile: (group) => qaStageAll ? (renderer.compile(group, camera, scene), null) : renderer.compileAsync(group, camera, scene),
-    });
+    }, compiles);
     const stageMs = measuring ? performance.now() - started : 0;
     if (staged.promoted) worldDirty = labelsDirty = true;
     // fixes-e: an island's walk (its spots and loop, 4–16 ms) is worked out from its second hidden frame, one step per frame,
@@ -1215,6 +1264,9 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
         break;
       }
     }
+    // N7: under the clouds, the walks of the islands already up close: one step per frame, and their characters wait for it.
+    const walking = trip && tripSwapped ? pendingWalks()[0] : undefined;
+    if (walking) agents.prepareStep(walking.model.agentId, walking.recipe);
     const addShown = currentAdd?.ids.every((id) => !islands.has(id) || meshes.ready(id)) ?? false;
     // F10b: the living world hangs off the same phase as the water (12 steps per second, 0 without the ambient).
     // fixes-e: worldClocks() says what each switch stops.
@@ -1242,10 +1294,10 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       + [...batch.values()].reduce((total, mesh) => total + mesh.count, 0)
       + [...islands.values()].reduce((total, island) => total + island.recipe.blocks.length / 4, 0);
     life.update(t, lifts, shownLevel, worldLive);
-    agents.update([...islands].filter(([, island]) => island.hub === null)
+    agents.update([...islands].filter(([id, island]) => island.hub === null && (!trip || agents.prepared(id, island.recipe)))
       .map(([id, { model: agent, recipe, center, building }]) => ({ id, model: agent, recipe, center, building })),
       lifts, shownLevel, t, clocks.agents);
-    if (labelsDirty || building) placeLabels();
+    if ((labelsDirty || building) && !(trip && tripStats.cover >= 1)) placeLabels();
     // F10a: 12 steps per second, so the fake clock's ±3 ms between runs lands on the same frame (motion sheets).
     phase.value = t;
     worldPhase.value = clocks.world;
@@ -1265,6 +1317,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       }
       if (currentAdd) recordAddFrame({ stageMs, buildMs: build, submitMs, totalMs: stageMs + build + submitMs,
         bytes: staged.bytes, tasks: staged.tasks, intervalMs: interval }, layout, addShown);
+      if (trip) logTripFrame(stageMs, build, submitMs, interval);
     }
     calls = renderer.info.render.calls;
     frames++;
@@ -1339,13 +1392,15 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     }
   }
 
-  function setWorld(next: WorldModel | null): void {
-    if (!meshReady) {
-      latestWorld = next;
-      if (!meshError) pending.push(() => setWorld(next));
-      return;
-    }
+  /** N7: `adopted` is a layout worked out ahead (the cache or the trip's job): the same islands, order and bridges as placing them here. */
+  function applyWorld(next: WorldModel | null, adopted: PreparedWorld | null = null): void {
     const started = performance.now();
+    const laps: Record<string, number> = {};
+    let lapAt = started;
+    const lap = (name: string) => { // N7: the sections of the swap frame, for adopted layouts only
+      if (adopted) laps[name] = (laps[name] ?? 0) + performance.now() - lapAt;
+      lapAt = performance.now();
+    };
     const same = next?.sessionId === model?.sessionId;
     const previousFocus = model?.activeAgentId;
     if (!same) {
@@ -1379,6 +1434,22 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     }
     const animatedNow = ambient && fps > 0 && !reduced.matches && !minimized;
     const remaining = [...desired];
+    if (adopted) {
+      const current = new Map(desired.map((agent) => [agent.agentId, agent]));
+      for (const [id, placed] of adopted.islands) {
+        const agent = current.get(id)!;
+        marks.set(id, markEvent(undefined, undefined, agent.mark === "done", started, animatedNow));
+        islands.set(id, { ...placed, model: agent, born: started });
+        (currentAdd ??= { ids: [], layoutMs: 0, frames: [] }).ids.push(id);
+        marksChanged = true;
+        lap("adopt");
+        if (placed.hub === null) showLabel(agent);
+        lap("labels");
+      }
+      for (const [key, route] of adopted.routes) routes.set(key, route);
+      remaining.length = 0;
+      lap("adopt");
+    }
     // Place first-time descendants after their known parents, even when the backend sends them out of order.
     while (remaining.length) {
       const index = remaining.findIndex((agent) => !agent.parentId || islands.has(agent.parentId) || !desiredIds.has(agent.parentId));
@@ -1400,7 +1471,9 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       layoutVersion++;
       rebuildRoutes();
       meshes.reconcile(islands);
+      lap("reconcile");
       life.setRecipes([...islands].map(([id, { recipe, center }]) => ({ id, recipe, center })));
+      lap("life");
       worldDirty = treeDirty = true;
       measureBuild = true;
     }
@@ -1408,6 +1481,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     const cameraChanged = geometryChanged || previousFocus !== next?.activeAgentId;
     if (mode === "island" && !islands.has(selectedIsland ?? "")) mode = "overview";
     if (cameraChanged && (mode === "overview" || (import.meta.env.DEV && useCapturePose))) aim(!same, same);
+    lap("aim");
+    if (adopted) tripStats.swapSections = laps;
     if (geometryChanged) {
       syncCamera();
       labelsDirty = true;
@@ -1419,11 +1494,166 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     } else if (labelsDirty && !raf && !minimized && !document.hidden) placeLabels();
   }
 
+  // --- N7: the trip between sessions (voxel-travel.ts) and the layouts prepared ahead (voxel-preload.ts) ---
+
+  /** The layout of `world` when it is ready: the cache, or the trip's own job stepped `budgetMs`; null while it is not. */
+  const canTravel = () => !reduced.matches && !document.hidden && !minimized && model !== null;
+
+  function layoutFor(world: WorldModel, budgetMs: number): PreparedWorld | null {
+    const sig = worldSignature(world);
+    const hit = preloader.get(world);
+    if (hit) return hit;
+    if (tripLayout?.sig !== sig) tripLayout = layoutJob(world, recipeOf, performance.now());
+    return tripLayout.step(budgetMs) ? tripLayout.result() : null;
+  }
+
+  function startTrip(next: WorldModel, dir: TravelDir, from?: TripState): void {
+    const now = performance.now();
+    if (!trip) {
+      tripBase = { target: orbit.target.clone(), offset: camera.position.clone().sub(orbit.target) };
+      orbit.enabled = false;
+      flight = autoOrbit = null;
+      orbitMoving = false;
+      cancelFollow();
+    }
+    trip = { dir, outStart: now, outFrom: from?.cover ?? 0, outSlide: from?.slide, outRise: from?.rise, swapAt: null, inStart: null };
+    tripWorld = next;
+    tripSwapped = false;
+    tripLayout = tripFocus = null;
+    tripStats.dir = dir;
+    tripStats.phase = "out";
+    preloader.stats[preloader.get(next) ? "hits" : "misses"]++;
+    lastSceneActivityAt = now;
+    schedule();
+  }
+
+  /** Ends the trip. `swap`: finish it first (a hidden window, reduced motion), so the destination is what is shown. */
+  function stopTrip(swap: boolean): void {
+    if (!trip) return;
+    if (swap && !tripSwapped && tripWorld) swapWorld(layoutFor(tripWorld, Infinity)!, performance.now());
+    trip = tripWorld = tripLayout = null;
+    tripSwapped = tripSkipDraw = false;
+    tripStats.phase = "idle";
+    tripStats.cover = 0;
+    veil.set(0, 0, 0, 1, camera.aspect);
+    overlay.style.opacity = "";
+    orbit.enabled = true;
+    applyPose(tripBase);
+    worldDirty = treeDirty = labelsDirty = true;
+    schedule();
+  }
+
+  /** One record per frame of the trip, as the adds (the last 240). */
+  function logTripFrame(stageMs: number, buildMs: number, submitMs: number, intervalMs: number): void {
+    tripStats.frames++;
+    tripStats.log.push({ phase: tripStats.phase, cover: tripStats.cover, stageMs, buildMs, submitMs,
+      totalMs: stageMs + buildMs + submitMs, prepMs: tripPrepMs, intervalMs });
+    if (tripStats.log.length > 240) tripStats.log.shift();
+  }
+
+  /** The islands close enough to show their character whose walk is not worked out yet (4–16 ms each, in two steps). */
+  const pendingWalks = (): Island[] => [...islands].filter(([id, island]) => {
+    if (island.hub !== null || agents.prepared(id, island.recipe)) return false;
+    const level = shownLevel(id);
+    return level !== undefined && level !== "far";
+  }).map(([, island]) => island);
+
+  /** The frame of the swap (H0): adopts the layout; the next one builds the instances, and compiles, walks and signs follow under the clouds. */
+  function swapWorld(layout: PreparedWorld, now: number): void {
+    const next = tripWorld!, began = performance.now();
+    tripSwapped = tripJustSwapped = tripSkipDraw = true;
+    trip!.swapAt = now;
+    tripStats.swaps++;
+    tripStats.swapCover = 1;
+    preloader.take(next.sessionId);
+    tripLayout = null;
+    tripMeasured.clear();
+    applyWorld(next, layout);
+    if (tripFocus) api.focus(tripFocus.id);
+    tripFocus = null;
+    if (import.meta.env.DEV) (window as unknown as { __aoScene?: { onSwap?: () => void } }).__aoScene?.onSwap?.();
+    tripSwapMs = performance.now() - began;
+  }
+
+  /** Measures the signs never shown, `count` per frame, so the first visible frame does not pay for their text. */
+  function measureLabels(count: number): void {
+    const todo = [...labels].filter(([id, { width }]) => !tripMeasured.has(id) && !width).slice(0, count);
+    for (const [, { root }] of todo) root.style.display = "";
+    for (const [id, label] of todo) {
+      label.width = label.root.offsetWidth;
+      label.height = label.root.offsetHeight;
+      label.root.style.display = "none";
+      tripMeasured.add(id);
+    }
+  }
+
+  function tripFrame(now: number): boolean {
+    const t = trip!, holdStart = tripHoldStart(t), prep = performance.now();
+    tripSwapMs = 0;
+    if (!tripSwapped) {
+      // Cold: the layout is worked out in slices of 4 ms during out and hold; late in the hold it is finished at once.
+      const layout = layoutFor(tripWorld!, now - holdStart > TRAVEL_HOLD_MAX_MS - 300 ? Infinity : TRAVEL_PREP_SLICE_MS);
+      if (layout && now >= holdStart) swapWorld(layout, now);
+    } else measureLabels(TRAVEL_LABELS_PER_FRAME);
+    tripPrepMs = performance.now() - prep - tripSwapMs;
+    const ready = tripSwapped && meshes.stageStats().hidden.length === 0 && pendingWalks().length === 0 && [...labels].every(([id, { width }]) => width > 0 || tripMeasured.has(id));
+    const state = tripPhase(t, now, ready);
+    if (state.phase === "in" && tripStats.phase !== "in") tripStats.lastHoldMs = now - holdStart;
+    tripStats.phase = state.phase;
+    tripStats.cover = state.cover;
+    if (state.phase === "done") {
+      stopTrip(false);
+      return false;
+    }
+    veil.set(state.cover, state.slide, state.rise, t.dir, camera.aspect, quantize(now / 1000));
+    // the signs fade out before the clouds are thick, and come back once they thin out
+    const fade = Math.min(1, Math.max(0, (state.cover - 0.3) / 0.65));
+    overlay.style.opacity = state.cover > 0 ? String(1 - fade * fade * (3 - 2 * fade)) : "";
+    applyPose(tripOffset(tripBase, state.slide, state.rise));
+    return true;
+  }
+
+  function setWorld(next: WorldModel | null, travel?: TravelDir): void {
+    if (!meshReady) {
+      latestWorld = next;
+      if (!meshError) pending.push(() => setWorld(next));
+      return;
+    }
+    if (trip) {
+      if (!next) stopTrip(false); // the world is gone: the trip is cancelled
+      else if (!tripSwapped) {
+        // Not swapped yet: only the destination changes (a new arrow, or a delta of the destination), one swap in all.
+        tripWorld = next;
+        return;
+      } else if (next.sessionId !== model?.sessionId) {
+        // Another session while it was coming down: chain from the cover and the camera it is at.
+        const state = tripPhase(trip, performance.now(), true);
+        if (travel && canTravel()) startTrip(next, travel, state);
+        else stopTrip(false);
+        if (trip) return;
+      }
+    } else if (travel && next && model && next.sessionId !== model.sessionId && canTravel()) {
+      startTrip(next, travel);
+      return;
+    }
+    applyWorld(next);
+  }
+
+  function preload(models: WorldModel[]): void {
+    if (!qaPreload) return;
+    if (!meshReady) {
+      if (!meshError) pending.push(() => preload(models));
+      return;
+    }
+    preloader.request(models.filter((m) => m.sessionId !== model?.sessionId));
+  }
+
   function relay(event: RelayEvent): void {
     if (!meshReady) {
       if (!meshError) pending.push(() => relay(event));
       return;
     }
+    if (trip && !tripSwapped) return; // N7: the destination's events do not animate the world that is leaving
     const started = measureBuild ? performance.now() : 0;
     const from = islands.get(event.fromAgentId);
     const to = islands.get(event.toAgentId);
@@ -1561,11 +1791,16 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
 
   const api: WorldApi = {
     setWorld,
+    preload,
     relay,
     focus(id) {
       if (!meshReady) {
         latestFocus = id;
         if (!meshError) pending.push(() => api.focus(id));
+        return;
+      }
+      if (trip && !tripSwapped) {
+        tripFocus = { id }; // N7: it belongs to the destination; applied right after the swap
         return;
       }
       if (focus === id) return;
@@ -1624,6 +1859,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   });
   window.addEventListener("pagehide", (event) => {
     if (!event.persisted) {
+      preloader.clear();
+      veil.dispose();
       cancelFollow();
       cancelFrame();
       orbit.dispose();
@@ -1644,7 +1881,10 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     schedule();
   });
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden) cancelFrame();
+    if (document.hidden) {
+      stopTrip(true);
+      cancelFrame();
+    }
     else schedule();
   });
   onMotion((prefs) => {
@@ -1654,6 +1894,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     schedule();
   });
   reduced.addEventListener("change", () => {
+    if (reduced.matches) stopTrip(true);
     autoOrbit = null;
     if (reduced.matches) {
       completeMotion();
@@ -1908,7 +2149,10 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   try {
     // Start the links while the worker generates recipes, before any draw waits for them.
     const beforeCompile = performance.now();
-    withGraphicsSamples(() => meshes.precompile(geometry, () => renderer.compile(scene, camera)));
+    withGraphicsSamples(() => meshes.precompile(geometry, () => {
+      veil.mesh.visible = true; // N7: the cloud bank's program is linked here too, not on the first trip
+      try { renderer.compile(scene, camera); } finally { veil.mesh.visible = false; }
+    }));
     // fixes-e: the step scene's one program, so the first staged upload does not compile.
     renderer.compile(meshes.stageScene, camera);
     precompileMs = performance.now() - beforeCompile;
@@ -1926,6 +2170,11 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       focus: api.focus,
       relay: api.relay,
       setMotion,
+      /** N7: draws once more with everything marked dirty, so two routes to the same state end on the same frame. */
+      redraw() {
+        worldDirty = treeDirty = labelsDirty = true;
+        schedule();
+      },
       // F10b: `lift` holds every island at that elevation, whatever the switches say (texture check).
       setMotionOverride(next: { lift?: number }) {
         motionOverride = { ...next };
@@ -1994,6 +2243,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
         relayTimes,
         staging: meshes.stageStats(),
         clocks: { phase: clocks.phase, world: clocks.world, wind: clocks.wind },
+        recipes: [...islands].map(([id, { recipe, center }]) => ({ agentId: id, recipeId: recipe.id, x: center.x, z: center.z })),
         heights: [...islands].map(([id, i]) => ({ id, recipeId: i.recipe.id, height: i.recipe.top - i.recipe.bottom })),
         mainScreen: (() => {
           const main = islands.get(model?.main.agentId ?? "");
@@ -2036,6 +2286,9 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
             rest: rest ? [rest[0], rest.at(-1)!] : null, offsets: rest ? route.points.map((p, i) => p.y - rest[i]) : null };
         }),
         lifts: Object.fromEntries(lifts),
+        // N7: the trip (phase `idle` at rest) and the layouts prepared ahead.
+        travel: { ...tripStats, target: tripWorld?.sessionId ?? null, session: model?.sessionId ?? null, veilVisible: veil.mesh.visible },
+        preload: { cached: preloader.size(), pending: preloader.pending(), ...preloader.stats },
         wind: wind.value,
         ...life.stats(),
         agents: agents.stats(camera, height),
@@ -2056,7 +2309,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
           coasting: orbitMoving,
           pan: { reach: PAN_REACH, excess: panExcess(rectsNow(), orbit.target), rects: rectsNow().rects, segments: rectsNow().segments },
         },
-        settled: meshReady && meshes.pending() === 0 && !flight && !orbitMoving && !lodMoving && queued.length === 0 && pulsesUntil.size === 0
+        settled: meshReady && meshes.pending() === 0 && !trip && !flight && !orbitMoving && !lodMoving && queued.length === 0 && pulsesUntil.size === 0
           && eventsActive === 0 && !events.busy()
           && ![...islands.values()].some((island) => island.building !== null)
           && ![...routes.values()].some((route) => route.building !== null),

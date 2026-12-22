@@ -61,22 +61,26 @@ export function stageTasks(recipe: Meshed, uploaded: (array: ArrayBufferView) =>
 
 /**
  * Takes tasks off the front of `queue` while their bytes stay within `budget`, and at least one. `compile` tasks and
- * the uploads `done` reports cost nothing (the done ones are dropped, not returned).
+ * the uploads `done` reports cost nothing (the done ones are dropped, not returned). N7: `maxCompiles` stops at the
+ * compile task that would be one past that many (a trip spreads the compiles over frames, under the clouds).
  */
-export function takeStage(queue: StageTask[], budget: number, done: (task: StageTask) => boolean = () => false): StageTask[] {
+export function takeStage(queue: StageTask[], budget: number, done: (task: StageTask) => boolean = () => false,
+  maxCompiles = Infinity): StageTask[] {
   const taken: StageTask[] = [];
-  let bytes = 0;
+  let bytes = 0, compiles = 0;
   while (queue.length) {
     const task = queue[0];
     if (task.kind === "upload" && done(task)) {
       queue.shift();
       continue;
     }
+    if (task.kind === "compile" && compiles >= maxCompiles) break;
     const cost = task.kind === "upload" ? task.bytes : 0;
     if (taken.length && bytes + cost > budget) break;
     queue.shift();
     taken.push(task);
     bytes += cost;
+    if (task.kind === "compile") compiles++;
   }
   return taken;
 }
@@ -311,9 +315,9 @@ export function islandMeshes(scene: Scene, surfaces: ReturnType<typeof islandSur
      * One frame of the staged upload: takes up to `budget` bytes (and at least one task) off the queue, urgent first,
      * then adds to the scene every island whose program is compiled and whose recipe is up.
      */
-    stage(budget: number, io: StageIo): { tasks: number; bytes: number; promoted: number } {
+    stage(budget: number, io: StageIo, maxCompiles = Infinity): { tasks: number; bytes: number; promoted: number } {
       let bytes = 0, count = 0, promoted = 0;
-      for (const task of takeStage(urgent.length ? urgent : background, budget, taskDone)) {
+      for (const task of takeStage(urgent.length ? urgent : background, budget, taskDone, maxCompiles)) {
         count++;
         if (task.kind === "compile") {
           const instance = instances.get(task.id);
@@ -369,14 +373,15 @@ export function islandMeshes(scene: Scene, surfaces: ReturnType<typeof islandSur
       const current = instances.get(id)?.current;
       return current === undefined ? undefined : steps[current];
     },
-    update(id: string, pixels: number, now: number, animate: boolean, shadow: boolean) {
+    /** `fresh` (N7, under the clouds): picks the level as a first draw would, without the hysteresis of the one it had. */
+    update(id: string, pixels: number, now: number, animate: boolean, shadow: boolean, fresh = false) {
       const instance = instances.get(id)!;
       instance.pixels = pixels;
       const previous = instance.current;
       if (instance.outgoing !== null && (!animate || now - instance.started >= blendMs)) instance.outgoing = null;
       if (instance.outgoing === null) {
         // A close view spends full geometry on its focus island.
-        const next = pickDetail(pixels, previous, shadow);
+        const next = pickDetail(pixels, fresh ? undefined : previous, shadow);
         instance.current = next;
         if (animate && previous !== undefined && previous !== next) {
           instance.outgoing = previous;

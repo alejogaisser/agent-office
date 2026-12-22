@@ -582,6 +582,8 @@ export function createAgents(scene: Scene, geometry: BufferGeometry) {
       halves.delete(id);
       return true;
     },
+    /** N7: the walk of island `id` is worked out, so drawing its character costs nothing extra. */
+    prepared: (id: string, recipe: MeshedRecipe): boolean => prepared.get(recipe)?.has(id) ?? false,
     /** fixes-e: the recipe's walkable cells, ahead of any island that uses it (boot). */
     warm(recipe: MeshedRecipe): void {
       cachedCells(recipe);
