@@ -64,7 +64,10 @@ pub fn read_sessions(
         }
         Err(err) => return Err(err.kind().into()),
     };
-    let paths = discover(entries, &mut stats, None);
+    let paths = discover(entries, &mut stats, None)
+        .into_iter()
+        .map(|(path, id, _)| (path, id))
+        .collect();
     let threads = read_threads(paths, now_ms, &mut stats);
     let sessions = assemble(threads.values(), now_ms, cfg);
     Ok((snapshot(now_ms, sessions), stats))
@@ -163,11 +166,12 @@ fn rollout_id(name: &str) -> Option<&str> {
     (line::uuid(id) && line::utc_timestamp(&timestamp).is_some()).then_some(id)
 }
 
+/// Rollouts by name and date, each with the metadata of its only stat.
 fn discover(
     root_entries: ReadDir,
     stats: &mut ReadStats,
     cutoff: Option<i64>,
-) -> Vec<(PathBuf, String)> {
+) -> Vec<(PathBuf, String, Metadata)> {
     let mut paths = Vec::new();
     for (year_path, year) in dated_dirs(root_entries, 4, stats) {
         if cutoff.is_some_and(|cutoff| !incremental::recent_day(year, 12, 31, cutoff)) {
@@ -209,12 +213,12 @@ fn discover(
                         continue;
                     };
                     let path = entry.path();
-                    if stats
+                    if let Some(meta) = stats
                         .recover(metadata(&path))
                         .flatten()
-                        .is_some_and(|meta| meta.is_file() && !is_link(&meta))
+                        .filter(|meta| meta.is_file() && !is_link(meta))
                     {
-                        paths.push((path, id.to_owned()));
+                        paths.push((path, id.to_owned(), meta));
                     }
                 }
             }
@@ -1018,7 +1022,10 @@ mod tests {
         put(root.path(), "02", survivor);
 
         let mut stats = ReadStats::default();
-        let paths = discover(fs::read_dir(root.path()).unwrap(), &mut stats, None);
+        let paths: Vec<_> = discover(fs::read_dir(root.path()).unwrap(), &mut stats, None)
+            .into_iter()
+            .map(|(path, id, _)| (path, id))
+            .collect();
         assert_eq!(paths.len(), 2);
         fs::rename(source.parent().unwrap(), root.path().join("archived")).unwrap();
         let threads = read_threads(paths, i64::MAX, &mut stats);
