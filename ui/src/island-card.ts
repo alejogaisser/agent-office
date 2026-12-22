@@ -36,6 +36,11 @@ type Def = AgentCard | "loading";
 
 const kb = (bytes: number): string => `${(bytes / 1024).toFixed(1).replace(".", ",")} KB`;
 
+/** Writes only what changed: setting the same text again still dirties the layout of the whole card. */
+function setText(node: HTMLElement, text: string): void {
+  if (node.textContent !== text) node.textContent = text;
+}
+
 export class IslandCard {
   private model: IslandCardModel | null = null;
   private def: Def | null = null;
@@ -100,6 +105,8 @@ export class IslandCard {
     if (!this.model || m.islandId !== this.model.islandId) return;
     const sig = JSON.stringify(m);
     if (sig === this.sig) return;
+    // the same delta repaints the HUD and the signs: their pending layout is not the card's cost
+    if (import.meta.env.DEV) this.box?.getBoundingClientRect();
     const started = performance.now();
     this.sig = sig;
     this.model = m;
@@ -182,17 +189,21 @@ export class IslandCard {
     const box = this.box;
     if (!m || !box) return;
     const p = this.parts;
-    box.dataset.mark = m.mark;
-    p.mark.textContent = MARKS[m.mark];
-    p.title.textContent = m.title;
-    p.meta.textContent = `${m.statusText} · ${m.timeText} · ${m.tokensText}`;
+    if (box.dataset.mark !== m.mark) box.dataset.mark = m.mark;
+    setText(p.mark, MARKS[m.mark]);
+    setText(p.title, m.title);
+    setText(p.meta, `${m.statusText} · ${m.timeText} · ${m.tokensText}`);
     const def = this.def;
     const card = def && def !== "loading" ? def : null;
-    p.what.textContent = m.kind === "main" ? TEXT.main : this.whatText(def);
+    setText(p.what, m.kind === "main" ? TEXT.main : this.whatText(def));
     const models = [card?.model ? `${card.model} en el plugin` : null, m.usedModel ? `${m.usedModel} en uso` : null].filter(Boolean);
-    p.model.textContent = models.length ? models.join(" · ") : "Sin dato todavía";
-    p.skills.replaceChildren(...(m.skills.length ? m.skills.map((s) => el("span", "voxel-card__skill", s)) : [el("span", "voxel-card__none", TEXT.noSkills)]));
-    p.skillsNote.textContent = m.skillsPartial ? TEXT.partial : "";
+    setText(p.model, models.length ? models.join(" · ") : "Sin dato todavía");
+    const skills = JSON.stringify(m.skills);
+    if (p.skills.dataset.sig !== skills) {
+      p.skills.dataset.sig = skills;
+      p.skills.replaceChildren(...(m.skills.length ? m.skills.map((s) => el("span", "voxel-card__skill", s)) : [el("span", "voxel-card__none", TEXT.noSkills)]));
+    }
+    setText(p.skillsNote, m.skillsPartial ? TEXT.partial : "");
     p.skillsNote.hidden = !m.skillsPartial;
     this.paintPrompt(card);
   }
