@@ -716,11 +716,12 @@ body:has(.voxel-canvas) dialog.odialog .oactions::before {
   z-index: 7;
   left: 16px;
   top: 16px;
-  display: grid;
+  display: flex;
+  flex-direction: column;
   gap: var(--space-3);
   width: min(360px, calc(100vw - 32px));
   max-height: calc(100vh - 200px);
-  overflow: auto;
+  overflow: hidden;
   padding: 9px 12px;
   border: 1px solid var(--line-strong);
   border-radius: 0;
@@ -734,6 +735,22 @@ body:has(.voxel-canvas) dialog.odialog .oactions::before {
 
 .voxel-card :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 
+/* Only the body scrolls: the head, the meta line and the footnotes are always in view. The bottom padding and the fade keep a line from being cut in half at the edge. */
+.voxel-card__head,
+.voxel-card__meta,
+.voxel-card__foot { flex: none; }
+.voxel-card__body {
+  display: grid;
+  align-content: start;
+  gap: var(--space-3);
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding-bottom: 14px;
+  -webkit-mask-image: linear-gradient(to bottom, var(--text) calc(100% - 14px), transparent);
+  mask-image: linear-gradient(to bottom, var(--text) calc(100% - 14px), transparent);
+}
+.voxel-card__foot { display: grid; gap: var(--space-1); }
 .voxel-card__head { display: flex; align-items: baseline; gap: 6px; }
 .voxel-card__mark { color: var(--voxel-wait); }
 .voxel-card[data-mark="work"] .voxel-card__mark { color: var(--accent-strong); }
@@ -768,9 +785,7 @@ body:has(.voxel-canvas) dialog.odialog .oactions::before {
 
 .voxel-card__summary { color: var(--text); cursor: pointer; }
 .voxel-card__prompt {
-  max-height: 40vh;
   margin: var(--space-2) 0 0;
-  overflow: auto;
   border-top: var(--hair) solid var(--line);
   padding-top: var(--space-2);
   color: var(--text-2);

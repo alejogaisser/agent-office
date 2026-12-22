@@ -12,7 +12,7 @@ const MARKS = { work: "●", wait: "○", done: "✓" } as const;
 const TEXT = {
   loading: "Leyendo el plugin…",
   main: "El agente principal de la sesión. No tiene definición en un plugin.",
-  builtin: "Agente integrado de Claude Code: no tiene definición en un plugin.",
+  builtin: "No viene de un plugin: es un agente integrado de Claude Code o uno de usuario o de proyecto.",
   missing: "No encontré su definición en los plugins instalados.",
   unreadable: "No pude leer su definición.",
   notInstalled: "Su plugin no está instalado.",
@@ -49,7 +49,7 @@ export class IslandCard {
   private box: HTMLElement | null = null;
   private parts!: {
     mark: HTMLElement; title: HTMLElement; meta: HTMLElement; what: HTMLElement; model: HTMLElement;
-    skills: HTMLElement; skillsNote: HTMLElement; prompt: HTMLElement;
+    skills: HTMLElement; skillsNote: HTMLElement; prompt: HTMLElement; foot: HTMLElement;
   };
 
   constructor(private readonly root: HTMLElement, private readonly fetchDef: Fetcher) {}
@@ -149,19 +149,25 @@ export class IslandCard {
     const skills = el("div", "voxel-card__skills");
     const skillsNote = el("p", "voxel-card__note");
     const prompt = el("div", "voxel-card__sec");
-    const box = el("section", "voxel-card");
-    box.setAttribute("role", "dialog");
-    box.setAttribute("aria-modal", "false");
-    box.setAttribute("aria-labelledby", "voxel-card-title");
-    box.append(
-      head, meta,
+    const foot = el("div", "voxel-card__foot");
+    foot.hidden = true;
+    // the head, the meta line and the footnotes stay put; only the body scrolls
+    const body = el("div", "voxel-card__body");
+    body.append(
       this.section("Qué hace", what),
       this.section("Modelo", model),
       this.section("Skills usadas", skills, skillsNote),
       prompt,
     );
+    const box = el("section", "voxel-card");
+    box.setAttribute("role", "dialog");
+    box.setAttribute("aria-modal", "false");
+    box.setAttribute("aria-labelledby", "voxel-card-title");
+    box.append(
+      head, meta, body, foot,
+    );
     this.box = box;
-    this.parts = { mark, title, meta, what, model, skills, skillsNote, prompt };
+    this.parts = { mark, title, meta, what, model, skills, skillsNote, prompt, foot };
     this.root.replaceChildren(box);
   }
 
@@ -206,9 +212,12 @@ export class IslandCard {
   /** The prompt block exists only for a definition that came back with a prompt; its text is set on first unfolding. */
   private paintPrompt(card: AgentCard | null): void {
     const host = this.parts.prompt;
+    const foot = this.parts.foot;
     if (!card || card.status !== "ok" || card.prompt === null) {
       host.replaceChildren();
       host.hidden = true;
+      foot.replaceChildren();
+      foot.hidden = true;
       return;
     }
     if (!host.hidden && host.firstChild && host.dataset.bytes === String(card.promptBytes)) return;
@@ -232,6 +241,8 @@ export class IslandCard {
     });
     const notes = [card.plugin ? `De ${card.plugin}${card.version ? ` ${card.version}` : ""}, solo lectura.` : null, card.promptTruncated ? TEXT.truncated : null]
       .filter((x): x is string => x !== null);
-    host.replaceChildren(details, ...notes.map((n) => el("p", "voxel-card__note", n)));
+    host.replaceChildren(details);
+    foot.replaceChildren(...notes.map((n) => el("p", "voxel-card__note", n)));
+    foot.hidden = notes.length === 0;
   }
 }

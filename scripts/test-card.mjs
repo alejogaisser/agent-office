@@ -334,7 +334,7 @@ const cases = {
       await page.clock.runFor(300);
       const c = await card(page);
       expect(c && c.title.startsWith("Tester"), `ficha: ${JSON.stringify(c?.title)}`);
-      expect(c.text.includes("Agente integrado de Claude Code: no tiene definición en un plugin."), "falta el texto de integrado");
+      expect(c.text.includes("No viene de un plugin: es un agente integrado de Claude Code o uno de usuario o de proyecto."), "falta el texto de integrado");
       expect(!(await page.evaluate(() => document.querySelector(".voxel-card__details") !== null)), "tiene sección Prompt");
       privacy(c);
     } finally { await context.close(); }

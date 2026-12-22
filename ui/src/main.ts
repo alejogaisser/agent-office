@@ -6,6 +6,7 @@
 // Elements it expects in index.html (found by id; any missing one is created at the end of <body>):
 //   canvas#scene, #overlay, #hud, #chat, main#view (the layer, hidden by default), #notices (live region,
 //   banner and note) and, optional, #empty (the «no hay sesiones» text).
+import { visibleDelta, visibleSnapshot } from "./session-presentation";
 import "./theme"; // v3: the design tokens become CSS custom properties first, before anything draws.
 import "./styles.css";
 import {
@@ -419,7 +420,9 @@ window.addEventListener("resize", () => world.resize());
 
 // ---- deltas, snapshot, window state ----
 
-function onDeltaMsg(d: Delta): void {
+function onDeltaMsg(received: Delta): void {
+  const d = visibleDelta(received);
+  if (!d) return;
   if (isHidden()) {
     store.pendingHandoffs = [];
     return;
@@ -443,7 +446,7 @@ function onDeltaMsg(d: Delta): void {
 }
 
 async function reloadSnapshot(): Promise<void> {
-  store.load(await getSnapshot());
+  store.load(visibleSnapshot(await getSnapshot()));
   feed.invalidate();
   const sel = store.selected();
   for (const s of store.sessions.values()) sayPermission(s, true); // what already waits is not news

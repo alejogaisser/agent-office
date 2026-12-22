@@ -1078,6 +1078,7 @@ impl Session {
             story_rev: self.story.rev(),
             role_totals: totals.into_values().collect(),
             context: crate::context::context_view(self.main.tokens.context, self.main.model.as_deref()),
+            provider: None,
         };
         (header, agents)
     }
