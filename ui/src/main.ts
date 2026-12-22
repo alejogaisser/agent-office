@@ -12,6 +12,7 @@ import "./styles.css";
 import {
   dismissSession,
   focusClaude,
+  getAgentCard,
   getAmbientFps,
   getQuota,
   getSnapshot,
@@ -27,6 +28,7 @@ import {
 } from "./ipc";
 import { createChat } from "./chat";
 import { createHud } from "./hud";
+import { IslandCard } from "./island-card"; // N2
 import { createWorld } from "./scene";
 import { ControlUi } from "./control"; // S13
 import { OptionsTab } from "./options";
@@ -37,7 +39,7 @@ import { StoryFeed } from "./story-feed";
 import type { Delta, QuotaSnapshot, QuotaUpdate, ResourceUsage, SessionView } from "./types";
 import { el } from "./ui-kit";
 import { usagePanel } from "./usage-panel";
-import { cornerModel, hhmm, hotbarModel, islandIdOf, islandRelay, waitDialog, worldModel, type ChatLine, type CornerModel, type WorldModel } from "./view-models";
+import { cornerModel, hhmm, hotbarModel, islandCard, islandIdOf, islandRelay, waitDialog, worldModel, type ChatLine, type CornerModel, type WorldModel } from "./view-models";
 import { isHidden, setMinimized as setWaitsMinimized, syncWaitClock } from "./waits";
 import type { HudHandlers, RelayEvent } from "./world-api";
 
@@ -58,6 +60,24 @@ const world = createWorld(canvas, mount("overlay"));
 const hud = createHud(mount("hud"));
 const chat = createChat(mount("chat"));
 const viewEl = mount("view", "main");
+// N2: the island card lives next to the canvas (inside #stage) so the signs can dodge it
+let cardFetches = 0;
+const cardRoot = document.getElementById("island-card") ?? (canvas.parentElement ?? document.body).appendChild(Object.assign(document.createElement("div"), { id: "island-card" }));
+const card = new IslandCard(cardRoot, (plugin, name) => {
+  cardFetches++;
+  return getAgentCard(plugin, name);
+});
+card.onClose(() => {
+  canvas.focus({ preventScroll: true });
+  world.requestRender(); // the signs may use the corner again: one frame
+});
+function openCard(id: string): void {
+  const m = islandCard(store.selected(), id, Date.now());
+  if (!m) return;
+  card.open(m);
+  world.requestRender();
+}
+world.onPick(openCard);
 let ambientFps = 24; // graphics: fallback if the render setting is unavailable
 let quota: QuotaSnapshot | null = null;
 let resources: ResourceUsage | null = null; // N5
@@ -153,8 +173,15 @@ function updateEmpty(): void {
   empty.hidden = !none && !store.error;
 }
 
+/** N2: the open card follows the data (it closes when its island or the session goes away). */
+function syncCard(): void {
+  const id = card.openId;
+  if (id !== null) card.update(islandCard(store.selected(), id, Date.now()));
+}
+
 function refreshAll(): void {
   syncWorld();
+  syncCard();
   renderHud();
   refreshWaits();
   syncDialog();
@@ -253,6 +280,7 @@ function relays(sel: SessionView, d: Delta): void {
 function selectSession(id: string): void {
   if (store.selectedId === id) return;
   void usageMark("card", id);
+  card.close();
   store.select(id);
   refreshAll();
   void loadHistory();
@@ -292,6 +320,7 @@ function drawLayer(): void {
 }
 
 function openLayer(k: LayerKey): void {
+  card.close(); // N2
   if (layerKey === null) layerOpener = document.activeElement as HTMLElement | null;
   void usageMark("tab", null, k);
   layerKey = k;
@@ -316,9 +345,14 @@ function closeLayer(): void {
 }
 
 document.addEventListener("keydown", (e) => {
-  if (e.key !== "Escape" || layerKey === null || document.querySelector("dialog[open]")) return;
-  e.preventDefault();
-  closeLayer();
+  if (e.key !== "Escape" || document.querySelector("dialog[open]")) return;
+  if (layerKey !== null) {
+    e.preventDefault();
+    closeLayer();
+  } else if (card.openId !== null) {
+    e.preventDefault();
+    card.close(); // N2: no layer and no dialog: Escape closes the island card
+  }
 });
 window.addEventListener("resize", () => world.resize());
 
@@ -469,5 +503,11 @@ if (import.meta.env.DEV) {
     story: () => historyLines(),
     corner: () => lastCorner,
     world: () => lastWorld,
+  };
+  (window as unknown as { __aoCard: unknown }).__aoCard = {
+    timings: () => card.timings(),
+    fetches: () => cardFetches,
+    openId: () => card.openId,
+    open: openCard, // the tests open the cards of islands that are off screen at the fixture's framing
   };
 }

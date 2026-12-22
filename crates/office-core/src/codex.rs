@@ -778,6 +778,7 @@ impl Thread {
             model: self.model.clone(),
             spawn_depth: depth,
             counted_tenths: tokens.counted_tenths(),
+            skills: Vec::new(),
         }
     }
 }
@@ -942,6 +943,7 @@ fn role_totals(agents: &[AgentView]) -> Vec<RoleTotal> {
             done_worked_ms: 0,
             counted_tenths: 0,
             tokens_partial: false,
+            skills: Vec::new(),
         });
         total.calls = total.calls.saturating_add(1);
         total.counted_tenths = total.counted_tenths.saturating_add(agent.counted_tenths);

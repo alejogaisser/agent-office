@@ -168,7 +168,7 @@ pub fn cli_mode() -> Option<i32> {
 
 pub fn run() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![commands::get_snapshot, commands::set_visible, commands::get_ambient_fps, commands::focus_claude, commands::sync_window_state, commands::dismiss_session, commands::get_story, usage::usage_mark,
+        .invoke_handler(tauri::generate_handler![commands::get_snapshot, commands::set_visible, commands::get_ambient_fps, commands::focus_claude, commands::sync_window_state, commands::dismiss_session, commands::get_story, commands::get_agent_card, usage::usage_mark,
             options::get_options_status,
             // codex: consumption summary for the initial view.
             commands::get_quota,
@@ -211,6 +211,8 @@ pub fn run() {
             // codex: the quota worker and detail lookup share the configured transcript root.
             let projects = cfg.claude_dir.join("projects");
             app.manage(commands::QuotaHost::new(threshold));
+            // N2: agent definitions are read on demand from `<claude_dir>/plugins`, off the worker.
+            app.manage(commands::AgentCards { claude_dir: cfg.claude_dir.clone(), cache: Default::default() });
             let (tx, rx) = channel();
             if worker::start_quota(app.handle().clone(), projects, threshold, tx.clone()).is_err() {
                 use office_core::quota::{QuotaSnapshot, QuotaStatus};

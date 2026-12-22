@@ -59,6 +59,9 @@ pub struct RoleInfo {
     pub team: Option<String>,
     /// Room key on the team floor (`boss` for main).
     pub room: String,
+    /// N2: plugin the agent type came from (`gaisser-agents` in `gaisser-agents:software-architect`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -80,6 +83,9 @@ pub struct AgentView {
     /// `tokens.counted_tenths()`, so the UI does not repeat the formula.
     #[serde(default)]
     pub counted_tenths: u64,
+    /// N2: names of the skills the agent called (names only, never their arguments).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skills: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -215,6 +221,9 @@ pub struct RoleTotal {
     pub done_worked_ms: i64,
     pub counted_tenths: u64,
     pub tokens_partial: bool,
+    /// N2: sorted union of the skills of every instance of the role.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skills: Vec<String>,
 }
 
 fn is_zero(n: &u64) -> bool {
@@ -470,4 +479,30 @@ pub struct TimelineView {
     /// Set when the history does not reach back to the start (epoch ms).
     pub partial_since: Option<i64>,
     pub new_since: Option<i64>,
+}
+
+/// N2: result of looking up an agent definition in an installed plugin.
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum CardStatus {
+    Ok,
+    Builtin,
+    NotInstalled,
+    Missing,
+    Outside,
+    Unreadable,
+}
+
+/// What the island card shows about an agent. Has no paths on purpose.
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentCard {
+    pub status: CardStatus,
+    pub description: Option<String>,
+    pub model: Option<String>,
+    pub prompt: Option<String>,
+    pub prompt_bytes: u64,
+    pub prompt_truncated: bool,
+    pub plugin: Option<String>,
+    pub version: Option<String>,
 }
