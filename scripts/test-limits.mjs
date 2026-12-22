@@ -4,7 +4,7 @@
 //
 //   node scripts/test-limits.mjs [case,case]        (or `npm run test:limits [case,case]` from ui/)
 //
-// Cases: n4.ok, n4.parcial, n4.vencido, n4.sin, n4.over, n4.a11y, n4.revision, n4.no-alert, n4.size, n4.rest.
+// Cases: n4.ok, n4.parcial, n4.vencido, n4.sin, n4.over, n4.a11y, n4.revision, n4.expiry, n4.no-alert, n4.size, n4.rest.
 // Output: `CHECK <name> ok` or `FAIL <name>: <why>`; exit 1 if any fails. n4.size also writes the captures
 // target/qa-visual/n4-{esquina,consumo}[-atardecer]-<width>.png. The fixture has no resource sample, so n4.size writes
 // three made-up resource lines (and the context line, when missing) into the corner to measure it at its tallest.
@@ -252,6 +252,18 @@ const cases = {
     await page.clock.runFor(100);
     const after = { corner: await cornerText(page), consumo: await consumo(page) };
     expect(JSON.stringify(after) === JSON.stringify(newer), `una revisión menor cambió algo: ${after.corner.join(" | ")}`);
+  }),
+
+  "n4.expiry": (browser) => inCase(browser, "sin", async (page) => {
+    await openConsumo(page);
+    await update(page, 2, [410, 125]);
+    expect(/^5 h: 41 %/.test((await consumo(page)).rows[0].text), "la actualización no llegó");
+    // Both windows reset in one hour and the host says nothing.
+    await page.clock.fastForward(3_700_000);
+    await page.clock.runFor(61_000);
+    const { rows } = await consumo(page);
+    noData(rows[0], "5 h");
+    noData(rows[1], "7 d");
   }),
 
   "n4.no-alert": (browser) => inCase(browser, "ok", async (page) => {

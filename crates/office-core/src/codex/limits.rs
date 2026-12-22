@@ -80,7 +80,9 @@ fn newer(slot: &mut Option<CodexWindow>, other: Option<CodexWindow>, now: i64) {
     else {
         return;
     };
-    if slot.map_or(true, |old| other.sampled_at > old.sampled_at) {
+    // A stored sample from the future means the clock went back: it must not block fresh ones.
+    let kept = slot.filter(|old| old.sampled_at <= now.saturating_add(SKEW_MS));
+    if kept.map_or(true, |old| other.sampled_at > old.sampled_at) {
         *slot = Some(other);
     }
 }

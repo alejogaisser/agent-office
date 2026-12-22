@@ -437,6 +437,7 @@ window.setInterval(() => {
   if (isHidden()) return;
   syncWorld();
   renderHud();
+  if (layerKey === "consumo") usagePanel.refreshCodex(); // N4: a window may have reset since it was drawn
 }, 60_000);
 
 async function start(): Promise<void> {
