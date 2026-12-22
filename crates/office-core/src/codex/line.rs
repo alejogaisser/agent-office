@@ -2,6 +2,7 @@
 use super::limits::{self, CodexLimits, RawLimits};
 use crate::line::parse_ts;
 use crate::model::{Activity, Tokens};
+use crate::tool::{clean_model, clean_model_via};
 use serde::de::{value::MapAccessDeserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 
@@ -96,10 +97,12 @@ struct Meta {
     subagent_history_start_ordinal: Option<u64>,
 }
 
-/// Read apart from `Meta`: an unexpected `cwd` must not invalidate the header.
-#[derive(Deserialize)]
-struct Folder {
-    cwd: String,
+/// Read apart from `Meta`: an unexpected shape here must not invalidate the header.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Extras {
+    cwd: serde_json::Value,
+    model_provider: serde_json::Value,
 }
 
 #[derive(Deserialize)]
@@ -337,6 +340,8 @@ pub(super) struct Identity {
     pub role: Option<String>,
     /// Name of the working folder; the path itself is never kept.
     pub project: Option<String>,
+    /// Who serves the model, as the header says.
+    pub model_via: Option<String>,
 }
 
 pub(super) struct Record {
@@ -351,7 +356,8 @@ pub(super) struct Record {
 pub(super) enum Event {
     Identity(Identity),
     Model {
-        name: String,
+        /// Nothing when the reported name is not a valid one.
+        name: Option<String>,
         turn: Option<String>,
     },
     Start(String),
@@ -378,7 +384,8 @@ pub(super) enum Event {
         total: Option<Tokens>,
         invalid_total: bool,
         context: Option<u64>,
-        model: Option<String>,
+        /// The outer `None`: the record names no model.
+        model: Option<Option<String>>,
     },
     Compacted {
         turn: Option<String>,
@@ -484,23 +491,6 @@ fn opaque(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
-fn model(value: String) -> Option<String> {
-    let known = ["gpt-", "codex-", "o1", "o3", "o4"]
-        .into_iter()
-        .any(|prefix| {
-            (value == prefix && !prefix.ends_with('-'))
-                || value.strip_prefix(prefix).is_some_and(|suffix| {
-                    !suffix.is_empty() && (prefix.ends_with('-') || suffix.starts_with('-'))
-                })
-        });
-    (known
-        && value.len() <= 80
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'.')))
-    .then_some(value)
-}
-
 fn payload<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, ()> {
     serde_json::from_slice::<Payload<T>>(bytes)
         .map(|value| value.payload)
@@ -542,6 +532,7 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Option<Record>, ()> {
                     inconsistent = sub.other.is_some();
                 }
             }
+            let extras: Extras = payload(bytes).unwrap_or_default();
             Some(Event::Identity(Identity {
                 id: meta.id,
                 needs_attribution: parent.is_some() || meta.forked_from_id.is_some(),
@@ -550,16 +541,15 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Option<Record>, ()> {
                 inconsistent,
                 history_start: meta.subagent_history_start_ordinal,
                 role,
-                project: payload::<Folder>(bytes)
-                    .ok()
-                    .and_then(|folder| super::project::project_leaf(&folder.cwd)),
+                project: extras.cwd.as_str().and_then(super::project::project_leaf),
+                model_via: extras.model_provider.as_str().and_then(clean_model_via),
             }))
         }
         "turn_context" => {
             let fields: TurnContext = payload(bytes)?;
             owner = fields.thread_id;
-            fields.model.and_then(model).map(|name| Event::Model {
-                name,
+            fields.model.map(|name| Event::Model {
+                name: clean_model(&name),
                 turn: fields.turn_id.filter(|id| opaque(id)),
             })
         }
@@ -623,7 +613,7 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Option<Record>, ()> {
                 true,
                 usage.thread_token_usage,
                 usage.usage,
-                usage.model.and_then(model),
+                usage.model.map(|name| clean_model(&name)),
             ))
         }
         "response_item" => {
@@ -681,7 +671,7 @@ fn usage_event(
     typed: bool,
     totals: Option<Usage>,
     context: Option<Usage>,
-    model: Option<String>,
+    model: Option<Option<String>>,
 ) -> Event {
     let total = totals.as_ref().and_then(Usage::total);
     Event::Usage {

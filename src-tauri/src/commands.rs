@@ -44,21 +44,21 @@ pub fn sync_window_state(window: tauri::Window) {
     crate::apply_minimized(&window, crate::real_minimized(&window).unwrap_or(false), crate::Via::Sync);
 }
 
-/// Claude ids pass `safe_id`; a Codex `codex:<uuid>` is checked apart, so `safe_id` stays strict.
-fn dismissable_id(id: &str) -> bool {
-    office_core::usage::safe_id(id) || office_core::codex::session_uuid(id).is_some()
+/// An id without the shape of a session id of any tool never reaches the worker.
+fn ask_dismiss(tx: &Sender<WorkerMsg>, session_id: String) -> Result<bool, String> {
+    if !office_core::tool::valid_session_id(&session_id) {
+        return Ok(false);
+    }
+    let (reply, rx) = channel();
+    tx.send(WorkerMsg::Dismiss { session_id, reply }).map_err(|e| e.to_string())?;
+    rx.recv_timeout(Duration::from_secs(5)).map_err(|e| e.to_string())
 }
 
 /// Fase 1: «Dar por terminada». True only when the core hid the session; false for an unknown or malformed id,
 /// or for a session that works or waits on a question or a permission (the UI says it came back to work).
 #[tauri::command]
 pub async fn dismiss_session(state: State<'_, AppState>, session_id: String) -> Result<bool, String> {
-    if !dismissable_id(&session_id) {
-        return Ok(false);
-    }
-    let (tx, rx) = channel();
-    state.tx.send(WorkerMsg::Dismiss { session_id, reply: tx }).map_err(|e| e.to_string())?;
-    rx.recv_timeout(Duration::from_secs(5)).map_err(|e| e.to_string())
+    ask_dismiss(&state.tx, session_id)
 }
 
 /// Fase 1: the story of one session, built by the core (ids and numbers, no text). `Ok(None)` for an unknown id.
@@ -205,23 +205,51 @@ pub fn get_quota(state: State<'_, QuotaHost>) -> Result<QuotaUpdate, String> {
 
 #[cfg(test)]
 mod dismiss_tests {
-    use super::dismissable_id;
+    use super::*;
+
+    const UUID: &str = "abcdef01-1111-4111-8111-111111111111";
 
     #[test]
-    fn dismiss_accepts_claude_and_codex_ids() {
-        let uuid = "abcdef01-1111-4111-8111-111111111111";
-        assert!(dismissable_id(uuid));
-        assert!(dismissable_id("sesion_inventada-1"));
-        assert!(dismissable_id(&format!("codex:{uuid}")));
+    fn a_malformed_id_is_refused_without_a_message() {
+        let (tx, inbox) = channel();
         for id in [
-            "codex:".to_string(),
-            r"codex:..\x".to_string(),
-            format!("codex:{uuid}x"),
-            format!("codex:{}", uuid.to_uppercase()),
-            format!("otro:{uuid}"),
+            String::new(),
+            "../x".into(),
+            "codex:".into(),
+            r"codex:..\x".into(),
+            ":x".into(),
+            "a b:1".into(),
+            "a".repeat(300),
+            format!("codex:{}", "a".repeat(300)),
+            format!("{}:x", "a".repeat(33)),
+            format!("{UUID}\n"),
+            format!("codex:{UUID}\n"),
+            "codex:x:y".into(),
+            "Codex:x".into(),
+            format!("claude:{UUID}"),
         ] {
-            assert!(!dismissable_id(&id), "{id}");
+            assert_eq!(ask_dismiss(&tx, id.clone()), Ok(false), "{id:?}");
+            assert!(inbox.try_recv().is_err(), "{id:?}");
         }
-        assert!(!office_core::usage::safe_id(&format!("codex:{uuid}")));
+    }
+
+    #[test]
+    fn the_ids_of_every_tool_reach_the_worker_as_they_came() {
+        let ids = [UUID.to_string(), "sesion_inventada-1".into(), format!("codex:{UUID}"), "otra-ia:ses_01".into()];
+        let (tx, inbox) = channel();
+        let worker = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            while let Ok(WorkerMsg::Dismiss { session_id, reply }) = inbox.recv() {
+                seen.push(session_id);
+                let _ = reply.send(true);
+            }
+            seen
+        });
+        for id in &ids {
+            assert_eq!(ask_dismiss(&tx, id.clone()), Ok(true), "{id}");
+        }
+        drop(tx);
+        assert_eq!(worker.join().unwrap(), ids);
+        assert!(!office_core::usage::safe_id(&ids[2]), "`safe_id` stays strict");
     }
 }

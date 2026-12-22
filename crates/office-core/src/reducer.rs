@@ -43,6 +43,7 @@ pub struct AgentTracker {
     pub started_at: i64,
     pub last_activity_at: i64,
     pub tokens: Tokens,
+    /// As the transcript has it (the context window is read from it). `view` cleans it.
     pub model: Option<String>,
     pub spawn_depth: u8,
     pub pending: VecDeque<Pending>,
@@ -120,7 +121,8 @@ impl AgentTracker {
             started_at: self.started_at,
             last_activity_at: self.last_activity_at,
             tokens: self.tokens,
-            model: self.model.clone(),
+            model: self.model.as_deref().and_then(crate::tool::clean_model),
+            model_via: None,
             spawn_depth: self.spawn_depth,
             counted_tenths: self.tokens.counted_tenths(),
             skills: self.skills.clone(),

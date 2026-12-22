@@ -14,6 +14,7 @@ use crate::story::{milestone_at, StoryKind, StoryLog, StoryView};
 use crate::tail::{StartAt, TailReader};
 use crate::tasks::{SubStep, TaskBoard};
 use crate::timeline::{self, Timeline};
+use crate::tool::{Informs, ToolView, CLAUDE_ID};
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -37,6 +38,16 @@ const PERM_GRACE_MS: i64 = 1_500;
 const MAX_REJECTED: usize = 1024;
 /// Start of the result Claude Code gives a launch that went to the background.
 const ASYNC_ACK: &str = "Async agent launched";
+
+/// Claude reports everything the app can show.
+fn claude_tool() -> ToolView {
+    use Informs::*;
+    ToolView::new(
+        CLAUDE_ID,
+        "Claude",
+        &[Status, Subagents, Tokens, Model, ContextLimit, Steps, Waits, Story, Skills, AgentDefs, Answers],
+    )
+}
 
 struct SpawnRec {
     owner: String,
@@ -1078,6 +1089,7 @@ impl Session {
             story_rev: self.story.rev(),
             role_totals: totals.into_values().collect(),
             context: crate::context::context_view(self.main.tokens.context, self.main.model.as_deref()),
+            tool: claude_tool(),
             provider: None,
         };
         (header, agents)

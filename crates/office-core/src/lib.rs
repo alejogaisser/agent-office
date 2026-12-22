@@ -22,6 +22,7 @@ pub mod story;
 pub mod tasks;
 pub mod tail;
 pub mod timeline;
+pub mod tool;
 pub mod usage;
 
 pub use config::Config;
@@ -30,6 +31,7 @@ pub use dismiss::{DismissResult, Dismissals};
 pub use model::*;
 pub use office::Office;
 pub use probe::{ProcessProbe, SystemProbe};
+pub use tool::{Informs, ToolView};
 
 // codex: local consumption estimate and historical scan.
 pub mod quota;

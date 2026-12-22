@@ -78,7 +78,11 @@ pub struct AgentView {
     pub started_at: i64,
     pub last_activity_at: i64,
     pub tokens: Tokens,
+    /// The model that answered last, through `tool::clean_model`.
     pub model: Option<String>,
+    /// Who serves the model (`openai`, `ollama`), if the source says it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_via: Option<String>,
     pub spawn_depth: u8,
     /// `tokens.counted_tenths()`, so the UI does not repeat the formula.
     #[serde(default)]
@@ -199,7 +203,9 @@ pub struct SessionView {
     /// N3: contexto de Main (último mensaje contra el punto de autocompactación por defecto).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<crate::context::ContextView>,
-    /// Tool that produced the session. Legacy Claude payloads omit this field.
+    /// The tool that runs the session and what it reports. Always there, so nobody has to guess it.
+    pub tool: crate::tool::ToolView,
+    /// Older name of `tool`, kept until the UI stops reading it. Claude omits it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<SessionProvider>,
 }

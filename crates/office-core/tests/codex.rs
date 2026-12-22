@@ -617,7 +617,7 @@ fn privacy_discards_transcript_values_and_preserves_input_bytes() {
         record(
             13,
             "turn_context",
-            json!({"turn_id":"uno","model":"PRIV-MODELO-Y"}),
+            json!({"turn_id":"uno","model":"PRIV-A/PRIV-B/PRIV-MODELO-Y"}),
         ),
     );
     append(
@@ -648,7 +648,8 @@ fn privacy_discards_transcript_values_and_preserves_input_bytes() {
     assert!(s.git_branch.is_none());
     assert!(s.display_name.is_none());
     assert!(s.wait_detail.is_none());
-    assert_eq!(s.agents[0].model.as_deref(), Some("gpt-5-codex"));
+    // the last model reported cannot be shown, and the one before is no longer true
+    assert!(s.agents[0].model.is_none());
     assert!(s
         .agents
         .iter()
@@ -949,16 +950,15 @@ fn compaction_uses_thread_and_current_turn_when_identified() {
 }
 
 #[test]
-fn open_model_prefixes_require_a_suffix() {
+fn a_model_of_any_family_is_shown() {
     let codex = Rollouts::new();
     let root = codex.put("01", ROOT, meta(ROOT));
     let model = || session(&codex.read().0, ROOT).agents[0].model.clone();
-    for family in ["gpt-", "codex-"] {
-        append(&root, record(1, "turn_context", json!({"model":family})));
-        assert!(model().is_none());
+    assert!(model().is_none());
+    for (sec, name) in ["o3", "deepseek-chat", "qwen/qwen3-coder"].into_iter().enumerate() {
+        append(&root, record(1 + sec as u8, "turn_context", json!({"model":name})));
+        assert_eq!(model().as_deref(), Some(name));
     }
-    append(&root, record(2, "turn_context", json!({"model":"o3"})));
-    assert_eq!(model().as_deref(), Some("o3"));
 }
 
 fn folder_meta(id: &str, cwd: Value) -> String {

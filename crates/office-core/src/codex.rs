@@ -15,6 +15,7 @@ use crate::model::{
 };
 use crate::roles::{catalog, is_retired, role_for, team_order};
 use crate::tail::MAX_LINE;
+use crate::tool::{Informs, ToolView};
 use crate::Config;
 use line::{Event, Identity, Record, Tool};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -23,9 +24,12 @@ use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-/// The UUID of a `codex:<uuid>` session id, or nothing for any other id.
-pub fn session_uuid(id: &str) -> Option<&str> {
-    id.strip_prefix("codex:").filter(|uuid| line::uuid(uuid))
+/// Id of the tool, the prefix of its session ids.
+pub const TOOL_ID: &str = "codex";
+
+fn tool() -> ToolView {
+    use Informs::*;
+    ToolView::new(TOOL_ID, "Codex", &[Status, Subagents, Tokens, Model])
 }
 
 /// Path-free diagnostics for a Codex scan.
@@ -655,7 +659,7 @@ impl Thread {
                 }
                 self.record_child_notice(id.clone(), turn.clone(), *started, at);
             }
-            Event::Model { name, .. } => self.set_model(Some(name.clone()), at),
+            Event::Model { name, .. } => self.set_model(name, at),
             Event::Usage {
                 typed,
                 total,
@@ -672,8 +676,8 @@ impl Thread {
                 if matches!(update, UsageUpdate::Invalid) {
                     return;
                 }
-                if *typed {
-                    self.set_model(model.clone(), at);
+                if let (true, Some(name)) = (*typed, model) {
+                    self.set_model(name, at);
                 }
                 if let Some(value) = context {
                     if self.compacted_at.map_or(true, |boundary| at >= boundary)
@@ -744,12 +748,11 @@ impl Thread {
         );
     }
 
-    fn set_model(&mut self, model: Option<String>, at: i64) {
+    /// `None` is a reported model that cannot be shown: the previous one is no longer true.
+    fn set_model(&mut self, model: &Option<String>, at: i64) {
         if at >= self.model_at {
-            if let Some(model) = model {
-                self.model = Some(model);
-                self.model_at = at;
-            }
+            self.model.clone_from(model);
+            self.model_at = at;
         }
     }
 
@@ -808,6 +811,7 @@ impl Thread {
             last_activity_at: self.last,
             tokens,
             model: self.model.clone(),
+            model_via: self.identity.model_via.clone(),
             spawn_depth: depth,
             counted_tenths: tokens.counted_tenths(),
             skills: Vec::new(),
@@ -934,7 +938,7 @@ fn session(
         active_teams.push("general".into());
     }
     SessionView {
-        id: format!("codex:{}", root.identity.id),
+        id: format!("{TOOL_ID}:{}", root.identity.id),
         title: "Codex".into(),
         display_name: None,
         project: root
@@ -949,6 +953,7 @@ fn session(
         wait_detail: None,
         wait_tool_use_id: None,
         source: SessionSource::Mtime,
+        tool: tool(),
         provider: Some(SessionProvider::Codex),
         started_at: root.started,
         last_activity_at,
