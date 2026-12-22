@@ -1,8 +1,10 @@
 //! Reduce local Codex rollouts to path-free session views.
 mod incremental;
+mod limits;
 mod line;
 
 pub use incremental::{IncrementalReader, UpdateStats, UPDATE_BYTES};
+pub use limits::{CodexLimits, CodexWindow};
 
 use crate::context::ContextView;
 use crate::line::ParseStats;
@@ -321,6 +323,15 @@ impl Rollout {
             .map(|replay| &replay.thread)
     }
 
+    /// N4: the samples read since the last call, from the reduction that stands for the file now.
+    fn take_limits(&mut self) -> CodexLimits {
+        self.continuation
+            .as_mut()
+            .or(self.primary.as_mut())
+            .map(|replay| std::mem::take(&mut replay.limits))
+            .unwrap_or_default()
+    }
+
     fn apply_line(&mut self, id: &str, bytes: &[u8], now: i64, stats: &mut ParseStats) {
         if bytes.iter().all(u8::is_ascii_whitespace) {
             return;
@@ -363,6 +374,7 @@ struct Replay {
     thread: Thread,
     ordinals: HashSet<u64>,
     unowned_from: Option<i64>,
+    limits: CodexLimits,
 }
 
 impl Replay {
@@ -371,6 +383,7 @@ impl Replay {
             thread: Thread::new(identity, at, history_limit),
             ordinals: HashSet::new(),
             unowned_from: None,
+            limits: CodexLimits::default(),
         }
     }
 
@@ -379,6 +392,19 @@ impl Replay {
             return;
         }
         if !self.thread.accepts(record) {
+            return;
+        }
+        // N4: a sample counts when the usage of its line would: never inherited or repeated.
+        if let Some(limits) = record.limits {
+            let repeated = record
+                .ordinal
+                .is_some_and(|ordinal| self.ordinals.contains(&ordinal));
+            if !self.thread.history_partial && !repeated {
+                self.limits.merge(limits, now);
+            }
+        }
+        // A line with limits alone takes no room in the structural history.
+        if matches!(record.event, Event::Limits) {
             return;
         }
         if self.thread.history_partial {

@@ -1,4 +1,5 @@
 //! Decode only structural metadata from a Codex rollout.
+use super::limits::{self, CodexLimits, RawLimits};
 use crate::line::parse_ts;
 use crate::model::{Activity, Tokens};
 use serde::de::{value::MapAccessDeserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
@@ -289,6 +290,11 @@ struct UsageEvent {
 }
 
 #[derive(Deserialize)]
+struct LimitsEvent {
+    rate_limits: Option<serde_json::Value>,
+}
+
+#[derive(Deserialize)]
 struct Item<T> {
     item: T,
 }
@@ -330,6 +336,8 @@ pub(super) struct Record {
     pub ordinal: Option<u64>,
     pub owner: Option<String>,
     pub event: Event,
+    /// N4: the rate limit sample of a token count, when it holds a valid window.
+    pub limits: Option<CodexLimits>,
 }
 
 pub(super) enum Event {
@@ -367,6 +375,8 @@ pub(super) enum Event {
     Compacted {
         turn: Option<String>,
     },
+    /// A token count that carries rate limits and no usage.
+    Limits,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -495,6 +505,7 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Option<Record>, ()> {
     let header: Header<'_> = serde_json::from_slice(bytes).map_err(|_| ())?;
     let at = utc_timestamp(header.timestamp).ok_or(())?;
     let mut owner = None;
+    let mut limits = None;
     let event = match header.kind.as_str() {
         "session_meta" => {
             let meta: Meta = payload(bytes)?;
@@ -553,9 +564,16 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Option<Record>, ()> {
                 }),
                 EventKind::TokenCount => {
                     let usage: UsageEvent = payload(bytes)?;
-                    usage.info.map(|info| {
-                        usage_event(false, info.total_token_usage, info.last_token_usage, None)
-                    })
+                    limits = rate_limits(bytes, at);
+                    match usage.info {
+                        Some(info) => Some(usage_event(
+                            false,
+                            info.total_token_usage,
+                            info.last_token_usage,
+                            None,
+                        )),
+                        None => limits.is_some().then_some(Event::Limits),
+                    }
                 }
                 EventKind::ItemCompleted => {
                     let item: Item<ChildActivity> = payload(bytes)?;
@@ -631,7 +649,21 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Option<Record>, ()> {
         ordinal: header.ordinal,
         owner,
         event,
+        limits,
     }))
+}
+
+/// A second, separate read: an unexpected shape is no sample, never a malformed line.
+fn rate_limits(bytes: &[u8], at: i64) -> Option<CodexLimits> {
+    let event: LimitsEvent = payload(bytes).ok()?;
+    let raw = event.rate_limits.filter(serde_json::Value::is_object)?;
+    let sample = limits::sample(&RawLimits::deserialize(raw).ok()?, at);
+    (sample != CodexLimits::default()).then_some(sample)
+}
+
+/// The sample of a line read on its own, without the thread it belongs to.
+pub(super) fn limits_of(bytes: &[u8]) -> Option<CodexLimits> {
+    parse(bytes).ok().flatten()?.limits
 }
 
 fn usage_event(

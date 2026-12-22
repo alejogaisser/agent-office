@@ -13,7 +13,7 @@
 import raw from "./islas.ndjson?raw";
 import rolesRaw from "./islas-roles.ndjson?raw";
 import { Store } from "../store";
-import type { AgentCard, AgentView, Delta, QuotaUpdate, Snapshot, StoryEvent, StoryView } from "../types";
+import type { AgentCard, AgentView, CodexLimits, Delta, QuotaUpdate, Snapshot, StoryEvent, StoryView } from "../types";
 
 interface Msg {
   t: number;
@@ -165,9 +165,38 @@ function snapshotNow(): Snapshot {
   return { generatedAt: Date.now(), sessions: structuredClone([...state.sessions.values()]), error: null };
 }
 
+// N4: `&limites=ok|parcial|vencido|sin|over` adds invented Codex limits; without it, the update is the one of before.
+const limitsCase = query.get("limites");
+const quotaListeners = new Set<(u: QuotaUpdate) => void>();
+if (limitsCase !== null) {
+  (window as unknown as { __aoQuota: unknown }).__aoQuota = (u: QuotaUpdate): void => {
+    for (const cb of [...quotaListeners]) cb(u);
+  };
+}
+
+function codexLimits(now: number): CodexLimits | undefined {
+  const minute = 60_000;
+  const hour = 60 * minute;
+  const sampledAt = now - 10 * minute;
+  const fiveHour = { usedTenths: 410, sampledAt, resetsAt: now + 2 * hour };
+  const week = { usedTenths: 125, sampledAt, resetsAt: now + 72 * hour };
+  switch (limitsCase) {
+    case "ok": return { fiveHour, week };
+    case "parcial": return { fiveHour };
+    case "over": return { fiveHour: { ...fiveHour, usedTenths: 1045 }, week };
+    case "vencido": return {
+      fiveHour: { ...fiveHour, sampledAt: now - 6 * hour, resetsAt: now - hour },
+      week: { ...week, sampledAt: now - 6 * hour, resetsAt: now - minute },
+    };
+    default: return undefined;
+  }
+}
+
 function quota(): QuotaUpdate {
   const now = Date.now();
+  const codex = codexLimits(now);
   return {
+    ...(codex ? { codex } : {}),
     revision: 1,
     snapshot: {
       status: "estimated", start: now - 3 * 3_600_000, resetsAt: now + 2 * 3_600_000,
@@ -217,8 +246,13 @@ export async function fixtureInvoke(cmd: string, args?: Record<string, unknown>)
   }
 }
 
-/** Stands in for Tauri's `listen`: only deltas ever arrive; every other event stays silent. */
+/** Stands in for Tauri's `listen`: deltas, and the quota updates a test emits; every other event stays silent. */
 export function fixtureListen(event: string, cb: (payload: unknown) => void): () => void {
+  if (event === "office://quota") {
+    const quotaFn = (u: QuotaUpdate): void => cb(u);
+    quotaListeners.add(quotaFn);
+    return () => { quotaListeners.delete(quotaFn); };
+  }
   if (event !== "office://delta") return () => {};
   const fn = (d: Delta): void => cb(d);
   listeners.add(fn);

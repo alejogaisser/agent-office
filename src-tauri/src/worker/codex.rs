@@ -1,6 +1,6 @@
 //! Host-side state for Codex. IPC can read the cached projection in constant I/O.
 use crate::watcher::codex::{Change, CodexWatcher};
-use office_core::codex::{IncrementalReader, UPDATE_BYTES};
+use office_core::codex::{CodexLimits, CodexWindow, IncrementalReader, UPDATE_BYTES};
 use office_core::{Config, Delta, SessionView, Snapshot};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -9,6 +9,8 @@ const FALLBACK_MS: i64 = 15_000;
 const PATH_DEBOUNCE_MS: i64 = 100;
 const NEXT_BATCH_MS: i64 = 10;
 const MIN_RESCAN_MS: i64 = 1_000;
+// N4: a newer sample with the same numbers is news only after this long.
+const SAME_SAMPLE_MS: i64 = 60_000;
 
 #[derive(PartialEq, Eq)]
 enum ScanIssue {
@@ -28,6 +30,9 @@ pub(super) struct CodexHost {
     scan_issue: Option<ScanIssue>,
     next_batch: i64,
     next_projection: i64,
+    // N4: the limits last published and the next reset among them.
+    limits: CodexLimits,
+    next_limit: i64,
 }
 
 impl CodexHost {
@@ -45,6 +50,8 @@ impl CodexHost {
             scan_issue: None,
             next_batch: i64::MAX,
             next_projection: i64::MAX,
+            limits: CodexLimits::default(),
+            next_limit: i64::MAX,
         }
     }
 
@@ -73,12 +80,26 @@ impl CodexHost {
         let work = self
             .next_scan
             .min(self.next_batch)
-            .min(self.next_projection);
+            .min(self.next_projection)
+            .min(self.next_limit);
         if self.dirty {
             work.min(self.next_emit)
         } else {
             work
         }
+    }
+
+    /// N4: the limits to publish, only when they changed, including a window that expired.
+    pub(super) fn take_limits(&mut self, now: i64) -> Option<CodexLimits> {
+        let current = self.reader.limits(now);
+        self.next_limit = self.reader.limits_deadline(now).unwrap_or(i64::MAX);
+        if same_window(self.limits.five_hour, current.five_hour)
+            && same_window(self.limits.week, current.week)
+        {
+            return None;
+        }
+        self.limits = current;
+        Some(current)
     }
 
     pub(super) fn append_to(&self, snapshot: &mut Snapshot) {
@@ -163,6 +184,17 @@ impl CodexHost {
         self.published = self.snapshot.clone();
         self.next_emit = now + PATH_DEBOUNCE_MS;
         Some(delta)
+    }
+}
+
+fn same_window(published: Option<CodexWindow>, current: Option<CodexWindow>) -> bool {
+    match (published, current) {
+        (Some(a), Some(b)) => {
+            a.used_tenths == b.used_tenths
+                && a.resets_at == b.resets_at
+                && a.sampled_at.abs_diff(b.sampled_at) < SAME_SAMPLE_MS as u64
+        }
+        (a, b) => a == b,
     }
 }
 
@@ -335,5 +367,147 @@ mod tests {
         for dir in tmp.join(relative).ancestors().skip(1).take(4) {
             fs::remove_dir(dir).unwrap();
         }
+    }
+}
+
+#[cfg(test)]
+mod limits_tests {
+    use super::*;
+    use crate::commands::QuotaHost;
+    use office_core::line::parse_ts;
+    use std::fs;
+    use std::io::Write;
+
+    /// An invented sample of the 5-hour window, in a `token_count` without usage.
+    fn sample(at: &str, used: f64, resets_at: i64) -> String {
+        let resets_at = resets_at / 1000;
+        format!("{{\"timestamp\":\"2026-12-01T{at}Z\",\"type\":\"event_msg\",\"payload\":{{\"type\":\"token_count\",\"info\":null,\"rate_limits\":{{\"limit_id\":\"codex\",\"primary\":{{\"used_percent\":{used},\"window_minutes\":300,\"resets_at\":{resets_at}}},\"secondary\":null}}}}}}\n")
+    }
+
+    struct Rollout {
+        dir: std::path::PathBuf,
+        path: std::path::PathBuf,
+    }
+
+    impl Rollout {
+        fn new(name: &str, body: &str) -> Self {
+            let id = "11111111-1111-4111-8111-111111111111";
+            let dir = std::env::temp_dir().join(format!(
+                "agent-office-codex-{name}-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            let path = dir.join(format!("2026/12/01/rollout-2026-12-01T11-00-00-{id}.jsonl"));
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let meta = format!("{{\"timestamp\":\"2026-12-01T11:00:00Z\",\"type\":\"session_meta\",\"payload\":{{\"id\":\"{id}\"}}}}\n");
+            fs::write(&path, meta + body).unwrap();
+            Self { dir, path }
+        }
+
+        fn append(&self, host: &mut CodexHost, text: &str, now: i64) -> Option<CodexLimits> {
+            let mut file = fs::OpenOptions::new()
+                .append(true)
+                .open(&self.path)
+                .unwrap();
+            file.write_all(text.as_bytes()).unwrap();
+            drop(file);
+            host.changed(Change::Paths(vec![self.path.clone()]), now);
+            host.advance(now + PATH_DEBOUNCE_MS, &Config::default());
+            host.take_limits(now + PATH_DEBOUNCE_MS)
+        }
+    }
+
+    impl Drop for Rollout {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[test]
+    fn a_reset_wakes_the_host_once_and_publishes_no_data() {
+        let now = parse_ts("2026-12-01T11:00:10Z");
+        let reset = parse_ts("2026-12-01T11:00:15Z");
+        let rollout = Rollout::new("expiry", &sample("11:00:05", 41.0, reset));
+        let mut host = CodexHost::new(rollout.dir.clone(), now, |_| {});
+        host.advance(now, &Config::default());
+        let limits = host.take_limits(now).unwrap();
+        assert_eq!(limits.five_hour.map(|w| w.used_tenths), Some(410));
+        assert_eq!(host.deadline(), reset);
+        assert!(host.take_limits(reset - 1).is_none());
+
+        assert!(host.advance(reset, &Config::default()).is_none());
+        assert_eq!(host.take_limits(reset), Some(CodexLimits::default()));
+        assert_eq!(host.next_limit, i64::MAX);
+        assert!(host.deadline() > reset);
+        assert!(host.take_limits(reset).is_none());
+    }
+
+    #[test]
+    fn a_repeated_sample_is_not_published() {
+        let now = parse_ts("2026-12-01T11:00:10Z");
+        let reset = parse_ts("2026-12-01T13:00:00Z");
+        let first = sample("11:00:05", 41.0, reset);
+        let rollout = Rollout::new("repeated", &first);
+        let mut host = CodexHost::new(rollout.dir.clone(), now, |_| {});
+        host.advance(now, &Config::default());
+        assert!(host.take_limits(now).is_some());
+
+        assert_eq!(rollout.append(&mut host, &first, now + 1_000), None);
+        let close = sample("11:01:04", 41.0, reset);
+        assert_eq!(rollout.append(&mut host, &close, now + 2_000), None);
+        let later = sample("11:01:05", 41.0, reset);
+        let published = rollout.append(&mut host, &later, now + 3_000).unwrap();
+        assert_eq!(
+            published.five_hour.map(|w| w.sampled_at),
+            Some(parse_ts("2026-12-01T11:01:05Z"))
+        );
+        let moved = sample("11:01:06", 42.0, reset);
+        let published = rollout.append(&mut host, &moved, now + 4_000).unwrap();
+        assert_eq!(published.five_hour.map(|w| w.used_tenths), Some(420));
+    }
+
+    #[test]
+    fn the_quota_host_keeps_codex_and_claude_apart() {
+        use office_core::quota::{QuotaSnapshot, QuotaStatus, Rankings};
+        let host = QuotaHost::new(90);
+        let empty = QuotaSnapshot::empty(QuotaStatus::NoActivity);
+        let first = host.update(empty, Rankings::default(), None).unwrap();
+        assert_eq!(first.revision, 1);
+        // Without Codex data the update is the one of before: no key at all.
+        let json = serde_json::to_value(&first).unwrap();
+        let mut keys: Vec<_> = json.as_object().unwrap().keys().cloned().collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            ["costs", "rankings", "revision", "snapshot", "threshold"]
+        );
+        assert!(host.update_codex(CodexLimits::default()).is_none());
+
+        let limits = CodexLimits {
+            five_hour: Some(CodexWindow {
+                used_tenths: 410,
+                sampled_at: 1,
+                resets_at: 2,
+            }),
+            week: None,
+        };
+        let second = host.update_codex(limits).unwrap();
+        assert_eq!((second.revision, second.codex), (2, Some(limits)));
+        assert_eq!(second.snapshot.status, QuotaStatus::NoActivity);
+        assert!(host.update_codex(limits).is_none());
+        assert_eq!(
+            serde_json::to_value(&second).unwrap()["codex"],
+            serde_json::json!({"fiveHour":{"usedTenths":410,"sampledAt":1,"resetsAt":2}})
+        );
+
+        let scanning = QuotaSnapshot::empty(QuotaStatus::Scanning);
+        let third = host.update(scanning, Rankings::default(), None).unwrap();
+        assert_eq!((third.revision, third.codex), (3, Some(limits)));
+        let fourth = host.update_codex(CodexLimits::default()).unwrap();
+        assert_eq!((fourth.revision, fourth.codex), (4, None));
+        assert_eq!(fourth.snapshot.status, QuotaStatus::Scanning);
     }
 }

@@ -793,3 +793,10 @@ body:has(.voxel-canvas) dialog.odialog .oactions::before {
   font-size: var(--fs-label);
   white-space: pre-wrap;
 }
+
+/* N4 */
+.voxel-corner__codex { display: grid; gap: var(--space-1); color: var(--text-2); font-size: var(--fs-label); }
+.voxel-corner__window[hidden] + .voxel-corner__codex { border-top: var(--hair) solid var(--line-strong); padding-top: var(--space-1); margin-top: var(--space-1); }
+.codex-limits .codex-row p { margin: var(--space-3) 0 var(--space-2); overflow-wrap: anywhere; }
+.codex-limits .codex-row:first-child p { margin-top: 0; }
+.codex-limits .phelp { margin: var(--space-3) 0 0; }
