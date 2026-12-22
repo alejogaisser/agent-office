@@ -406,7 +406,7 @@ async function contactSheet(context, shots) {
 let code = 0;
 try {
   await ensureVite();
-  const browser = await playwright.chromium.launch();
+  const browser = await playwright.chromium.launch({ args: ["--use-angle=swiftshader"] });
   try {
     for (const pose of poses) {
       let result = await capture(browser, pose);
