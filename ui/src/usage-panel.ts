@@ -1,6 +1,7 @@
-import type { QuotaRankingRow, QuotaRankings, QuotaSnapshot, QuotaStatus, QuotaUpdate } from "./types";
+import type { CodexLimits, CodexWindow, QuotaRankingRow, QuotaRankings, QuotaSnapshot, QuotaStatus, QuotaUpdate } from "./types";
 import { renderCostSummary } from "./flow-panel";
 import { bigNum, el, miniBar, mod, segBar, type Mod } from "./ui-kit"; // v3: modules, hero numerals and bars.
+import { codexWindow } from "./view-models";
 
 type SessionLookup = (id: string) => { title: string; closed: boolean } | undefined;
 
@@ -36,6 +37,40 @@ function metaText(snapshot: QuotaSnapshot): string {
 
 const CELLS = 20; // v3: the 5-hour meter has 20 cells of 5 % each.
 
+// N4: Codex's observed windows.
+const CODEX_WINDOWS = [["fiveHour", "5 h"], ["week", "7 d"]] as const;
+const day = new Intl.DateTimeFormat("es-AR", { day: "2-digit", month: "2-digit" });
+
+/** «14:20», with the date in front when it is not today. */
+function moment(at: number, now: number): string {
+  const date = new Date(at);
+  const time = clock.format(date);
+  return date.toDateString() === new Date(now).toDateString() ? time : `${day.format(date)} ${time}`;
+}
+
+/** One window: its numbers and bar, or «sin dato». The bar is never in the accent. */
+function codexRow(key: string, name: string, window: CodexWindow | null, now: number): HTMLElement {
+  const row = el("div", "codex-row");
+  row.dataset.window = key;
+  if (!window) {
+    row.append(el("p", undefined, `${name}: sin dato`));
+    return row;
+  }
+  const percent = digits.format(window.usedTenths / 10);
+  const shown = Math.min(window.usedTenths / 10, 100);
+  row.append(
+    el("p", undefined, `${name}: ${percent} % · se libera ${moment(window.resetsAt, now)} · muestra de ${moment(window.sampledAt, now)}`),
+    segBar({
+      cells: CELLS,
+      filled: shown / (100 / CELLS),
+      tone: "neutral",
+      meter: { now: shown, max: 100, text: `Codex, ventana de ${name}: ${percent} % observado` },
+      label: `Límite de ${name} de Codex`,
+    }),
+  );
+  return row;
+}
+
 class UsagePanel {
   readonly element: HTMLElement;
   private readonly module: Mod;
@@ -53,10 +88,14 @@ class UsagePanel {
   private openRankings: (() => void) | null = null;
   private sessionInfo: SessionLookup = () => undefined;
   private revision = -1;
+  /** N4: Codex's module, beside Claude's in Consumo. */
+  readonly codexElement: HTMLElement;
+  private readonly codexModule: Mod;
+  private codexLimits: CodexLimits | null = null;
 
   constructor() {
     // The module structure is built once: this element is persistent and only its parts change.
-    this.module = mod("Límite de 5 h", { id: "quota-heading" });
+    this.module = mod("Claude · límite de 5 h", { id: "quota-heading" });
     this.element = this.module.root;
     this.element.classList.add("quota-panel");
 
@@ -84,6 +123,18 @@ class UsagePanel {
 
     this.costs.hidden = true;
     this.module.body.append(this.hero, this.status, this.gauge, this.alert, this.caption, this.costs, method, view);
+
+    this.codexModule = mod("Límites de Codex", { id: "codex-limits-heading", meta: "observado" });
+    this.codexElement = this.codexModule.root;
+    this.codexElement.classList.add("codex-limits");
+    this.refreshCodex();
+  }
+
+  /** N4: checked against `now` again, in case the app is back from a suspension. */
+  refreshCodex(now = Date.now()): void {
+    const rows = CODEX_WINDOWS.map(([key, name]) => codexRow(key, name, codexWindow(this.codexLimits, key, now), now));
+    const note = el("p", "phelp", "Lo informa Codex en sus archivos locales. Vale a la hora de la muestra.");
+    this.codexModule.body.replaceChildren(...rows, note);
   }
 
   setNavigation(open: () => void, lookup: SessionLookup): void {
@@ -167,6 +218,8 @@ class UsagePanel {
     if (revision <= this.revision) return;
     this.revision = revision;
     this.lastUpdate = update;
+    this.codexLimits = update.codex ?? null;
+    this.refreshCodex();
     this.latestStatus = snapshot.status;
     this.latestPercent = snapshot.estimatedPercent;
     this.rankings = rankings;

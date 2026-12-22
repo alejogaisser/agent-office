@@ -9,6 +9,8 @@ import {
   WORKING,
   type Activity,
   type AgentView,
+  type CodexLimits,
+  type CodexWindow,
   type ContextLevel,
   type ContextView,
   type GroupUsage,
@@ -107,12 +109,14 @@ export interface HotbarModel {
   paused: { sessionId: string; title: string; meta: string }[];
 }
 
-/** «Sesión 1 h 12 m» · «Coder 17 m» · «412k tokens» · «5 h: 38 % · se libera 18:40» (null if the quota is unknown). */
+/** «Sesión 1 h 12 m» · «Coder 17 m» · «412k tokens» · «Claude 5 h: ~38 % estimado · se libera ~18:40» (null if the quota is unknown). */
 export interface CornerModel {
   sessionText: string;
   activeText: string | null;
   tokensText: string;
   windowText: string | null;
+  /** N4: «Codex 5 h: 41 % observado» and «Codex 7 d: …»; `[]` without any Codex data. */
+  codexLines: string[];
   /** N5: «Agent Office 1,2 % · 690 MB», then Claude and Codex when they have processes. */
   resourceLines: string[];
   /** N3: «Contexto 61 % · 245k de 400k» with its level and bar fill; null without data. */
@@ -712,19 +716,34 @@ export function resourceLines(r: ResourceUsage | null): string[] {
   return out;
 }
 
-export function cornerModel(s: SessionView | null, quota: QuotaSnapshot | null, now: number, res: ResourceUsage | null = null): CornerModel {
+/** N4: a Codex window that still holds at `now`; the corner and Consumo share the rule. */
+export function codexWindow(limits: CodexLimits | null, key: keyof CodexLimits, now: number): CodexWindow | null {
+  const window = limits?.[key];
+  return window && window.resetsAt > now ? window : null;
+}
+
+/** N4: Codex's numbers as it left them; never added to Claude's estimate. */
+function codexLines(limits: CodexLimits | null, now: number): string[] {
+  const windows = [["5 h", codexWindow(limits, "fiveHour", now)], ["7 d", codexWindow(limits, "week", now)]] as const;
+  if (windows.every(([, window]) => !window)) return [];
+  return windows.map(([name, window]) =>
+    window ? `Codex ${name}: ${String(window.usedTenths / 10).replace(".", ",")} % observado` : `Codex ${name}: sin dato`);
+}
+
+export function cornerModel(s: SessionView | null, quota: QuotaSnapshot | null, now: number, res: ResourceUsage | null = null, codex: CodexLimits | null = null): CornerModel {
   let windowText: string | null = null;
   if (quota && quota.estimatedPercent != null) {
-    const tail = quota.resetsAt != null ? ` · se libera ${hhmm(quota.resetsAt)}` : "";
-    windowText = `5 h: ${Math.round(quota.estimatedPercent)} %${tail}`;
+    const tail = quota.resetsAt != null ? ` · se libera ~${hhmm(quota.resetsAt)}` : "";
+    windowText = `Claude 5 h: ~${Math.round(quota.estimatedPercent)} % estimado${tail}`;
   }
-  if (!s) return { sessionText: "Sin sesión", activeText: null, tokensText: "0 tokens", windowText, resourceLines: resourceLines(res), context: null };
+  if (!s) return { sessionText: "Sin sesión", activeText: null, tokensText: "0 tokens", windowText, codexLines: codexLines(codex, now), resourceLines: resourceLines(res), context: null };
   const active = activeAgent(s);
   return {
     sessionText: now - s.startedAt < 60_000 ? "Sesión recién iniciada" : `Sesión ${clock(now - s.startedAt)}`,
     activeText: active ? `${agentName(active)} ${clock(now - active.startedAt)}` : null,
     tokensText: `${tokensShort((s.countedTenths ?? 0) / 10)} tokens`,
     windowText,
+    codexLines: codexLines(codex, now),
     resourceLines: resourceLines(res),
     context: contextLine(s.context),
   };

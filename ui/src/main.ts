@@ -36,7 +36,7 @@ import { Panel } from "./panel";
 import { sessionNames } from "./session-name"; // codex: use display names in the session rankings.
 import { Store } from "./store";
 import { StoryFeed } from "./story-feed";
-import type { Delta, QuotaSnapshot, QuotaUpdate, ResourceUsage, SessionView } from "./types";
+import type { CodexLimits, Delta, QuotaSnapshot, QuotaUpdate, ResourceUsage, SessionView } from "./types";
 import { el } from "./ui-kit";
 import { usagePanel } from "./usage-panel";
 import { cornerModel, hhmm, hotbarModel, islandCard, islandIdOf, islandRelay, waitDialog, worldModel, type ChatLine, type CornerModel, type WorldModel } from "./view-models";
@@ -80,6 +80,8 @@ function openCard(id: string): void {
 world.onPick(openCard);
 let ambientFps = 24; // graphics: fallback if the render setting is unavailable
 let quota: QuotaSnapshot | null = null;
+let codexLimits: CodexLimits | null = null; // N4
+let quotaRevision = -1; // N4: an older update never replaces a newer one
 let resources: ResourceUsage | null = null; // N5
 let lastCorner: CornerModel | null = null;
 
@@ -133,7 +135,7 @@ const hudHandlers: HudHandlers = {
 };
 function renderHud(): void {
   const now = Date.now();
-  const corner = cornerModel(store.selected(), quota, now, resources);
+  const corner = cornerModel(store.selected(), quota, now, resources, codexLimits);
   const bar = hotbarModel([...store.sessions.values()], store.selectedId, now);
   lastCorner = corner;
   const sig = JSON.stringify([corner, bar]);
@@ -308,7 +310,8 @@ function drawLayer(): void {
   const head = el("header", "layer-head");
   head.append(back);
   if (layerKey === "consumo") {
-    viewEl.replaceChildren(head, usagePanel.element);
+    usagePanel.refreshCodex(); // N4
+    viewEl.replaceChildren(head, usagePanel.element, usagePanel.codexElement);
     usagePanel.mountRankings(viewEl);
   } else {
     const page = el("div");
@@ -434,6 +437,7 @@ window.setInterval(() => {
   if (isHidden()) return;
   syncWorld();
   renderHud();
+  if (layerKey === "consumo") usagePanel.refreshCodex(); // N4: a window may have reset since it was drawn
 }, 60_000);
 
 async function start(): Promise<void> {
@@ -477,8 +481,12 @@ usagePanel.setNavigation(
 );
 
 function acceptQuota(update: QuotaUpdate): void {
+  // N4: two host threads publish, so events can arrive out of order.
+  if (update.revision < quotaRevision) return;
+  quotaRevision = update.revision;
   usagePanel.apply(update);
   quota = update.snapshot;
+  codexLimits = update.codex ?? null;
   panel.render();
   renderHud();
 }
