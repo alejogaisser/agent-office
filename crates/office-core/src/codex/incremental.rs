@@ -1,6 +1,6 @@
 use super::{
-    assemble, discover, is_link, line, metadata, open_rollout, rollout_id, snapshot, ReadStats,
-    Rollout, Thread,
+    assemble, discover, is_link, line, metadata, open_rollout, rollout_id, snapshot, CodexLimits,
+    ReadStats, Rollout, Thread,
 };
 use crate::model::StaleReason;
 use crate::tail::{CHUNK, MAX_LINE};
@@ -15,6 +15,11 @@ pub const UPDATE_BYTES: usize = 1024 * 1024;
 const HISTORY_LIMIT: usize = 100_000;
 const MAX_PATHS_PER_UPDATE: usize = 128;
 const HISTORY_SCAN_MS: i64 = 5 * 60_000;
+// N4: the cold start looks once for a limit sample in the tails of older rollouts.
+const COLD_AGE_MS: i64 = 7 * 24 * 60 * 60_000;
+const COLD_FILES: usize = 32;
+const COLD_TAIL: usize = 256 * 1024;
+const FIVE_HOURS_MS: i64 = 5 * 60 * 60_000;
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UpdateStats {
@@ -22,6 +27,9 @@ pub struct UpdateStats {
     pub files_opened: usize,
     pub scan: ReadStats,
     pub projection_changed: bool,
+    /// N4: tail reads of the cold start, counted apart from the followed rollouts.
+    pub limits_opened: usize,
+    pub limits_bytes: usize,
 }
 
 /// Incremental, single-owner state for one Codex sessions directory.
@@ -35,6 +43,11 @@ pub struct IncrementalReader {
     requested_parents: HashSet<PathBuf>,
     next_history_scan: i64,
     history_limit: usize,
+    /// N4: the latest sample of each window; it outlives the rollouts it came from.
+    limits: CodexLimits,
+    /// N4: older rollouts to look into, newest first, with their modification time.
+    cold: VecDeque<(PathBuf, i64)>,
+    cold_armed: bool,
 }
 
 impl IncrementalReader {
@@ -48,6 +61,9 @@ impl IncrementalReader {
             requested_parents: HashSet::new(),
             next_history_scan: i64::MIN,
             history_limit: HISTORY_LIMIT,
+            limits: CodexLimits::default(),
+            cold: VecDeque::new(),
+            cold_armed: false,
         }
     }
 
@@ -69,7 +85,17 @@ impl IncrementalReader {
     }
 
     pub fn has_pending(&self) -> bool {
-        !self.pending.is_empty()
+        !self.pending.is_empty() || !self.cold.is_empty()
+    }
+
+    /// N4: the limit windows that hold at `now`, without filesystem I/O.
+    pub fn limits(&self, now: i64) -> CodexLimits {
+        self.limits.valid_at(now)
+    }
+
+    /// N4: the next reset after `now`.
+    pub fn limits_deadline(&self, now: i64) -> Option<i64> {
+        self.limits.next_expiry(now)
     }
 
     pub fn request_history_scan(&mut self) {
@@ -102,11 +128,23 @@ impl IncrementalReader {
         // `discover` already says so; checking its four directories again made a full scan
         // of thousands of files hold the worker for seconds.
         let mut paths: BTreeSet<PathBuf> = self.files.keys().cloned().collect();
+        let mut older = Vec::new();
+        let oldest = now.saturating_sub(COLD_AGE_MS);
         for (path, id, meta) in found {
             self.indexed.entry(id).or_default().insert(path.clone());
-            if !Stamp::new(&meta).older_than(cutoff) {
+            let stamp = Stamp::new(&meta);
+            if !stamp.older_than(cutoff) {
                 paths.insert(path);
+            } else if !self.cold_armed && !stamp.older_than(oldest) {
+                older.push((stamp.modified_ms(), path));
             }
+        }
+        // Armed here: with no recent rollout the host would never call `update`.
+        if !self.cold_armed {
+            self.cold_armed = true;
+            older.sort_unstable_by(|a, b| b.cmp(a));
+            older.truncate(COLD_FILES);
+            self.cold = older.into_iter().map(|(at, path)| (path, at)).collect();
         }
         self.requested_parents.clear();
         let mut changed = Vec::new();
@@ -173,6 +211,8 @@ impl IncrementalReader {
         self.indexed.clear();
         self.requested_parents.clear();
         self.next_history_scan = i64::MIN;
+        self.limits = CodexLimits::default();
+        self.cold.clear();
     }
 
     /// Consume up to a byte budget. Errors leave other files and the last good
@@ -201,7 +241,51 @@ impl IncrementalReader {
         if stats.projection_changed {
             self.queue_missing_ancestors(cutoff);
         }
+        if self.pending.is_empty() {
+            self.read_cold(now, byte_budget, &mut stats);
+        }
         stats
+    }
+
+    /// N4: spend what is left of the budget on the tails of older rollouts. It stops when both
+    /// windows have data, or when the next file is older than the newest sample found.
+    fn read_cold(&mut self, now: i64, byte_budget: usize, stats: &mut UpdateStats) {
+        while let Some((path, modified)) = self.cold.pop_front() {
+            let valid = self.limits.valid_at(now);
+            if (valid.five_hour.is_some() && valid.week.is_some())
+                || self.limits.latest_sample().is_some_and(|at| modified < at)
+            {
+                self.cold.clear();
+                return;
+            }
+            let meta = match candidate_metadata(&self.root, &path) {
+                Ok(Some(meta)) => meta,
+                Ok(None) => continue,
+                Err(_) => {
+                    stats.scan.skipped_io += 1;
+                    continue;
+                }
+            };
+            let want = usize::try_from(meta.len())
+                .unwrap_or(usize::MAX)
+                .min(COLD_TAIL)
+                .min(byte_budget);
+            let remaining = byte_budget.saturating_sub(stats.bytes_read + stats.limits_bytes);
+            if remaining == 0 || want > remaining {
+                self.cold.push_front((path, modified));
+                return;
+            }
+            match read_tail(&path, want, now, stats) {
+                Ok(mut found) => {
+                    if modified < now.saturating_sub(FIVE_HOURS_MS) {
+                        found.five_hour = None;
+                    }
+                    self.limits.merge(found, now);
+                }
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                Err(_) => stats.scan.skipped_io += 1,
+            }
+        }
     }
 
     fn forget(&mut self, path: &Path) -> bool {
@@ -274,6 +358,10 @@ impl IncrementalReader {
         let offset_before = cursor.offset;
         let read = cursor.read(&mut file, id, stamp.len, now, budget, stats);
         let advanced = cursor.offset > offset_before;
+        // N4: like the projection, a new generation gives its samples only from its first EOF.
+        if tracked.complete || cursor.offset == stamp.len {
+            self.limits.merge(cursor.rollout.take_limits(), now);
+        }
         if cursor.offset == stamp.len {
             stats.projection_changed |= !tracked.complete || advanced;
             tracked.complete = true;
@@ -412,6 +500,33 @@ fn retention_ms(cfg: &Config) -> i64 {
     cfg.stale_after_ms() + i64::from(cfg.active_window_minutes.clamp(1, 10_080)) * 60_000
 }
 
+/// The samples in the last `want` bytes of a rollout; a line cut at the start is dropped.
+fn read_tail(
+    path: &Path,
+    want: usize,
+    now: i64,
+    stats: &mut UpdateStats,
+) -> io::Result<CodexLimits> {
+    let mut found = CodexLimits::default();
+    let Some((mut file, meta)) = open_rollout(path)? else {
+        return Ok(found);
+    };
+    stats.limits_opened += 1;
+    let start = meta.len().saturating_sub(want as u64);
+    file.seek(SeekFrom::Start(start))?;
+    let mut bytes = Vec::with_capacity(want);
+    file.take(want as u64).read_to_end(&mut bytes)?;
+    stats.limits_bytes += bytes.len();
+    let cut = usize::from(start > 0);
+    for chunk in bytes.split_inclusive(|&byte| byte == b'\n').skip(cut) {
+        let sample = chunk.strip_suffix(b"\n").and_then(line::limits_of);
+        if let Some(sample) = sample {
+            found.merge(sample, now);
+        }
+    }
+    Ok(found)
+}
+
 struct Tracked {
     stamp: Stamp,
     identity: (u64, u64),
@@ -449,6 +564,14 @@ impl Stamp {
         self.modified
             .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
             .is_some_and(|elapsed| elapsed.as_millis() < cutoff.max(0) as u128)
+    }
+
+    fn modified_ms(self) -> i64 {
+        self.modified
+            .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |elapsed| {
+                i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
+            })
     }
 
     fn new(meta: &Metadata) -> Self {

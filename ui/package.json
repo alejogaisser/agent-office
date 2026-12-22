@@ -16,6 +16,7 @@
     "test:ambient": "node ../scripts/test-ambient.mjs",
     "test:card": "node ../scripts/test-card.mjs",
     "test:edges": "node ../scripts/test-edges.mjs",
+    "test:limits": "node ../scripts/test-limits.mjs",
     "test:motion": "node ../scripts/test-motion.mjs",
     "tauri": "tauri",
     "test:scene": "node ../scripts/test-scene.mjs",

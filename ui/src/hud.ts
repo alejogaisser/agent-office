@@ -92,11 +92,15 @@ export const createHud: CreateHud = (root) => {
   const ctxFill = el("span", "voxel-corner__ctxfill");
   ctxBar.append(ctxFill);
   ctxBox.append(ctxText, ctxBar);
+  const codexBox = el("span", "voxel-corner__codex");
+  codexBox.hidden = true;
+  const codexSpans = [0, 1].map(() => el("span", "voxel-corner__codexline"));
+  codexBox.append(...codexSpans);
   const resBox = el("span", "voxel-corner__res");
   resBox.hidden = true;
   const resLines = [0, 1, 2].map(() => el("span", "voxel-corner__resline"));
   resBox.append(...resLines);
-  corner.append(...cornerLabels, ctxBox, resBox);
+  corner.append(...cornerLabels, codexBox, ctxBox, resBox);
   const history = tool("file-text", "Historial", "voxel-history-toggle");
   history.id = "voxel-history-toggle";
   history.setAttribute("aria-expanded", "false");
@@ -168,6 +172,13 @@ export const createHud: CreateHud = (root) => {
         if (ctxFill.style.width !== width) ctxFill.style.width = width;
         if (ctxBar.hidden !== (ctx.level === null)) ctxBar.hidden = ctx.level === null;
       }
+
+      codexSpans.forEach((label, index) => {
+        const line = model.codexLines[index] ?? "";
+        if (label.textContent !== line) label.textContent = line;
+      });
+      const hasCodex = model.codexLines.length > 0;
+      if (codexBox.hidden === hasCodex) codexBox.hidden = !hasCodex;
 
       resLines.forEach((label, index) => {
         const line = model.resourceLines[index] ?? null;

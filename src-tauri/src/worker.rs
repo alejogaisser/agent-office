@@ -171,6 +171,13 @@ pub fn run(app: AppHandle, cfg: Config, rx: Receiver<WorkerMsg>, mut watcher: Op
             let (cfg, dismissals) = office.config_and_dismissals();
             emit(codex.advance(now, cfg, dismissals), visible, &mut dirty);
         }
+        // N4: Codex rate limits go out with the quota, on the same revision and event.
+        if let Some(limits) = codex.as_mut().and_then(|codex| codex.take_limits(now)) {
+            let host = tauri::Manager::state::<crate::commands::QuotaHost>(&app);
+            if let Some(update) = host.update_codex(limits) {
+                let _ = app.emit("office://quota", update);
+            }
+        }
         if !pending.is_empty() && now - first_pending >= DEBOUNCE_MS {
             let paths: Vec<PathBuf> = pending.drain().collect();
             emit(office.on_paths_changed(&paths, now), visible, &mut dirty);

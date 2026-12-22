@@ -286,6 +286,20 @@ export interface QuotaUpdate {
   threshold: number;
   // codex: window costs match the snapshot revision.
   costs: FlowCosts | null;
+  // N4: Codex's observed limits; absent without any window.
+  codex?: CodexLimits | null;
+}
+
+// N4: what Codex wrote about its own limits (crates/office-core/src/codex/limits.rs). Times in ms.
+export interface CodexWindow {
+  usedTenths: number;
+  sampledAt: number;
+  resetsAt: number;
+}
+
+export interface CodexLimits {
+  fiveHour?: CodexWindow;
+  week?: CodexWindow;
 }
 
 // codex: bounded ranking of the current consumption window.

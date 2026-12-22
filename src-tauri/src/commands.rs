@@ -118,6 +118,9 @@ pub struct QuotaUpdate {
     pub threshold: u32,
     // codex: totals use the same block and revision as the gauge.
     pub costs: Option<office_core::flow::CostSummary>,
+    // N4: what Codex reports about its own limits; absent without any window.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub codex: Option<office_core::codex::CodexLimits>,
 }
 
 #[derive(Default)]
@@ -141,6 +144,7 @@ impl QuotaHost {
                 rankings: office_core::quota::Rankings::default(),
                 threshold,
                 costs: None,
+                codex: None,
             }),
             changes: std::sync::Mutex::new(QuotaChanges::default()),
         }
@@ -178,6 +182,18 @@ impl QuotaHost {
         state.snapshot = snapshot;
         state.rankings = rankings;
         state.costs = costs;
+        Some(state.clone())
+    }
+
+    /// N4: the Codex half of the update; `update` keeps it, and this one keeps Claude's.
+    pub fn update_codex(&self, limits: office_core::codex::CodexLimits) -> Option<QuotaUpdate> {
+        let mut state = self.current.lock().ok()?;
+        let codex = (limits != Default::default()).then_some(limits);
+        if state.codex == codex {
+            return None;
+        }
+        state.revision += 1;
+        state.codex = codex;
         Some(state.clone())
     }
 }
