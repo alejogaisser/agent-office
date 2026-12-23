@@ -292,6 +292,9 @@ impl Session {
                 if event_ts(&ev).map_or(false, |t| t > 0) {
                     timed = true;
                 }
+                if let Some(ts) = event_ts(&ev) {
+                    self.resume_unread(agent, ts.min(now));
+                }
                 if let Some(ts) = event_ts(&ev).filter(|t| *t > 0 && *t <= now) {
                     self.first_ts = Some(self.first_ts.map_or(ts, |f| f.min(ts)));
                     newest_ev = newest_ev.max(ts);
@@ -355,6 +358,19 @@ impl Session {
             }
         }
         self.resolve(now);
+    }
+
+    /// A finished subagent that was not read works again: from here on it is followed like a live one. What it did
+    /// before stays unread, so its tokens stay partial.
+    fn resume_unread(&mut self, agent: &str, ts: i64) {
+        let unread = self.subs.get_mut(agent).filter(|s| s.skipped && ts > s.tracker.last_activity_at);
+        let Some(sub) = unread else { return };
+        sub.skipped = false;
+        sub.tracker.resume_at(ts);
+        // the result of its first launch does not finish it again
+        if let Some(tool) = &sub.tool_use_id {
+            self.results.remove(tool);
+        }
     }
 
     /// The turns of the session: a request of the user that a model answered.

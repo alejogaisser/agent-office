@@ -1,6 +1,6 @@
 //! Every finished subagent the snapshot shows was read: it has its model, tokens and time.
 //! Synthetic transcripts in temp dirs only.
-use office_core::{Config, Office, ProcessProbe, SessionView};
+use office_core::{Activity, Config, Office, ProcessProbe, SessionView};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 
@@ -211,9 +211,9 @@ fn a_transcript_that_cannot_be_opened_is_not_shown_before_the_read_ones() {
     assert_eq!(unread(&s), Vec::<&str>::new(), "shown, but never read");
 }
 
-/// After startup, the one that finishes live is shown; an archived one that grows does not take a place without being read.
+/// After startup, the one that finishes live is shown and the oldest one leaves.
 #[test]
-fn a_sub_that_finishes_live_is_shown_and_an_unread_one_is_not() {
+fn a_sub_that_finishes_live_is_shown() {
     let real = now_ms();
     let env = Env::new(real);
     let at = |hours: i64| (real - hours * HOUR - 5 * MIN, real - hours * HOUR);
@@ -228,13 +228,70 @@ fn a_sub_that_finishes_live_is_shown_and_an_unread_one_is_not() {
     let s = session(&office);
     assert_eq!(shown(&s), ["first", "live"]);
     assert_eq!(unread(&s), Vec::<&str>::new(), "shown, but never read");
+}
 
-    use std::io::Write;
+/// Main writes again to one that was archived at startup: it is seen working and also when it finishes.
+#[test]
+fn an_archived_sub_resumed_live_is_shown_working_and_finished() {
+    let real = now_ms();
+    let env = Env::new(real);
+    for i in 1..=8 {
+        let end = real - i * HOUR;
+        env.sub(&format!("s{i}"), CODER, 2 * KIB, &[(end - 5 * MIN, end)]);
+    }
+    let end = real - 9 * HOUR;
+    env.sub("archived", REVIEWER, 2 * KIB, &[(end - 5 * MIN, end)]);
+    // its first launch has its result in Main
+    let launch = json!({"type":"assistant","timestamp":iso(end - 6 * MIN),"message":{"id":"m_launch","stop_reason":"tool_use",
+        "content":[{"type":"tool_use","id":"tu_archived","name":"Agent","input":{"subagent_type":REVIEWER,"description":"x","prompt":"x"}}]}});
+    let report = json!({"type":"user","timestamp":iso(end),"message":{"role":"user",
+        "content":[{"type":"tool_result","tool_use_id":"tu_archived","content":"listo"}]}});
+    let main = env.root.join("projects/C--q/s1.jsonl");
+    let rest = std::fs::read_to_string(&main).unwrap();
+    std::fs::write(&main, format!("{launch}\n{report}\n{rest}")).unwrap();
+
+    let mut office = env.office(real, 64 * KIB, 8);
+    let s = session(&office);
+    assert_eq!((shown(&s).len(), s.archived_done), (8, 1));
+    assert!(!shown(&s).contains(&"archived"));
     let path = env.sub_path("archived");
-    let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
-    writeln!(file, "{}", prompt(real + 2 * MIN)).unwrap();
-    drop(file);
-    set_mtime(&path, real + 2 * MIN);
-    office.on_paths_changed(&[path], real + 2 * MIN);
-    assert_eq!(shown(&session(&office)), ["first", "live"]);
+    let mut write = |line: String, at: i64| {
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+        writeln!(file, "{line}").unwrap();
+        drop(file);
+        set_mtime(&path, at);
+        let delta = office.on_paths_changed(&[path.clone()], at).unwrap_or_default();
+        (session(&office), delta)
+    };
+
+    // a line without a time is not work
+    let (s, _) = write(json!({"type":"custom-title","customTitle":"x"}).to_string(), real + 1);
+    assert!(!shown(&s).contains(&"archived"));
+
+    let (s, delta) = write(prompt(real + MIN), real + MIN);
+    let a = s.agents.iter().find(|a| a.id == "archived").expect("shown while it works");
+    assert_eq!(a.activity, Activity::Thinking);
+    assert_eq!((shown(&s).len(), s.archived_done), (9, 0), "the eight finished ones stay");
+    assert!(delta.story.is_empty() && delta.reports.is_empty() && delta.spawned.is_empty(), "nothing old is news");
+
+    let (s, delta) = write(answer(real + 3 * MIN, "m_again"), real + 3 * MIN);
+    let a = s.agents.iter().find(|a| a.id == "archived").expect("shown when it finishes");
+    assert_eq!(a.activity, Activity::Done);
+    assert_eq!(a.started_at, real + MIN, "since it was resumed");
+    assert_eq!(a.counted_tenths, 15_000, "only what it spent now");
+    assert!(a.tokens.partial, "what it did before was not read");
+    assert_eq!(s.archived_done, 1);
+    assert!(!shown(&s).contains(&"s8"), "the oldest one leaves");
+    assert!(delta.story.iter().all(|e| e.at_ms > real) && delta.reports.is_empty(), "nothing old is news");
+    let role = s.role_totals.iter().find(|r| r.key == REVIEWER).expect("role total");
+    assert_eq!((role.calls, role.done_worked_ms), (1, 2 * MIN), "its new turn, without the nine hours of the gap");
+    assert!(role.tokens_partial);
+
+    // Main moving on does not finish it again nor count it twice
+    office.on_paths_changed(&[main], real + 4 * MIN);
+    let s = session(&office);
+    assert!(shown(&s).contains(&"archived"));
+    let role = s.role_totals.iter().find(|r| r.key == REVIEWER).expect("role total");
+    assert_eq!(role.done_worked_ms, 2 * MIN);
 }
