@@ -223,3 +223,29 @@ fn what_is_not_work_does_not_resume_it() {
         assert_eq!(shown(&s), ["recent"], "{line}");
     }
 }
+
+/// What a real resume begins with brings it back at once; a notice for the model, only when it does something.
+#[test]
+fn a_real_resume_is_seen() {
+    let real = now_ms();
+    let at = real + MIN;
+    let user = |content: serde_json::Value, meta: bool| {
+        json!({"type":"user","isMeta":meta,"timestamp":iso(at),"message":{"role":"user","content":content}}).to_string()
+    };
+    let work = json!({"type":"assistant","timestamp":iso(at),"message":{"id":"m_w","model":MODEL,"stop_reason":"tool_use",
+        "content":[{"type":"tool_use","id":"tu_w","name":"Read","input":{}}]}})
+    .to_string();
+    for (line, seen) in [
+        (user(json!("go on"), false), true),
+        (user(json!([{"type":"text","text":"go on"}]), false), true),
+        (user(json!("it said [Request interrupted by user], go on"), false), true),
+        (user(json!("go on"), true), false),
+        (work.clone(), true),
+    ] {
+        let (env, mut office) = one_archived(real);
+        let s = write_live(&env, &mut office, "old", &[line.clone()], at);
+        assert_eq!(shown(&s).contains(&"old"), seen, "{line}");
+        let s = write_live(&env, &mut office, "old", &[work.clone()], at);
+        assert!(shown(&s).contains(&"old"), "{line}, and then it works");
+    }
+}
