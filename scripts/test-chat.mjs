@@ -166,9 +166,24 @@ try {
     };
     const never = { activity: "done", countedTenths: 0, tokens: { partial: true } };
     ok(/menos de un minuto/.test(as({ activity: "done" })), `read: ${as({ activity: "done" })}`);
-    ok(/menos de un minuto/.test(as({ ...never, countedTenths: 100 })), "read in part");
+    const half = { ...never, countedTenths: 100 };
+    ok(!/menos de un minuto/.test(as(half)), `read in part: the span has its pauses: ${as(half)}`);
     ok(!/menos de un minuto/.test(as(never)), `never read: ${as(never)}`);
     ok(as({ activity: "done" }).startsWith(as(never)), "the same line without its time");
+  });
+
+  await check("partial-milestone", () => {
+    const ev = { sessionId: "sess-A", seq: 1, atMs: T0, kind: "milestone", agentId: "SUBJ-123-lab", countedTokens: 120_000, elapsedMs: 17 * MIN };
+    const as = (change) => {
+      const s = session("sess-A");
+      s.agents = s.agents.map((a) => (a.id === "SUBJ-123-lab" ? { ...a, countedTenths: 100, ...change } : a));
+      const line = chatLine(ev, s);
+      return line.text.slice(line.speaker.length + 2);
+    };
+    eq(as({ activity: "done", tokens: { partial: true } }), "Llevo al menos 120k tokens.");
+    const whole = as({ activity: "done" });
+    ok(/17 minutos/.test(whole) && !/al menos/.test(whole), whole);
+    eq(as({ activity: "running", tokens: { partial: true } }), whole, "at work, as always");
   });
 
   await check("determinism", () => {

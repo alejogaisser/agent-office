@@ -379,17 +379,32 @@ function unread(s: SessionView, a: AgentView): boolean {
   return a.activity === "done" && informs(s, "tokens") && a.tokens.partial && !a.countedTenths && !a.model;
 }
 
+/**
+ * An agent read in part and not at work: it has more tokens than the counted ones, and the span from its start to its
+ * end can hold pauses, so it is not told as its time of work. One at work is followed as always.
+ */
+function readInPart(s: SessionView, a: AgentView): boolean {
+  return informs(s, "tokens") && a.tokens.partial && !!a.countedTenths && !WORKING.has(a.activity);
+}
+
+/** What stands for the time of work of one read in part: when it started. */
+const startedText = (at: number, now: number): string => `empezó ${when(at, now)}`;
+
+const atLeast = (text: string): string => `al menos ${text}`;
+
 function islandOf(s: SessionView, a: AgentView, now: number): IslandModel {
   const end = a.activity === "done" ? a.lastActivityAt : now;
   const lost = unread(s, a);
+  const part = readInPart(s, a);
+  const tokens = tokensOf(s, a.countedTenths ?? 0);
   return {
     agentId: a.id,
     parentId: a.id === "main" ? null : (a.parentId ?? "main"),
     roleKey: a.role.key,
     name: agentName(a, toolLabel(s)),
     ...stateOf(s, markOf(a.activity), a.activity),
-    timeText: lost ? UNREAD_TIME : clock(end - a.startedAt),
-    tokensText: lost ? UNREAD_TOKENS : tokensOf(s, a.countedTenths ?? 0),
+    timeText: lost ? UNREAD_TIME : part ? startedText(a.startedAt, now) : clock(end - a.startedAt),
+    tokensText: lost ? UNREAD_TOKENS : part ? atLeast(tokens) : tokens,
     startedAt: a.startedAt,
     team: a.id === "main" ? null : (a.role.team ?? "general"),
   };
@@ -460,17 +475,21 @@ function roleIsland(s: SessionView, key: string, group: AgentView[], rt: RoleTot
   const mark: Mark = group.some((a) => WORKING.has(a.activity)) ? "work" : group.some((a) => a.activity !== "done") ? "wait" : "done";
   const model = signModel(group);
   const calls = callsOf(group, rt);
-  const worked = doneWorked + open;
+  const part = group.filter((a) => readInPart(s, a));
+  // some of its agents were not read whole, or may not have been (the ones that left the list): the sums fall short
+  const short = lost.length > 0 || part.length > 0 || (informs(s, "tokens") && rt?.tokensPartial === true && rt.calls > group.length);
+  // the spans of the ones read in part may hold pauses: they are no time of work
+  const spans = part.reduce((acc, a) => acc + Math.max(0, (a.activity === "done" ? a.lastActivityAt : now) - a.startedAt), 0);
+  const worked = Math.max(0, doneWorked + open - spans);
   let timeText = clock(worked);
   let tokensText = tokensOf(s, tenths);
-  if (lost.length === group.length && tenths === 0 && !doneWorked) {
-    timeText = UNREAD_TIME; // nothing of the role was read
-    tokensText = UNREAD_TOKENS;
-  } else if (lost.length > 0 || (informs(s, "tokens") && rt?.tokensPartial && rt.calls > group.length)) {
-    // some of its agents were not read, or may not have been (the ones that left the list): the sums fall short
-    if (worked >= 60_000) timeText = `al menos ${timeText}`;
-    else if (mark !== "work") timeText = UNREAD_TIME;
-    tokensText = tenths > 0 ? `al menos ${tokensText}` : UNREAD_TOKENS;
+  if (short) {
+    if (worked >= 60_000) timeText = atLeast(timeText);
+    else if (mark !== "work") {
+      if (part.length > 0) timeText = startedText(Math.min(...part.map((a) => a.startedAt)), now);
+      else if (worked === 0 && tenths === 0) timeText = UNREAD_TIME; // nothing of the role was read
+    }
+    tokensText = tenths > 0 ? atLeast(tokensText) : UNREAD_TOKENS;
   }
   return {
     agentId: `role:${key}`,
@@ -1019,14 +1038,19 @@ export function chatLine(ev: StoryEvent, s: SessionView, others: readonly string
       speakerAgentId = ev.fromAgentId;
       const v = voiceFor(speakerAgentId);
       const [head, tail] = pick(HANDBACK[v === "main" ? "general" : v], ev);
-      const from = agentOf(s, ev.fromAgentId);
-      body = ev.workedMs != null && !(from && unread(s, from)) ? `${head} ${fill(tail, { d: humanDur(ev.workedMs) })}` : head;
+      // not read whole: the span since its start is not its time of work, or is not known at all
+      const whole = !(informs(s, "tokens") && agentOf(s, ev.fromAgentId)?.tokens.partial);
+      body = ev.workedMs != null && whole ? `${head} ${fill(tail, { d: humanDur(ev.workedMs) })}` : head;
       break;
     }
-    case "milestone":
+    case "milestone": {
       speakerAgentId = ev.agentId;
-      body = fill(pick(MILESTONE[voiceFor(ev.agentId)], ev), { t: tokensShort(ev.countedTokens), d: humanDur(ev.elapsedMs) });
+      const from = agentOf(s, ev.agentId);
+      body = from && readInPart(s, from)
+        ? `Llevo ${atLeast(tokensShort(ev.countedTokens))} tokens.`
+        : fill(pick(MILESTONE[voiceFor(ev.agentId)], ev), { t: tokensShort(ev.countedTokens), d: humanDur(ev.elapsedMs) });
       break;
+    }
     case "turnEnded":
       speakerAgentId = "main";
       body = fill(pick(TURN_ENDED, ev), { d: humanDur(ev.sessionElapsedMs) });
@@ -1107,11 +1131,12 @@ export function cornerModel(s: SessionView | null, quota: QuotaSnapshot | null, 
   const active = activeAgent(s);
   const tool = toolLabel(s);
   const age = now - s.startedAt < 60_000 ? "Sesión recién iniciada" : `Sesión ${clock(now - s.startedAt)}`;
+  const total = `${tokensShort((s.countedTenths ?? 0) / 10)} tokens`;
   return {
     sessionText: `${tool} · ${age}`,
     activeText: active ? `${clipLabel(agentName(active, tool), CORNER_NAME_MAX)} ${clock(now - active.startedAt)}` : null,
     trailText,
-    tokensText: informs(s, "tokens") ? `${tokensShort((s.countedTenths ?? 0) / 10)} tokens` : null,
+    tokensText: !informs(s, "tokens") ? null : s.tokensPartial && s.countedTenths ? atLeast(total) : total,
     windowText,
     codexLines: codexLines(codex, now),
     resourceLines: resourceLines(res),
