@@ -12,8 +12,9 @@
 // the real data never has.
 import raw from "./islas.ndjson?raw";
 import rolesRaw from "./islas-roles.ndjson?raw";
+import { informs } from "../session-presentation";
 import { Store } from "../store";
-import type { AgentCard, AgentView, CodexLimits, Delta, QuotaUpdate, Snapshot, StoryEvent, StoryView } from "../types";
+import type { AgentCard, AgentView, CodexLimits, Delta, QuotaUpdate, Snapshot, StoryEvent, StoryView, ToolInfo } from "../types";
 
 interface Msg {
   t: number;
@@ -27,6 +28,12 @@ const TIME_KEYS = new Set([
 /** Quiet time after the last message before a `loop=1` run starts over. */
 const LOOP_GAP_MS = 6000;
 const SESSION_IDS = ["fx-islas", "fx-pausa"];
+// ADR 0039: `tool` as the contract has it. The script is Claude's and its .ndjson stays as it is.
+const CLAUDE_TOOL: ToolInfo = {
+  id: "claude", label: "Claude",
+  informs: ["status", "model", "subagents", "tokens", "contextLimit", "steps", "waits", "story", "skills", "agentDefs", "answers"],
+};
+const CODEX_TOOL: ToolInfo = { id: "codex", label: "Codex", informs: ["status", "subagents", "tokens", "model"] };
 /** N2: the skill that Architect calls at this offset (ms from the script start); the card shows it live. */
 const LIVE_SKILL_AT = 50_000;
 const LIVE_SKILL = "fixture-agents:n2-live";
@@ -93,6 +100,7 @@ function retiredAgents(main: AgentView): AgentView[] {
 }
 
 function decorated(d: Delta): Delta {
+  for (const s of d.sessionsUpserted) s.tool ??= CLAUDE_TOOL;
   for (const [, a] of d.agentsUpserted) decorate(a);
   return d;
 }
@@ -218,7 +226,7 @@ function codexSessions(sessions: Snapshot["sessions"]): Snapshot["sessions"] {
     wait: null,
     waitDetail: null,
     source: "mtime",
-    provider: "codex",
+    tool: CODEX_TOOL,
     startedAt,
     lastActivityAt: from.lastActivityAt - 5000,
     agents,
@@ -246,7 +254,10 @@ function play(first: boolean): void {
   const [head, ...rest] = script;
   liveSkill = false;
   const snap = shift(head.snapshot!, base);
-  for (const s of snap.sessions) for (const a of s.agents) decorate(a);
+  for (const s of snap.sessions) {
+    s.tool ??= CLAUDE_TOOL;
+    for (const a of s.agents) decorate(a);
+  }
   if (first) {
     const islas = snap.sessions.find((x) => x.id === "fx-islas");
     const main = islas?.agents.find((a) => a.id === "main");
@@ -263,7 +274,7 @@ function play(first: boolean): void {
   timers.push(window.setTimeout(() => {
     liveSkill = true;
     for (const s of state.sessions.values()) {
-      if (s.provider === "codex") continue; // N8B-B2: Codex reports no skills
+      if (!informs(s, "skills")) continue;
       const a = s.agents.find((x) => x.role.key === "software-architect");
       if (a) emit(decorated({ sessionsUpserted: [], sessionsRemoved: [], agentsUpserted: [[s.id, structuredClone(a)]], agentsRemoved: [], spawned: [], handoffs: [] }));
     }

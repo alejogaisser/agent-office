@@ -1,10 +1,9 @@
 // N7: the arrows at the left and right edges of the window, one per session. DOM only, built with `el()` and
 // `textContent` (no HTML strings). The blink is CSS (styles.css), so it never asks the scene for a frame.
 import type { EdgeArrow, EdgeModel } from "./session-edges";
-import { providerLabel, providerOf } from "./session-presentation";
 import { el } from "./ui-kit";
 
-const MARKS: Record<string, string> = { working: "\u25CF", permission: "!", question: "?", paused: "\u25CB", idle: "" };
+const MARKS: Record<string, string> = { working: "\u25CF", permission: "!", question: "?", paused: "\u25CB", unknown: "", idle: "" };
 
 export interface Edges {
   render(m: EdgeModel, go: (id: string) => void): void;
@@ -24,13 +23,14 @@ function arrowButton(a: EdgeArrow, go: (id: string) => void): HTMLButtonElement 
   b.dataset.state = a.state;
   b.dataset.blink = String(a.blink);
   b.title = a.detail ? `${a.title} \u00B7 ${a.detail}` : a.title;
-  const toolName = providerLabel(providerOf({ provider: a.source }));
-  b.setAttribute("aria-label", `${a.aria} \u00B7 ${toolName}`);
+  b.setAttribute("aria-label", `${a.aria} \u00B7 ${a.toolLabel}`);
   const body = el("span", "voxel-edge__body");
   body.append(el("span", "voxel-edge__title", a.title));
   const state = el("span", "voxel-edge__state");
   state.append(el("span", "voxel-edge__mark", MARKS[a.state] ?? ""), el("span", undefined, a.stateText));
-  state.append(el("span", "voxel-edge__tool", toolName)); // N8B-B2: in the state line, a third one does not fit at 900x600
+  const tool = el("span", "voxel-edge__tool", a.toolLabel); // N8B-B2: in the state line, a third one does not fit at 900x600
+  tool.style.whiteSpace = "normal"; // a long name («Herramienta sin identificar») breaks into lines inside the arrow
+  state.append(tool);
   body.append(state);
   b.append(el("span", "voxel-edge__chev"), body);
   return b;

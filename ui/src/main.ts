@@ -6,7 +6,7 @@
 // Elements it expects in index.html (found by id; any missing one is created at the end of <body>):
 //   canvas#scene, #overlay, #hud, #chat, main#view (the layer, hidden by default), #notices (live region,
 //   banner and note) and, optional, #empty (the «no hay sesiones» text).
-import { providerLabel, providerOf } from "./session-presentation";
+import { informs, toolLabel } from "./session-presentation";
 import "./theme"; // v3: the design tokens become CSS custom properties first, before anything draws.
 import "./styles.css";
 import {
@@ -203,7 +203,8 @@ function syncDialog(force = false): void {
   const sig = JSON.stringify([dialog, dialog ? waiting?.waitDetail : null, waiting?.wait?.since, panel.choicesSignature()]);
   if (!force && sig === dialogSig) return;
   dialogSig = sig;
-  chat.setWait(dialog, dialog ? (host) => panel.renderChoices(host, dialog.sessionId) : () => {});
+  // a tool that does not answer from the app gets the question, without buttons
+  chat.setWait(dialog, dialog && sel && informs(sel, "answers") ? (host) => panel.renderChoices(host, dialog.sessionId) : () => {});
 }
 
 function refreshWaits(): void {
@@ -260,8 +261,8 @@ async function loadHistory(force = false): Promise<void> {
     chat.setHistory([]);
     return;
   }
-  if (providerOf(s) === "codex") {
-    chat.setHistory([], "Codex no informa historial"); // N8B-B2: the core keeps no story of it: nothing to ask for
+  if (!informs(s, "story")) {
+    chat.setHistory([], `${toolLabel(s)} no informa historial`); // nothing to ask the core for
     return;
   }
   await feed.load(s, force);
@@ -289,7 +290,7 @@ function localLine(sessionId: string, speaker: string, text: string): ChatLine {
 
 /** «Dar por terminada»: the core hides it (the delta removes it); if it refused, the chat says why. */
 async function dismiss(id: string): Promise<void> {
-  const tool = providerLabel(providerOf(store.sessions.get(id) ?? {})); // read before: the delta may remove it
+  const tool = toolLabel(store.sessions.get(id) ?? {}); // read before: the delta may remove it
   const done = await dismissSession(id).catch(() => false);
   if (!done) chat.say(feed.addLocal(id, localLine(id, tool, "No se pudo dar por terminada: volvió a trabajar.")));
 }

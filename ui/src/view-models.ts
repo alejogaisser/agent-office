@@ -4,7 +4,7 @@
 // no parsing. (The card models of the old dashboard went away with the cards.)
 import type { ControlUi } from "./control";
 import { sessionName, sessionNames } from "./session-name";
-import { providerLabel, providerOf, type Provider } from "./session-presentation";
+import { informs, isWorking, toolLabel } from "./session-presentation";
 import type { RelayEvent } from "./world-api";
 import {
   WORKING,
@@ -114,7 +114,8 @@ export interface HotbarModel {
 export interface CornerModel {
   sessionText: string;
   activeText: string | null;
-  tokensText: string;
+  /** Null when the session's tool does not inform tokens: the line is left out. */
+  tokensText: string | null;
   windowText: string | null;
   /** N4: «Codex 5 h: 41 % observado» and «Codex 7 d: …»; `[]` without any Codex data. */
   codexLines: string[];
@@ -187,26 +188,37 @@ export function contextLine(c: ContextView | null | undefined): CornerContext | 
 
 export const contextTitle = "Contra el punto de autocompactación por defecto";
 
-function agentName(a: AgentView | undefined, provider: Provider = "claude"): string {
+/** Main is named after the session's tool. */
+function agentName(a: AgentView | undefined, tool: string): string {
   if (!a) return "Agente";
-  return a.id === "main" ? providerLabel(provider) : a.role.label;
+  return a.id === "main" ? tool : a.role.label;
+}
+
+/** Mark and status of an island; a tool that does not inform its state is never shown working, nor done. */
+function stateOf(s: SessionView, mark: Mark, activity: Activity): Pick<IslandModel, "mark" | "statusText"> {
+  if (!informs(s, "status")) return { mark: "wait", statusText: "Sin dato de estado" };
+  return { mark, statusText: agentStatus(activity) };
+}
+
+/** The sign joins it after the time, so a tool without tokens says so instead of showing a zero. */
+function tokensOf(s: SessionView, tenths: number): string {
+  return informs(s, "tokens") ? `${tokensShort(tenths / 10)} tokens` : "sin dato de tokens";
 }
 
 function agentOf(s: SessionView, id: string | null | undefined): AgentView | undefined {
   return id ? s.agents.find((a) => a.id === id) : undefined;
 }
 
-function islandOf(a: AgentView, now: number, provider: Provider): IslandModel {
+function islandOf(s: SessionView, a: AgentView, now: number): IslandModel {
   const end = a.activity === "done" ? a.lastActivityAt : now;
   return {
     agentId: a.id,
     parentId: a.id === "main" ? null : (a.parentId ?? "main"),
     roleKey: a.role.key,
-    name: agentName(a, provider),
-    mark: markOf(a.activity),
-    statusText: agentStatus(a.activity),
+    name: agentName(a, toolLabel(s)),
+    ...stateOf(s, markOf(a.activity), a.activity),
     timeText: clock(end - a.startedAt),
-    tokensText: `${tokensShort((a.countedTenths ?? 0) / 10)} tokens`,
+    tokensText: tokensOf(s, a.countedTenths ?? 0),
     startedAt: a.startedAt,
     team: a.id === "main" ? null : (a.role.team ?? "general"),
   };
@@ -221,6 +233,7 @@ function stageText(tasks: TaskListView | null | undefined): string | null {
 
 /** The agent the corner and the camera follow: the subagent that worked most recently, else Main if it works. */
 function activeAgent(s: SessionView): AgentView | undefined {
+  if (!informs(s, "status")) return undefined;
   const working = s.agents.filter((a) => WORKING.has(a.activity));
   const subs = working.filter((a) => a.id !== "main").sort((a, b) => b.activitySince - a.activitySince);
   return subs[0] ?? working.find((a) => a.id === "main");
@@ -267,11 +280,10 @@ function roleIsland(s: SessionView, key: string, group: AgentView[], rt: RoleTot
     agentId: `role:${key}`,
     parentId: islandIdOf(s, rep.parentId ?? "main"),
     roleKey: key,
-    name: calls > 1 ? `${agentName(rep, providerOf(s))} x${calls}` : agentName(rep, providerOf(s)),
-    mark,
-    statusText: agentStatus(rep.activity),
+    name: calls > 1 ? `${agentName(rep, toolLabel(s))} x${calls}` : agentName(rep, toolLabel(s)),
+    ...stateOf(s, mark, rep.activity),
     timeText: clock(doneWorked + open),
-    tokensText: `${tokensShort(tenths / 10)} tokens`,
+    tokensText: tokensOf(s, tenths),
     startedAt: Math.min(...group.map((a) => a.startedAt)),
     team: rep.role.team ?? "general",
   };
@@ -280,10 +292,10 @@ function roleIsland(s: SessionView, key: string, group: AgentView[], rt: RoleTot
 export function worldModel(s: SessionView, now: number): WorldModel {
   const mainAgent = agentOf(s, "main");
   const main: IslandModel = mainAgent
-    ? islandOf(mainAgent, now, providerOf(s))
+    ? islandOf(s, mainAgent, now)
     : {
-        agentId: "main", parentId: null, roleKey: "main", name: providerLabel(providerOf(s)), mark: "wait", statusText: agentStatus("sleeping"),
-        timeText: clock(now - s.startedAt), tokensText: "0 tokens", startedAt: s.startedAt, team: null,
+        agentId: "main", parentId: null, roleKey: "main", name: toolLabel(s), ...stateOf(s, "wait", "sleeping"),
+        timeText: clock(now - s.startedAt), tokensText: tokensOf(s, 0), startedAt: s.startedAt, team: null,
       };
   const groups = new Map<string, AgentView[]>();
   for (const a of s.agents) {
@@ -336,8 +348,12 @@ export interface IslandCardModel {
   statusText: string;
   timeText: string;
   tokensText: string;
-  /** N8B-B2: `codex` for every island of a Codex session, Main included (no definition to ask for). */
-  kind: "main" | "plugin" | "builtin" | "codex";
+  /** `nodef`: the tool does not inform agent definitions, so there is none to ask for (Main included). */
+  kind: "main" | "plugin" | "builtin" | "nodef";
+  toolLabel: string;
+  /** False when the session brought no `tool`: the card's texts then name no tool. */
+  toolDeclared: boolean;
+  skillsInformed: boolean;
   plugin: string | null;
   agentName: string | null;
   /** Set only for a retired agent of `gaisser-agents`: the card says so when no definition is installed. */
@@ -347,17 +363,13 @@ export interface IslandCardModel {
   skillsPartial: boolean;
 }
 
-/** An API model id without its date suffix (`claude-opus-5-5-20261201` -> `claude-opus-5-5`); null for anything else (`<synthetic>`, other vendors). */
+/**
+ * The model as it arrives, whoever made it, without its date suffix (`claude-opus-5-5-20261201` -> `claude-opus-5-5`).
+ * Null for what the contract calls no model (`<synthetic>`, spaces, paths, more than 64 characters).
+ */
 export function modelLabel(id: string | null | undefined): string | null {
-  if (!id) return null;
-  const short = id.replace(/-\d{8}$/, "");
-  return /^claude-[a-z0-9-]{1,40}$/.test(short) ? short : null;
-}
-
-/** N8B-B2: the model id of a Codex session (`gpt-*`, `codex-*`, `o<n>*`); null for anything else (paths, spaces, long texts). */
-export function codexModelLabel(id: string | null | undefined): string | null {
-  if (!id || id.length > 40) return null;
-  return /^(?:(?:gpt|codex)-[a-z0-9.-]+|o\d[a-z0-9.-]*)$/.test(id) ? id : null;
+  if (!id || id.length > 64 || !/^[\w.:@+-]+(?:\/[\w.:@+-]+)?$/.test(id)) return null;
+  return id.replace(/-\d{8}$/, "");
 }
 
 /** The short name of a skill: the part after the last `:` (`gaisser-agents:software-team` -> `software-team`). */
@@ -396,15 +408,16 @@ function skillNames(...lists: (readonly string[] | undefined)[]): string[] {
 export function islandCard(s: SessionView | null, islandId: string, now: number): IslandCardModel | null {
   if (!s) return null;
   const w = worldModel(s, now);
-  const codex = providerOf(s) === "codex";
-  const label = codex ? codexModelLabel : modelLabel;
+  const defs = informs(s, "agentDefs");
+  const skillsInformed = informs(s, "skills");
+  const tool = { toolLabel: toolLabel(s), toolDeclared: !!s.tool, skillsInformed };
   if (islandId === "main") {
     const a = agentOf(s, "main");
     const m = w.main;
     return {
       islandId, title: m.name, mark: m.mark, statusText: m.statusText, timeText: m.timeText, tokensText: m.tokensText,
-      kind: codex ? "codex" : "main", plugin: null, agentName: null, retired: null, usedModel: label(a?.model), skills: skillNames(a?.skills),
-      skillsPartial: !codex && (a?.tokens.partial ?? false),
+      kind: defs ? "main" : "nodef", plugin: null, agentName: null, retired: null, usedModel: modelLabel(a?.model), skills: skillNames(a?.skills),
+      skillsPartial: skillsInformed && (a?.tokens.partial ?? false), ...tool,
     };
   }
   const m = w.islands.find((i) => i.agentId === islandId);
@@ -414,12 +427,12 @@ export function islandCard(s: SessionView | null, islandId: string, now: number)
   if (group.length === 0) return null;
   const rep = representative(group);
   const rt = s.roleTotals?.find((r) => r.key === key);
-  const plugin = codex ? null : (rep.role.plugin ?? null);
+  const plugin = defs ? (rep.role.plugin ?? null) : null;
   return {
     islandId, title: m.name, mark: m.mark, statusText: m.statusText, timeText: m.timeText, tokensText: m.tokensText,
-    kind: codex ? "codex" : plugin ? "plugin" : "builtin", plugin, agentName: key, usedModel: label(rep.model),
+    kind: !defs ? "nodef" : plugin ? "plugin" : "builtin", plugin, agentName: key, usedModel: modelLabel(rep.model),
     retired: plugin === "gaisser-agents" ? (RETIRED.get(key) ?? null) : null,
-    skills: skillNames(rt?.skills, ...group.map((a) => a.skills)), skillsPartial: !codex && (rt?.tokensPartial ?? false),
+    skills: skillNames(rt?.skills, ...group.map((a) => a.skills)), skillsPartial: skillsInformed && (rt?.tokensPartial ?? false), ...tool,
   };
 }
 
@@ -434,12 +447,12 @@ export function hotbarModel(all: SessionView[], selectedId: string | null, now: 
       const name = names.get(s.id)!;
       const twin = name.detail.startsWith("Inicio ") ? ` · ${name.detail.toLowerCase()}` : ""; // two sessions of one folder
       const since = now - s.wait.since < 60_000 ? "en pausa recién" : `en pausa hace ${clock(now - s.wait.since)}`;
-      paused.push({ sessionId: s.id, title: name.title, meta: `${providerLabel(providerOf(s))} · ${since}${twin}` });
-    } else if (s.status === "working" || s.wait) {
+      paused.push({ sessionId: s.id, title: name.title, meta: `${toolLabel(s)} · ${since}${twin}` });
+    } else if (isWorking(s) || s.wait) {
       active.push({
         sessionId: s.id,
         title: sessionName(s).title,
-        working: s.status === "working",
+        working: isWorking(s),
         waiting: s.wait != null,
         elapsedText: clock(now - s.startedAt),
         selected: s.id === selectedId,
@@ -665,7 +678,7 @@ const QUESTION_FALLBACK = "Antes de seguir necesito tu palabra.";
 export function chatLine(ev: StoryEvent, s: SessionView): ChatLine {
   const name = (id: string | null | undefined, fallback = "Agente"): string => {
     const a = agentOf(s, id);
-    return a ? agentName(a) : fallback;
+    return a ? agentName(a, toolLabel(s)) : fallback;
   };
   const voiceFor = (id: string): VoiceKey => voiceOf(agentOf(s, id)?.role.key ?? (id === "main" ? "main" : "subagent"));
   let speakerAgentId: string;
@@ -681,7 +694,7 @@ export function chatLine(ev: StoryEvent, s: SessionView): ChatLine {
           .filter((a) => a.id !== "main" && a.role.key === ev.toRole && a.startedAt >= ev.atMs - 5_000)
           .sort((a, b) => a.startedAt - b.startedAt || a.id.localeCompare(b.id))[0];
       const ask = VOICES[voiceOf(dest?.role.key ?? ev.toRole)].ask;
-      body = fill(pick(DELEGATED, ev), { To: dest ? agentName(dest) : roleKeyLabel(ev.toRole), ask });
+      body = fill(pick(DELEGATED, ev), { To: dest ? agentName(dest, toolLabel(s)) : roleKeyLabel(ev.toRole), ask });
       break;
     }
     case "handback": {
@@ -773,12 +786,12 @@ export function cornerModel(s: SessionView | null, quota: QuotaSnapshot | null, 
   }
   if (!s) return { sessionText: "Sin sesión", activeText: null, tokensText: "0 tokens", windowText, codexLines: codexLines(codex, now), resourceLines: resourceLines(res), context: null };
   const active = activeAgent(s);
-  const provider = providerOf(s);
+  const tool = toolLabel(s);
   const age = now - s.startedAt < 60_000 ? "Sesión recién iniciada" : `Sesión ${clock(now - s.startedAt)}`;
   return {
-    sessionText: `${providerLabel(provider)} · ${age}`,
-    activeText: active ? `${agentName(active, provider)} ${clock(now - active.startedAt)}` : null,
-    tokensText: `${tokensShort((s.countedTenths ?? 0) / 10)} tokens`,
+    sessionText: `${tool} · ${age}`,
+    activeText: active ? `${agentName(active, tool)} ${clock(now - active.startedAt)}` : null,
+    tokensText: informs(s, "tokens") ? `${tokensShort((s.countedTenths ?? 0) / 10)} tokens` : null,
     windowText,
     codexLines: codexLines(codex, now),
     resourceLines: resourceLines(res),
@@ -806,7 +819,7 @@ export function waitDialog(s: SessionView, control: ControlUi): WaitDialog | nul
     sessionId: s.id,
     speakerAgentId,
     roleKey: a?.role.key ?? "main",
-    speaker: agentName(a ?? agentOf(s, "main")),
+    speaker: agentName(a ?? agentOf(s, "main"), toolLabel(s)),
     kind: reason,
     text,
   };

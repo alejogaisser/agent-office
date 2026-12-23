@@ -1,4 +1,4 @@
-import { providerOf } from "./session-presentation";
+import { informs, isWorking } from "./session-presentation";
 import type { AgentView, Delta, Handoff, SessionView, Snapshot } from "./types";
 
 export interface Changes {
@@ -30,10 +30,10 @@ export class Store {
     if (this.sessions.has(id)) this.selectedId = id;
   }
 
-  /** Sessions that wait on a question or a permission, longest wait first. Claude only (N8B-B2): there is nothing to answer in Codex. */
+  /** Sessions that wait on a question or a permission, longest wait first; only of tools that inform waits. */
   waitingForUser(): SessionView[] {
     return [...this.sessions.values()]
-      .filter((s) => s.wait && s.wait.reason !== "finished" && s.status !== "closed" && providerOf(s) !== "codex")
+      .filter((s) => s.wait && s.wait.reason !== "finished" && s.status !== "closed" && informs(s, "waits"))
       .sort((a, b) => a.wait!.since - b.wait!.since || a.id.localeCompare(b.id));
   }
 
@@ -47,7 +47,7 @@ export class Store {
   /** What the session selector can show: working or waiting sessions, then the paused ones. Never old or closed. */
   listed(): SessionView[] {
     const live = this.sorted().filter(
-      (s) => !s.stale && s.status !== "closed" && s.wait?.reason !== "finished" && (s.status === "working" || s.wait),
+      (s) => !s.stale && s.status !== "closed" && s.wait?.reason !== "finished" && (isWorking(s) || s.wait),
     );
     return [...live, ...this.pausedOrDone()];
   }
@@ -58,7 +58,7 @@ export class Store {
     const latest = (a: SessionView, b: SessionView): number => b.lastActivityAt - a.lastActivityAt || a.id.localeCompare(b.id);
     const pick = (f: (s: SessionView) => boolean): SessionView | undefined => all.filter(f).sort(latest)[0];
     const chosen =
-      pick((s) => s.status === "working" && !s.stale) ??
+      pick((s) => isWorking(s) && !s.stale) ??
       pick((s) => !!s.wait && s.wait.reason !== "finished") ??
       pick((s) => !s.stale) ??
       [...all].sort(latest)[0];

@@ -506,9 +506,9 @@ fixtureListen = (ev, cb) => { (window.__qaEvents ??= {})[ev] = cb; return __list
 const __snap = snapshotNow;
 snapshotNow = () => {
   const s = __snap();
-  if (window.__qaCodex && !s.sessions.some((x) => x.provider === "codex")) {
+  if (window.__qaCodex && !s.sessions.some((x) => x.tool?.id === "codex")) {
     const from = s.sessions.find((x) => x.id === "fx-islas");
-    s.sessions.push({ ...structuredClone(from), id: "codex:qa-snap", provider: "codex", displayName: "CODEX-SNAP", startedAt: from.startedAt + 1 });
+    s.sessions.push({ ...structuredClone(from), id: "codex:qa-snap", tool: CODEX_TOOL, displayName: "CODEX-SNAP", startedAt: from.startedAt + 1 });
   }
   return s;
 };`;
@@ -574,6 +574,7 @@ const upsert = (page, id, patch = {}, from = "fx-extra-4") => page.evaluate(([i,
   Object.assign(s, { id: i }, p);
   window.__qa.emit({ sessionsUpserted: [{ ...s, agents: [] }], sessionsRemoved: [], agentsUpserted: s.agents.map((a) => [i, a]), agentsRemoved: [], spawned: [], handoffs: [] });
 }, [id, patch, from]);
+const CODEX = { id: "codex", label: "Codex", informs: ["status", "subagents", "tokens", "model"] };
 const edges = (page) => page.evaluate(() => [...document.querySelectorAll(".voxel-edge")].map((b) => ({
   fid: b.dataset.fid, blink: b.dataset.blink, state: b.dataset.state, text: b.textContent, aria: b.getAttribute("aria-label"), title: b.title })));
 
@@ -663,7 +664,7 @@ Object.assign(cases, {
       await page.keyboard.press("Control+ArrowRight");
       await page.clock.runFor(300);
       // the first session to come back appears directly, and the camera answers
-      await page.evaluate(() => { window.__qa.emit({ sessionsUpserted: [{ id: "fx-back", provider: "claude", project: "back", displayName: "Vuelta", title: "x", status: "working", stale: false, startedAt: Date.now(), lastActivityAt: Date.now(), wait: null, tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, partial: false }, agents: [] }], sessionsRemoved: [], agentsUpserted: [], agentsRemoved: [], spawned: [], handoffs: [] }); });
+      await page.evaluate(() => { window.__qa.emit({ sessionsUpserted: [{ id: "fx-back", tool: { id: "claude", label: "Claude", informs: ["status", "tokens"] }, project: "back", displayName: "Vuelta", title: "x", status: "working", stale: false, startedAt: Date.now(), lastActivityAt: Date.now(), wait: null, tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, partial: false }, agents: [] }], sessionsRemoved: [], agentsUpserted: [], agentsRemoved: [], spawned: [], handoffs: [] }); });
       await page.clock.runFor(1500);
       s = await state(page);
       expect(s.phase === "idle" && s.opacity === "", `sesión nueva tras 0: ${s.phase}`);
@@ -716,10 +717,10 @@ Object.assign(cases, {
       // a Codex session in the snapshot (reloaded as after a notice) and one in a delta
       await page.evaluate(() => window.__qaEvents["office://notify-click"]?.({ sessionId: null }));
       await page.clock.runFor(500);
-      await upsert(page, "codex:qa-delta", { provider: "codex", displayName: "CODEX-DELTA", title: "SECRET-CODEX", waitDetail: "SECRET-CODEX" });
-      await upsert(page, "qa-codex-provider", { provider: "codex", displayName: "CODEX-PROVIDER", title: "SECRET-CODEX" });
+      await upsert(page, "codex:qa-delta", { tool: CODEX, displayName: "CODEX-DELTA", title: "SECRET-CODEX", waitDetail: "SECRET-CODEX" });
+      await upsert(page, "qa-codex-provider", { tool: CODEX, displayName: "CODEX-PROVIDER", title: "SECRET-CODEX" });
       await page.clock.runFor(500);
-      expect(await page.evaluate(() => window.__qa.sessions().some((s) => s.provider === "codex")), "la sesión Codex no llegó al fixture");
+      expect(await page.evaluate(() => window.__qa.sessions().some((s) => s.tool?.id === "codex")), "la sesión Codex no llegó al fixture");
       let html = await names();
       // N8B-B2: Codex sessions have their arrow, with the folder's name and the tool, and nothing else of theirs
       expect(/CODEX-(DELTA|PROVIDER)/.test(html) && /voxel-edge__tool">Codex</.test(html), "ninguna sesión Codex aparece en las flechas");

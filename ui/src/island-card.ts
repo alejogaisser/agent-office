@@ -12,10 +12,9 @@ const MARKS = { work: "●", wait: "○", done: "✓" } as const;
 const TEXT = {
   loading: "Leyendo el plugin…",
   main: "El agente principal de la sesión. No tiene definición en un plugin.",
-  codexMain: "El agente principal de la sesión.",
-  codex: "Codex no trae la definición de sus agentes.",
-  codexSkills: "Codex no informa skills",
+  nodefMain: "El agente principal de la sesión.",
   builtin: "No viene de un plugin: es un agente integrado de Claude Code o uno de usuario o de proyecto.",
+  unknownBuiltin: "No viene de un plugin: es un agente integrado o uno de usuario o de proyecto.",
   missing: "No encontré su definición en los plugins instalados.",
   unreadable: "No pude leer su definición.",
   notInstalled: "Su plugin no está instalado.",
@@ -108,10 +107,10 @@ export class IslandCard {
     if (import.meta.env.DEV) this.box?.getBoundingClientRect();
     const started = performance.now();
     this.sig = sig;
-    // N8B-B2: the selected session closed and the open card now shows one of the other tool: drop or ask again
-    const otherTool = (m.kind === "codex") !== (this.model.kind === "codex");
+    // N8B-B2: the selected session closed and the open card now shows one of another tool: drop or ask again
+    const otherDefs = (m.kind === "nodef") !== (this.model.kind === "nodef");
     this.model = m;
-    if (otherTool) this.load(m, ++this.token);
+    if (otherDefs) this.load(m, ++this.token);
     this.paint();
     this.measure(this.t.updateMs, started);
   }
@@ -127,11 +126,11 @@ export class IslandCard {
     for (const cb of this.closers) cb();
   }
 
-  /** The definition of the island shown: asked for once, and never for Main or for a Codex island. */
+  /** The definition of the island shown: asked for once, never for Main nor for a tool that does not inform them. */
   private load(m: IslandCardModel, token: number): void {
     this.promptOpen = false;
     this.promptFilled = false;
-    if (m.kind === "main" || m.kind === "codex") {
+    if (m.kind === "main" || m.kind === "nodef") {
       this.def = null;
       return;
     }
@@ -212,27 +211,27 @@ export class IslandCard {
     setText(p.meta, `${m.statusText} · ${m.timeText} · ${m.tokensText}`);
     const def = this.def;
     const card = def && def !== "loading" ? def : null;
-    const codex = m.kind === "codex";
-    const codexWhat = m.islandId === "main" ? TEXT.codexMain : TEXT.codex;
-    setText(p.what, codex ? codexWhat : m.kind === "main" ? TEXT.main : this.whatText(def, m.retired));
+    const nodefWhat = m.islandId === "main" ? TEXT.nodefMain : `${m.toolLabel} no trae la definición de sus agentes.`;
+    setText(p.what, m.kind === "nodef" ? nodefWhat : m.kind === "main" ? TEXT.main : this.whatText(def, m));
     const models = [card?.model ? `${card.model} en el plugin` : null, m.usedModel ? `${m.usedModel} en uso` : null].filter(Boolean);
     setText(p.model, models.length ? models.join(" · ") : "Sin dato todavía");
-    const skills = JSON.stringify([codex, m.skills]);
+    const noSkills = m.skillsInformed ? TEXT.noSkills : `${m.toolLabel} no informa skills`;
+    const skills = JSON.stringify([noSkills, m.skills]);
     if (p.skills.dataset.sig !== skills) {
       p.skills.dataset.sig = skills;
-      p.skills.replaceChildren(...(m.skills.length ? m.skills.map((s) => el("span", "voxel-card__skill", s)) : [el("span", "voxel-card__none", codex ? TEXT.codexSkills : TEXT.noSkills)]));
+      p.skills.replaceChildren(...(m.skills.length ? m.skills.map((s) => el("span", "voxel-card__skill", s)) : [el("span", "voxel-card__none", noSkills)]));
     }
     setText(p.skillsNote, m.skillsPartial ? TEXT.partial : "");
     p.skillsNote.hidden = !m.skillsPartial;
     this.paintPrompt(card);
   }
 
-  private whatText(def: Def | null, retired: RetiredInto | null): string {
+  private whatText(def: Def | null, m: IslandCardModel): string {
     if (!def || def === "loading") return TEXT.loading;
     switch (def.status) {
       case "ok": return def.description || TEXT.noDescription;
-      case "builtin": return TEXT.builtin;
-      case "missing": return retired ? RETIRED_TEXT[retired] : TEXT.missing;
+      case "builtin": return m.toolDeclared ? TEXT.builtin : TEXT.unknownBuiltin;
+      case "missing": return m.retired ? RETIRED_TEXT[m.retired] : TEXT.missing;
       case "unreadable": return TEXT.unreadable;
       case "notInstalled": return TEXT.notInstalled;
       case "outside": return TEXT.outside;

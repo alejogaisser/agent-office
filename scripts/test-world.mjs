@@ -41,6 +41,9 @@ const ROLES = {
   tester: { key: "software-test-engineer", label: "Tester", color: "#ff0", team: "software", room: "software-test-engineer" },
   arch: { key: "software-architect", label: "Architect", color: "#00f", team: "software", room: "software-architect" },
 };
+// `tool` as the contract has it (ADR 0039)
+const CLAUDE = { id: "claude", label: "Claude", informs: ["status", "model", "subagents", "tokens", "contextLimit", "steps", "waits", "story", "skills", "agentDefs", "answers"] };
+const CODEX = { id: "codex", label: "Codex", informs: ["status", "subagents", "tokens", "model"] };
 const agent = (id, role, o = {}) => ({
   id,
   parentId: id === "main" ? null : "main",
@@ -69,6 +72,7 @@ const session = (agents, o = {}) => ({
   wait: null,
   waitDetail: null,
   source: "mtime",
+  tool: CLAUDE,
   startedAt: NOW - 60 * MIN,
   lastActivityAt: NOW,
   agents: [agent("main", "main", { activity: "thinking", startedAt: NOW - 60 * MIN, countedTenths: 0 }), ...agents],
@@ -81,7 +85,7 @@ const sub = (w, key) => w.islands.find((i) => i.agentId === `role:${ROLES[key].k
 
 try {
   await esbuild.build({ entryPoints: [join(root, "ui/src/view-models.ts")], bundle: true, format: "esm", platform: "node", outfile: out, logLevel: "silent" });
-  const { worldModel, islandIdOf, islandRelay, resourceLines, cornerModel, codexWindow, contextLine, contextTitle, islandCard, modelLabel, skillLabel } = await import(pathToFileURL(out).href);
+  const { worldModel, islandIdOf, islandRelay, resourceLines, cornerModel, codexWindow, contextLine, contextTitle, islandCard, modelLabel, skillLabel, hotbarModel } = await import(pathToFileURL(out).href);
 
   check("merge", () => {
     const one = session([agent("t1", "tester")]);
@@ -328,13 +332,11 @@ try {
   check("n2-model-label", () => {
     eq(modelLabel("claude-opus-5-5-20261201"), "claude-opus-5-5");
     eq(modelLabel("claude-opus-5-5"), "claude-opus-5-5");
-    eq(modelLabel("<synthetic>"), null);
-    eq(modelLabel("gpt-x"), null);
-    eq(modelLabel(""), null);
-    eq(modelLabel(null), null);
-    eq(modelLabel("claude"), null);
-    eq(modelLabel("claude-Opus"), null);
-    eq(modelLabel("claude-" + "a".repeat(41)), null);
+    // one rule for every tool (ADR 0039): the model as it arrives
+    for (const id of ["gpt-6.2-sol", "o4-mini", "deepseek-chat", "qwen3:8b", "qwen/qwen3-coder", "a".repeat(64)]) eq(modelLabel(id), id);
+    for (const id of [null, undefined, "", "<synthetic>", "C:\\m\\x.gguf", "/m/x.gguf", "C:/m/x.gguf", "a b", "a\nb", "a".repeat(65)]) {
+      eq(modelLabel(id), null, JSON.stringify(id));
+    }
   });
 
   check("n2-skill-label", () => {
@@ -357,7 +359,7 @@ try {
   const outEdges = join(dir, "session-edges.mjs");
   await esbuild.build({ entryPoints: [join(root, "ui/src/session-edges.ts")], bundle: true, format: "esm", platform: "node", outfile: outEdges, logLevel: "silent" });
   const { edgeInputs, edgeModel, travelDir, adjacent, neighbors, EDGE_MAX_PER_SIDE } = await import(pathToFileURL(outEdges).href);
-  const inp = (id, startedAt, state = "working") => ({ id, title: `T-${id}`, detail: "", startedAt, state, source: "claude" });
+  const inp = (id, startedAt, state = "working") => ({ id, title: `T-${id}`, detail: "", startedAt, state, source: "claude", toolLabel: "Claude" });
   const ids = (list) => list.map((a) => a.sessionId).join(",");
   const sv = (id, startedAt, o = {}) => session([], { id, displayName: `Nombre ${id}`, project: `p-${id}`, startedAt, ...o });
 
@@ -532,7 +534,7 @@ try {
   const CX2 = "codex:00000000-0000-4000-8000-000000000002";
   // shaped like the core's: no displayName, cwd, skills or story; the folder name in `project`
   const cx = (id, project, startedAt, o = {}) =>
-    session([], { id, title: "SECRET-TITLE", displayName: null, project, cwd: "", provider: "codex", startedAt, ...o });
+    session([], { id, title: "SECRET-TITLE", displayName: null, project, cwd: "", tool: CODEX, startedAt, ...o });
 
   check("b2-names", () => {
     const names = sessionNames([cx(CX1, "demo", NOW - 5 * MIN)]);
@@ -605,8 +607,8 @@ try {
     for (const k of ["roleTotals", "tasks", "context", "skills", "countedTenths", "displayName"]) delete s[k];
     const card = b2Vm.islandCard(s, `role:${ROLES.coder.key}`, NOW);
     const main = b2Vm.islandCard(s, "main", NOW);
-    eq(card.kind, "codex");
-    eq(main.kind, "codex");
+    eq(card.kind, "nodef"); // Codex does not inform agent definitions
+    eq(main.kind, "nodef");
     eq(main.title, "Codex");
     eq(card.plugin, null);
     eq(card.usedModel, null);
@@ -619,10 +621,59 @@ try {
       else if (v) Object.values(v).forEach(walk);
     };
     walk([worldModel(s, NOW), card, main, b2Vm.cornerModel(s, null, NOW)]);
-    for (const id of ["gpt-5.1-codex", "gpt-5", "codex-mini-latest", "o3", "o4-mini"]) eq(b2Vm.codexModelLabel(id), id);
-    for (const id of [null, undefined, "", "claude-opus-5-5", "gpt-", "o", "opus", "C:\\gpt-5", "gpt-5/x", "gpt 5", `gpt-${"x".repeat(40)}`]) {
-      eq(b2Vm.codexModelLabel(id), null, String(id));
+  });
+
+  // ---- AC5 and AC8: tools nobody knows ----
+  const tool = (label, informs = []) => ({ id: label.toLowerCase(), label, informs });
+  const busy = (o) => session([agent("t1", "tester", { activity: "running", model: "deepseek-chat" })], { id: "q", status: "working", ...o });
+
+  check("tool-no-status", () => {
+    for (const s of [busy({ tool: tool("OpenCode", ["subagents", "tokens"]) }), busy({ tool: tool("OpenCode"), stale: null })]) {
+      const [arrow] = edgeModel(edgeInputs([s, sv("me", NOW)]), "me").left;
+      ok(arrow, "a session without status keeps its arrow");
+      eq(arrow.state, "unknown");
+      eq(arrow.stateText, "sin dato de estado");
+      eq(arrow.toolLabel, "OpenCode");
+      eq(arrow.blink, false);
+      const w = worldModel(s, NOW);
+      for (const i of [w.main, ...w.islands]) {
+        eq(i.statusText, "Sin dato de estado");
+        eq(i.mark, "wait");
+      }
+      eq(w.activeAgentId, null);
+      eq(cornerModel(s, null, NOW).activeText, null);
+      eq(worldModel({ ...s, agents: [] }, NOW).main.statusText, "Sin dato de estado");
+      eq(hotbarModel([s], "q", NOW).active.length, 0, "not listed as working");
+      ok(!/trabajando|En ejecución|Terminó/i.test(JSON.stringify([arrow, w, hotbarModel([s], "q", NOW)])), "says a state");
     }
+    // a stale or closed one has no arrow, as any other
+    for (const o of [{ stale: "quiet" }, { status: "closed" }]) {
+      eq(edgeModel(edgeInputs([busy({ tool: tool("OpenCode"), ...o }), sv("me", NOW)]), "me").left.length, 0);
+    }
+  });
+
+  check("tool-label", () => {
+    for (const [o, label] of [[{ tool: tool("OpenCode", ["status"]) }, "OpenCode"], [{ tool: undefined }, "Herramienta sin identificar"]]) {
+      const s = busy(o);
+      eq(worldModel(s, NOW).main.name, label);
+      eq(worldModel({ ...s, agents: [] }, NOW).main.name, label);
+      ok(cornerModel(s, null, NOW).sessionText.startsWith(`${label} · `), "corner");
+      eq(edgeInputs([s])[0].toolLabel, label);
+      eq(islandCard(s, "main", NOW).title, label);
+      eq(islandCard(s, "main", NOW).usedModel, null);
+      eq(islandCard(s, `role:${ROLES.tester.key}`, NOW).usedModel, "deepseek-chat", "any model, as it arrives");
+      const paused = hotbarModel([{ ...s, status: "waiting", wait: { reason: "finished", since: NOW } }], null, NOW).paused;
+      eq(paused[0].meta, `${label} · en pausa recién`);
+    }
+  });
+
+  check("tool-no-tokens", () => {
+    const s = busy({ tool: tool("OpenCode", ["status"]) });
+    eq(cornerModel(s, null, NOW).tokensText, null, "the corner leaves the line out");
+    const w = worldModel(s, NOW);
+    eq(w.main.tokensText, "sin dato de tokens");
+    eq(w.islands[0].tokensText, "sin dato de tokens");
+    eq(worldModel({ ...s, agents: [] }, NOW).main.tokensText, "sin dato de tokens");
   });
 } finally {
   rmSync(dir, { recursive: true, force: true });
