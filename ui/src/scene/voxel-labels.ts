@@ -528,6 +528,8 @@ export interface TagsInput {
   blocked: readonly Rect[];
   /** Every island but the one of the persons. */
   others: readonly IslandShape[];
+  /** The persons of the island on screen: only the tag that was asked for may cover one that is not its own. */
+  bodies: readonly Rect[];
   tags: readonly Tag[];
   previous: ReadonlyMap<string, TagPlacement>;
 }
@@ -567,15 +569,20 @@ export function placeTags(input: TagsInput): Map<string, TagPlacement> {
   const keep = (tag: Tag): boolean => {
     const slot = input.previous.get(tag.id)?.slot;
     const box = slot === undefined ? null : boxOf(tag, slot);
-    if (!box || !serves(box, false)) return false;
+    // a person that walks takes its tag along: one body under it does not send it elsewhere
+    if (!box || !serves(box, false) || (!tag.first && input.bodies.filter((body) => overlaps(box, body)).length > 1)) return false;
     put(tag, slot!, box);
     return true;
   };
   const look = (tag: Tag): void => {
+    let covering: { slot: number; box: Rect } | null = null;
     for (let slot = 0; slot < TAG_SLOTS.length; slot++) {
       const box = boxOf(tag, slot);
-      if (serves(box, true)) return put(tag, slot, box);
+      if (!serves(box, true)) continue;
+      if (!input.bodies.some((body) => overlaps(box, body))) return put(tag, slot, box);
+      covering ??= { slot, box };
     }
+    if (covering && tag.first) put(tag, covering.slot, covering.box);
   };
   for (const tag of input.tags) if (tag.first && !keep(tag)) look(tag);
   // the ones whose place serves keep it, so that a new one does not push them

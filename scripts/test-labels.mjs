@@ -321,7 +321,7 @@ const people = (n, width = 900) => Array.from({ length: n }, (_, i) => {
 check("labels.tags", () => {
   const own = island("own", 450, 300, 180), other = island("other", 130, 120, 70);
   const blocked = [{ left: 380, top: 40, right: 560, bottom: 100 }, ...PANELS_900];
-  const input = { width: 900, height: 600, blocked, others: [other], tags: people(12), previous: new Map() };
+  const input = { width: 900, height: 600, blocked, others: [other], bodies: people(12).map((t) => t.person), tags: people(12), previous: new Map() };
   const placed = L.placeTags(input);
   const boxes = [...placed];
   boxes.forEach(([id, { box }], i) => {
@@ -331,6 +331,10 @@ check("labels.tags", () => {
     ok(box.left >= 0 && box.right <= 900 && box.top >= 0 && box.bottom <= 600, `${id} se sale`);
   });
   ok(placed.size >= 8, `solo ${placed.size} de 12`);
+  // with room around, a tag keeps off the other persons
+  const few = people(4);
+  const clear = L.placeTags({ ...input, tags: few, bodies: people(12).map((t) => t.person) });
+  ok(clear.size === 4 && [...clear.values()].every(({ box }) => !people(12).some((t) => hits(box, t.person))), "una etiqueta tapa a una persona con lugar libre");
   // the one that was asked for has a place even if it comes last
   const all = people(12), asked = all.map((t, i) => (i === 11 ? { ...t, first: true } : t));
   ok(L.placeTags({ ...input, tags: asked, previous: placed }).has("p11"), "la pedida no tiene lugar");
@@ -378,7 +382,7 @@ check("labels.cost", () => {
       else {
         const input = { ...archipelago(azimuth, 0.3 * Math.sin(k / 12)), previous, mode };
         previous = L.placeSigns(input);
-        tagged = L.placeTags({ width: 900, height: 600, blocked: [...input.panels, ...[...previous.signs.values()].map((p) => p.box)], others: input.islands.slice(1), tags, previous: tagged });
+        tagged = L.placeTags({ width: 900, height: 600, blocked: [...input.panels, ...[...previous.signs.values()].map((p) => p.box)], others: input.islands.slice(1), bodies: tags.map((t) => t.person), tags, previous: tagged });
       }
       if (k >= 200) all.push(performance.now() - started);
     }

@@ -2,17 +2,18 @@ import {
   type BufferGeometry, type Camera, Color, DynamicDrawUsage, InstancedMesh, Euler, Matrix4, MeshStandardMaterial,
   type Scene, Vector3,
 } from "three";
-import type { IslandModel } from "../view-models";
+import type { PersonModel } from "../view-models";
+import type { Standing } from "./voxel-people";
 import { voxelKinds, type VoxelKind } from "./voxel-materials";
 import type { MeshedRecipe } from "./voxel-mesh";
 import { hash01 } from "./voxel-motion";
-import { recipeId, type RecipeId } from "./voxel-recipes";
+import type { RecipeId } from "./voxel-recipes";
 
-// F10c · Agents. One cube character per visible island, drawn as a single instanced batch of unit cubes (V-AC1, cubic
-// heads). Working agents walk a fixed loop between spots of their island's walkable ground; an agent waiting for an
-// answer sits with a bouncing «!», any other wait sits, a finished one sleeps. The pose is a pure function of the
-// quantized phase `t`, so two captures on the same fake clock match. No colour here is red (V-AC5): red is the island's
-// «working» mark only.
+// F10c · Agents. The cube characters, drawn as a single instanced batch of unit cubes (V-AC1, cubic heads), and the ground
+// and the walks they go by. ADR 0041: one per agent; voxel-people.ts says where each one is. A working agent walks a fixed
+// loop between spots; an agent waiting for an answer sits with a bouncing «!», any other wait sits, and so does a finished
+// one, still. The pose is a pure function of the quantized phase `t`, so two captures on the same fake clock match. No
+// colour here is red (V-AC5): red is the island's «working» mark only.
 
 /** Characters are drawn twice their model size (≈3.6 blocks tall) so they read at ~4 px per block. */
 export const AGENT_SCALE = 2;
@@ -30,25 +31,24 @@ const CUBES_PER_AGENT = 26;
 /** The status text of an agent waiting for an answer (view-models.ts `agentStatus`). */
 export const WAITING_TEXT = "En espera";
 
-export type AgentState = "walk" | "sit" | "sleep";
+export type AgentState = "walk" | "sit";
 
-/** State of the character for an island: work → walk; «En espera» → sit with «!»; other wait → sit; done → sleep. */
-export function agentState(model: Pick<IslandModel, "mark" | "statusText">): { state: AgentState; bang: boolean } {
+/** What a character does: work → walk; «En espera» → sit with «!»; any other wait, and done → sit. */
+export function agentState(model: Pick<PersonModel, "mark" | "statusText">): { state: AgentState; bang: boolean } {
   if (model.mark === "work") return { state: "walk", bang: false };
-  if (model.mark === "done") return { state: "sleep", bang: false };
-  return { state: "sit", bang: model.statusText === WAITING_TEXT };
+  return { state: "sit", bang: model.mark === "wait" && model.statusText === WAITING_TEXT };
 }
 
 /** A walkable cell: recipe-local column (x, z) and the height of its top face. */
 export interface Cell { x: number; z: number; y: number }
 
 /** Tops a character can stand on: earth, stone and wood. */
-const WALKABLE: ReadonlySet<VoxelKind> = new Set<VoxelKind>([
+export const WALKABLE: ReadonlySet<VoxelKind> = new Set<VoxelKind>([
   "grass", "earth", "moss", "mossy", "shale", "cracked", "chiseled", "smoothstone", "cobble", "slate", "limestone",
   "sandstone", "snow", "oak", "log", "timber",
 ]);
-const cellKey = (x: number, z: number) => `${x},${z}`;
-const NEIGHBORS = [[1, 0], [-1, 0], [0, 1], [0, -1]] as const;
+export const cellKey = (x: number, z: number) => `${x},${z}`;
+export const NEIGHBORS = [[1, 0], [-1, 0], [0, 1], [0, -1]] as const;
 
 /** Column tops of a recipe (any block), keyed by `x,z`. */
 function columnTops(blocks: ArrayLike<number>): Map<string, number> {
@@ -165,6 +165,12 @@ function distances(cells: Map<string, Cell>, from: Cell): Map<string, number> {
   return steps;
 }
 
+/** The cells that can be walked to from `from`, in at most `most` steps. */
+export function reachable<T extends Cell>(cells: Map<string, T>, from: Cell, most = Infinity): Map<string, T> {
+  const steps = distances(cells, from);
+  return new Map([...cells].filter(([key]) => steps.has(key) && steps.get(key)! <= most));
+}
+
 /** Shortest 4-way path from `a` to `b` over the walkable cells, both ends included. */
 export function walkPath(cells: Map<string, Cell>, a: Cell, b: Cell): Cell[] {
   const steps = distances(cells, b);
@@ -256,11 +262,11 @@ type Leg = { walk: false; at: Cell; duration: number; heading: number }
   | { walk: true; path: Cell[]; duration: number };
 export interface WalkLoop { legs: Leg[]; period: number; offset: number }
 
-/** The fixed loop over the spots: pause 2–4 s at each, then walk to the next at AGENT_SPEED. One spot: stand still. */
-export function walkLoop(cells: Map<string, Cell>, spots: Cell[], seed: number): WalkLoop {
+/** The fixed loop over the spots: pause at each (2–4 s: `pause` is the least and the spread), then walk to the next at AGENT_SPEED. One spot: stand still. */
+export function walkLoop(cells: Map<string, Cell>, spots: Cell[], seed: number, pause: readonly [number, number] = [PAUSE_MIN, PAUSE_SPREAD]): WalkLoop {
   const legs: Leg[] = [];
   spots.forEach((spot, i) => {
-    legs.push({ walk: false, at: spot, duration: PAUSE_MIN + PAUSE_SPREAD * hash01(`${seed}:pause:${i}`), heading: 0 });
+    legs.push({ walk: false, at: spot, duration: pause[0] + pause[1] * hash01(`${seed}:pause:${i}`), heading: 0 });
     if (spots.length < 2) return;
     const path = walkPath(cells, spot, spots[(i + 1) % spots.length]);
     if (path.length > 1) legs.push({ walk: true, path, duration: (path.length - 1) / AGENT_SPEED });
@@ -280,51 +286,35 @@ export function walkLoop(cells: Map<string, Cell>, spots: Cell[], seed: number):
   return { legs, period, offset: period * hash01(`${seed}:offset`) };
 }
 
-/**
- * Where a sitting or sleeping character rests: the first spot (then the walkable cell closest to the middle) with
- * room to lie down, i.e. the cells one ahead and one and two behind along some axis are walkable at the same height.
- * Faces along that axis (head towards the cells behind). Falls back to the first spot facing out.
- */
-export function restSpot(cells: Map<string, Cell & { open?: boolean }>, spots: Cell[]): { cell: Cell; heading: number } {
-  const level = (cell: Cell, dx: number, dz: number) => {
-    const other = cells.get(cellKey(cell.x + dx, cell.z + dz));
-    return !!other && Math.abs(other.y - cell.y) < 1e-3;
-  };
-  const byMiddle = [...cells.values()].filter((cell) => cell.open !== false).sort((a, b) => a.x * a.x + a.z * a.z - (b.x * b.x + b.z * b.z) || a.x - b.x || a.z - b.z);
-  for (const cell of [...spots, ...byMiddle]) {
-    for (const [dx, dz] of NEIGHBORS) {
-      if (level(cell, dx, dz) && level(cell, -dx, -dz) && level(cell, -2 * dx, -2 * dz)) {
-        return { cell, heading: Math.atan2(dx, dz) };
-      }
-    }
-  }
-  return { cell: spots[0], heading: Math.atan2(spots[0].x, spots[0].z) };
+/** `step`: the two cells it is between, and how far along. */
+export interface LoopSample { x: number; y: number; z: number; heading: number; moving: boolean; travelled: number; step?: { from: Cell; to: Cell; part: number } }
+
+/** Where a walk along `path` is after `along` blocks; at its end, still. */
+export function walkSample(path: Cell[], along: number): LoopSample {
+  const i = Math.max(0, Math.min(path.length - 2, Math.floor(along)));
+  const f = Math.min(1, along - i), a = path[i], b = path[i + 1] ?? a;
+  // Steps up or down happen in the second half of the move, like climbing onto the next block.
+  const rise = Math.min(1, Math.max(0, (f - 0.35) / 0.4));
+  return { x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * rise, z: a.z + (b.z - a.z) * f,
+    heading: Math.atan2(b.x - a.x, b.z - a.z), moving: true, travelled: along, step: { from: a, to: b, part: f } };
 }
 
-export interface LoopSample { x: number; y: number; z: number; heading: number; moving: boolean; travelled: number }
+/** The leg a loop is in at `t` seconds, and since how long. */
+export function loopAt(loop: WalkLoop, t: number): { leg: Leg; u: number } {
+  let u = loop.period > 0 ? ((t + loop.offset) % loop.period + loop.period) % loop.period : 0;
+  for (const leg of loop.legs) {
+    if (u < leg.duration) return { leg, u };
+    u -= leg.duration;
+  }
+  return { leg: loop.legs[0], u: 0 };
+}
 
 /** Where the loop is at `t` seconds; `live` false stands still at the first spot. */
 export function loopSample(loop: WalkLoop, t: number, live: boolean): LoopSample {
-  const first = loop.legs[0] as Extract<Leg, { walk: false }>;
-  if (!live || loop.legs.length < 2 || loop.period <= 0) {
-    return { x: first.at.x, y: first.at.y, z: first.at.z, heading: first.heading, moving: false, travelled: 0 };
-  }
-  let u = ((t + loop.offset) % loop.period + loop.period) % loop.period;
-  for (const leg of loop.legs) {
-    if (u >= leg.duration) {
-      u -= leg.duration;
-      continue;
-    }
-    if (!leg.walk) return { x: leg.at.x, y: leg.at.y, z: leg.at.z, heading: leg.heading, moving: false, travelled: u };
-    const along = u * AGENT_SPEED;
-    const i = Math.min(leg.path.length - 2, Math.floor(along));
-    const f = along - i, a = leg.path[i], b = leg.path[i + 1];
-    // Steps up or down happen in the second half of the move, like climbing onto the next block.
-    const rise = Math.min(1, Math.max(0, (f - 0.35) / 0.4));
-    return { x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * rise, z: a.z + (b.z - a.z) * f,
-      heading: Math.atan2(b.x - a.x, b.z - a.z), moving: true, travelled: along };
-  }
-  return { x: first.at.x, y: first.at.y, z: first.at.z, heading: first.heading, moving: false, travelled: 0 };
+  const still = !live || loop.legs.length < 2 || loop.period <= 0;
+  const { leg, u } = still ? { leg: loop.legs[0], u: 0 } : loopAt(loop, t);
+  return leg.walk ? walkSample(leg.path, u * AGENT_SPEED)
+    : { x: leg.at.x, y: leg.at.y, z: leg.at.z, heading: leg.heading, moving: false, travelled: u };
 }
 
 // --- look ---
@@ -351,10 +341,9 @@ const HAIRS = [0x3b2a1e, 0x5a3c24, 0xd8b25a, 0x2b2b33];
 const EYES = 0x1d1f2a;
 const SHOES = 0x2a2622;
 const BANG = 0xffd23f;
-const ZZZ = 0xdfeaff;
 /** Every literal tone of the characters, for palette.nored. */
 export const AGENT_TONES = [...Object.values(AGENT_STYLES).flatMap((s) => [s.shirt, s.pants, s.hatTone, s.trim, s.toolTone]),
-  ...SKINS, ...HAIRS, EYES, SHOES, BANG, ZZZ];
+  ...SKINS, ...HAIRS, EYES, SHOES, BANG];
 
 type V3 = [number, number, number];
 /** One cube of a pose: box `size` centred `offset` from a `pivot` that turns `rx` (pitch) and `rz` (roll). */
@@ -364,6 +353,8 @@ export interface Part { pivot: V3; rx: number; rz: number; ry?: number; offset: 
 const HIP = 0.56, SHOULDER = 1.12, HEAD = 1.4, HEAD_TOP = 1.65;
 /** Top of the figure with its hat: ≈1.8 model units, 3.6 blocks drawn. */
 export const FIGURE_TOP = 1.8;
+/** The same, sitting. */
+const SIT_TOP = FIGURE_TOP - HIP + 0.12;
 
 function hatParts(style: Style, hair: number): Part[] {
   const part = (offset: V3, size: V3, tone: number, rx = 0, rz = 0): Part =>
@@ -407,19 +398,20 @@ function toolPart(style: Style): Part[] {
   }
 }
 
-/** `roams` false (one spot): a working character stands still instead of working at its spot. */
-export interface PoseInput { state: AgentState; bang: boolean; sample: LoopSample; t: number; live: boolean; seed: number; roams?: boolean }
+/** `roams` false: a character that walks nowhere stands still instead of working at its spot. `still`: sits without a gesture. */
+export interface PoseInput { state: AgentState; bang: boolean; sample: LoopSample; t: number; live: boolean; seed: number; roams?: boolean; still?: boolean }
 
 /**
  * The cubes of a character for its state at `t` (model units, feet at the origin, facing +z). Pure: the same input
- * gives the same cubes. `live` false holds a still pose (walk stands, «!» and «z» hold their place).
+ * gives the same cubes. `live` false holds a still pose (walk stands, «!» holds its place).
  */
-export function agentPose(style: Style, input: PoseInput): { parts: Part[]; bangY: number | null; lying: boolean } {
+export function agentPose(style: Style, input: PoseInput): { parts: Part[]; bangY: number | null } {
   const { state, bang, sample, t, live, seed } = input;
+  const sits = live && !input.still;
   const skin = SKINS[Math.floor(hash01(`${seed}:skin`) * SKINS.length)];
   const hair = HAIRS[Math.floor(hash01(`${seed}:hair`) * HAIRS.length)];
   const beat = (period: number, phase = 0) => (live ? Math.sin(2 * Math.PI * (t / period + phase)) : 0);
-  let legL = 0, legR = 0, armL = 0, armR = 0, armSpreadL = 0, armSpreadR = 0, bob = 0, headTurn = 0, headNod = 0;
+  let legL = 0, legR = 0, armL = 0, armR = 0, bob = 0, headTurn = 0, headNod = 0;
   let sitDrop = 0;
   if (state === "walk" && sample.moving) {
     const swing = Math.sin(2 * Math.PI * sample.travelled / STRIDE);
@@ -439,33 +431,29 @@ export function agentPose(style: Style, input: PoseInput): { parts: Part[]; bang
     armL = armR = -0.5;
     sitDrop = HIP - 0.12;
     headTurn = bang ? 0.35 * beat(2.4, hash01(`${seed}:look`)) : 0;
-    headNod = bang ? -0.18 : 0.12 + 0.06 * beat(3.2);
+    headNod = bang ? -0.18 : 0.12 + (sits ? 0.06 * beat(3.2) : 0);
     if (bang) armR = -2.6 + 0.35 * beat(0.8);
-  } else if (state === "sleep") {
-    armSpreadL = 0.12;
-    armSpreadR = -0.12;
   }
   const y0 = bob - sitDrop;
-  const body = (pivot: V3, rx: number, offset: V3, size: V3, tone: number, rz = 0): Part =>
-    ({ pivot: [pivot[0], pivot[1] + y0, pivot[2]], rx, rz, offset, size, tone, overlay: false });
-  const breathe = state === "sleep" ? 0.02 * (1 + beat(3)) : 0;
+  const body = (pivot: V3, rx: number, offset: V3, size: V3, tone: number): Part =>
+    ({ pivot: [pivot[0], pivot[1] + y0, pivot[2]], rx, rz: 0, offset, size, tone, overlay: false });
   const parts: Part[] = [
     body([0.13, HIP, 0], legL, [0, -0.25, 0], [0.22, 0.5, 0.24], style.pants),
     body([-0.13, HIP, 0], legR, [0, -0.25, 0], [0.22, 0.5, 0.24], style.pants),
     body([0.13, HIP, 0], legL, [0, -0.52, 0.02], [0.23, 0.08, 0.28], SHOES),
     body([-0.13, HIP, 0], legR, [0, -0.52, 0.02], [0.23, 0.08, 0.28], SHOES),
-    body([0, HIP, 0], 0, [0, 0.29, 0], [0.52, 0.58 + breathe, 0.3 + breathe], style.shirt),
+    body([0, HIP, 0], 0, [0, 0.29, 0], [0.52, 0.58, 0.3], style.shirt),
     body([0, HIP, 0], 0, [0, 0.04, 0.001], [0.53, 0.08, 0.31], style.trim),
-    body([0.35, SHOULDER, 0], armL, [0, -0.25, 0], [0.17, 0.52, 0.19], style.shirt, armSpreadL),
-    body([-0.35, SHOULDER, 0], armR, [0, -0.25, 0], [0.17, 0.52, 0.19], style.shirt, armSpreadR),
-    body([0.35, SHOULDER, 0], armL, [0, -0.49, 0], [0.175, 0.08, 0.195], skin, armSpreadL),
-    body([-0.35, SHOULDER, 0], armR, [0, -0.49, 0], [0.175, 0.08, 0.195], skin, armSpreadR),
+    body([0.35, SHOULDER, 0], armL, [0, -0.25, 0], [0.17, 0.52, 0.19], style.shirt),
+    body([-0.35, SHOULDER, 0], armR, [0, -0.25, 0], [0.17, 0.52, 0.19], style.shirt),
+    body([0.35, SHOULDER, 0], armL, [0, -0.49, 0], [0.175, 0.08, 0.195], skin),
+    body([-0.35, SHOULDER, 0], armR, [0, -0.49, 0], [0.175, 0.08, 0.195], skin),
   ];
-  // Head, eyes (closed when asleep) and hat turn together around the neck.
+  // Head, eyes and hat turn together around the neck.
   const head: Part[] = [
     { pivot: [0, HEAD, 0], rx: 0, rz: 0, offset: [0, 0, 0], size: [0.5, 0.5, 0.5], tone: skin, overlay: false },
-    { pivot: [0, HEAD, 0], rx: 0, rz: 0, offset: [0.12, 0.02, 0.252], size: [0.07, state === "sleep" ? 0.025 : 0.09, 0.02], tone: EYES, overlay: false },
-    { pivot: [0, HEAD, 0], rx: 0, rz: 0, offset: [-0.12, 0.02, 0.252], size: [0.07, state === "sleep" ? 0.025 : 0.09, 0.02], tone: EYES, overlay: false },
+    { pivot: [0, HEAD, 0], rx: 0, rz: 0, offset: [0.12, 0.02, 0.252], size: [0.07, 0.09, 0.02], tone: EYES, overlay: false },
+    { pivot: [0, HEAD, 0], rx: 0, rz: 0, offset: [-0.12, 0.02, 0.252], size: [0.07, 0.09, 0.02], tone: EYES, overlay: false },
     ...hatParts(style, hair),
   ];
   for (const part of head) {
@@ -474,7 +462,7 @@ export function agentPose(style: Style, input: PoseInput): { parts: Part[]; bang
     part.pivot = [part.pivot[0], part.pivot[1] + y0, part.pivot[2]];
     parts.push(part);
   }
-  const hand = toolPart(style).map((part) => ({ ...part, rx: armR, rz: armSpreadR, pivot: [part.pivot[0], part.pivot[1] + y0, part.pivot[2]] as V3 }));
+  const hand = toolPart(style).map((part) => ({ ...part, rx: armR, pivot: [part.pivot[0], part.pivot[1] + y0, part.pivot[2]] as V3 }));
   parts.push(...hand);
 
   let bangY: number | null = null;
@@ -485,46 +473,54 @@ export function agentPose(style: Style, input: PoseInput): { parts: Part[]; bang
     const overlay = (offset: V3, size: V3): Part => ({ pivot: [0, bangY!, 0], rx: 0, rz: 0, offset, size, tone: BANG, overlay: true });
     parts.push(overlay([0, 0.34, 0], [0.2, 0.42, 0.2]), overlay([0, 0, 0], [0.2, 0.18, 0.2]));
   }
-  if (state === "sleep") {
-    // Three «z» cubes drift up from the head and start over.
-    for (let k = 0; k < 3; k++) {
-      const u = live ? ((t / 2.4 + k / 3) % 1) : k / 3;
-      const size = 0.16 + 0.12 * u;
-      parts.push({ pivot: [0, 0.4, -0.55], rx: 0, rz: 0, offset: [0.3 * u + 0.1 * Math.sin(u * 6), 0.35 + 1.2 * u, 0.1 * u],
-        size: [size, size * 0.7, size * 0.5], tone: ZZZ, overlay: true });
-    }
-  }
-  return { parts, bangY, lying: state === "sleep" };
+  return { parts, bangY };
 }
 
 // --- batch ---
 
-/** How far the 2-block cubes of mid detail rise over a block top at height `y` (voxel-mesh.ts meshCoarse). */
-export function coarseRaise(y: number): number {
-  const block = Math.round(y - 0.5);
-  return Math.floor(block / 2) * 2 + 1.5 - (block + 0.5);
+type Level = "near" | "mid" | "far" | undefined;
+
+const surfaceCache = new WeakMap<object, Map<string, number[]>>();
+/**
+ * How much higher than a cell its island is drawn at a coarser detail, whose cubes are 2 or 4 blocks wide: the characters
+ * stand on what is on screen. A cube over the cell (a tree, a wall) does not lift them.
+ */
+export function coarseRaise(recipe: Pick<MeshedRecipe, "detail">, level: "near" | "mid" | "far", cell: Cell): number {
+  if (level === "near") return 0;
+  const { solid } = recipe.detail[level === "mid" ? 0 : 1], size = level === "mid" ? 2 : 4;
+  let tops = surfaceCache.get(solid);
+  if (!tops) {
+    tops = new Map();
+    const { positions, normals } = solid;
+    for (let v = 0; v + 3 < positions.length / 3; v += 4) {
+      if (normals[v * 3 + 1] !== 1) continue;
+      const x = (positions[v * 3] + positions[(v + 3) * 3]) / 2, z = (positions[v * 3 + 2] + positions[(v + 3) * 3 + 2]) / 2;
+      const key = cellKey(Math.floor(x / size), Math.floor(z / size));
+      const column = tops.get(key) ?? tops.set(key, []).get(key)!;
+      column.push(positions[v * 3 + 1]);
+    }
+    surfaceCache.set(solid, tops);
+  }
+  const over = (tops.get(cellKey(Math.floor(cell.x / size), Math.floor(cell.z / size))) ?? []).filter((y) => y > cell.y - 1e-3 && y < cell.y + size);
+  return over.length ? Math.min(...over) - cell.y : 0;
 }
 
-export interface AgentIsland {
-  id: string;
-  model: IslandModel;
-  recipe: MeshedRecipe;
-  center: { x: number; y: number; z: number };
-  building: number | null;
+/** Where an island is drawn. */
+export interface AgentIsland { recipe: MeshedRecipe; center: { x: number; y: number; z: number } }
+
+interface Drawn {
+  id: string; person: string; place: number; state: AgentState; bang: boolean; position: V3; feet: V3; head: V3; cell: [number, number];
+  walkable: boolean; spots: [number, number][]; bangY: number | null; moving: boolean; heading: number;
 }
-type Level = "near" | "mid" | "far" | undefined;
-interface Walker { recipe: MeshedRecipe; cells: Map<string, Cell>; spots: Cell[]; loop: WalkLoop; seed: number; rest: ReturnType<typeof restSpot> }
 
 export function createAgents(scene: Scene, geometry: BufferGeometry) {
   const material = new MeshStandardMaterial({ color: 0xffffff, roughness: 0.85 });
   let mesh = makeMesh(16 * CUBES_PER_AGENT);
-  const walkers = new Map<string, Walker>();
   const colors = new Map<number, Color>();
   const tone = (hex: number) => colors.get(hex) ?? colors.set(hex, new Color(hex)).get(hex)!;
-  const matrix = new Matrix4(), root = new Matrix4(), body = new Matrix4(), local = new Matrix4(), step = new Matrix4();
+  const matrix = new Matrix4(), root = new Matrix4(), local = new Matrix4(), step = new Matrix4();
   const euler = new Euler(), axis = new Vector3(), point = new Vector3();
-  let drawn: { id: string; state: AgentState; bang: boolean; position: V3; feet: V3; head: V3; cell: [number, number];
-    walkable: boolean; spots: [number, number][]; bangY: number | null; moving: boolean }[] = [];
+  let drawn: Drawn[] = [];
 
   function makeMesh(capacity: number): InstancedMesh {
     const next = new InstancedMesh(geometry, material, capacity);
@@ -537,64 +533,13 @@ export function createAgents(scene: Scene, geometry: BufferGeometry) {
     return next;
   }
 
-  // fixes-d: the walk of an island is a pure function of its id and recipe, kept per recipe so it is computed once.
-  // Main's (3 000 walkable cells) cost ~100 ms on the main thread; `prepare` runs it during boot instead of on its add.
-  const prepared = new WeakMap<MeshedRecipe, Map<string, Walker>>();
-  const halves = new Map<string, { recipe: MeshedRecipe; seed: number; cells: ReturnType<typeof agentSpots>["cells"]; spots: Cell[] }>();
-  function prepare(id: string, recipe: MeshedRecipe, half?: { seed: number; cells: ReturnType<typeof agentSpots>["cells"]; spots: Cell[] }): Walker {
-    const byId = prepared.get(recipe) ?? prepared.set(recipe, new Map()).get(recipe)!;
-    const known = byId.get(id);
-    if (known) return known;
-    const seed = half?.seed ?? Math.floor(hash01(id) * 1e6);
-    const { cells, spots } = half ?? agentSpots(recipe, seed);
-    const next = { recipe, cells, spots, loop: walkLoop(cells, spots, seed), seed, rest: restSpot(cells, spots) };
-    byId.set(id, next);
-    return next;
-  }
-
-  function walker(island: AgentIsland): Walker {
-    const known = walkers.get(island.id);
-    if (known && known.recipe === island.recipe) return known;
-    const next = prepare(island.id, island.recipe);
-    walkers.set(island.id, next);
-    return next;
-  }
-
   return {
-    /** fixes-d: computes the walk of island `id` ahead of its first draw (boot warm-up). */
-    prepare(id: string, recipe: MeshedRecipe): void {
-      prepare(id, recipe);
-    },
     /**
-     * fixes-e: the same as `prepare`, in two steps so a frame pays for one (spots ~9 ms, then loop and rest ~5 ms).
-     * Returns true when the walk is complete.
+     * Draws the persons of the islands at `t` (quantized seconds), at every level of detail; none on an island that is not on
+     * screen yet. `live` false («Personajes» off, no ambient, reduced motion) holds still poses, still drawn.
      */
-    prepareStep(id: string, recipe: MeshedRecipe): boolean {
-      const byId = prepared.get(recipe) ?? prepared.set(recipe, new Map()).get(recipe)!;
-      if (byId.has(id)) return true;
-      const half = halves.get(id);
-      if (!half || half.recipe !== recipe) {
-        const seed = Math.floor(hash01(id) * 1e6);
-        halves.set(id, { recipe, seed, ...agentSpots(recipe, seed) });
-        return false;
-      }
-      prepare(id, recipe, half);
-      halves.delete(id);
-      return true;
-    },
-    /** N7: the walk of island `id` is worked out, so drawing its character costs nothing extra. */
-    prepared: (id: string, recipe: MeshedRecipe): boolean => prepared.get(recipe)?.has(id) ?? false,
-    /** fixes-e: the recipe's walkable cells, ahead of any island that uses it (boot). */
-    warm(recipe: MeshedRecipe): void {
-      cachedCells(recipe);
-    },
-    /**
-     * Places every character at `t` (quantized seconds). Islands at far detail, not drawn yet or still being built
-     * get none. `live` false («Personajes» off, no ambient, reduced motion) holds still poses, still drawn.
-     */
-    update(islands: AgentIsland[], lifts: Map<string, number>, level: (id: string) => Level, t: number, live: boolean) {
-      for (const id of walkers.keys()) if (!islands.some((island) => island.id === id)) walkers.delete(id);
-      const needed = islands.length * CUBES_PER_AGENT;
+    update(people: readonly Standing[], islands: ReadonlyMap<string, AgentIsland>, lifts: ReadonlyMap<string, number>, level: (id: string) => Level, t: number, live: boolean) {
+      const needed = people.length * CUBES_PER_AGENT;
       if (needed > mesh.instanceMatrix.count) {
         scene.remove(mesh);
         mesh.dispose();
@@ -602,30 +547,17 @@ export function createAgents(scene: Scene, geometry: BufferGeometry) {
       }
       let n = 0;
       drawn = [];
-      for (const island of islands) {
-        const detail = level(island.id);
-        if (island.building !== null || detail === undefined || detail === "far") continue;
-        const w = walker(island);
-        const { state, bang } = agentState(island.model);
-        // Walkers follow their loop; sitters sit at the first spot; sleepers lie where there is room.
-        const { cell: seat, heading } = w.rest;
-        const sample = state === "walk" ? loopSample(w.loop, t, live) : state === "sit" ? loopSample(w.loop, t, false)
-          : { x: seat.x, y: seat.y, z: seat.z, heading, moving: false, travelled: 0 };
-        const { parts, bangY, lying } = agentPose(AGENT_STYLES[recipeId(island.model.roleKey, island.id === "main")],
-          { state, bang, sample, t, live, seed: w.seed, roams: w.spots.length > 1 });
-        const x = island.center.x + sample.x, z = island.center.z + sample.z;
-        // Mid detail draws 2-block cubes whose tops sit up to a block above the real ground: stand on them.
-        const ground = detail === "mid" ? sample.y + coarseRaise(sample.y) : sample.y;
-        const y = island.center.y + (lifts.get(island.id) ?? 0) + ground;
+      for (const one of people) {
+        const island = islands.get(one.islandId), detail = level(one.islandId);
+        if (!island || detail === undefined) continue;
+        const { sample, state, bang, seed } = one, { center, recipe } = island;
+        const { parts, bangY } = agentPose(AGENT_STYLES[recipe.id], { state, bang, sample, t, live, seed, roams: one.busy, still: one.person.mark === "done" });
+        const raise = (cell: Cell) => coarseRaise(recipe, detail, cell);
+        const ground = sample.step ? raise(sample.step.from) + (raise(sample.step.to) - raise(sample.step.from)) * sample.step.part : raise(sample);
+        const x = center.x + sample.x, z = center.z + sample.z, y = center.y + (lifts.get(one.islandId) ?? 0) + sample.y + ground;
         root.makeRotationY(sample.heading).scale(axis.set(AGENT_SCALE, AGENT_SCALE, AGENT_SCALE)).setPosition(x, y, z);
-        body.copy(root);
-        if (lying) {
-          // On its back along the island, centred on the cell: back on the ground, face up.
-          body.multiply(local.makeTranslation(0, 0.24, 0.85)).multiply(step.makeRotationX(-Math.PI / 2));
-        }
         for (const part of parts) {
-          if (n >= mesh.instanceMatrix.count) break;
-          matrix.copy(part.overlay ? root : body)
+          matrix.copy(root)
             .multiply(local.makeTranslation(part.pivot[0], part.pivot[1], part.pivot[2]))
             .multiply(step.makeRotationFromEuler(euler.set(part.rx, part.ry ?? 0, part.rz, "YXZ")));
           matrix.multiply(local.makeTranslation(part.offset[0], part.offset[1], part.offset[2]))
@@ -634,16 +566,18 @@ export function createAgents(scene: Scene, geometry: BufferGeometry) {
           mesh.setColorAt(n, tone(part.tone));
           n++;
         }
-        const head = point.set(0, lying ? 0.45 : FIGURE_TOP, lying ? -0.6 : 0).applyMatrix4(root).toArray() as V3;
+        const head = point.set(0, state === "sit" ? SIT_TOP : FIGURE_TOP, 0).applyMatrix4(root).toArray() as V3;
         const cell: [number, number] = [Math.round(sample.x), Math.round(sample.z)];
-        drawn.push({ id: island.id, state, bang, position: [x, y, z], feet: [x, y, z], head, cell,
-          walkable: w.cells.has(cellKey(cell[0], cell[1])), spots: w.spots.map((s) => [s.x, s.z]),
-          bangY: bangY === null ? null : y + bangY * AGENT_SCALE, moving: sample.moving });
+        drawn.push({ id: one.islandId, person: one.person.id, place: one.place, state, bang, position: [x, y, z], feet: [x, y, z], head, cell,
+          walkable: one.cells.has(cellKey(cell[0], cell[1])), spots: one.spots.map((s) => [s.x, s.z]),
+          bangY: bangY === null ? null : y + bangY * AGENT_SCALE, moving: sample.moving, heading: sample.heading });
       }
       mesh.count = n;
       mesh.instanceMatrix.needsUpdate = true;
       if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
     },
+    /** Who is drawn, and where (world coordinates of the feet and of the top of the head). */
+    drawn: (): readonly Drawn[] => drawn,
     /** Drawn characters; `screenPx` is the feet-to-head height on a canvas `height` pixels tall. */
     stats(camera: Camera, height: number) {
       return drawn.map(({ feet, head, ...rest }) => {

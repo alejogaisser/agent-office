@@ -157,7 +157,188 @@ const turning = (name, query, at) => async (browser) => {
   return notes.join(" | ");
 };
 
+const ENGINEER = "role:software-engineer";
+const at = (list, id) => list.filter((a) => a.id === id);
+/** Flies to an island like a double click on it, and waits for the camera. (The mouse would open the card over it.) */
+async function near(page, id) {
+  const flew = await page.evaluate((i) => {
+    const [l, t, r, b] = window.__aoScene.stats().screens.find((s) => s.id === i).box;
+    for (let k = 0; k < 400; k++) {
+      const x = (l + (r - l) * ((k % 20) + 0.5) / 20) * innerWidth, y = (t + (b - t) * (Math.floor(k / 20) + 0.5) / 20) * innerHeight;
+      if (window.__aoScene.islandAt(x, y) !== i) continue;
+      document.querySelector("canvas#scene").dispatchEvent(new MouseEvent("dblclick", { clientX: x, clientY: y, bubbles: true }));
+      return true;
+    }
+    return false;
+  }, id);
+  expect(flew, `${id} no está a la vista`);
+  await page.clock.runFor(2500);
+}
+/** The people of the world as the scene got it: [island, person]. */
+const worldPeople = (page) => page.evaluate(() => { const w = window.__ao.world(); return [w.main, ...w.islands].flatMap((i) => i.people.map((p) => [i.agentId, p.id])); });
+const signOf = (page, id) => page.evaluate((i) => {
+  const e = document.querySelector(`.voxel-label[data-agent-id="${i}"]`);
+  return { figures: [...e.querySelectorAll(".voxel-label-people i")].map((x) => x.dataset.state), more: e.querySelector(".voxel-label-more")?.textContent ?? "", aria: e.getAttribute("aria-label") };
+}, id);
+
 const cases = {
+  // AC13 and AC17: a body for each agent and a figure for each in the sign, up to 24; then «y N más».
+  async "people.count"(browser) {
+    const notes = [];
+    for (const n of [1, 5, 30, 44]) {
+      const { context, page, errors } = await open(browser, `fixture=islas&personas=${n}`, { at: 45000 });
+      try {
+        const s = await stats(page), bodies = at(s.agents, ENGINEER), people = (await worldPeople(page)).filter(([id]) => id === ENGINEER);
+        expect(people.length === n, `los datos traen ${people.length} personas, no ${n}`);
+        expect(bodies.length === n && new Set(bodies.map((b) => b.position.map((v) => v.toFixed(2)).join())).size === n, `${bodies.length} cuerpos para ${n}`);
+        const sign = await signOf(page, ENGINEER);
+        expect(sign.figures.length === Math.min(24, n), `${sign.figures.length} figuritas para ${n}`);
+        expect(sign.more === (n > 24 ? `y ${n - 24} más` : ""), `«${sign.more}» con ${n}`);
+        expect(n === 1 || sign.aria.includes(`${n} agentes: `), `el lector de pantalla oye «${sign.aria}»`);
+        const main = await signOf(page, "main");
+        expect(main.figures.length === 0, "Main lleva figuritas");
+        expect(!errors.length, errors.join("; "));
+        notes.push(`${n}: ${bodies.length} cuerpos, ${sign.figures.length} figuritas${sign.more ? ` ${sign.more}` : ""}`);
+      } finally { await context.close(); }
+    }
+    return notes.join("; ");
+  },
+  // AC16: who works moves, who finished does not, who waits has its «!»; and nobody jumps.
+  async "people.moves"(browser) {
+    const { context, page } = await open(browser, "fixture=islas&personas=12", { at: 45000 });
+    try {
+      const look = () => page.evaluate((i) => window.__ao.world().islands.find((x) => x.agentId === i).people, ENGINEER);
+      const before = new Map((await look()).map((p) => [p.id, p.mark])), first = at((await stats(page)).agents, ENGINEER), box = new Map(), last = new Map();
+      for (let k = 0; k < 60; k++) {
+        await page.clock.runFor(84);
+        for (const a of at((await stats(page)).agents, ENGINEER)) {
+          const [x, y, z] = a.position, was = last.get(a.person);
+          if (was) expect(Math.hypot(x - was[0], z - was[2]) <= 1, `${a.person} saltó`);
+          last.set(a.person, [x, y, z]);
+          const b = box.get(a.person) ?? [x, x, z, z];
+          box.set(a.person, [Math.min(b[0], x), Math.max(b[1], x), Math.min(b[2], z), Math.max(b[3], z)]);
+        }
+      }
+      const world = (await look()).filter((p) => before.get(p.id) === p.mark); // the script may finish one meanwhile
+      let moved = 0;
+      for (const { id, mark } of world) {
+        const [l, r, t, b] = box.get(id), far = Math.hypot(r - l, b - t), one = first.find((a) => a.person === id);
+        if (mark === "work" && one.spots.length > 1) { expect(far >= 1, `${id} trabaja y se movió ${far.toFixed(2)} en 5 s`); moved++; }
+        if (mark !== "work") expect(far === 0 && one.state === "sit", `${id} no trabaja y se movió ${far.toFixed(2)}`);
+        expect(one.bang === (mark === "wait"), `«!» de ${id}: ${one.bang} con ${mark}`);
+      }
+      expect(moved >= 2, `solo ${moved} caminan`);
+      return `${moved} caminan, ${world.filter((p) => p.mark === "done").length} terminadas sentadas, ${world.filter((p) => p.mark === "wait").length} con «!»`;
+    } finally { await context.close(); }
+  },
+  // AC14 and AC18: another arrival, or opening again, leaves everybody in place; and the islands do not know how many there are.
+  async "people.same"(browser) {
+    const look = async (query, when, then) => {
+      const { context, page } = await open(browser, query, { at: when });
+      try {
+        const read = async () => {
+          const s = await stats(page), places = await page.evaluate(() => JSON.parse(JSON.stringify(window.__aoScene.stats().agents.map((a) => [a.person, a.place]))));
+          return { places: new Map(places), centers: JSON.stringify(s.recipes), routes: JSON.stringify(s.routes.map(({ from, to, total }) => [from, to, total])) };
+        };
+        const before = await read();
+        if (then) await page.clock.runFor(then);
+        return [before, await read()];
+      } finally { await context.close(); }
+    };
+    const [early, late] = await look("fixture=islas&personas=6", 9000, 30000);
+    expect(late.places.size > early.places.size, `no llegó nadie más: ${early.places.size} → ${late.places.size}`);
+    for (const [id, place] of early.places) if (late.places.has(id)) expect(late.places.get(id) === place, `${id} pasó de ${place} a ${late.places.get(id)}`);
+    const [, again] = await look("fixture=islas&personas=6", 45000);
+    for (const [id, place] of late.places) expect(again.places.get(id) === place, `al abrir de nuevo ${id} pasó de ${place} a ${again.places.get(id)}`);
+    const [, one] = await look("fixture=islas&personas=2", 45000), [, many] = await look("fixture=islas&personas=30", 45000);
+    expect(one.centers === many.centers && one.routes === many.routes, "30 personas movieron una isla o un puente");
+    return `${late.places.size} personas en su lugar tras una llegada y al abrir de nuevo; islas y puentes iguales con 2 y con 30`;
+  },
+  // AC19 (scene): up close the click tells the person; from afar, the island as always. And the tags up close.
+  async "people.pick"(browser) {
+    const { context, page } = await open(browser, "fixture=islas&personas=12", { size: [1280, 800], at: 45000 });
+    try {
+      let s = await stats(page);
+      expect(s.tags.length === 0, "etiquetas de lejos");
+      const click = async ([x, y]) => { await page.mouse.click(x, y); return (await stats(page)).picked; };
+      const middle = (a) => [a.screen[0] * 1280, (a.screen[1] + a.screen[2]) / 2 * 800];
+      const inSight = (point, id) => page.evaluate(([[x, y], i]) => window.__aoScene.islandAt(x, y) === i && document.elementFromPoint(x, y)?.id === "scene", [point, id]);
+      let far = null;
+      for (const a of at(s.agents, ENGINEER)) if (a.screenPx < 24 && await inSight(middle(a), ENGINEER)) { far = a; break; }
+      expect(far, "de lejos no hay nadie a la vista");
+      expect(JSON.stringify(await click(middle(far))) === JSON.stringify([ENGINEER, null]), `de lejos (${far.screenPx.toFixed(0)} px) el clic dio ${JSON.stringify((await stats(page)).picked)}`);
+      await page.keyboard.press("Escape");
+      await near(page, ENGINEER);
+      await page.evaluate(() => document.querySelector(".voxel-card__close")?.click());
+      await page.clock.runFor(500);
+      s = await stats(page);
+      expect(s.tags.length > 3 && s.tags.length <= 12, `${s.tags.length} etiquetas de cerca`);
+      const over = await page.evaluate(() => {
+        const rects = (q) => [...document.querySelectorAll(q)].filter((e) => { const c = getComputedStyle(e); return c.visibility !== "hidden" && c.display !== "none" && e.offsetWidth > 0; }).map((e) => e.getBoundingClientRect());
+        const tags = rects(".voxel-tag"), rest = rects(".voxel-label, .voxel-corner, .voxel-tools, .voxel-sessions, .voxel-dialog, .voxel-card, button.voxel-edge");
+        const hits = (a, b) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+        return tags.filter((a, i) => [...tags.slice(i + 1), ...rest].some((b) => hits(a, b))).length;
+      });
+      expect(over === 0, `${over} etiquetas pisan algo`);
+      // by its tag, and by its body where no tag is over it
+      const tag = s.tags[0], frames = s.frames;
+      await page.mouse.move((tag.box.left + tag.box.right) / 2, (tag.box.top + tag.box.bottom) / 2);
+      expect((await stats(page)).frames === frames, "pasar el puntero por una etiqueta pidió cuadros");
+      const byTag = await click([(tag.box.left + tag.box.right) / 2, (tag.box.top + tag.box.bottom) / 2]);
+      expect(byTag[0] === ENGINEER && byTag[1] === tag.id, `clic en la etiqueta de ${tag.id}: ${JSON.stringify(byTag)}`);
+      await page.keyboard.press("Escape");
+      await page.evaluate(() => document.querySelector(".voxel-card__close")?.click());
+      await page.clock.runFor(300);
+      s = await stats(page);
+      let hit = 0;
+      const free = ([x, y]) => ![...s.tags, ...s.signs].some(({ box }) => x > box.left && x < box.right && y > box.top && y < box.bottom);
+      const all = at(s.agents, ENGINEER);
+      for (const a of all) {
+        const p = middle(a);
+        if (a.state !== "sit" || !free(p) || !(await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.id === "scene", p))) continue;
+        if (all.some((b) => b !== a && Math.hypot(b.screen[0] * 1280 - p[0], (b.screen[1] + b.screen[2]) / 2 * 800 - p[1]) < 30)) continue;
+        const got = await click(p);
+        await page.keyboard.press("Escape");
+        await page.evaluate(() => document.querySelector(".voxel-card__close")?.click());
+        expect(got[0] === ENGINEER, `clic en ${a.person}: ${JSON.stringify(got)}`);
+        if (got[1] !== null) { expect(got[1] === a.person, `clic en ${a.person} dio ${got[1]}`); hit++; }
+      }
+      expect(hit >= 1, "ningún clic en un cuerpo dio su persona");
+      return `de lejos (${far.screenPx.toFixed(0)} px) la isla; de cerca ${s.tags.length} etiquetas sin pisar nada, clic en etiqueta y en ${hit} cuerpos`;
+    } finally { await context.close(); }
+  },
+  // AC22 (cadence and draw calls; the GPU is measured apart): persons ask for no frame and add no draw call.
+  async "people.rest"(browser) {
+    const read = async (n, reducedMotion) => {
+      const { context, page } = await open(browser, `fixture=islas&personas=${n}`, { at: 76000, reducedMotion });
+      try {
+        await page.clock.runFor(20000);
+        const a = await stats(page);
+        await page.clock.runFor(12000);
+        const b = await stats(page);
+        return { frames: b.frames - a.frames, calls: b.calls, bodies: b.agents.length };
+      } finally { await context.close(); }
+    };
+    const one = await read(3), many = await read(30), most = await read(200);
+    expect(many.bodies === one.bodies + 27, `${one.bodies} y ${many.bodies} cuerpos`);
+    expect(Math.abs(one.frames - many.frames) <= 2, `cuadros en 12 s: ${one.frames} con 3, ${many.frames} con 30`);
+    expect(one.calls === many.calls && one.calls === most.calls, `draw calls: ${one.calls}, ${many.calls}, ${most.calls}`);
+    const still = await read(30, "reduce"), alone = await read(3, "reduce"); // the chat asks for one now and then
+    expect(still.frames === alone.frames && still.frames <= 3, `con movimiento reducido, ${still.frames} cuadros en 12 s con 30 y ${alone.frames} con 3`);
+    return `${one.frames} y ${many.frames} cuadros en 12 s con 3 y con 30; ${one.calls} draw calls con 3, 30 y 200; con movimiento reducido, ${still.frames} cuadros con 3 y con 30`;
+  },
+  // AC21 (scene): Codex shows one person per agent and no packet.
+  async "people.codex"(browser) {
+    const { context, page } = await open(browser, "fixture=islas&tarea=lanzados", { at: 20000 });
+    try {
+      const s = await stats(page), people = await worldPeople(page);
+      const codex = people.filter(([id]) => id.startsWith("@codex:"));
+      expect(codex.length >= 2, `sin personas de Codex: ${JSON.stringify(people)}`);
+      expect(JSON.stringify(s.agents.map((a) => a.person).sort()) === JSON.stringify(people.map(([, id]) => id).sort()), `${s.agents.length} cuerpos para ${people.length} agentes`);
+      expect(s.events.messengers === 0 && s.activeRelay === null, "un paquete sin que nadie lo informe");
+      return `${codex.length} personas de Codex, 0 paquetes`;
+    } finally { await context.close(); }
+  },
   // the case of Alejo: Claude and two Codex launched through Orca
   "labels.lanzados": turning("lanzados", "fixture=islas&tarea=lanzados", 20000),
   "labels.equipos": turning("equipos", "fixture=equipos", 0),

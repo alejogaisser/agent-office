@@ -1,19 +1,27 @@
-// The signs of the islands as DOM elements over the canvas: their texts, how big each level is, and drawing them where
-// voxel-labels.ts says. Every text comes from outside and goes in by `textContent`.
+// The signs of the islands and the tags of their persons as DOM elements over the canvas: their texts, how big each level is,
+// and drawing them where voxel-labels.ts says. Every text comes from outside and goes in by `textContent`.
 import type { Mark } from "../view-models";
 import {
-  expandBox, placeSigns, type IslandShape, type Line, type Placement, type Rect, type Sign, type SignGroup, type SignsInput, type Size,
+  expandBox, overlaps, placeSigns, placeTags, type Line, type Placement, type Rect, type Sign, type SignGroup, type SignsInput, type Size,
+  type TagPlacement, type TagsInput,
 } from "./voxel-labels";
 
 const statusSymbol: Record<Mark, string> = { work: "●", wait: "○", done: "✓" };
 
-export interface SignText { title: string; meta: string; mark: Mark; statusText: string; main: boolean }
+/** Most figures in a sign (ADR 0041); past them, «y N más». */
+export const FIGURES_MAX = 24;
+export type FigureState = "work" | "ask" | "idle" | "done";
+
+/** `people`: what each person of the island does, one figure for each. */
+export interface SignText { title: string; meta: string; mark: Mark; statusText: string; main: boolean; people: readonly FigureState[] }
 
 interface Entry {
   root: HTMLElement;
   title: HTMLElement;
   meta: HTMLElement;
   mark: HTMLElement;
+  people: HTMLElement;
+  figures: string;
   line: HTMLElement | null;
   sizes: { full: Size; short: Size } | null;
 }
@@ -26,6 +34,31 @@ const span = (className: string): HTMLElement => {
   el.className = className;
   return el;
 };
+
+const FIGURE_WORDS: Record<FigureState, [string, string]> = {
+  work: ["trabaja", "trabajan"], ask: ["espera respuesta", "esperan respuesta"], idle: ["en espera", "en espera"], done: ["terminó", "terminaron"],
+};
+
+/** What the figures say, in words: «5 agentes: 2 trabajan, 3 terminaron». Nothing with one, which the sign already says. */
+function figureText(people: readonly FigureState[]): string {
+  if (people.length < 2) return "";
+  const parts = (Object.keys(FIGURE_WORDS) as FigureState[]).map((state) => [people.filter((p) => p === state).length, state] as const).filter(([n]) => n > 0);
+  return `${people.length} agentes: ${parts.map(([n, state]) => `${n} ${FIGURE_WORDS[state][n === 1 ? 0 : 1]}`).join(", ")}`;
+}
+
+function drawFigures(host: HTMLElement, people: readonly FigureState[]): void {
+  const shown = people.slice(0, FIGURES_MAX);
+  const figures = shown.map((state) => {
+    const el = document.createElement("i");
+    el.dataset.state = state;
+    return el;
+  });
+  const rest = people.length - shown.length;
+  const more = span("voxel-label-more");
+  more.textContent = `y ${rest} más`;
+  host.replaceChildren(...figures, ...(rest > 0 ? [more] : []));
+  host.hidden = people.length === 0;
+}
 
 export const hidden = (root: HTMLElement): boolean => root.style.display === "none" || root.style.visibility === "hidden";
 
@@ -64,21 +97,30 @@ export function createSigns(overlay: HTMLElement) {
         root.dataset.level = "full";
         // N1 ciclo 2: out of layout until it is first measured (its text shaping costs 2-4 ms in the add that brings it)
         root.style.display = "none";
-        const mark = span("voxel-label-mark"), title = span("voxel-label-title"), meta = span("voxel-label-meta");
+        const mark = span("voxel-label-mark"), name = span("voxel-label-name"), title = span("voxel-label-title"), meta = span("voxel-label-meta");
+        const people = span("voxel-label-people");
         mark.setAttribute("aria-hidden", "true");
-        root.append(mark, title, meta);
+        people.setAttribute("aria-hidden", "true");
+        name.append(title, people);
+        root.append(mark, name, meta);
         overlay.append(root);
-        entry = { root, title, meta, mark, line: null, sizes: null };
+        entry = { root, title, meta, mark, people, figures: "-", line: null, sizes: null };
         entries.set(id, entry);
       }
       const { root, title, meta, mark } = entry;
-      if (title.textContent === text.title && meta.textContent === text.meta && root.dataset.mark === text.mark) return false;
+      const figures = text.people.join(" ");
+      if (title.textContent === text.title && meta.textContent === text.meta && root.dataset.mark === text.mark && entry.figures === figures) return false;
+      if (entry.figures !== figures) {
+        if (entry.figures.split(" ").length !== text.people.length) entry.sizes = null;
+        entry.figures = figures;
+        drawFigures(entry.people, text.people);
+      }
       if (title.textContent !== text.title || meta.textContent !== text.meta) entry.sizes = null;
       title.textContent = text.title;
       meta.textContent = text.meta;
       mark.textContent = statusSymbol[text.mark];
       root.dataset.mark = text.mark;
-      root.setAttribute("aria-label", `${text.title}, ${text.statusText}, ${text.meta}`);
+      root.setAttribute("aria-label", [text.title, text.statusText, figureText(text.people), text.meta].filter(Boolean).join(", "));
       return true;
     },
     /** Drops the signs of the islands that left. */
@@ -140,7 +182,7 @@ export function createSigns(overlay: HTMLElement) {
         if (box) {
           open = input.opened;
           drawn.set(open!, { level: "full", box, line: null });
-          for (const [id, p] of placed) if (id !== open && p.box.left < box.right && p.box.right > box.left && p.box.top < box.bottom && p.box.bottom > box.top) drawn.delete(id);
+          for (const [id, p] of placed) if (id !== open && overlaps(p.box, box)) drawn.delete(id);
         }
       }
       for (const [id, entry] of entries) {
@@ -176,4 +218,66 @@ export function createSigns(overlay: HTMLElement) {
   };
 }
 
-export type { IslandShape };
+/** What the tag of a person says. */
+export interface TagText { id: string; name: string; detail: string; mark: Mark; first: boolean; person: Rect }
+
+/** The names of the persons of the island in focus (ADR 0041), placed after the signs. */
+export function createTags(overlay: HTMLElement) {
+  interface TagEntry { root: HTMLElement; name: HTMLElement; detail: HTMLElement; mark: HTMLElement; line: HTMLElement | null; size: Size | null }
+  const entries = new Map<string, TagEntry>();
+  let placed = new Map<string, TagPlacement>();
+
+  function drop(id: string): void {
+    const entry = entries.get(id);
+    entry?.root.remove();
+    entry?.line?.remove();
+    entries.delete(id);
+    placed.delete(id);
+  }
+
+  return {
+    /** Draws the tags of `texts`, the most important first; every other one goes away. */
+    place(texts: readonly TagText[], room: Omit<TagsInput, "tags" | "previous">): void {
+      const ids = new Set(texts.map(({ id }) => id));
+      for (const id of [...entries.keys()]) if (!ids.has(id)) drop(id);
+      for (const { id, name, detail, mark } of texts) {
+        let entry = entries.get(id);
+        if (!entry) {
+          const root = document.createElement("div");
+          root.className = "voxel-tag";
+          root.style.visibility = "hidden";
+          entry = { root, name: span("voxel-tag-name"), detail: span("voxel-tag-detail"), mark: span("voxel-label-mark"), line: null, size: null };
+          entry.mark.setAttribute("aria-hidden", "true");
+          root.append(entry.mark, entry.name, entry.detail);
+          overlay.append(root);
+          entries.set(id, entry);
+        }
+        if (entry.name.textContent !== name || entry.detail.textContent !== detail || entry.root.dataset.mark !== mark) entry.size = null;
+        entry.name.textContent = name;
+        entry.detail.textContent = detail;
+        entry.mark.textContent = statusSymbol[mark];
+        entry.root.dataset.mark = mark;
+      }
+      for (const entry of entries.values()) entry.size ??= { width: entry.root.offsetWidth, height: entry.root.offsetHeight };
+      placed = placeTags({ ...room, previous: placed, tags: texts.map(({ id, person, first }) => ({ id, person, first, size: entries.get(id)!.size! })) });
+      for (const [id, entry] of entries) {
+        const p = placed.get(id);
+        entry.line = drawLine(overlay, entry.line, p?.line ?? null);
+        entry.root.style.visibility = p ? "" : "hidden";
+        if (p) Object.assign(entry.root.style, { left: `${p.box.left}px`, top: `${p.box.top}px` });
+      }
+    },
+    clear(): void {
+      for (const id of [...entries.keys()]) drop(id);
+    },
+    forgetSizes(): void {
+      for (const entry of entries.values()) entry.size = null;
+    },
+    /** The person whose tag is under a point of the canvas. */
+    at(x: number, y: number): string | null {
+      for (const [id, { box }] of placed) if (x >= box.left && x <= box.right && y >= box.top && y <= box.bottom) return id;
+      return null;
+    },
+    stats: () => [...placed].map(([id, { box, slot, line }]) => ({ id, box, slot, line })),
+  };
+}
