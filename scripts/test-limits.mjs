@@ -4,7 +4,7 @@
 //
 //   node scripts/test-limits.mjs [case,case]        (or `npm run test:limits [case,case]` from ui/)
 //
-// Cases: n4.ok, n4.parcial, n4.vencido, n4.sin, n4.over, n4.a11y, n4.revision, n4.expiry, n4.no-alert, n4.size, n4.rest.
+// Cases: n4.ok, n4.parcial, n4.vencido, n4.sin, n4.over, n4.a11y, n4.revision, n4.expiry, n4.no-alert, n4.size, n4.rest, e1.ranking.
 // Output: `CHECK <name> ok` or `FAIL <name>: <why>`; exit 1 if any fails. n4.size also writes the captures
 // target/qa-visual/n4-{esquina,consumo}[-atardecer]-<width>.png. The fixture has no resource sample, so n4.size writes
 // three made-up resource lines (and the context line, when missing) into the corner to measure it at its tallest.
@@ -343,6 +343,49 @@ const cases = {
     }
   },
 
+  // without a percentage the panel still says what was spent and by whom, and never that nothing was
+  "e1.ranking": (browser) => inCase(browser, "sin", async (page) => {
+    await openConsumo(page);
+    const send = async (revision, countedTenths, rows) => {
+      await page.evaluate(([rev, counted, list]) => {
+        const now = Date.now();
+        const row = { sessionId: "fx-islas", sessionTitle: "Sim Islas", role: null, countedTenths: counted, percentTenths: 1000 };
+        window.__aoQuota({
+          revision: rev,
+          snapshot: {
+            status: "unavailable", start: now - 3_600_000, resetsAt: null,
+            usage: { input: counted / 10, cacheWrite: 0, cacheRead: 0, output: 0 }, countedTenths: counted,
+            estimatedPercent: null, calibrationSamples: 0,
+          },
+          rankings: { sessions: list ? [row] : [], agents: list ? [{ ...row, role: "Main" }] : [], moreSessions: 0, moreAgents: 0 },
+          threshold: 90,
+          costs: list ? { launched: 1, startupTenths: 100, byModel: { "claude-opus-5-5": counted } } : null,
+        });
+      }, [revision, countedTenths, rows]);
+      await page.clock.runFor(300);
+      return page.evaluate(() => {
+        const panel = document.querySelector("#view .quota-panel");
+        const ranks = document.querySelector("#view .quota-ranks-wrap");
+        return {
+          status: panel.querySelector(".quota-status").textContent,
+          quota: panel.querySelector(".quota-hero").textContent + panel.querySelector(".quota-gauge").textContent,
+          gauge: !panel.querySelector(".quota-gauge").hidden,
+          costs: panel.querySelector(".flow-window-costs").hidden ? "" : panel.querySelector(".flow-window-costs").textContent,
+          empty: ranks.querySelector(".phelp")?.textContent ?? "",
+          rows: [...ranks.querySelectorAll(".rank__v")].map((e) => e.textContent),
+        };
+      });
+    };
+    const missing = await send(20, 6000, false);
+    expect(missing.empty === "Hay consumo, pero todavía falta el detalle de quién lo usó.", `sin detalle: «${missing.empty}»`);
+    const shown = await send(21, 6000, true);
+    expect(shown.rows.join(" | ") === "600 tokens · 100 % | 600 tokens · 100 %", `filas: ${shown.rows.join(" | ")}`);
+    expect(shown.costs.includes("claude-opus-5-5 · 600 tokens"), `costos: «${shown.costs}»`);
+    expect(shown.status === "No se pudo estimar el % con el historial disponible.", `estado: ${shown.status}`);
+    expect(!shown.gauge && !shown.quota.includes("%"), `inventa un porcentaje: «${shown.quota}»`);
+    const none = await send(22, 0, false);
+    expect(none.empty === "Todavía no hay consumo para mostrar en esta ventana.", `en cero: «${none.empty}»`);
+  }),
   "n4.rest": (browser) => inCase(browser, "ok", async (page) => {
     const before = (await stats(page)).frames;
     await update(page, 2, [620, 730], 44);
