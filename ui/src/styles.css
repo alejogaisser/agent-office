@@ -940,3 +940,31 @@ body:has(.voxel-history:not([hidden])) .voxel-edges--right { right: calc(16px + 
 /* N8B-B2: the tool of each session, always as text (never a color or an icon alone). */
 .voxel-edge__state:has(.voxel-edge__tool) { flex-wrap: wrap; column-gap: var(--space-2); }
 .voxel-edge__tool { color: var(--text-2); white-space: nowrap; }
+
+/* ---- ADR 0038: one arrow per project and the tasks of the one on screen --------------------------------------- */
+/* The list is an entry list like «Pausa» and the button a slot of the bar; the blink is the one of the arrows. */
+.voxel-edge__title:has(> .voxel-edge__suffix) { display: flex; gap: var(--space-2); }
+.voxel-edges--right .voxel-edge__title:has(> .voxel-edge__suffix) { justify-content: flex-end; }
+.voxel-edge__name, .voxel-edge__suffix { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.voxel-edge__suffix { flex: 0 0 auto; max-width: 70%; }
+.voxel-paused.voxel-tasks { width: 260px; max-width: 100%; max-height: min(224px, 40vh); }
+.voxel-tasks .voxel-paused__select[aria-current="true"] { border-color: var(--text); background: var(--surface-2); }
+.voxel-tasks .voxel-tasks__head { display: flex; gap: var(--space-2); }
+.voxel-tasks .voxel-tasks__mark { flex: none; min-width: 1ch; color: var(--text-2); }
+.voxel-tasks [data-state="working"] .voxel-tasks__mark { color: var(--accent-strong); }
+.voxel-tasks [data-state="permission"] .voxel-tasks__mark { color: var(--text); }
+.voxel-tasks .voxel-tasks__name { min-width: 0; }
+.voxel-tasks .voxel-tasks__suffix { flex: 0 0 auto; max-width: 60%; }
+.voxel-tasks small { color: var(--text-2); }
+.voxel-slot--tasks[data-blink="true"], .voxel-tasks .voxel-paused__select[data-blink="true"] { animation: voxel-edge-blink 1s steps(1, end) 999999999; }
+.voxel-slot--tasks[data-blink="true"] .voxel-slot__time,
+.voxel-tasks [data-blink="true"] .voxel-tasks__mark,
+.voxel-tasks .voxel-tasks__more[data-blink="true"] span { animation: voxel-edge-blink-mark 1s steps(1, end) 999999999; }
+/* The lists never reach the dialog in the middle (at most 520 px wide above 1100). */
+@media (min-width: 1101px) {
+  .voxel-hud .voxel-sessions { max-width: min(380px, calc(50vw - 284px)); }
+}
+/* With the list open the right arrows end above it: the list, the bar and the tools take 354 px at most. */
+@media (max-height: 879px) {
+  body:has(.voxel-tasks:not([hidden])) .voxel-edges--right { top: 16px; height: calc(100vh - 370px); transform: none; justify-content: safe flex-end; }
+}

@@ -1,3 +1,4 @@
+import { groupProjects, pickTask, projectKey, type Project } from "./project-view";
 import { informs, isWorking } from "./session-presentation";
 import { groupTasks, type Task } from "./task-place";
 import type { AgentView, Delta, Handoff, PlaceView, SessionView, Snapshot } from "./types";
@@ -22,6 +23,12 @@ export class Store {
   private grouped: Map<string, Task> | null = null;
   /** The session in the middle of the world on screen: it stays there while that world is open. */
   private middle: { taskId: string; sessionId: string } | null = null;
+  /** The oldest start seen of each project and task, so the arrows keep their order when a session leaves. */
+  private readonly firstSeen = new Map<string, number>();
+  /** The last task looked at of each project. */
+  private readonly viewed = new Map<string, string>();
+  /** Who waits for the user, oldest first. main.ts puts the panel's, which also has what the hook holds. */
+  waits: () => SessionView[] = () => this.waitingForUser();
   /** Handoffs of the delta being processed; cleared when the window is hidden. */
   pendingHandoffs: Handoff[] = [];
   error: string | null = null;
@@ -49,6 +56,23 @@ export class Store {
     return [...this.tasks().values()].find((t) => t.sessions.some((s) => s.id === sessionId));
   }
 
+  /** The tasks by project, oldest first. */
+  projects(): Project[] {
+    const list = groupProjects(this.tasks().values(), this.firstSeen);
+    for (const p of list) {
+      this.firstSeen.set(p.id, p.startedAt);
+      for (const t of p.tasks) this.firstSeen.set(t.id, Math.min(this.firstSeen.get(t.id) ?? Infinity, t.place.startedAt));
+    }
+    return list;
+  }
+
+  /** The task that a project opens on; without one, the one to open among all of them. */
+  openIn(projectId: string | null = null): string | null {
+    const projects = this.projects();
+    const tasks = projectId === null ? projects.flatMap((p) => p.tasks) : (projects.find((p) => p.id === projectId)?.tasks ?? []);
+    return pickTask(tasks, this.waits(), projectId === null ? undefined : this.viewed.get(projectId))?.id ?? null;
+  }
+
   select(taskId: string): void {
     if (taskId === this.selectedTaskId || !this.tasks().has(taskId)) return;
     this.selectedTaskId = taskId;
@@ -58,16 +82,21 @@ export class Store {
   private keepMiddle(): void {
     const t = this.selectedTask();
     this.middle = t && { taskId: t.id, sessionId: t.center.id };
+    if (t) this.viewed.set(projectKey(t), t.id);
   }
 
-  /** After the data changed: the screen stays in its task; if that one is gone, it follows its sessions to another. */
+  /**
+   * After the data changed: the screen stays in its task. If that one is gone, it follows its sessions to another; if
+   * they are gone too, another of its project opens, and with none left, one of any.
+   */
   private regroup(was: Task | null): void {
     this.grouped = null;
     if (!this.selectedTask()) {
       const moved = was ? [was.holder, ...was.sessions].map((s) => this.taskOf(s.id)).find((t) => t !== undefined) : undefined;
-      this.selectedTaskId = moved?.id ?? this.defaultId();
+      this.selectedTaskId = moved?.id ?? (was && this.openIn(projectKey(was))) ?? this.openIn();
     }
     this.keepMiddle();
+    this.projects(); // the starts are seen before a session leaves
   }
 
   /** Sessions that wait on a question or a permission, longest wait first; only of tools that inform waits. */
@@ -90,19 +119,6 @@ export class Store {
       (s) => !s.stale && s.status !== "closed" && s.wait?.reason !== "finished" && (isWorking(s) || s.wait),
     );
     return [...live, ...this.pausedOrDone()];
-  }
-
-  /** The task the world shows by default: the one of a session that works, then of one that waits, else the latest. */
-  private defaultId(): string | null {
-    const all = [...this.sessions.values()].filter((s) => s.status !== "closed");
-    const latest = (a: SessionView, b: SessionView): number => b.lastActivityAt - a.lastActivityAt || a.id.localeCompare(b.id);
-    const pick = (f: (s: SessionView) => boolean): SessionView | undefined => all.filter(f).sort(latest)[0];
-    const chosen =
-      pick((s) => isWorking(s) && !s.stale) ??
-      pick((s) => !!s.wait && s.wait.reason !== "finished") ??
-      pick((s) => !s.stale) ??
-      [...all].sort(latest)[0];
-    return (chosen && this.taskOf(chosen.id)?.id) ?? null;
   }
 
   /** Newest first. */

@@ -120,6 +120,37 @@ export interface HotbarModel {
   visible: boolean;
   active: HotbarSlot[];
   paused: { sessionId: string; title: string; meta: string }[];
+  /** ADR 0038: the tasks of the project on screen; absent with one, or without a project. */
+  tasks?: TaskListModel;
+}
+
+/** One task of the project on screen, as a row of «Tareas». */
+export interface TaskRowModel {
+  taskId: string;
+  /** `EdgeState` (session-edges.ts) as text, for the color of the mark. */
+  state: string;
+  /** «●», «!», «?», «○» or nothing. */
+  mark: string;
+  name: string;
+  /** What tells it apart from another row with the same name; `""` when none has it. */
+  suffix: string;
+  /** «Codex → Claude · opus-5-5 · 4 agentes». */
+  meta: string;
+  /** The whole name, for the tooltip. */
+  hint: string;
+  aria: string;
+  selected: boolean;
+  blink: boolean;
+}
+
+export interface TaskListModel {
+  /** All the tasks of the project, also the ones behind «+N». */
+  count: number;
+  rows: TaskRowModel[];
+  /** The ones that do not fit: `taskId` is where «+N» goes. */
+  more: { count: number; taskId: string; blink: boolean } | null;
+  /** Another task of the project asks for a permission: «Tareas» blinks while the list is closed. */
+  blink: boolean;
 }
 
 /** «Sesión 1 h 12 m» · «Engineer 17 m» · «412k tokens» · «Claude 5 h: ~38 % estimado · se libera ~18:40» (null if the quota is unknown). */

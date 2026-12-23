@@ -834,11 +834,11 @@ await check("place.alone", () => {
     ok(/^Claude · en pausa hace 1 m · inicio \d\d:\d\d:\d\d$/.test(bar.paused[0].meta), bar.paused[0].meta); // a twin of the folder
     eq(p.taskCard(store.selectedTask(), "main", NOW), p.islandCard(store.selected(), "main", NOW), label);
     eq(p.taskInputs(store.tasks().values()), p.taskInputs(p.groupTasks(many).values()), label);
-    eq(store.selectedTaskId, CL2, label);
+    eq(store.selectedTaskId, "s6", label); // the one that waits for the user, also when the app opens
     // a session that closes and leaves
     store.select(CX);
     store.apply(delta({ sessionsRemoved: [CX], placesRemoved: [CX] }));
-    eq(store.selectedTaskId, CL2, label);
+    eq(store.selectedTaskId, "s6", label);
   }
 });
 

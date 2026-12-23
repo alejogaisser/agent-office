@@ -1,9 +1,7 @@
-// N7: the arrows at the left and right edges of the window, one per task. DOM only, built with `el()` and
+// N7: the arrows at the left and right edges of the window, one per project (ADR 0038). DOM only, built with `el()` and
 // `textContent` (no HTML strings). The blink is CSS (styles.css), so it never asks the scene for a frame.
-import type { EdgeArrow, EdgeModel } from "./session-edges";
+import { STATE_MARK, type EdgeArrow, type EdgeModel } from "./session-edges";
 import { el } from "./ui-kit";
-
-const MARKS: Record<string, string> = { working: "\u25CF", permission: "!", question: "?", paused: "\u25CB", unknown: "", idle: "" };
 
 export interface Edges {
   render(m: EdgeModel, go: (id: string) => void): void;
@@ -22,12 +20,15 @@ function arrowButton(a: EdgeArrow, go: (id: string) => void): HTMLButtonElement 
   b.dataset.side = a.side;
   b.dataset.state = a.state;
   b.dataset.blink = String(a.blink);
-  b.title = a.detail ? `${a.title} \u00B7 ${a.detail}` : a.title;
+  b.title = [a.title, a.suffix, a.detail].filter(Boolean).join(" \u00B7 ");
   b.setAttribute("aria-label", `${a.aria} \u00B7 ${a.toolLabel}`);
   const body = el("span", "voxel-edge__body");
-  body.append(el("span", "voxel-edge__title", a.title));
+  const title = el("span", "voxel-edge__title", a.suffix ? undefined : a.title);
+  // the name is cut before what tells it apart from another with the same one
+  if (a.suffix) title.append(el("span", "voxel-edge__name", a.title), el("span", "voxel-edge__suffix", `\u00B7 ${a.suffix}`));
+  body.append(title);
   const state = el("span", "voxel-edge__state");
-  state.append(el("span", "voxel-edge__mark", MARKS[a.state] ?? ""), el("span", undefined, a.stateText));
+  state.append(el("span", "voxel-edge__mark", STATE_MARK[a.state]), el("span", undefined, a.stateText));
   const tool = el("span", "voxel-edge__tool", a.toolLabel); // N8B-B2: in the state line, a third one does not fit at 900x600
   // a name of several words («Herramienta sin identificar») breaks into lines inside the arrow
   if (a.toolLabel.includes(" ")) tool.style.whiteSpace = "normal";
@@ -37,13 +38,13 @@ function arrowButton(a: EdgeArrow, go: (id: string) => void): HTMLButtonElement 
   return b;
 }
 
-function moreButton(side: "left" | "right", count: number, id: string, blink: boolean, go: (id: string) => void): HTMLButtonElement {
+function moreButton(side: "left" | "right", count: number, id: string, blink: boolean, grouped: boolean, go: (id: string) => void): HTMLButtonElement {
   const b = button(`voxel-edge-more:${side}`, go, id);
   b.classList.add("voxel-edge--more");
   b.dataset.side = side;
   b.dataset.state = blink ? "permission" : "more";
   b.dataset.blink = String(blink);
-  const label = `${count} sesiones m\u00E1s a la ${side === "left" ? "izquierda" : "derecha"}${blink ? ", una pide permiso" : ""}`;
+  const label = `${count} ${grouped ? "proyectos" : "sesiones"} m\u00E1s a la ${side === "left" ? "izquierda" : "derecha"}${blink ? ", una pide permiso" : ""}`;
   b.title = label;
   b.setAttribute("aria-label", `Ir a la siguiente: ${label}`);
   b.append(el("span", "voxel-edge__plus", `+${count}`));
@@ -86,7 +87,8 @@ export function createEdges(root: HTMLElement): Edges {
         const moreId = side === "left" ? m.moreLeftId : m.moreRightId;
         const moreBlink = side === "left" ? m.moreBlinkLeft : m.moreBlinkRight;
         const items = m.visible ? arrows.map((a) => arrowButton(a, go)) : [];
-        if (m.visible && more > 0 && moreId) items.push(moreButton(side, more, moreId, moreBlink, go));
+        const grouped = (side === "left" ? m.moreGroupedLeft : m.moreGroupedRight) === true;
+        if (m.visible && more > 0 && moreId) items.push(moreButton(side, more, moreId, moreBlink, grouped, go));
         nav.replaceChildren(...items);
         nav.hidden = items.length === 0;
       }

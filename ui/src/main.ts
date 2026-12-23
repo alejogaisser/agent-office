@@ -36,7 +36,8 @@ import { createWorld } from "./scene";
 import { ControlUi } from "./control"; // S13
 import { OptionsTab } from "./options";
 import { Panel } from "./panel";
-import { adjacent, edgeModel, neighbors, taskInputs, travelDir, type EdgeModel } from "./session-edges"; // N7
+import { journey, projectInputs, projectKey, taskList, type Shown } from "./project-view";
+import { adjacent, edgeModel, neighbors, type EdgeModel } from "./session-edges"; // N7
 import { sessionNames } from "./session-name"; // codex: use display names in the session rankings.
 import { Store } from "./store";
 import { StoryFeed } from "./story-feed";
@@ -64,7 +65,12 @@ const store = new Store();
 const feed = new StoryFeed();
 const canvas = mount<HTMLCanvasElement>("scene", "canvas");
 const world = createWorld(canvas, mount("overlay"));
-const hud = createHud(mount("hud"));
+const hudRoot = mount("hud");
+const hud = createHud(hudRoot);
+// «Tareas» and «Pausa» open without new data: the signs dodge the list in the next frame
+hudRoot.addEventListener("click", (e) => {
+  if (e.target instanceof Element && e.target.closest(".voxel-sessions")) world.requestRender();
+});
 const chat = createChat(mount("chat"));
 const viewEl = mount("view", "main");
 // N2: the island card lives next to the canvas (inside #stage) so the signs can dodge it
@@ -119,6 +125,7 @@ const panel = new Panel(
   },
   control,
 );
+store.waits = () => panel.cards();
 control.onNote = (text) => panel.note(text);
 const options = new OptionsTab(() => drawLayer(), control);
 
@@ -126,21 +133,23 @@ const options = new OptionsTab(() => drawLayer(), control);
 
 let worldSig = "";
 let lastWorld: WorldModel | null = null;
-let shownTask: string | null = null;
+let onScreen: Shown | null = null;
 function syncWorld(): void {
   const t = store.selectedTask();
   const model = t ? taskWorld(t, Date.now()) : null;
   lastWorld = model;
+  const projects = store.projects();
+  const prev = onScreen;
+  // also when nothing to draw changed: a task may get its project later
+  onScreen = t && { taskId: t.id, projectId: projectKey(t), list: projects.find((p) => p.id === projectKey(t))?.tasks.map((x) => x.id) ?? [] };
   const sig = JSON.stringify(model);
   if (sig === worldSig) return;
   worldSig = sig;
-  // N7: a change of task travels toward the side of its arrow (the arrow, a notice, or a task that went away). Another
-  // session in the same task does not: the world keeps its id and only gets one more island (ADR 0038)
-  const prev = shownTask;
-  shownTask = model?.sessionId ?? null;
-  if (prev && model && prev !== model.sessionId) {
-    const fresh = edgeModel(taskInputs(store.tasks().values()), store.selectedTaskId).order;
-    world.setWorld(model, travelDir(fresh.includes(prev) ? fresh : lastEdges.order, prev, model.sessionId));
+  // N7: a change of task travels toward the side of its arrow, or of its row in the list (an arrow, a row, a notice, or
+  // a task that went away). Another session in the same task does not: the world keeps its id and only gets one more
+  // island (ADR 0038)
+  if (prev && onScreen && prev.taskId !== onScreen.taskId) {
+    world.setWorld(model, journey(prev, onScreen, projects.map((p) => p.id), lastEdges.order));
   } else {
     world.setWorld(model);
   }
@@ -157,7 +166,12 @@ function structure(m: WorldModel): string {
 function syncPreload(): void {
   if (preloadTimer) return;
   const now = Date.now();
-  const models = neighbors(lastEdges, 4).flatMap((id) => {
+  // the rows next to the one on screen and then what the nearest arrows open
+  const list = onScreen?.list ?? [];
+  const at = list.indexOf(onScreen?.taskId ?? "");
+  const rows = at < 0 ? [] : [list[at + 1], list[at - 1]];
+  const near = new Set([...rows, ...neighbors(lastEdges, 4).map((id) => store.openIn(id))].filter((id) => typeof id === "string"));
+  const models = [...near].slice(0, 4).flatMap((id) => {
     const t = store.tasks().get(id);
     return t ? [taskWorld(t, now)] : [];
   });
@@ -189,10 +203,16 @@ function renderHud(): void {
   const task = store.selectedTask();
   const corner = cornerModel(store.selected(), quota, now, resources, codexLimits, task && cornerTrail(task));
   const all = taskBar(store.tasks().values(), store.selectedTaskId, now);
-  // N7: with arrows the bar keeps only «Pausa» (the active sessions are the arrows)
-  lastEdges = edgeModel(taskInputs(store.tasks().values()), store.selectedTaskId);
-  edges.render(lastEdges, (id) => selectTask(id));
-  const bar = lastEdges.visible ? { ...all, active: [], visible: all.paused.length > 0 } : all;
+  // ADR 0038: one arrow per project, and the tasks of the one on screen in a list. N7: with arrows or that list, the
+  // bar has no button per session
+  const projects = store.projects();
+  const waits = panel.cards();
+  const here = task && projectKey(task);
+  lastEdges = edgeModel(projectInputs(projects, waits), here);
+  edges.render(lastEdges, (id) => selectProject(id));
+  const tasks = taskList(projects.find((p) => p.id === here), store.selectedTaskId, waits);
+  const active = lastEdges.visible || tasks ? [] : all.active;
+  const bar = { visible: active.length > 1 || all.paused.length > 0 || tasks !== null, active, paused: all.paused, ...(tasks && { tasks }) };
   syncPreload();
   lastCorner = corner;
   const sig = JSON.stringify([corner, bar]);
@@ -393,6 +413,12 @@ function selectTask(id: string): void {
   void loadHistory();
 }
 
+/** An arrow: it opens the task that the project opens on. */
+function selectProject(id: string): void {
+  const task = store.openIn(id);
+  if (task) selectTask(task);
+}
+
 // ---- the layers: Consumo and Opciones open over the world, with «Volver» and Escape ----
 
 type LayerKey = "consumo" | "opciones";
@@ -472,7 +498,7 @@ document.addEventListener("keydown", (e) => {
   const id = adjacent(lastEdges, e.key === "ArrowLeft" ? "left" : "right");
   if (!id) return;
   e.preventDefault();
-  selectTask(id);
+  selectProject(id);
 });
 window.addEventListener("resize", () => world.resize());
 

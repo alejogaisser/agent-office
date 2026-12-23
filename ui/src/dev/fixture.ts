@@ -7,7 +7,8 @@
 // Durations (workedMs, elapsedMs, sessionElapsedMs) are not shifted.
 //
 // Query: `fixture=islas`, `flujo=1|largo` (ADR 0040: models, asked models and agents of other plugins), `loop=1` (repeat), `speed=2` (play faster), `sessions=N` (N7: 2-8, extra static sessions), `codex=1` (N8B-B2: two Codex sessions),
-// `tarea=relevo|paralelo|lanzado|largo|permisos` (ADR 0038: fx-islas shares its task with other sessions), `roles=1` (Fase 1.1: after the first run, each role
+// `tarea=relevo|paralelo|lanzado|largo|permisos` (ADR 0038: fx-islas shares its task with other sessions),
+// `proyecto=lista|llena` (ADR 0038: fx-islas is one task of a repository with others), `roles=1` (Fase 1.1: after the first run, each role
 // is called a second time: `islas-roles.ndjson`, offsets from the same script start; 6 relays). The script is the one
 // `simulate.mjs --scenario islas` plays (phases 1-6; `--repeat` plays the roles tail), plus `fixtureOnly` sibling legs
 // the real data never has.
@@ -16,7 +17,7 @@ import rolesRaw from "./islas-roles.ndjson?raw";
 import { informs } from "../session-presentation";
 import { Store } from "../store";
 import type {
-  AgentCard, AgentView, CodexLimits, ControlPermHold, ControlStatus, Delta, LegView, PlaceView, QuotaUpdate, SessionView, Snapshot, StoryEvent, StoryView, ToolInfo,
+  AgentCard, AgentView, CodexLimits, ControlPermHold, ControlStatus, Delta, LegView, PlaceView, ProjectView, QuotaUpdate, SessionView, Snapshot, StoryEvent, StoryView, ToolInfo,
 } from "../types";
 
 interface Msg {
@@ -44,6 +45,9 @@ const LIVE_SKILL = "fixture-agents:n2-live";
 const query = new URLSearchParams(location.search);
 const withRoles = query.get("roles") === "1";
 const taskCase = query.get("tarea");
+const projectCase = query.get("proyecto");
+/** Whether the sessions come with their places, as the core sends them. */
+const placed = taskCase !== null || projectCase !== null;
 
 const script: Msg[] = (withRoles ? `${raw}\n${rolesRaw}` : raw)
   .split("\n")
@@ -80,7 +84,7 @@ function decorate(a: AgentView): AgentView {
   if (a.role.key === "software-architect" || a.role.key === "software-engineer") a.role.plugin = "fixture-agents";
   if (a.id === "main") a.skills = ["gaisser-agents:software-team", "claude-api"];
   if (a.role.key === "software-architect") a.skills = ["fixture-agents:diseno", "adr", ...(liveSkill ? [LIVE_SKILL] : [])];
-  if (flow !== null || taskCase !== null) Object.assign(a, FLOW_MODELS[a.id]);
+  if (flow !== null || placed) Object.assign(a, FLOW_MODELS[a.id]);
   return a;
 }
 
@@ -180,6 +184,7 @@ function decorated(d: Delta): Delta {
   for (const s of d.sessionsUpserted) {
     s.tool ??= CLAUDE_TOOL;
     if (taskCase !== null) s.placeId = TASK_IDS.includes(s.id) ? TASK_ID : s.id;
+    if (projectCase !== null) s.placeId = projectPlaces.get(s.id) ?? s.id;
   }
   for (const [, a] of d.agentsUpserted) decorate(a);
   return d;
@@ -273,11 +278,12 @@ function extraSessions(sessions: Snapshot["sessions"]): Snapshot["sessions"] {
 // N8B-B2: `&codex=1` adds two static, invented Codex sessions shaped like the core's (no displayName, cwd, skills or
 // story; context without a limit): one working, in a folder named like the Claude one, and one paused. With it, the tests
 // get `__aoDelta(delta)`, `__aoCalls()` (invocations by command) and `__aoRefuse` (ids `dismiss_session` refuses).
+// `&tarea=` and `&proyecto=` give the same three.
 const withCodex = query.get("codex") === "1";
 const CODEX_TITLES: Record<string, string> = { "cx-coder": "Revisar el importador", "cx-writer": "Escribir la guía", "cx-unknown": "Buscar la fuga de memoria" };
 const CODEX_IDS = ["codex:00000000-0000-4000-8000-000000000001", "codex:00000000-0000-4000-8000-000000000002"];
 const calls: Record<string, number> = {};
-if (withCodex || taskCase !== null) {
+if (withCodex || placed) {
   Object.assign(window as unknown as Record<string, unknown>, {
     __aoDelta: (d: Delta): void => emit(structuredClone(d)),
     __aoCalls: (): Record<string, number> => ({ ...calls }),
@@ -354,8 +360,14 @@ const sent: [string, unknown][] = [];
 let permHolds: ControlPermHold[] = [];
 let controlRev = 1;
 const controlListeners = new Set<(s: ControlStatus) => void>();
-if (taskCase !== null) {
+const permHold = (sessionId: string, holdId: string, agentId: string | null, command: string, ago: number): ControlPermHold => ({
+  sessionId, holdId, agentId, agentType: agentId && "software-engineer", toolName: "Bash", toolInput: { command }, createdAt: base - ago, deadline: base + 10 * 60_000, sending: false,
+});
+if (placed) {
   Object.assign(window as unknown as Record<string, unknown>, {
+    __aoSessions: () => structuredClone([...state.sessions.values()]),
+    /** The hook holds one more permission. */
+    __aoHold: (sessionId: string, holdId: string, command: string): void => setHolds([...permHolds, permHold(sessionId, holdId, null, command, base - Date.now())]),
     __aoTask: () => structuredClone([...state.sessions.values()].filter((s) => s.placeId === TASK_ID)),
     __aoSent: () => sent.map(([cmd, args]) => [cmd, args]),
     __aoHolds: (ids: string[]): void => setHolds(permHolds.filter((h) => ids.includes(h.holdId))),
@@ -454,12 +466,9 @@ function shareTask(snap: Snapshot): void {
       ]);
       here = [other, claude];
       shared = place(here, other, [leg(other, -40, null, "claude-sonnet-5-5"), leg(claude, 0, null, opus)]);
-      const hold = (sessionId: string, holdId: string, agentId: string | null, command: string, ago: number): ControlPermHold => ({
-        sessionId, holdId, agentId, agentType: agentId && "software-engineer", toolName: "Bash", toolInput: { command }, createdAt: base - ago, deadline: base + 10 * MIN, sending: false,
-      });
       permHolds = [
-        hold(TASK_CLAUDE, "perm-1", null, "git push origin alejo/quota", 20_000), hold(TASK_OTHER, "perm-2", "tk-eng", "npm run build", 40_000),
-        hold(TASK_OTHER, "perm-3", null, "npm test", 10_000),
+        permHold(TASK_CLAUDE, "perm-1", null, "git push origin alejo/quota", 20_000), permHold(TASK_OTHER, "perm-2", "tk-eng", "npm run build", 40_000),
+        permHold(TASK_OTHER, "perm-3", null, "npm test", 10_000),
       ];
       break;
     }
@@ -474,6 +483,87 @@ function shareTask(snap: Snapshot): void {
       id: s.id, name: null, branch: s.gitBranch, project: null, startedAt: s.startedAt, holderId: s.id, sessionIds: [s.id], legs: [leg(s, 0, s.status === "working" ? null : 0, null)], moreLegs: 0,
     });
   }
+}
+
+// ADR 0038: `&proyecto=` makes fx-islas one task, «quota-relevo», of the repository «agent-office». `lista`: two more
+// worktrees (Codex working in «Test-Orca», Claude paused in «arreglo-flechas») and a twin repository, «agent-office» of
+// another folder, with one session in its main checkout. `llena`: besides, four tasks with the longest names (two paused,
+// one that asks for a permission) and a permission held on fx-islas. The others (fx-pausa, `&sessions=`) have no project.
+const REPO: ProjectView = { id: "proj:00000000000000cc", name: "agent-office", hint: "dev" };
+const REPO_TWIN: ProjectView = { id: "proj:00000000000000dd", name: "agent-office", hint: "orca-prueba" };
+const projectPlaces = new Map<string, string>();
+
+function projectScene(snap: Snapshot): void {
+  const MIN = 60_000;
+  const claude = snap.sessions.find((s) => s.id === TASK_CLAUDE)!;
+  const main = claude.agents.find((a) => a.id === "main")!;
+  const opus = "claude-opus-5-5", sol = "gpt-6.2-sol";
+  const leg = (s: SessionView, model: string, over: Partial<LegView> = {}): LegView => ({
+    sessionId: s.id, tool: { id: s.tool!.id, label: s.tool!.label }, model, startedAt: s.startedAt, endedAt: null, partial: false, ...over,
+  });
+  /** A leg of a session that already left, before the ones of `s`. */
+  const gone = (s: SessionView, tool: ToolInfo, model: string, ago: number): LegView => leg(s, model, {
+    sessionId: `${s.id}-antes-${ago}`, tool: { id: tool.id, label: tool.label }, startedAt: s.startedAt - ago * MIN, endedAt: s.startedAt - (ago - 1) * MIN, partial: true,
+  });
+  const put = (s: SessionView, place: string, name: string | null, branch: string, project: ProjectView, legs: LegView[]): void => {
+    Object.assign(s, { placeId: place, gitBranch: branch });
+    projectPlaces.set(s.id, place);
+    places.set(place, { id: place, name, branch, project, startedAt: s.startedAt, holderId: s.id, sessionIds: [s.id], legs, moreLegs: 0 });
+  };
+  let nth = 0;
+  /** A still session of its own that started after fx-islas, so the project keeps its place among the arrows. */
+  const session = (id: string, tool: ToolInfo, folder: string, agents: number, over: Partial<SessionView> = {}): SessionView => {
+    const startedAt = claude.startedAt + ++nth * 1000;
+    const agent = (n: number): AgentView => ({
+      ...structuredClone(main), id: n === 0 ? "main" : `${id}-${n}`, parentId: n === 0 ? null : "main", skills: [], description: null, startedAt,
+      model: tool === CODEX_TOOL ? sol : opus, activity: n === 0 ? "sleeping" : "done", spawnDepth: n === 0 ? 0 : 1,
+      role: n === 0 ? main.role : { ...main.role, key: "software-engineer", label: "Engineer", team: "software", room: "software-engineer" },
+    });
+    const s: SessionView = {
+      ...structuredClone(claude), id, title: "SECRET-PROJECT-TITLE", displayName: null, project: folder, cwd: "", tool, startedAt, lastActivityAt: base - MIN,
+      status: "working", wait: null, waitDetail: null, agents: Array.from({ length: agents + 1 }, (_, n) => agent(n)), tasks: null, context: null,
+      roleTotals: undefined, storyRev: 0, countedTenths: 2_400_000, ...over,
+    };
+    snap.sessions.push(s);
+    return s;
+  };
+  const paused = (ago: number): Partial<SessionView> => ({ status: "waiting", wait: { reason: "finished", since: base - ago * MIN } });
+  claude.project = "quota-relevo";
+  put(claude, "task:00000000000000c0", "quota-relevo", "alejo/quota", REPO, [gone(claude, CODEX_TOOL, sol, 30), leg(claude, opus)]);
+  const orca = session("fx-orca", CODEX_TOOL, "Test-Orca", 2);
+  put(orca, "task:00000000000000c1", "Test-Orca", "alejogaisser/Test-Orca", REPO, [leg(orca, sol)]);
+  const fix = session("fx-flechas", CLAUDE_TOOL, "arreglo-flechas", 0, paused(5));
+  put(fix, "task:00000000000000c2", "arreglo-flechas", "alejo/arreglo-flechas", REPO, [leg(fix, opus, { endedAt: base - 5 * MIN })]);
+  const twin = session("fx-gemela", CLAUDE_TOOL, "agent-office", 1);
+  put(twin, "task:00000000000000d0", null, "main", REPO_TWIN, [leg(twin, opus)]);
+  if (projectCase === "llena") {
+    const long = (k: number): string => `${k}-una-rama-con-un-nombre-larguisimo-para-probar-el-recorte-de-la-lista`;
+    const four: [ToolInfo, Partial<SessionView>][] = [
+      [CODEX_TOOL, {}], [CLAUDE_TOOL, paused(12)], [CLAUDE_TOOL, paused(40)],
+      [CLAUDE_TOOL, { status: "waiting", wait: { reason: "permission", since: base - 2 * MIN }, waitDetail: { kind: "tool", tool: "Bash", command: "npm test", target: null, truncated: false } }],
+    ];
+    four.forEach(([tool, over], k) => {
+      const s = session(`fx-larga-${k}`, tool, long(k), 8, over);
+      put(s, `task:00000000000000e${k}`, long(k), `alejo/${long(k)}`, REPO, [gone(s, CLAUDE_TOOL, opus, 90), gone(s, CODEX_TOOL, sol, 60), leg(s, tool === CODEX_TOOL ? sol : opus)]);
+    });
+    permHolds = [permHold(TASK_CLAUDE, "perm-p", null, "git push origin alejo/quota", 20_000)];
+  }
+  for (const s of snap.sessions) {
+    if (projectPlaces.has(s.id)) continue;
+    s.placeId = s.id;
+    places.set(s.id, { id: s.id, name: null, branch: s.gitBranch, project: null, startedAt: s.startedAt, holderId: s.id, sessionIds: [s.id], legs: [], moreLegs: 0 });
+  }
+}
+
+// The app opens on whatever waits for the user. So the waits of the added sessions arrive right after it opened, and it
+// stays on fx-islas, as these scenes expect.
+function laterWaits(snap: Snapshot): () => void {
+  const added = snap.sessions.filter((s) => s.id !== TASK_CLAUDE && (s.wait?.reason === "permission" || s.wait?.reason === "question") && (/^fx-extra-/.test(s.id) || projectPlaces.has(s.id)));
+  const asked = structuredClone(added);
+  for (const s of added) Object.assign(s, { status: "working", wait: null, waitDetail: null });
+  return () => {
+    if (asked.length > 0) emit(snapshotAsDelta({ generatedAt: Date.now(), sessions: asked, error: null }));
+  };
 }
 
 function play(first: boolean): void {
@@ -492,7 +582,10 @@ function play(first: boolean): void {
     if (islas && main) islas.agents.push(...retiredAgents(main), ...flowAgents(main));
     snap.sessions.push(...extraSessions(snap.sessions), ...codexSessions(snap.sessions));
     if (taskCase !== null) shareTask(snap);
+    if (projectCase !== null) projectScene(snap);
+    const waits = laterWaits(snap);
     state.load(snap);
+    timers.push(window.setTimeout(waits, 0));
   } else emit(snapshotAsDelta(snap));
   for (const m of rest) {
     timers.push(window.setTimeout(() => {
@@ -525,7 +618,7 @@ function ensureStarted(): void {
 
 function snapshotNow(): Snapshot {
   ensureStarted();
-  return { generatedAt: Date.now(), sessions: structuredClone([...state.sessions.values()]), ...(taskCase !== null && { places: structuredClone([...places.values()]) }), error: null };
+  return { generatedAt: Date.now(), sessions: structuredClone([...state.sessions.values()]), ...(placed && { places: structuredClone([...places.values()]) }), error: null };
 }
 
 // N4: `&limites=ok|parcial|vencido|sin|over` adds invented Codex limits; without it, the update is the one of before.
@@ -574,8 +667,8 @@ function quota(): QuotaUpdate {
 
 /** Stands in for Tauri's `invoke`. Unknown commands reject so a missing stub is loud. */
 export async function fixtureInvoke(cmd: string, args?: Record<string, unknown>): Promise<unknown> {
-  if (withCodex || taskCase !== null) calls[cmd] = (calls[cmd] ?? 0) + 1;
-  if (taskCase !== null) sent.push([cmd, structuredClone(args ?? null)]);
+  if (withCodex || placed) calls[cmd] = (calls[cmd] ?? 0) + 1;
+  if (placed) sent.push([cmd, structuredClone(args ?? null)]);
   switch (cmd) {
     case "get_snapshot": return snapshotNow();
     case "get_ambient_fps": return 12;
