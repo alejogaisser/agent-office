@@ -344,6 +344,7 @@ El contrato final está en `crates/office-core/src/readers.rs` y manda sobre el 
 - Registrar el primer lector pide pasar `cfg` a `sources()`, sacar `tx` del bloque de Codex y borrar el `expect(dead_code)` de `mod apart`.
 - Un lector que informe lanzamientos necesita antes un tope propio: 64 sesiones por 256 superan las 4.096 marcas comunes (`MAX_PROOFS`) y desplazarían las de Claude. OpenCode no los informa.
 - Antes de Antigravity y Copilot: un lector rehecho que lee por partes tiene que poder responder «todavía no terminé» (`Ok(None)`), o sus sesiones desaparecen unos segundos. Es cambiar el contrato y sumar una prueba; `Apart` ya conserva lo anterior. OpenCode lee todo en una vuelta.
+- **Si una IA nueva informa permisos en espera pero no `status`:** `countText` (`ui/src/view-models.ts`) inventaría en el encabezado el estado de los demás agentes. Antes de sumar `waits`, corregirlo y agregar el caso a `place.asks-card` (`scripts/test-place.mjs`). Aviso de UI/UX; hoy no se alcanza. Mirarlo en Copilot (C5).
 - AC14 con más de 200 agentes: al cortar, entran también los padres de los que trabajan. Hoy uno puede quedar colgado de Main.
 - **Pendiente para el tramo 2:** AC23, que hoy falla. Sobran dos pruebas que no pueden fallar: `nothing_is_remembered_from_one_read_to_the_next` y `a_clock_that_was_behind_…` de `readers.rs`.
 - **Límite aceptado:** si el reloj estuvo adelantado y se corrige, hasta reiniciar la app se aceptan horas de ese rato.
