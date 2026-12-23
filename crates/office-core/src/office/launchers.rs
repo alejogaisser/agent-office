@@ -3,7 +3,7 @@
 //! `{"v":1,"sessions":{"<id>":{"at":ms,"orca":[["<mark>","<agent>","<call>"]],"parents":{"<agent>":"<agent>"}}}}`.
 //! What it gives back is evidence and no link: the first message of the launched one still has to bring the mark, and the
 //! transcript goes first. Anyone can write in the file, so everything in it is checked.
-use super::open_past;
+use super::{elsewhere, open_past, since_epoch_ms};
 use crate::launch::{Claim, Mark};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -24,13 +24,23 @@ const MAX_ID: usize = 200;
 /// After a write that failed, how long until the next one.
 const RETRY_MS: i64 = 60_000;
 
+/// The mark, the agent that made the call, and the call.
+pub type Launch = (Mark, String, String);
+
+/// What was saved of a session and its transcripts deny.
+#[derive(Default)]
+pub struct Denied {
+    pub orca: BTreeSet<Launch>,
+    pub parents: BTreeSet<(String, String)>,
+}
+
 /// The launches of a session.
 #[derive(Clone, PartialEq)]
 pub struct Known {
     /// The last time something was added.
     at: i64,
-    /// The mark, the agent that made the call, and the call.
-    pub orca: Vec<(Mark, String, String)>,
+    /// The oldest one first.
+    pub orca: BTreeSet<Launch>,
     /// By agent, the other agent that launched it.
     pub parents: BTreeMap<String, String>,
 }
@@ -56,6 +66,20 @@ impl Known {
         json!({"at": self.at, "orca": orca, "parents": self.parents})
     }
 
+    /// Adds what is known of the same session elsewhere, except what was denied. What is here goes first.
+    fn join(&mut self, other: &Known, denied: Option<&Denied>) {
+        self.orca.extend(other.orca.iter().filter(|launch| denied.map_or(true, |no| !no.orca.contains(launch))).cloned());
+        while self.orca.len() > MAX_ORCA {
+            self.orca.pop_first();
+        }
+        for (agent, by) in &other.parents {
+            let pair = (agent.clone(), by.clone());
+            if self.parents.len() < MAX_PARENTS && denied.map_or(true, |no| !no.parents.contains(&pair)) {
+                self.parents.entry(pair.0).or_insert(pair.1);
+            }
+        }
+    }
+
     /// Clocks go back: a day ahead is still the present.
     fn is_recent(&self, now: i64) -> bool {
         (now.saturating_sub(MAX_AGE_MS)..=now.saturating_add(DAY_MS)).contains(&self.at)
@@ -78,8 +102,8 @@ pub struct Launchers {
     path: Option<PathBuf>,
     writable: bool,
     sessions: BTreeMap<String, Known>,
-    /// What the file had the last time. Whatever else it has now is from another instance of the app.
-    seen: BTreeMap<String, Known>,
+    /// By session. Nothing else that is in the file is taken out of it: another instance of the app may have proven it.
+    denied: BTreeMap<String, Denied>,
     changed: bool,
     expired_at: i64,
     failed_at: Option<i64>,
@@ -89,7 +113,20 @@ impl Launchers {
     /// A missing or broken file reads as empty, and so does one that is not of this app (`read`).
     pub fn load(path: PathBuf, writable: bool) -> Launchers {
         let sessions = read(&path).unwrap_or_default();
-        Launchers { path: Some(path), writable, seen: sessions.clone(), sessions, ..Launchers::default() }
+        Launchers { path: Some(path), writable, sessions, ..Launchers::default() }
+    }
+
+    /// Deletes the temporary files that a cut left here more than a day ago (`replace`). Called when the app opens.
+    pub fn clean(&self, now: i64) {
+        let dir = self.path.as_deref().filter(|_| self.writable).and_then(Path::parent);
+        for entry in dir.and_then(|dir| std::fs::read_dir(dir).ok()).into_iter().flatten().flatten() {
+            // of the entry itself: a link is no plain file
+            let Ok(meta) = std::fs::symlink_metadata(entry.path()) else { continue };
+            let old = since_epoch_ms(meta.modified()).is_some_and(|at| at < now - DAY_MS);
+            if old && meta.is_file() && !elsewhere(&meta) && entry.file_name().to_str().is_some_and(is_temporary) {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
     }
 
     /// Forgets what is too old or too much. Called when the app opens, before `recall`, and once a day (`save`).
@@ -104,19 +141,27 @@ impl Launchers {
         self.sessions.get(session)
     }
 
-    /// What was proven of a session. Only something new changes the file.
-    pub fn note(&mut self, session: &str, claims: &[Claim], parents: BTreeMap<String, String>, now: i64) {
+    /// What was proven of a session, and what was denied. Only something new changes the file.
+    pub fn note(&mut self, session: &str, claims: &[Claim], parents: BTreeMap<String, String>, denied: Denied, now: i64) {
         let Some(session) = id(session).filter(|_| self.path.is_some()) else { return };
         let claim = |claim: &Claim| Some((claim.mark, id(&claim.agent)?, id(claim.call())?));
-        let orca: Vec<_> = claims.iter().filter_map(claim).collect();
-        let parents: BTreeMap<_, _> = parents.into_iter().filter_map(|(agent, by)| Some((id(&agent)?, id(&by)?))).collect();
-        let known = self.sessions.get(&session);
-        let new = orca.iter().any(|claim| known.map_or(true, |known| !known.orca.contains(claim)))
-            || parents.iter().any(|(agent, by)| known.and_then(|known| known.parents.get(agent)) != Some(by));
-        if new {
-            self.sessions.insert(session, Known { at: now, orca, parents });
+        let mut known = Known {
+            at: now,
+            orca: claims.iter().filter_map(claim).collect(),
+            parents: parents.into_iter().filter_map(|(agent, by)| Some((id(&agent)?, id(&by)?))).collect(),
+        };
+        let before = self.sessions.get(&session);
+        if let Some(before) = before {
+            known.join(before, Some(&denied));
+        }
+        let same = |before: &Known| before.orca == known.orca && before.parents == known.parents;
+        if !before.map_or(known.orca.is_empty() && known.parents.is_empty(), same) {
+            self.sessions.insert(session.clone(), known);
             self.changed = true;
         }
+        let all = self.denied.entry(session).or_default();
+        all.orca.extend(denied.orca);
+        all.parents.extend(denied.parents);
     }
 
     /// Writes what changed, if anything did. After a failure the app goes on as without the file, and it is tried again
@@ -136,41 +181,19 @@ impl Launchers {
         let path = self.path.as_deref()?;
         let saved = read(path)?;
         let mut all = self.sessions.clone();
-        self.join(&saved, &mut all);
+        // what another instance saved, unless its hour is none: it would take what is here with it
+        for (session, theirs) in saved.iter().filter(|(_, theirs)| theirs.is_recent(now)) {
+            let known = all.entry(session.clone()).or_insert_with(|| theirs.clone());
+            known.at = known.at.max(theirs.at);
+            known.join(theirs, self.denied.get(session));
+        }
         bound(&mut all, now);
         if all != saved {
             let sessions: Map<String, Value> = all.iter().map(|(id, known)| (id.clone(), known.write())).collect();
             replace(path, json!({"v": VERSION, "sessions": sessions}).to_string().as_bytes()).ok()?;
         }
-        self.seen.clone_from(&all);
         self.sessions = all;
         Some(())
-    }
-
-    /// Adds to `all` what another instance saved. What was there before and is not here any more was forgotten here.
-    fn join(&self, saved: &BTreeMap<String, Known>, all: &mut BTreeMap<String, Known>) {
-        for (session, theirs) in saved {
-            let seen = self.seen.get(session);
-            let Some(known) = all.get_mut(session) else {
-                if seen.map_or(true, |seen| theirs.at > seen.at) {
-                    all.insert(session.clone(), theirs.clone());
-                }
-                continue;
-            };
-            known.at = known.at.max(theirs.at);
-            for claim in &theirs.orca {
-                let old = seen.is_some_and(|seen| seen.orca.contains(claim)) || known.orca.contains(claim);
-                if !old && known.orca.len() < MAX_ORCA {
-                    known.orca.push(claim.clone());
-                }
-            }
-            for (agent, by) in &theirs.parents {
-                let old = seen.is_some_and(|seen| seen.parents.get(agent) == Some(by)) || known.parents.contains_key(agent);
-                if !old && known.parents.len() < MAX_PARENTS {
-                    known.parents.insert(agent.clone(), by.clone());
-                }
-            }
-        }
     }
 }
 
@@ -207,6 +230,13 @@ fn read(path: &Path) -> Option<BTreeMap<String, Known>> {
         Some(newer) if newer > VERSION => None,
         _ => Some(BTreeMap::new()),
     }
+}
+
+/// `launches.<process>-<number>.tmp`, as `replace` names them.
+fn is_temporary(name: &str) -> bool {
+    let number = |text: &str| (1..=20).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_digit());
+    let own = name.strip_prefix("launches.").and_then(|name| name.strip_suffix(".tmp")).and_then(|own| own.split_once('-'));
+    own.is_some_and(|(process, count)| number(process) && number(count))
 }
 
 /// In one step: a cut in the middle leaves the old file. The temporary one has a name of its own, so two instances do not

@@ -467,3 +467,67 @@ fn what_is_old_goes_without_opening_the_app_again() {
     office.initial_scan(disk.now);
     assert_eq!(kept(), ["nueva"]);
 }
+
+/// Each instance takes out only what its own transcripts deny, however many times both save.
+#[test]
+fn only_what_was_denied_is_taken_out_of_the_file() {
+    let (disk, other) = (Disk::new(), Disk::new());
+    let at = disk.now + 5_000;
+    let wrong = json!([mark(at + 600, 9), "main", "toolu_1"]);
+    let put = |orca: Value| disk.put(&json!({"v": 1, "sessions": {"s1": {"at": disk.now, "orca": orca, "parents": {"x": "y"}}}}).to_string());
+    put(json!([wrong, [mark(at, 8), "main", "toolu_8"]]));
+    let (mut one, mut two) = (disk.open(disk.now), other.open_beside(&disk, disk.now, true));
+    let calls = || {
+        let saved = disk.saved()["sessions"]["s1"].clone();
+        let calls: Vec<String> = saved["orca"].as_array().unwrap().iter().map(|row| row[2].as_str().unwrap().to_owned()).collect();
+        assert_eq!(saved["parents"], json!({"x": "y"}), "nothing denies it, though neither agent is here");
+        calls
+    };
+    disk.orca(&mut one, "toolu_1", &mark(at + 100, 1), at);
+    assert_eq!(calls(), ["toolu_8", "toolu_1"], "by its hour, without the one that was denied");
+    // the other instance knew the wrong one, and it cannot deny it: the first one takes it out again
+    other.orca(&mut two, "toolu_2", &mark(at + 1_100, 2), at + 1_000);
+    disk.orca(&mut one, "toolu_3", &mark(at + 3_100, 3), at + 3_000);
+    assert_eq!(calls(), ["toolu_8", "toolu_1", "toolu_2", "toolu_3"]);
+}
+
+/// An entry with an impossible hour does not take with it what was just proven.
+#[test]
+fn an_entry_with_an_impossible_hour_is_ignored_when_saving() {
+    for hour in [i64::MAX, i64::MIN, 0] {
+        let disk = Disk::new();
+        let at = disk.now + 5_000;
+        let mut office = disk.open(disk.now);
+        let old = json!([[mark(at, 7), "main", "toolu_7"]]);
+        disk.put(&json!({"v": 1, "sessions": {"s1": {"at": hour, "orca": old, "parents": {}}, "otra": {"at": hour, "orca": old, "parents": {}}}}).to_string());
+        disk.orca(&mut office, "toolu_1", &mark(at, 1), at);
+        let expected = json!({"s1": {"at": at + 1_000, "orca": [[mark(at, 1), "main", "toolu_1"]], "parents": {}}});
+        assert_eq!(disk.saved()["sessions"], expected, "{hour}");
+    }
+}
+
+/// The temporary files that a cut left are deleted a day later, and nothing else.
+#[test]
+fn the_temporary_files_of_a_cut_go_when_the_app_opens() {
+    let disk = Disk::new();
+    let dir = disk.env.root.join("datos");
+    let old = ["launches.12-0.tmp", "launches.4294967295-18446744073709551615.tmp"];
+    let others = [
+        "launches.json.tmp", "launches.12.tmp", "launches.12-.tmp", "launches.-0.tmp", "launches.12-0-1.tmp", "launches.1a-0.tmp",
+        "launches.12-0.tmp.bak", "xlaunches.12-0.tmp", "dismissed.12-0.tmp", "launches.12-0.json",
+    ];
+    for name in old.iter().chain(&others) {
+        std::fs::write(dir.join(name), "x").unwrap();
+        set_mtime(&dir.join(name), disk.now - 2 * DAY);
+    }
+    std::fs::write(dir.join("launches.13-0.tmp"), "x").unwrap();
+    set_mtime(&dir.join("launches.13-0.tmp"), disk.now - DAY + HOUR);
+    std::fs::create_dir(dir.join("launches.14-0.tmp")).unwrap();
+    let names = || std::fs::read_dir(&dir).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect::<std::collections::BTreeSet<_>>();
+    let before = names();
+    disk.open_as(disk.now + 3 * DAY, false);
+    assert_eq!(names(), before, "`office-dump` deletes nothing");
+    disk.open(disk.now);
+    let gone: Vec<String> = before.difference(&names()).cloned().collect();
+    assert_eq!(gone, old);
+}
