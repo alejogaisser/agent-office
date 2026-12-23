@@ -48,9 +48,11 @@ function agentRow(a: CardAgent): HTMLElement {
   const head = el("span", "voxel-card__agent-head");
   head.dataset.mark = a.mark;
   head.append(mark, ` ${a.head}`);
+  // one line, and a second one under it only for a launcher the note does not cover. The spaces are not drawn (flex),
+  // they keep the text readable when it is copied or read aloud. No separators: a wrapped part would leave one loose.
   const row = el("li", "voxel-card__agent");
-  row.append(head, el("span", "", a.launcher), el("span", "", a.run));
-  if (a.asked !== null) row.append(el("span", a.warn ? "voxel-card__warn" : "voxel-card__none", a.asked));
+  row.append(head, " ", el("span", a.warnModel ? "voxel-card__warn" : "", a.model));
+  if (a.launcher !== null) row.append(" ", el("span", `voxel-card__launcher ${a.warnLauncher ? "voxel-card__warn" : "voxel-card__none"}`, a.launcher));
   return row;
 }
 
@@ -75,7 +77,7 @@ export class IslandCard {
   private parts!: {
     mark: HTMLElement; title: HTMLElement; meta: HTMLElement; what: HTMLElement; model: HTMLElement;
     skills: HTMLElement; skillsNote: HTMLElement; prompt: HTMLElement; foot: HTMLElement;
-    agentsSec: HTMLElement; agents: HTMLElement; more: HTMLElement;
+    agentsSec: HTMLElement; agentsNote: HTMLElement; agents: HTMLElement; more: HTMLElement;
   };
 
   constructor(private readonly root: HTMLElement, private readonly fetchDef: Fetcher) {}
@@ -185,9 +187,10 @@ export class IslandCard {
     const skills = el("div", "voxel-card__skills");
     const skillsNote = el("p", "voxel-card__note");
     const prompt = el("div", "voxel-card__sec");
+    const agentsNote = el("p", "voxel-card__note");
     const agents = el("ul", "voxel-card__agents");
     const more = el("p", "voxel-card__note");
-    const agentsSec = this.section("Agentes", agents, more);
+    const agentsSec = this.section("Agentes", agentsNote, agents, more);
     const foot = el("div", "voxel-card__foot");
     foot.hidden = true;
     // the head, the meta line and the footnotes stay put; only the body scrolls
@@ -207,7 +210,7 @@ export class IslandCard {
       head, meta, body, foot,
     );
     this.box = box;
-    this.parts = { mark, title, meta, what, model, skills, skillsNote, prompt, foot, agentsSec, agents, more };
+    this.parts = { mark, title, meta, what, model, skills, skillsNote, prompt, foot, agentsSec, agentsNote, agents, more };
     this.root.replaceChildren(box);
   }
 
@@ -248,6 +251,7 @@ export class IslandCard {
   private paintAgents(m: IslandCardModel): void {
     const p = this.parts;
     p.agentsSec.hidden = m.agents.length === 0;
+    setText(p.agentsNote, m.agentsNote);
     const sig = JSON.stringify(m.agents);
     if (p.agents.dataset.sig !== sig) {
       p.agents.dataset.sig = sig;

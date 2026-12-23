@@ -709,11 +709,12 @@ try {
 
   check("t4-differs", () => {
     const rows = [
-      // asked, used, modelDiffers, sign, card line, warning
-      ["sonnet", "claude-sonnet-5-5", undefined, "sonnet-5-5", "Pidió sonnet", false],
-      [undefined, "claude-sonnet-5-5", undefined, "sonnet-5-5", null, false],
-      ["haiku", null, undefined, null, "Pidió haiku", false],
-      ["claude-opus-5-5", "claude-opus-5-5-20261201", undefined, "opus-5-5", "Pidió opus-5-5", false],
+      // asked, used, modelDiffers, sign, model on the card line, warning
+      ["sonnet", "claude-sonnet-5-5", undefined, "sonnet-5-5", "sonnet-5-5", false],
+      [undefined, "claude-sonnet-5-5", undefined, "sonnet-5-5", "sonnet-5-5", false],
+      [undefined, null, undefined, null, "sin dato de modelo", false],
+      ["haiku", null, undefined, null, "sin dato de modelo (pidió haiku)", false],
+      ["claude-opus-5-5", "claude-opus-5-5-20261201", undefined, "opus-5-5", "opus-5-5", false],
       ["opus", "claude-sonnet-5-5", true, "sonnet-5-5 ≠ pedido", "Pidió opus, usó sonnet-5-5", true],
       ["gpt-6.1-sol", "gpt-6.2-sol", true, "gpt-6.2-sol ≠ pedido", "Pidió gpt-6.1-sol, usó gpt-6.2-sol", true],
     ];
@@ -721,8 +722,8 @@ try {
       const s = session([tester("t1", { askedModel, model, modelDiffers })]);
       eq(testerSign(s), sign === null ? "1k tokens" : `1k tokens\n${sign}`, `sign ${askedModel}/${model}`);
       const [row] = testerCard(s).agents;
-      eq(row.asked, line, `card ${askedModel}/${model}`);
-      eq(row.warn, warn, `warn ${askedModel}/${model}`);
+      eq(row.model, line, `card ${askedModel}/${model}`);
+      eq(row.warnModel, warn, `warn ${askedModel}/${model}`);
     }
     // one agent that differs marks the sign of the whole island, and only its row warns
     const mixed = session([
@@ -730,7 +731,7 @@ try {
       tester("t2", { askedModel: "opus", model: "claude-sonnet-5-5", modelDiffers: true }),
     ]);
     eq(testerSign(mixed), "2k tokens\n2 modelos ≠ pedido");
-    eq(testerCard(mixed).agents.map((a) => a.warn).join(), "true,false");
+    eq(testerCard(mixed).agents.map((a) => a.warnModel).join(), "true,false");
   });
 
   check("t4-card-agents", () => {
@@ -743,14 +744,12 @@ try {
     const c = testerCard(s);
     eq(c.agents.length, 3);
     eq(c.moreAgents, 0);
-    eq(c.agents.map((a) => a.launcher).join("|"), "Lo lanzó Main|Lo lanzó Coder|Lo lanzó Main", "newest first");
-    eq(c.agents[0].head, `${hhmmOf(NOW - 10 * MIN)} · En ejecución`);
+    eq(c.agents[0].head, `${hhmmOf(NOW - 10 * MIN)} · En ejecución`, "newest first");
     eq(c.agents[0].mark, "work");
-    eq(c.agents[0].run, "Claude · sin dato de modelo");
-    eq(c.agents[2].run, "Claude · haiku-4-5");
+    eq(c.agents.map((a) => a.model).join("|"), "sin dato de modelo|sin dato de modelo|haiku-4-5");
     // the tool of the session, whatever it is; without `status` no state is claimed
     const other = testerCard({ ...s, tool: { id: "opencode", label: "OpenCode", informs: [] } });
-    ok(other.agents.every((a) => a.run.startsWith("OpenCode · ")), "tool of the session");
+    ok(other.agentsNote.startsWith("OpenCode · "), other.agentsNote);
     ok(other.agents.every((a) => a.head.endsWith(" · Sin dato de estado") && a.mark === "wait"), "no state");
     // at most 8, and how many are missing, counting the ones that already left the snapshot
     const many = session(Array.from({ length: 11 }, (_, i) => tester(`t${i}`, { startedAt: NOW - (20 - i) * MIN })));
@@ -761,25 +760,69 @@ try {
     eq(testerCard(session([tester("t1")], { roleTotals: [rt("software-test-engineer", 12, 0, 0)] })).title, "Tester x12");
     // Main has no list
     eq(islandCard(s, "main", NOW).agents.length, 0);
+    eq(islandCard(s, "main", NOW).agentsNote, "");
     // no id reaches the card
     ok(!/"(c1|t0|role:)/.test(JSON.stringify(c.agents)), "an id in the rows");
   });
 
-  check("t4-launcher", () => {
-    const launcher = (agents) => testerCard(session(agents)).agents[0].launcher;
-    const unknown = "No sé quién lo lanzó";
-    eq(launcher([tester("t1", { parentKnown: false })]), unknown);
-    eq(launcher([tester("t1", { parentKnown: false, parentId: "c1" }), agent("c1", "coder")]), unknown, "parentKnown wins");
-    eq(launcher([tester("t1", { parentId: null })]), unknown);
-    eq(launcher([tester("t1", { parentId: "t1" })]), unknown, "its own parent");
-    eq(launcher([tester("t1", { parentId: "gone" })]), "Lo lanzó un agente que ya no está");
-    // bad data with a loop: it ends, and Main is never claimed
+  // who launched: said once above the list when most of the listed ones share it; the exceptions say their own
+  const coder = agent("c1", "coder", { startedAt: NOW - 90 * MIN });
+  /** Testers, newest first, each launched by `main`, `c1`, an id that is gone (`x`) or nobody known (`?`). */
+  const launched = (by, o = {}) => testerCard(session([coder, ...by.map((p, i) =>
+    tester(`t${i}`, { startedAt: NOW - (i + 1) * MIN, ...(p === "?" ? { parentKnown: false } : { parentId: p }) }))], o));
+  const who = (c) => [c.agentsNote, ...c.agents.map((a) => (a.launcher === null ? "-" : `${a.launcher}${a.warnLauncher ? "!" : ""}`))].join("|");
+  const UNKNOWN = "No sé quién lo lanzó!";
+  const GONE = "Lo lanzó un agente que ya no está!";
+
+  check("t4-launcher-majority", () => {
+    eq(who(launched(["main", "main", "main"])), "Claude · Los lanzó Main|-|-|-");
+    eq(who(launched(["main", "c1", "main"])), "Claude · Los lanzó Main, salvo donde se aclara|-|Lo lanzó Coder|-");
+    eq(who(launched(["c1", "c1", "main"])), "Claude · Los lanzó Coder, salvo donde se aclara|-|-|Lo lanzó Main");
+    eq(who(launched(["main", "?", "main", "x", "main"])), `Claude · Los lanzó Main, salvo donde se aclara|-|${UNKNOWN}|-|${GONE}|-`);
+  });
+
+  check("t4-launcher-tie", () => {
+    eq(who(launched(["main", "c1"])), "Claude|Lo lanzó Main|Lo lanzó Coder");
+    eq(who(launched(["main", "main", "c1", "c1"])), "Claude|Lo lanzó Main|Lo lanzó Main|Lo lanzó Coder|Lo lanzó Coder");
+    // half is not most
+    eq(who(launched(["main", "main", "?", "x"])), `Claude|Lo lanzó Main|Lo lanzó Main|${UNKNOWN}|${GONE}`);
+    // most of them unknown or gone: there is nobody to name above
+    eq(who(launched(["?", "?", "main"])), `Claude|${UNKNOWN}|${UNKNOWN}|Lo lanzó Main`);
+    eq(who(launched(["x", "x"])), `Claude|${GONE}|${GONE}`);
+  });
+
+  check("t4-launcher-one", () => {
+    eq(who(launched(["main"])), "Claude · Lo lanzó Main|-");
+    eq(who(launched(["c1"])), "Claude · Lo lanzó Coder|-");
+    eq(who(launched(["?"])), `Claude|${UNKNOWN}`);
+    eq(who(launched(["x"])), `Claude|${GONE}`);
+  });
+
+  check("t4-launcher-unknown", () => {
+    const one = (o, ...more) => who(testerCard(session([tester("t1", o), ...more])));
+    eq(one({ parentKnown: false }), `Claude|${UNKNOWN}`);
+    eq(one({ parentKnown: false, parentId: "c1" }, coder), `Claude|${UNKNOWN}`, "parentKnown wins");
+    eq(one({ parentId: null }), `Claude|${UNKNOWN}`);
+    eq(one({ parentId: "t1" }), `Claude|${UNKNOWN}`, "its own parent");
+    // bad data with a loop: it ends, and nothing in it is trusted, above the list or on a line
     const loop = [tester("t1", { parentId: "c1" }), agent("c1", "coder", { parentId: "a1" }), agent("a1", "arch", { parentId: "t1" })];
-    eq(launcher(loop), "Lo lanzó Coder");
     for (const id of ["role:software-test-engineer", "role:software-engineer", "role:software-architect"]) {
-      ok(!islandCard(session(loop), id, NOW).agents.some((a) => a.launcher.includes("Main")), `${id} claims Main`);
+      eq(who(islandCard(session(loop), id, NOW)), `Claude|${UNKNOWN}`, id);
     }
+    // hanging from a loop is not being in it: its own link stands
+    eq(who(testerCard(session([tester("t9", { parentId: "c1" }), agent("c1", "coder", { parentId: "a1" }), agent("a1", "arch", { parentId: "c1" })]))),
+      "Claude · Lo lanzó Coder|-");
     ok(worldModel(session(loop), NOW).islands.some((i) => i.parentId === "main"), "the scene gets a tree");
+  });
+
+  check("t4-launcher-more", () => {
+    // the note above speaks only for the lines shown
+    const nine = (p) => Array.from({ length: 11 }, () => p);
+    eq(launched(nine("main")).agentsNote, "Claude · A estos los lanzó Main");
+    eq(launched(["c1", ...nine("main")]).agentsNote, "Claude · A estos los lanzó Main, salvo donde se aclara");
+    eq(launched(["main"], { roleTotals: [rt("software-test-engineer", 5, 0, 0)] }).agentsNote, "Claude · A este lo lanzó Main");
+    // the majority is of the 8 listed, whatever the ones left out did
+    eq(launched([...Array(8).fill("main"), ...Array(9).fill("c1")]).agentsNote, "Claude · A estos los lanzó Main");
   });
 
   const outRecipes = join(dir, "voxel-recipes.mjs");
@@ -822,6 +865,31 @@ try {
     const ev = { sessionId: "s1", seq: 1, atMs: NOW, kind: "delegated", fromAgentId: "main", toAgentId: null, toRole: "otro-plugin:tester" };
     const text = chatLine(ev, session([])).text;
     ok(text.includes("Tester (otro-plugin)"), text);
+    // the core's own labels (roles.rs at 3353046): a key never reaches the screen raw
+    eq(roleKeyLabel("main/externo"), "Main (rol externo)");
+    eq(roleKeyLabel("claude"), "Claude (agente)");
+    eq(roleKeyLabel("explorer"), "Explorer");
+    eq(roleKeyLabel("otro:claude"), "Claude (otro)");
+    ok(chatLine({ ...ev, toRole: "main/externo" }, session([])).text.includes("Main (rol externo)"), "main/externo");
+    // an earlier agent of the role already carries the core's label
+    const role = { key: "Tester", label: "Tester (rol externo)", color: "#abc", team: "general", room: "general-other", plugin: null };
+    const known = session([{ ...tester("old", { startedAt: NOW - 30 * MIN }), role }]);
+    const line = chatLine({ ...ev, toRole: "Tester" }, known).text;
+    ok(line.includes("Tester (rol externo)"), line);
+  });
+
+  check("t4-core-labels", () => {
+    // sign and card with the labels and keys the core sends; a long one keeps «(rol externo)» whole
+    const ext = (key, label) => ({ key, label, color: "#abc", team: "general", room: "general-other", plugin: null });
+    const roles = [ext("main/externo", "Main (rol externo)"), ext("claude", "Claude (agente)"), ext("explorer", "Explorer"),
+      ext("Tester", "Tester (rol externo)")];
+    const s = session(roles.map((role, i) => ({ ...tester(`e${i}`), role })));
+    const w = worldModel(s, NOW);
+    eq(w.islands.map((i) => i.name).sort().join("|"), "Claude (agente)|Explorer|Main (rol externo)|Tester (rol externo)");
+    eq(islandCard(s, "role:main/externo", NOW).title, "Main (rol externo)");
+    ok(w.main.agentId === "main" && w.islands.every((i) => i.agentId !== "main"), "Main keeps its island");
+    const long = worldModel(session([{ ...tester("l"), role: ext("x", `${"Revisor ".repeat(8)}(rol externo)`) }]), NOW).islands[0].name;
+    ok(long.length <= 40 && long.endsWith(" (rol externo)"), long);
   });
 
   check("t4-long", () => {
@@ -841,7 +909,7 @@ try {
     // the card has room: everything whole
     const card = islandCard(s, `role:${role.key}`, NOW);
     eq(card.title, role.label);
-    eq(card.agents[0].run, `Claude · ${model}`);
+    eq(card.agents[0].model, `Pidió opus, usó ${model}`);
     // the corner block is a plate too
     s.agents[1] = { ...s.agents[1], activity: "running" };
     ok(cornerModel(s, null, NOW).activeText.length <= 28 + " 20 m".length, cornerModel(s, null, NOW).activeText);

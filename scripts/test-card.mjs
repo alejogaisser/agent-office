@@ -158,8 +158,18 @@ async function flowCard(page, key) {
       title: c.querySelector(".voxel-card__title").textContent,
       what: c.querySelector(".voxel-card__text").textContent,
       shown: !c.querySelector(".voxel-card__agents").closest(".voxel-card__sec").hidden,
+      note: c.querySelector(".voxel-card__agents").previousElementSibling.textContent,
+      // head, model and, only when the note does not say it, the launcher
       rows: [...c.querySelectorAll(".voxel-card__agent")].map((r) => [...r.children].map((e) => e.textContent)),
+      heights: [...c.querySelectorAll(".voxel-card__agent")].map((r) => Math.round(r.getBoundingClientRect().height)),
       warns: [...c.querySelectorAll(".voxel-card__warn")].map((e) => e.textContent),
+      // everything drawn in the warning color, whatever its class
+      yellow: (() => {
+        const probe = c.appendChild(Object.assign(document.createElement("i"), { className: "voxel-card__warn" }));
+        const warn = getComputedStyle(probe).color;
+        probe.remove();
+        return [...c.querySelectorAll("*")].filter((e) => getComputedStyle(e).color === warn).map((e) => e.textContent);
+      })(),
       more: c.querySelector(".voxel-card__agents + .voxel-card__note:not([hidden])")?.textContent ?? "",
       asked: window.__aoFixture?.lastCard ?? null,
       text: c.textContent,
@@ -511,25 +521,39 @@ Object.assign(cases, {
   async "t4.agents"(browser) {
     const { context, page, errors } = await open(browser, { query: "&qa-ambient=0&flujo=1" });
     try {
+      const launcher = (c) => c.rows.map((r) => r[2] ?? "-").join("|");
+      // most were launched by Main: said once, the exception says its own
+      const tester = await flowCard(page, "software-test-engineer");
+      expect(tester.note === "Claude · Los lanzó Main, salvo donde se aclara", `mayoría: ${tester.note}`);
+      expect(launcher(tester) === "-|-|Lo lanzó Coder", `mayoría: ${JSON.stringify(tester.rows)}`);
+      expect(tester.rows.map((r) => r[1]).join() === "sonnet-5-5,haiku-4-5,haiku-4-5", `modelos: ${JSON.stringify(tester.rows)}`);
+      // a tie: nothing above, every line says who
+      const tie = await flowCard(page, "software-architect");
+      expect(tie.note === "Claude" && launcher(tie) === "Lo lanzó Main|Lo lanzó Coder", `empate: ${tie.note} ${launcher(tie)}`);
+      // a single agent
+      const one = await flowCard(page, "software-engineer");
+      expect(one.note === "Claude · Lo lanzó Main" && launcher(one) === "-", `un agente: ${one.note} ${launcher(one)}`);
+      // unknown launcher
+      const helper = await flowCard(page, "qa-tools:helper");
+      expect(helper.note === "Claude" && launcher(helper) === "No sé quién lo lanzó", `desconocido: ${helper.note} ${launcher(helper)}`);
+      expect(helper.rows[0][1] === "sin dato de modelo" && helper.more === "", `helper: ${JSON.stringify(helper)}`);
+      // more than 8: the note speaks only for the lines shown
       const ext = await flowCard(page, "otro-plugin:tester");
       expect(ext.title === "Tester (otro-plugin) x10", `título: ${ext.title}`);
       expect(ext.rows.length === 8 && ext.more === "y 2 más", `filas ${ext.rows.length}, «${ext.more}»`);
-      const launchers = ext.rows.map((r) => r[1]);
-      expect(launchers.slice(0, 5).join("|") === "Lo lanzó Main|No sé quién lo lanzó|Lo lanzó un agente que ya no está|Lo lanzó Coder|Lo lanzó Main",
-        `quién lanzó, del más nuevo al más viejo: ${launchers.join("|")}`);
-      expect(ext.rows[0][2] === "Claude · sin dato de modelo" && ext.rows[1][2] === "Claude · deepseek-chat", `modelos: ${ext.rows[0][2]} / ${ext.rows[1][2]}`);
+      expect(ext.note === "Claude · A estos los lanzó Main, salvo donde se aclara", `más de 8: ${ext.note}`);
+      expect(launcher(ext) === "-|No sé quién lo lanzó|Lo lanzó un agente que ya no está|Lo lanzó Coder|-|-|-|-", `excepciones: ${launcher(ext)}`);
+      expect(ext.rows[0][1] === "sin dato de modelo (pidió haiku)" && ext.rows[1][1] === "deepseek-chat", `modelos: ${ext.rows[0][1]} / ${ext.rows[1][1]}`);
       const times = ext.rows.map((r) => r[0].slice(2, 7));
       expect(times.join() === [...times].sort().reverse().join(), `orden: ${times}`);
-      const tester = await flowCard(page, "software-test-engineer");
-      expect(tester.rows.map((r) => r[1]).join("|") === "Lo lanzó Main|Lo lanzó Coder", `Tester propio: ${JSON.stringify(tester.rows)}`);
-      const helper = await flowCard(page, "qa-tools:helper");
-      expect(helper.rows.length === 1 && helper.rows[0][1] === "No sé quién lo lanzó", `helper: ${JSON.stringify(helper.rows)}`);
-      expect(helper.more === "", `helper dice «${helper.more}»`);
-      for (const c of [ext, tester, helper]) {
+      for (const c of [tester, tie, one, helper, ext]) {
         expect(c.shown, "la lista está oculta");
         privacy({ title: c.title, text: c.text });
         expect(!/fl-|role:/.test(c.text), `un id en la ficha de ${c.title}`);
       }
+      // one line each when there is nothing to add
+      expect(Math.max(...tester.heights.slice(0, 2)) <= 18, `renglones de Tester: ${tester.heights}`);
+      expect(tester.heights[2] > tester.heights[0], `la excepción va debajo de su agente: ${tester.heights}`);
       await page.evaluate(() => window.__aoCard.open("main"));
       await page.clock.runFor(300);
       expect(await page.evaluate(() => document.querySelector(".voxel-card__agents").closest(".voxel-card__sec").offsetHeight === 0), "Main muestra la lista");
@@ -539,14 +563,19 @@ Object.assign(cases, {
   async "t4.warn"(browser) {
     const { context, page } = await open(browser, { query: "&qa-ambient=0&flujo=1" });
     try {
-      const alias = await flowCard(page, "software-architect");
-      expect(alias.rows[0][3] === "Pidió opus" && !alias.warns.length, `alias resuelto: ${JSON.stringify(alias.rows)}`);
-      const differs = await flowCard(page, "software-engineer");
-      expect(differs.warns.join() === "Pidió opus, usó sonnet-5-5", `difiere: ${JSON.stringify(differs.warns)}`);
-      const none = await flowCard(page, "software-test-engineer");
-      expect(none.rows.every((r) => r.length === 3) && !none.warns.length, `sin pedido: ${JSON.stringify(none.rows)}`);
-      const unused = await flowCard(page, "otro-plugin:tester");
-      expect(unused.rows[0][3] === "Pidió haiku" && !unused.warns.length, `sin modelo usado: ${JSON.stringify(unused.rows[0])}`);
+      // yellow is for two things only: another model than the asked one, and a launcher nobody knows
+      const wanted = {
+        "software-architect": [],
+        "software-test-engineer": [],
+        "software-engineer": ["Pidió opus, usó sonnet-5-5"],
+        "qa-tools:helper": ["No sé quién lo lanzó"],
+        "otro-plugin:tester": ["No sé quién lo lanzó", "Lo lanzó un agente que ya no está"],
+      };
+      for (const [key, warns] of Object.entries(wanted)) {
+        const c = await flowCard(page, key);
+        expect(JSON.stringify(c.warns) === JSON.stringify(warns), `${key}: ${JSON.stringify(c.warns)}`);
+        expect(JSON.stringify(c.yellow) === JSON.stringify(warns), `${key}, en amarillo: ${JSON.stringify(c.yellow)}`);
+      }
       const sign = (id) => page.evaluate((i) => document.querySelector(`.voxel-label[data-agent-id="role:${i}"] .voxel-label-meta`)?.textContent ?? "", id);
       expect((await sign("software-engineer")).endsWith("\nsonnet-5-5 ≠ pedido"), `cartel con diferencia: ${await sign("software-engineer")}`);
       for (const id of ["software-architect", "software-test-engineer", "otro-plugin:tester"]) {
@@ -602,7 +631,7 @@ Object.assign(cases, {
     try {
       const key = await page.evaluate(() => window.__ao.world().islands.find((i) => i.agentId.includes(":", 5)).agentId.slice(5));
       const c = await flowCard(page, key);
-      expect(c.title.length >= 130 && c.rows[0][3].startsWith("Pidió haiku, usó "), `${c.title.length} ${JSON.stringify(c.rows)}`);
+      expect(c.title.length >= 130 && c.rows[0][1].startsWith("Pidió haiku, usó "), `${c.title.length} ${JSON.stringify(c.rows)}`);
       const box = await page.evaluate(() => {
         const card = document.querySelector(".voxel-card");
         const body = card.querySelector(".voxel-card__body");

@@ -81,8 +81,9 @@ function decorate(a: AgentView): AgentView {
 }
 
 // ADR 0040: `&flujo=1` gives the script's agents made-up models (one asked alias that resolves, one that does not) and
-// adds to fx-islas agents of other plugins: ten calls of one (one without launcher, one whose launcher left), one
-// without model and one named like a retired agent. `&flujo=largo` uses the longest names the contract allows.
+// adds to fx-islas a second Architect launched by Coder (a tie), two more Testers launched by Main (a majority) and
+// agents of other plugins: ten calls of one (one without launcher, one whose launcher left), one without model and one
+// named like a retired agent. `&flujo=largo` uses the longest names the contract allows.
 const flow = query.get("flujo");
 const LONG_MODEL = `claude-${"opus-muy-largo-".repeat(3)}version-99`.padEnd(64, "9").slice(0, 64);
 const LONG_PLUGIN = "un-plugin-con-un-nombre-larguisimo-".padEnd(64, "x");
@@ -124,7 +125,9 @@ function flowAgents(main: AgentView): AgentView[] {
   ext[7] = { ...ext[7], parentId: "fl-gone" };
   ext[6] = { ...ext[6], parentId: "coder1", spawnDepth: 2 };
   return [
+    agent("fl-arch-2", "software-architect", "Architect", null, 0, { parentId: "coder1", spawnDepth: 2, model: "claude-opus-5-5" }),
     agent("fl-tester-2", "software-test-engineer", "Tester", null, 2, { model: "claude-sonnet-5-5" }),
+    agent("fl-tester-3", "software-test-engineer", "Tester", null, 1, { model: "claude-haiku-4-5" }),
     ...ext,
     foreign("fl-helper", "qa-tools", "helper", 4, { parentKnown: false }),
     foreign("fl-devops", "otro-plugin", "software-devops", 5, { model: "qwen3:8b", modelVia: "ollama" }),

@@ -398,18 +398,17 @@ export function worldModel(s: SessionView, now: number): WorldModel {
 // the session.
 // ---------------------------------------------------------------------------------------------
 
-/** One agent of a role island. Texts only: no id reaches the screen. */
+/** One agent of a role island, on one line. Texts only: no id reaches the screen. */
 export interface CardAgent {
   mark: Mark;
   /** «14:32 · En ejecución». */
   head: string;
-  /** «Lo lanzó Main», or that it is not known. */
-  launcher: string;
-  /** «Claude · sonnet-5-5»: the tool and the model it used. */
-  run: string;
-  /** «Pidió opus», or «Pidió opus, usó sonnet-5-5» when `warn`; null when the call named no model. */
-  asked: string | null;
-  warn: boolean;
+  /** The model it used; «Pidió opus, usó sonnet-5-5» when `warnModel`; «sin dato de modelo» without one. */
+  model: string;
+  warnModel: boolean;
+  /** Null when the note above the list already says it; else «Lo lanzó Coder», or that it is not known. */
+  launcher: string | null;
+  warnLauncher: boolean;
 }
 
 export const CARD_AGENTS_MAX = 8;
@@ -436,6 +435,8 @@ export interface IslandCardModel {
   skillsPartial: boolean;
   /** The agents of a role island, newest first, at most `CARD_AGENTS_MAX`; empty on Main. */
   agents: CardAgent[];
+  /** Said once above them: the tool and, when most of the listed ones share it, who launched them. */
+  agentsNote: string;
   moreAgents: number;
 }
 
@@ -480,31 +481,54 @@ function skillNames(...lists: (readonly string[] | undefined)[]): string[] {
   return [...out].sort();
 }
 
-/**
- * Who launched an agent, as far as the data says: its parent may have left the snapshot, and it is never turned into
- * Main. Only one step up is read, so a loop in bad data cannot hang it.
- */
-function launcherText(s: SessionView, a: AgentView): string {
-  const unknown = "No sé quién lo lanzó";
-  if (a.parentKnown === false || !a.parentId || a.parentId === a.id) return unknown;
-  if (a.parentId === "main") return "Lo lanzó Main";
-  const parent = agentOf(s, a.parentId);
-  return parent ? `Lo lanzó ${parent.role.label}` : "Lo lanzó un agente que ya no está";
+/** Whether the chain of parents comes back to the agent: bad data, so none of those links is trusted. */
+function inLoop(s: SessionView, a: AgentView): boolean {
+  const seen = new Set<string>();
+  for (let id = a.parentId; id && !seen.has(id); id = agentOf(s, id)?.parentId ?? null) {
+    if (id === a.id) return true;
+    seen.add(id);
+  }
+  return false;
 }
 
-function cardAgent(s: SessionView, a: AgentView): CardAgent {
-  const { mark, statusText } = stateOf(s, markOf(a.activity), a.activity);
-  const used = shortModel(a.model);
-  const asked = shortModel(a.askedModel);
-  const warn = a.modelDiffers === true && asked !== null && used !== null;
-  return {
-    mark,
-    head: `${hhmm(a.startedAt)} · ${statusText}`,
-    launcher: launcherText(s, a),
-    run: `${toolLabel(s)} · ${used ?? "sin dato de modelo"}`,
-    asked: asked === null ? null : warn ? `Pidió ${asked}, usó ${used}` : `Pidió ${asked}`,
-    warn,
-  };
+/** Who launched an agent, as far as the data says: `by` is null when it does not, and it is never turned into Main. */
+function launcherOf(s: SessionView, a: AgentView): { by: string | null; text: string } {
+  if (a.parentKnown === false || !a.parentId || inLoop(s, a)) return { by: null, text: "No sé quién lo lanzó" };
+  const by = a.parentId === "main" ? "Main" : (agentOf(s, a.parentId)?.role.label ?? null);
+  return { by, text: by === null ? "Lo lanzó un agente que ya no está" : `Lo lanzó ${by}` };
+}
+
+/**
+ * The lines of a role's agents and the note above them. Who launched most of the listed ones is said once, and only
+ * of them: the others say their own, and the ones left out of the list are not spoken for.
+ */
+function cardAgents(s: SessionView, listed: AgentView[], more: number): { agentsNote: string; agents: CardAgent[] } {
+  const launchers = listed.map((a) => launcherOf(s, a));
+  const count = (by: string): number => launchers.filter((l) => l.by === by).length;
+  const common = launchers.find((l) => l.by !== null && count(l.by) * 2 > listed.length)?.by ?? null;
+  let agentsNote = toolLabel(s);
+  if (common !== null) {
+    const one = listed.length === 1;
+    const who = more > 0 ? (one ? "A este lo lanzó" : "A estos los lanzó") : one ? "Lo lanzó" : "Los lanzó";
+    agentsNote += ` · ${who} ${common}${count(common) < listed.length ? ", salvo donde se aclara" : ""}`;
+  }
+  const agents = listed.map((a, i): CardAgent => {
+    const { mark, statusText } = stateOf(s, markOf(a.activity), a.activity);
+    const used = shortModel(a.model);
+    const asked = shortModel(a.askedModel);
+    const warnModel = a.modelDiffers === true && asked !== null && used !== null;
+    const unused = asked === null ? "sin dato de modelo" : `sin dato de modelo (pidió ${asked})`;
+    const { by, text } = launchers[i]!;
+    return {
+      mark,
+      head: `${hhmm(a.startedAt)} · ${statusText}`,
+      model: warnModel ? `Pidió ${asked}, usó ${used}` : (used ?? unused),
+      warnModel,
+      launcher: common !== null && by === common ? null : text,
+      warnLauncher: by === null,
+    };
+  });
+  return { agentsNote, agents };
 }
 
 /** What the card of an island shows, or null when the island is not in the session (Main always is). Hubs have no card. */
@@ -520,7 +544,7 @@ export function islandCard(s: SessionView | null, islandId: string, now: number)
     return {
       islandId, title: m.name, mark: m.mark, statusText: m.statusText, timeText: m.timeText, tokensText: m.tokensText,
       kind: defs ? "main" : "nodef", plugin: null, agentName: null, retired: null, usedModel: modelLabel(a?.model), skills: skillNames(a?.skills),
-      skillsPartial: skillsInformed && (a?.tokens.partial ?? false), agents: [], moreAgents: 0, ...tool,
+      skillsPartial: skillsInformed && (a?.tokens.partial ?? false), agents: [], agentsNote: "", moreAgents: 0, ...tool,
     };
   }
   const m = w.islands.find((i) => i.agentId === islandId);
@@ -541,7 +565,7 @@ export function islandCard(s: SessionView | null, islandId: string, now: number)
     kind: !defs ? "nodef" : plugin ? "plugin" : "builtin", plugin, agentName: name, usedModel: modelLabel(rep.model),
     retired: plugin === "gaisser-agents" ? (RETIRED.get(name) ?? null) : null,
     skills: skillNames(rt?.skills, ...group.map((a) => a.skills)), skillsPartial: skillsInformed && (rt?.tokensPartial ?? false),
-    agents: newest.map((a) => cardAgent(s, a)), moreAgents: calls - newest.length, ...tool,
+    ...cardAgents(s, newest, calls - newest.length), moreAgents: calls - newest.length, ...tool,
   };
 }
 
@@ -624,11 +648,18 @@ const VOICE_KEYS: Record<string, VoiceKey> = {
 };
 
 /** The voice of a role key: lowercase, without the `software-` prefix; anything unknown is `general`. */
+/** The core's labels that a key does not spell by itself (`unlisted` in its roles). */
+const CORE_LABELS: Readonly<Record<string, string>> = {
+  "main/externo": "Main (rol externo)", // a subagent called «main»: it never takes Main's key
+  claude: "Claude (agente)",
+};
+
 /**
  * A readable name from a raw role key, for a destination not yet resolved to an agent: `software-test-engineer` →
  * `Test Engineer`. Another plugin's one says whose it is, as the core labels it: `otro:tester` → `Tester (otro)`.
  */
 export function roleKeyLabel(roleKey: string): string {
+  if (Object.hasOwn(CORE_LABELS, roleKey)) return CORE_LABELS[roleKey]!;
   const parts = roleKey.split(":");
   const plugin = parts.length > 1 && !OWN_PLUGINS.includes(parts[0]!) ? parts[0] : null;
   const last = parts[parts.length - 1]!;
@@ -809,7 +840,9 @@ export function chatLine(ev: StoryEvent, s: SessionView): ChatLine {
           .filter((a) => a.id !== "main" && a.role.key === ev.toRole && a.startedAt >= ev.atMs - 5_000)
           .sort((a, b) => a.startedAt - b.startedAt || a.id.localeCompare(b.id))[0];
       const ask = VOICES[voiceOf(dest?.role.key ?? ev.toRole)].ask;
-      body = fill(pick(DELEGATED, ev), { To: dest ? agentName(dest, toolLabel(s)) : roleKeyLabel(ev.toRole), ask });
+      // not there yet: an earlier agent of the same role already carries the core's label for it
+      const label = dest ? agentName(dest, toolLabel(s)) : s.agents.find((a) => a.id !== "main" && a.role.key === ev.toRole)?.role.label;
+      body = fill(pick(DELEGATED, ev), { To: label ?? roleKeyLabel(ev.toRole), ask });
       break;
     }
     case "handback": {
