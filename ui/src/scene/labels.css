@@ -34,3 +34,22 @@
   max-width: min(336px, 43vw);
   font-size: 14px;
 }
+
+/* ADR 0044: without room a sign says less: its name, then only its state. */
+.voxel-label[data-level="short"] .voxel-label-meta,
+.voxel-label[data-level="mark"] :is(.voxel-label-title, .voxel-label-meta) { display: none; }
+
+.voxel-label[data-level="mark"] {
+  grid-template-columns: 1fr;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+}
+
+.voxel-label-line {
+  position: absolute;
+  height: 1px;
+  background: var(--bg);
+  transform-origin: 0 0;
+}

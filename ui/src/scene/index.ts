@@ -1,6 +1,6 @@
 import {
   ACESFilmicToneMapping, BoxGeometry, Color, DirectionalLight, DynamicDrawUsage, FogExp2,
-  HemisphereLight, InstancedMesh, Matrix4, MathUtils, MeshBasicMaterial, PerspectiveCamera, Ray, Raycaster, Scene, Spherical, SRGBColorSpace,
+  HemisphereLight, InstancedMesh, Matrix4, MathUtils, MeshBasicMaterial, PerspectiveCamera, Raycaster, Scene, Spherical, SRGBColorSpace,
   Vector2, Vector3, Vector4, WebGLRenderer,
 } from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
@@ -40,8 +40,12 @@ import {
   autoOrbitAngle, eventProgress, islandLift, markDim, markEvent, markLift, markMoving, quantize, routeLift, TRAVEL_MS,
   worldClocks, type MarkState,
 } from "./voxel-motion";
+import {
+  contains, convexHull, outlineOf, overlaps, projectPoints, SIGN_DONE, SIGN_IDLE, SIGN_KEEP, SIGN_WORK, type IslandShape, type Outline, type Rect,
+} from "./voxel-labels";
+import { createSigns, type SignOrder } from "./voxel-signs";
 import { createLife } from "./voxel-life";
-import { createAgents } from "./voxel-agents";
+import { agentState, createAgents } from "./voxel-agents";
 import { createEvents } from "./voxel-events";
 
 const BUILD = 860;
@@ -54,6 +58,8 @@ const TRAVEL = TRAVEL_MS;
 // ≈1.32 s in release, F11 measured ~30 ms more there): ~130 ms under 1.45 s. It takes off with the bridge at 6/33.
 const LAUNCH = 150;
 const PULSE = 610;
+/** Without moving for this long, the camera stopped: the signs settle. */
+const SIGNS_SETTLE_MS = 180;
 /** F10d: frame wait while an event runs (60 fps). */
 const EVENT_WAIT = 1000 / 60 - 3;
 const FLIGHT_MS = 800;
@@ -65,7 +71,6 @@ const WORLD_PHASE_HZ = 12;
 // Let rAF pick the closest upcoming refresh. The deadline stays on the original cadence grid.
 const FRAME_LEAD_MS = 8;
 const clamp = (n: number) => Math.min(1, Math.max(0, n));
-const statusSymbol = { work: "●", wait: "○", done: "✓" } as const;
 // fixes-a: a worker that does not answer by then is dropped and the world is built on the main thread.
 const BOOT_TIMEOUT_MS = 15000;
 /** N2: the most a pointer may travel between press and release for the click to count as a click. */
@@ -141,15 +146,6 @@ const controls = new WeakMap<WorldApi, { diagnostics(): Diagnostics }>();
 
 export function voxelDiagnostics(world: WorldApi): Diagnostics | undefined {
   return controls.get(world)?.diagnostics();
-}
-
-interface Label {
-  root: HTMLElement;
-  title: HTMLElement;
-  meta: HTMLElement;
-  mark: HTMLElement;
-  width: number;
-  height: number;
 }
 
 /** HUD zones the DOM labels dodge. N7: `button.voxel-edge` are the edge arrows (tramo A). */
@@ -319,7 +315,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   const relayTimes: { fresh: number[]; existing: number[] } = { fresh: [], existing: [] };
   let clocks = worldClocks(0, false, { world: true, agents: true });
   const routes = new Map<string, Route>();
-  const labels = new Map<string, Label>();
+  const signs = createSigns(overlay);
   const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
   const pulsesUntil = new Map<string, { end: number; outbound: boolean }>();
   const queued: Relay[] = [];
@@ -334,8 +330,16 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   let scheduledSlot: number | "idle" | undefined;
   let labelsVisible = !(import.meta.env.DEV && captureParams?.get("labels") === "0");
   let worldDirty = true, treeDirty = true, labelsDirty = true;
-  let packets = 0, pulses = 0, expansions = 0, calls = 0, voxels = 0, frames = 0, buildMs = 0, overlap = 0;
-  let layoutMs = 0, hiddenLabels = 0;
+  let packets = 0, pulses = 0, expansions = 0, calls = 0, voxels = 0, frames = 0, buildMs = 0;
+  let layoutMs = 0;
+  // The signs (voxel-labels.ts): the outline of each recipe, where the islands are on screen, and what the pointer is over.
+  // `signsSettle`: what they say or the room for them changed, or the camera stopped, so they may look for a better place.
+  const outlines = new Map<RecipeId, Outline>();
+  const screenMatrix = new Matrix4();
+  let signShapes = new Map<string, IslandShape>();
+  let signView: number[] = [];
+  let signsSettle = true, settleTimer = 0, labelMs = 0;
+  let hovered: string | null = null, pickedIsland: string | null = null;
   let measureBuild = false;
   let mode: "overview" | "manual" | "island" = "overview";
   let selectedIsland: string | null = null;
@@ -346,7 +350,6 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   let tripBase: CameraPose = { target: new Vector3(), offset: new Vector3() };
   let tripSwapped = false, tripJustSwapped = false, tripSkipDraw = false, tripPrepMs = 0, tripSwapMs = 0;
   let tripFocus: { id: string | null } | null = null;
-  const tripMeasured = new Set<string>();
   const tripStats = { phase: "idle" as TripState["phase"] | "idle", cover: 0, dir: 0, swaps: 0, swapCover: -1, lastHoldMs: 0, frames: 0,
     swapSections: {} as Record<string, number>, log: [] as Record<string, number | string>[] };
   const recipeOf = (agent: IslandModel) => recipes.get(isHub(agent.agentId) ? HUB_RECIPE : recipeId(agent.roleKey, agent.agentId === "main"))!;
@@ -401,40 +404,12 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   const shownLevel = (id: string): "near" | "mid" | "far" | undefined => meshes.ready(id) ? meshes.level(id) : "far";
 
   function showLabel(agent: IslandModel): void {
-    let label = labels.get(agent.agentId);
     const main = agent.agentId === model?.main.agentId;
-    if (!label) {
-      const root = document.createElement("div");
-      root.className = "voxel-label";
-      root.dataset.agentId = agent.agentId;
-      root.dataset.main = String(main);
-      // N1 ciclo 2: out of layout until placeLabels first measures it (its text shaping costs 2-4 ms in the add that brings it)
-      root.style.display = "none";
-      const title = document.createElement("span");
-      title.className = "voxel-label-title";
-      const meta = document.createElement("span");
-      meta.className = "voxel-label-meta";
-      const mark = document.createElement("span");
-      mark.className = "voxel-label-mark";
-      mark.setAttribute("aria-hidden", "true");
-      root.append(mark, title, meta);
-      overlay.append(root);
-      label = { root, title, meta, mark, width: 0, height: 0 };
-      labels.set(agent.agentId, label);
-    }
     const title = main ? model!.title : agent.name;
     const meta = main
       ? [model!.elapsedText, model!.stage, model!.archived ? `+${model!.archived} archivadas` : null].filter(Boolean).join(" · ")
       : `${agent.timeText} · ${agent.tokensText}`;
-    if (title !== label.title.textContent || meta !== label.meta.textContent || label.root.dataset.mark !== agent.mark) {
-      label.title.textContent = title;
-      label.meta.textContent = meta;
-      label.mark.textContent = statusSymbol[agent.mark];
-      label.root.dataset.mark = agent.mark;
-      label.root.setAttribute("aria-label", `${title}, ${agent.statusText}, ${meta}`);
-      label.width = 0;
-      labelsDirty = true;
-    }
+    if (signs.show(agent.agentId, { title, meta, mark: agent.mark, statusText: agent.statusText, main })) labelsDirty = true;
   }
 
   /** The points a44cc42 would have framed for this session: the budget of the overview (voxel-layout.ts, chooseOverview). */
@@ -575,73 +550,81 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     applyPose({ target: orbit.target.clone(), offset: new Vector3().setFromSpherical(offset) });
   }
 
-  function placeLabels(): void {
-    const boxes: DOMRect[] = [];
-    const offset = canvas.getBoundingClientRect();
-    const reserved = Array.from(overlay.parentElement?.querySelectorAll(RESERVED) ?? [])
-      .map((box) => box.getBoundingClientRect())
-      .filter(({ width, height }) => width > 0 && height > 0)
-      .map(({ left, top, width, height }) => new DOMRect(left - offset.left, top - offset.top, width, height));
-    overlap = 0;
-    hiddenLabels = 0;
-    const ordered = [...islands.values()].sort((a, b) => labelPriority(a) - labelPriority(b));
-    function labelPriority(island: Island): number {
-      const id = island.model.agentId;
-      return id === model?.main.agentId ? 0 : id === model?.activeAgentId ? 1 : id === focus ? 2 : island.model.mark === "done" ? 4 : 3;
-    }
-    for (const island of ordered) {
-      // N1: a hub has no label (it still hides what stands behind it, below)
-      if (island.hub !== null) continue;
-      const label = labels.get(island.model.agentId)!;
-      const { root } = label;
-      root.style.visibility = "hidden";
-      if (!labelsVisible || !shown(island) || (island.building !== null && performance.now() - island.building < BUILD * 0.6)) continue;
-      const labelClearance = import.meta.env.DEV && preview ? 5 : 1.15;
-      const anchor = new Vector3(island.center.x, island.recipe.top + labelClearance + liftOf(island.model.agentId), island.center.z);
-      project.copy(anchor).project(camera);
-      if (Math.abs(project.x) > 0.96 || Math.abs(project.y) > 0.95 || Math.abs(project.z) > 1) continue;
-      const direction = anchor.sub(camera.position);
-      const distance = direction.length();
-      const ray = new Ray(camera.position, direction.normalize());
-      if ([...islands.values()].some((other) => other !== island && shown(other)
-        && hitIsland(ray, raised(other), distance, islandCut(other, performance.now())) < distance)) {
-        hiddenLabels++;
-        continue;
-      }
-      const x = (project.x + 1) * width / 2;
-      const y = (1 - project.y) * height / 2;
-      root.style.display = "";
-      if (!label.width) {
-        label.width = root.offsetWidth;
-        label.height = root.offsetHeight;
-      }
-      const above = -label.height - 6;
-      const stagger = Math.max(32, Math.round(label.width * 0.42));
-      const row = label.height + 8;
-      const candidates = [[0, above], [stagger, above], [-stagger, above], [0, 6],
-        [stagger, 6], [-stagger, 6], [0, above - row], [0, 6 + row]];
-      let placed = false;
-      for (const [dx, dy] of candidates) {
-        const left = Math.round(Math.min(width - label.width - 6, Math.max(6, x - label.width / 2 + dx)));
-        const top = Math.round(Math.min(height - label.height - 6, Math.max(6, y + dy)));
-        if (left < 6 || top < 6) continue;
-        const box = new DOMRect(left - 3, top - 3, label.width + 6, label.height + 6);
-        if ([...boxes, ...reserved].some((b) => intersects(box, b))) continue;
-        root.style.left = `${left}px`;
-        root.style.top = `${top}px`;
-        root.style.visibility = "";
-        boxes.push(box);
-        placed = true;
-        break;
-      }
-      if (!placed) hiddenLabels++;
-    }
-    overlap = boxes.reduce((pairs, a, i) => pairs + boxes.slice(i + 1).filter((b) => intersects(a, b)).length, 0);
-    labelsDirty = false;
+  /** What the signs see of an island: its outline on screen, from the few points worked out at boot. */
+  function shapeOf(island: Island, view: ArrayLike<number>): IslandShape {
+    const { recipe, center, model: { agentId } } = island;
+    const at = { x: center.x, y: center.y + liftOf(agentId), z: center.z };
+    const outline = outlines.get(recipe.id) ?? outlines.set(recipe.id, outlineOf(recipe.blocks)).get(recipe.id)!;
+    return {
+      id: agentId, depth: camera.position.distanceTo(center),
+      hull: convexHull(projectPoints(outline.points, at, view, width, height)),
+      parts: () => outline.parts.map((part) => convexHull(projectPoints(part, at, view, width, height))),
+    };
   }
 
-  function intersects(a: DOMRect, b: DOMRect): boolean {
-    return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+  /** Whether an island asks the user for something: it, or one of its persons. */
+  const asks = (agent: IslandModel): boolean => agentState(agent).bang || agent.people.some((person) => agentState(person).bang);
+
+  /** How much a sign holds its place (voxel-labels.ts) and its turn to choose. */
+  function signOrder(shapes: ReadonlyMap<string, IslandShape>): SignOrder[] {
+    const cardOpen = (overlay.parentElement?.querySelector<HTMLElement>(".voxel-card")?.offsetWidth ?? 0) > 0;
+    const chosen = new Set([focus, mode === "island" ? selectedIsland : null, cardOpen ? pickedIsland : null]);
+    const now = performance.now();
+    const out: (SignOrder & { turn: number })[] = [];
+    for (const [id, island] of islands) {
+      const shape = shapes.get(id);
+      // N1: a hub has no sign (the others dodge it as an island)
+      if (island.hub !== null || !shape || (island.building !== null && now - island.building < BUILD * 0.6)) continue;
+      const { mark } = island.model;
+      const turn = id === model?.main.agentId ? 0 : chosen.has(id) ? 1 : asks(island.model) ? 2 : id === model?.activeAgentId && mark === "work" ? 3
+        : mark === "work" ? 4 : mark === "wait" ? 5 : 6;
+      const group = turn < 3 ? SIGN_KEEP : mark === "work" ? SIGN_WORK : mark === "wait" ? SIGN_IDLE : SIGN_DONE;
+      project.set(island.center.x, island.recipe.top + liftOf(id), island.center.z).project(camera);
+      out.push({ id, group, turn, x: (project.x + 1) * width / 2 });
+    }
+    return out.sort((a, b) => a.turn - b.turn);
+  }
+
+  /** The HUD zones that the signs dodge, in pixels of the canvas. */
+  function hudBoxes(): Rect[] {
+    const offset = canvas.getBoundingClientRect();
+    return Array.from(overlay.parentElement?.querySelectorAll(RESERVED) ?? [], (el) => el.getBoundingClientRect())
+      .filter((box) => box.width > 0 && box.height > 0)
+      .map((box) => ({ left: box.left - offset.left, top: box.top - offset.top, right: box.right - offset.left, bottom: box.bottom - offset.top }));
+  }
+
+  function placeLabels(): void {
+    labelsDirty = false;
+    signShapes = new Map();
+    if (!labelsVisible) {
+      signs.hideAll();
+      return;
+    }
+    const started = performance.now();
+    const view = screenMatrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse).elements;
+    const moving = view.some((value, i) => value !== signView[i]);
+    if (moving) signView = [...view];
+    for (const [id, island] of islands) if (shown(island)) signShapes.set(id, shapeOf(island, view));
+    signs.place({
+      width, height, panels: hudBoxes(), islands: [...signShapes.values()], order: signOrder(signShapes), opened: hovered,
+      mode: signsSettle ? "settle" : moving ? "moving" : "still",
+    });
+    signsSettle = false;
+    // Once the camera stops, the signs settle: with no frame of its own.
+    if (moving) {
+      window.clearTimeout(settleTimer);
+      settleTimer = window.setTimeout(() => {
+        signsSettle = labelsDirty = true;
+        if (!raf && !minimized && !document.hidden && !trip) placeLabels();
+      }, SIGNS_SETTLE_MS);
+    }
+    labelMs = performance.now() - started;
+  }
+
+  /** How many pairs of signs overlap: none, or it is a bug. */
+  function signOverlap(): number {
+    const boxes = [...signs.stats().placed.values()].map(({ box }) => box);
+    return boxes.reduce((pairs, a, i) => pairs + boxes.slice(i + 1).filter((b) => overlaps(a, b)).length, 0);
   }
 
   function islandCut({ building, recipe }: Island, now: number): number {
@@ -674,11 +657,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
 
   /** The island under a point: a visible sign first, then the nearest island hit; a team hub gives null. */
   function pickIslandAt(clientX: number, clientY: number): string | null {
-    for (const [id, { root }] of labels) {
-      if (root.style.display === "none" || root.style.visibility === "hidden") continue;
-      const box = root.getBoundingClientRect();
-      if (clientX >= box.left && clientX <= box.right && clientY >= box.top && clientY <= box.bottom) return id;
-    }
+    const sign = signs.at(clientX, clientY);
+    if (sign !== null) return sign;
     const picked = islandAt(clientX, clientY);
     return picked && picked.hub === null ? picked.model.agentId : null;
   }
@@ -692,8 +672,28 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     if (!down || trip || pickListeners.length === 0 || event.button !== 0 || event.shiftKey || event.ctrlKey || event.metaKey) return;
     if (Math.hypot(event.clientX - down.x, event.clientY - down.y) > PICK_SLOP) return;
     const id = pickIslandAt(event.clientX, event.clientY);
-    if (id !== null) for (const cb of pickListeners) cb(id, null);
+    if (id === null) return;
+    pickedIsland = id;
+    signsSettle = true;
+    for (const cb of pickListeners) cb(id, null);
   });
+
+  // ADR 0044: what a sign left out shows under the pointer, over the sign or over its island. Only the DOM changes: no frame.
+  function hover(id: string | null): void {
+    if (hovered === id) return;
+    hovered = id;
+    labelsDirty = true;
+    if (!raf && meshReady && !minimized && !document.hidden && !trip) placeLabels();
+  }
+  canvas.addEventListener("pointermove", (event) => {
+    if (event.buttons !== 0 || trip) return;
+    const sign = signs.at(event.clientX, event.clientY);
+    if (sign !== null) return hover(sign);
+    const rect = canvas.getBoundingClientRect(), x = event.clientX - rect.left, y = event.clientY - rect.top;
+    const under = [...signShapes.values()].filter((shape) => contains(shape.hull, x, y)).sort((a, b) => a.depth - b.depth)[0];
+    hover(under && !isHub(under.id) ? under.id : null);
+  });
+  canvas.addEventListener("pointerleave", () => hover(null));
 
   function cancelFollow(): void {
     window.clearTimeout(followTimer);
@@ -1407,6 +1407,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     const previousFocus = model?.activeAgentId;
     if (!same) {
       islands.clear();
+      signs.reset();
+      pickedIsland = hovered = null;
       routes.clear();
       queued.length = 0;
       pulsesUntil.clear();
@@ -1429,11 +1431,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       marks.delete(id);
       if (island) geometryChanged = true;
     }
-    for (const [id, label] of labels) {
-      if (desiredIds.has(id)) continue;
-      label.root.remove();
-      labels.delete(id);
-    }
+    signs.keep(desiredIds);
     const animatedNow = ambient && fps > 0 && !reduced.matches && !minimized;
     const remaining = [...desired];
     if (adopted) {
@@ -1479,7 +1477,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       worldDirty = treeDirty = true;
       measureBuild = true;
     }
-    if (marksChanged) worldDirty = true;
+    if (marksChanged) worldDirty = labelsDirty = signsSettle = true;
     const cameraChanged = geometryChanged || previousFocus !== next?.activeAgentId;
     if (mode === "island" && !islands.has(selectedIsland ?? "")) mode = "overview";
     if (cameraChanged && (mode === "overview" || (import.meta.env.DEV && useCapturePose))) aim(!same, same);
@@ -1487,7 +1485,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     if (adopted) tripStats.swapSections = laps;
     if (geometryChanged) {
       syncCamera();
-      labelsDirty = true;
+      labelsDirty = signsSettle = true;
       layoutMs += performance.now() - started;
     }
     if (cameraChanged || marksChanged) {
@@ -1569,24 +1567,11 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     tripStats.swapCover = 1;
     preloader.take(next.sessionId);
     tripLayout = null;
-    tripMeasured.clear();
     applyWorld(next, layout);
     if (tripFocus) api.focus(tripFocus.id);
     tripFocus = null;
     if (import.meta.env.DEV) (window as unknown as { __aoScene?: { onSwap?: () => void } }).__aoScene?.onSwap?.();
     tripSwapMs = performance.now() - began;
-  }
-
-  /** Measures the signs never shown, `count` per frame, so the first visible frame does not pay for their text. */
-  function measureLabels(count: number): void {
-    const todo = [...labels].filter(([id, { width }]) => !tripMeasured.has(id) && !width).slice(0, count);
-    for (const [, { root }] of todo) root.style.display = "";
-    for (const [id, label] of todo) {
-      label.width = label.root.offsetWidth;
-      label.height = label.root.offsetHeight;
-      label.root.style.display = "none";
-      tripMeasured.add(id);
-    }
   }
 
   function tripFrame(now: number): boolean {
@@ -1596,9 +1581,9 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       // Cold: the layout is worked out in slices of 4 ms during out and hold; late in the hold it is finished at once.
       const layout = layoutFor(tripWorld!, now - holdStart > TRAVEL_HOLD_MAX_MS - 300 ? Infinity : TRAVEL_PREP_SLICE_MS);
       if (layout && now >= holdStart) swapWorld(layout, now);
-    } else measureLabels(TRAVEL_LABELS_PER_FRAME);
+    } else signs.measure(signs.unmeasured().slice(0, TRAVEL_LABELS_PER_FRAME)); // so the first visible frame does not pay for their text
     tripPrepMs = performance.now() - prep - tripSwapMs;
-    const ready = tripSwapped && meshes.stageStats().hidden.length === 0 && pendingWalks().length === 0 && [...labels].every(([id, { width }]) => width > 0 || tripMeasured.has(id));
+    const ready = tripSwapped && meshes.stageStats().hidden.length === 0 && pendingWalks().length === 0 && signs.unmeasured().length === 0;
     const state = tripPhase(t, now, ready);
     if (state.phase === "in" && tripStats.phase !== "in") tripStats.lastHoldMs = now - holdStart;
     tripStats.phase = state.phase;
@@ -1740,7 +1725,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     if (w === width && h === height) return;
     width = w;
     height = h;
-    for (const label of labels.values()) label.width = 0;
+    signs.forgetSizes();
+    signsSettle = true;
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.25));
     renderer.setSize(width, height, false);
     camera.aspect = width / height;
@@ -1807,6 +1793,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       }
       if (focus === id) return;
       focus = id;
+      signsSettle = true;
       lastSceneActivityAt = performance.now();
       labelsDirty = true;
       followSpeaker();
@@ -1828,7 +1815,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       else schedule();
     },
     requestRender() {
-      labelsDirty = true; // N2: the signs dodge the island card, so one frame must place them again
+      labelsDirty = signsSettle = true; // N2: the signs dodge the island card, so one frame must place them again
       schedule();
     },
     onPick(cb) { pickListeners.push(cb); },
@@ -1842,8 +1829,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
         agentId: agent.agentId, recipeId: recipe.id, height: recipe.top - recipe.bottom,
         x: center.x, z: center.z, radius: recipe.radius,
       })),
-      overlap,
-      hiddenLabels,
+      overlap: signOverlap(),
+      hiddenLabels: signs.stats().noRoom.size,
       accentPct: voxels ? visibleWork / voxels * 100 : 0,
       atmosphere,
       terraceGapPx: terraceGap(),
@@ -1872,6 +1859,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       life.dispose();
       agents.dispose();
       events.dispose();
+      window.clearTimeout(settleTimer);
     }
   });
   if (debug) initVoxelDebug(debug, api, () => voxelDiagnostics(api));
@@ -1911,8 +1899,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   // N1: labels are born hidden (display:none), which does not request the web font, so ask for Monocraft
   // explicitly; widths measured with the fallback font are reset once it has loaded
   void Promise.all([document.fonts.ready, document.fonts.load('1em "Monocraft"').catch(() => [])]).then(() => {
-    for (const label of labels.values()) label.width = 0;
-    labelsDirty = true;
+    signs.forgetSizes();
+    labelsDirty = signsSettle = true;
     schedule();
   });
   resize();
@@ -1992,7 +1980,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       // fixes-e: the other recipes' walkable cells (~25 ms each) here too, not on the first frame of an add.
       for (const recipe of recipes.values()) if (recipe.id !== HUB_RECIPE) agents.warm(recipe);
       // N1 ciclo 2: the terrace order of every recipe (bridges) here too, not on the add that brings a hub and its first agent.
-      for (const recipe of recipes.values()) { warmTerraceOrder(recipe); life.warm(recipe); }
+      for (const recipe of recipes.values()) { warmTerraceOrder(recipe); life.warm(recipe); outlines.set(recipe.id, outlineOf(recipe.blocks)); }
       uploadTextures();
       // fixes-e: the other recipes go up a few MB per frame behind whatever an island is waiting for; Main is up already.
       if (!qaStageAll && qaPrefetch) meshes.prefetch(recipes.values());
@@ -2162,6 +2150,24 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     failedMesh(String(error));
   }
   if (import.meta.env.DEV) {
+    /** The corners of the first and the last block of each column of a recipe: every other one is between them. */
+    const ends = new WeakMap<MeshedRecipe, Float64Array>();
+    const columnEnds = (recipe: MeshedRecipe): Float64Array => {
+      const known = ends.get(recipe);
+      if (known) return known;
+      const columns = new Map<string, [number, number]>();
+      const { blocks } = recipe;
+      for (let i = 0; i < blocks.length; i += 4) {
+        const key = `${blocks[i]},${blocks[i + 2]}`, low = blocks[i + 1] - blocks[i + 3] / 2, high = blocks[i + 1] + blocks[i + 3] / 2;
+        const at = columns.get(key);
+        columns.set(key, at ? [Math.min(at[0], low), Math.max(at[1], high)] : [low, high]);
+      }
+      const all = [...columns].flatMap(([key, tops]) => {
+        const [x, z] = key.split(",").map(Number);
+        return tops.flatMap((y) => [-0.5, 0.5].flatMap((dx) => [-0.5, 0.5].flatMap((dz) => [x + dx, y, z + dz])));
+      });
+      return ends.set(recipe, Float64Array.from(all)).get(recipe)!;
+    };
     if (pose !== null && !useCapturePose) console.warn(`pose desconocida: ${pose}`);
     (window as unknown as { __aoScene?: unknown }).__aoScene = {
       pose: pose ?? "overview",
@@ -2169,6 +2175,14 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       setMinimized: api.setMinimized,
       islandAt: (x: number, y: number) => islandAt(x, y)?.model.agentId ?? null, // N2: the tests find a team hub on screen
       setAtmosphere,
+      /** The convex outline on screen of each island, from its blocks and not from the few points of `outlines`: the tests measure the signs against it. */
+      silhouettes() {
+        const view = new Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse).elements;
+        return [...islands].filter(([, island]) => shown(island)).map(([id, { recipe, center, hub }]) => {
+          const points = projectPoints(columnEnds(recipe), { x: center.x, y: center.y + liftOf(id), z: center.z }, view, width, height);
+          return { id, hub: hub !== null, depth: camera.position.distanceTo(center), hull: convexHull(points) };
+        });
+      },
       focus: api.focus,
       relay: api.relay,
       setMotion,
@@ -2269,7 +2283,9 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
         // N1: the overview rule that was applied, the bridges the active relay flies, and where each island lands on screen
         framing,
         legs: activeLegs,
-        hiddenLabels,
+        hiddenLabels: signs.stats().noRoom.size,
+        labelMs,
+        signs: [...signs.stats().placed].map(([id, { level, slot, box, line }]) => ({ id, level, slot, box, line })),
         screens: [...islands.values()].filter((island) => island.hub === null).map((island) => {
           const xs: number[] = [], ys: number[] = [];
           for (const point of islandBounds(raised(island))) {
@@ -2298,7 +2314,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
         tints: TINTS,
         marks: Object.fromEntries([...marks].map(([id, state]) => [id, { ...state }])),
         accentPct: voxels ? visibleWork / voxels * 100 : 0,
-        overlap,
+        overlap: signOverlap(),
         camera: {
           mode, selectedIsland, focus,
           position: camera.position.toArray(), target: orbit.target.toArray(),
