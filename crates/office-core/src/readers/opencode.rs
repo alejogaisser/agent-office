@@ -25,6 +25,8 @@ const LOOK_MS: i64 = 2_000;
 const AGAIN_MS: i64 = 15_000;
 /// Without a sign for this long, an open turn is one that was cut: OpenCode ended before it could write it down.
 const QUIET_MS: i64 = 10 * 60_000;
+/// The ones of the base that are looked at, by their hour.
+const MAX_LISTED: usize = 512;
 const MAX_SESSIONS: usize = 64;
 /// More than the agents a session can show.
 const MAX_CHILDREN: usize = 256;
@@ -32,8 +34,12 @@ const MAX_CHILDREN: usize = 256;
 const MAX_UP: usize = 8;
 const MAX_MESSAGES: usize = 256;
 const MAX_PARTS: usize = 64;
+/// The bytes of a name that is kept. A longer one is none.
+const MAX_NAME: usize = 128;
+/// An hour in milliseconds is between these two: 1973 and 5138. In seconds or in microseconds it is not.
+const HOURS: std::ops::RangeInclusive<i64> = 100_000_000_000..=100_000_000_000_000;
 
-const ALLOWED: Allowed = &[
+pub(super) const ALLOWED: Allowed = &[
     ("sqlite_master", &["type", "name"]),
     (
         "session",
@@ -46,10 +52,12 @@ const ALLOWED: Allowed = &[
     ("part", &["message_id", "time_created", "time_updated", "data"]),
 ];
 
+/// What is too long is nothing, so its row does not stop the query.
 macro_rules! of_session {
     ($which:literal) => {
         concat!(
-            "select s.id, s.parent_id, s.directory, s.agent, s.time_created, s.time_updated, s.time_archived,
+            "select s.id, s.parent_id, case when octet_length(s.directory) <= 4096 then s.directory end,
+                case when octet_length(s.agent) <= 128 then s.agent end, s.time_created, s.time_updated, s.time_archived,
                 s.tokens_input, s.tokens_output, s.tokens_reasoning, s.tokens_cache_read, s.tokens_cache_write
              from session s where ",
             $which
@@ -70,32 +78,39 @@ macro_rules! fields {
 }
 
 const VERSION_2: &str = "select name from sqlite_master where type = 'table' and name = 'session_v2'";
-const ROOTS: &str = of_session!(
-    "s.time_archived is null and s.parent_id is null and s.time_updated between ?1 and ?2 order by s.time_updated desc limit ?3"
+/// The latest ones, by their own hour.
+const LISTED: &str = of_session!(
+    "s.time_archived is null and octet_length(s.id) <= 128 and (s.parent_id is null or octet_length(s.parent_id) <= 128)
+        order by s.time_updated desc limit ?1"
 );
-const CHILDREN: &str = of_session!(
-    "s.time_archived is null and s.parent_id is not null and s.time_updated between ?1 and ?2 order by s.time_updated desc limit ?3"
-);
-/// The ones whose own hour is old, or wrong, and that have a message of now.
-const BY_MESSAGE: &str = of_session!(
-    "s.time_archived is null and s.time_updated not between ?1 and ?2 and exists
-        (select 1 from message m where m.session_id = s.id and m.time_created between ?1 and ?2) limit ?3"
-);
-const BY_ID: &str = of_session!("s.id = ?1");
-/// A subagent from before, which is not read: what its session consumed is known to be short.
-const OLD_CHILD: &str = "select id from session where parent_id = ?1 and time_updated < ?2 limit 1";
+/// Whether something happened between two hours in the last message of a session, or in a part of it: while a tool runs
+/// only its part changes.
+const SIGN: &str = "select 1 from
+    (select case when octet_length(id) <= 128 then id end as id, time_created as at, time_updated as changed from message
+        where session_id = ?1 and time_created <= ?3 order by time_created desc, message.id desc limit 1) m
+    where m.at between ?2 and ?3 or m.changed between ?2 and ?3
+        or exists (select 1 from part p where p.message_id = m.id and p.time_updated between ?2 and ?3)";
+const BY_ID: &str = of_session!("s.id = ?1 and (s.parent_id is null or octet_length(s.parent_id) <= 128)");
+/// The subagents from before. What the ones that are not read consumed is known to be missing.
+const OLD_CHILDREN: &str = "select case when octet_length(id) <= 128 then id end from session
+    where parent_id = ?1 and time_updated < ?2 limit ?3";
 const MESSAGES: &str = concat!(
-    "select id, time_created, time_updated, ",
+    "select case when octet_length(id) <= 128 then id end, time_created, time_updated,
+        octet_length(data) <= 1048576 and octet_length(id) <= 128, ",
     fields!(
         "role", "modelID", "providerID", "agent", "finish", "error.name", "time.completed", "tokens.input", "tokens.output",
         "tokens.reasoning", "tokens.cache.read", "tokens.cache.write"
     ),
     " from message where session_id = ?1 order by time_created desc, id desc limit ?2"
 );
+/// The latest ones first. The hours are put in order alone, without the data, which can be big. `+` is so that SQLite
+/// does not copy all of it to look for them.
 const PARTS: &str = concat!(
-    "select time_created, time_updated, ",
+    "select q.time_created, q.time_updated, ",
     fields!("type", "tool", "state.status", "state.time.start", "state.time.end"),
-    " from part where message_id = ?1 order by time_created desc limit ?2"
+    " from (select distinct time_created as at, time_updated as changed from part where message_id = ?1
+            order by time_updated desc, time_created desc limit ?2) p
+        cross join part q on q.message_id = ?1 and +q.time_updated = p.changed and +q.time_created = p.at limit ?2"
 );
 
 /// A session of the base. It has no `Debug` on purpose, and neither has what it is made of: it has a folder.
@@ -117,6 +132,8 @@ struct Chat {
     cut: bool,
     /// Some subagent of it was not read, as far as it is known.
     fewer: bool,
+    /// It has messages and none could be read: nothing is said of it.
+    unread: bool,
 }
 
 struct Message {
@@ -125,6 +142,8 @@ struct Message {
     updated: i64,
     user: bool,
     agent: Option<String>,
+    /// It has the name of a model, also one that is not kept.
+    named: bool,
     model: Option<String>,
     via: Option<String>,
     tokens: Tokens,
@@ -141,6 +160,15 @@ enum End {
     /// The user cut it.
     Aborted,
     Failed,
+}
+
+/// A row of `message`.
+enum Seen {
+    Known(Message),
+    /// Too big to look at it.
+    Big,
+    /// It is not what this knows.
+    Odd,
 }
 
 struct Part {
@@ -242,21 +270,15 @@ fn base_path(own: Option<OsString>, data: Option<OsString>, home: Option<OsStrin
 
 fn chats(base: &mut Base, since: i64, limit: i64) -> Result<Vec<Chat>, Failure> {
     // if it is not the shape this knows, nothing of it is read
-    for sql in [VERSION_2, ROOTS, CHILDREN, BY_MESSAGE, BY_ID, OLD_CHILD, MESSAGES, PARTS] {
+    for sql in [VERSION_2, LISTED, SIGN, BY_ID, OLD_CHILDREN, MESSAGES, PARTS] {
         base.check(sql)?;
     }
-    let mut chats: Vec<Chat> = Vec::new();
-    let mut ids = HashSet::new();
-    let mut fewer = false;
-    for (sql, most) in [(ROOTS, MAX_SESSIONS), (CHILDREN, MAX_CHILDREN), (BY_MESSAGE, MAX_SESSIONS)] {
-        let found = base.rows(sql, (since, limit, most as i64), chat)?;
-        fewer |= sql != ROOTS && found.len() == most;
-        chats.extend(found.into_iter().flatten().filter(|chat| ids.insert(chat.id.clone())));
-    }
+    let (mut chats, fewer) = lately(base, since, limit)?;
     if chats.is_empty() && !base.rows(VERSION_2, (), |_| ())?.is_empty() {
         // only OpenCode 2 is used here
         return Err(Failure::Unknown);
     }
+    let mut ids: HashSet<String> = chats.iter().map(|chat| chat.id.clone()).collect();
     let mut new = 0;
     for _ in 0..MAX_UP {
         let parents: Vec<String> = chats[new..].iter().filter_map(|chat| chat.parent.clone()).collect();
@@ -268,17 +290,64 @@ fn chats(base: &mut Base, since: i64, limit: i64) -> Result<Vec<Chat>, Failure> 
             }
         }
     }
-    for chat in &mut chats {
-        let mut messages = base.rows(MESSAGES, (&chat.id, MAX_MESSAGES as i64), message)?;
-        chat.cut = messages.len() == MAX_MESSAGES || messages.iter().any(Option::is_none);
-        messages.reverse();
-        chat.messages = messages.into_iter().flatten().collect();
+    let (mut known, mut odd, mut unread) = (false, false, false);
+    let count = chats.len();
+    for (n, chat) in chats.iter_mut().enumerate() {
+        // three queries for each one that is left
+        let left = 3 * (count - n);
+        let (rows, all) = base.some_rows(MESSAGES, (&chat.id, MAX_MESSAGES as i64), left - 1, message)?;
+        let read = rows.len();
+        odd |= rows.iter().any(|row| matches!(row, Seen::Odd));
+        chat.messages = rows.into_iter().rev().filter_map(Seen::known).collect();
+        known |= !chat.messages.is_empty();
+        chat.cut = !all || read == MAX_MESSAGES || chat.messages.len() < read;
+        chat.unread = chat.messages.is_empty() && (read > 0 || !all);
         if let Some(last) = chat.last(limit).filter(|last| last.is_open()) {
-            chat.parts = base.rows(PARTS, (&last.id, MAX_PARTS as i64), part)?.into_iter().flatten().collect();
+            let (parts, all) = base.some_rows(PARTS, (&last.id, MAX_PARTS as i64), left - 2, part)?;
+            // without any, neither its sign nor its tool is known
+            chat.unread = parts.is_empty() && !all;
+            chat.parts = parts.into_iter().flatten().collect();
         }
-        chat.fewer = fewer || !base.rows(OLD_CHILD, (&chat.id, since), |_| ())?.is_empty();
+        unread |= chat.unread;
+        let (old, all) = base.some_rows(OLD_CHILDREN, (&chat.id, since, MAX_LISTED as i64), left - 3, |row| {
+            row.text(0).is_some_and(|id| ids.contains(id))
+        })?;
+        chat.fewer = fewer || !all || old.contains(&false);
+    }
+    if odd && !known {
+        return Err(Failure::Unknown);
+    }
+    if unread && chats.iter().all(|chat| chat.unread || chat.messages.is_empty()) {
+        return Err(Failure::Slow);
     }
     Ok(chats)
+}
+
+/// The sessions with something new since `since`, and whether there may be more subagents.
+fn lately(base: &mut Base, since: i64, limit: i64) -> Result<(Vec<Chat>, bool), Failure> {
+    let hours = |row: &Row<'_>| [4, 5].iter().all(|at| row.number(*at).is_some_and(|hour| HOURS.contains(&hour)));
+    let listed = base.rows(LISTED, (MAX_LISTED as i64,), |row| (hours(&row), chat(row)))?;
+    // the latest one says how this base writes the hours
+    if listed.first().is_some_and(|(right, _)| !right) {
+        return Err(Failure::Unknown);
+    }
+    let all = listed.len() < MAX_LISTED;
+    let (inside, outside): (Vec<_>, Vec<_>) =
+        listed.into_iter().filter_map(|(_, chat)| chat).partition(|chat| (since..=limit).contains(&chat.updated));
+    let (children, mut chats): (Vec<_>, Vec<_>) = inside.into_iter().partition(|chat| chat.parent.is_some());
+    // if nothing older was listed, there may be more after the last one
+    let fewer = children.len() > MAX_CHILDREN || !all && outside.iter().all(|chat| chat.updated > limit);
+    chats.truncate(MAX_SESSIONS);
+    chats.extend(children.into_iter().take(MAX_CHILDREN));
+    // the ones whose own hour is old, or wrong
+    for (n, chat) in outside.into_iter().take(MAX_SESSIONS).enumerate() {
+        // as many again are kept for what comes after
+        let (signs, _) = base.some_rows(SIGN, (&chat.id, since, limit), 2 * MAX_SESSIONS - n, |_| ())?;
+        if !signs.is_empty() {
+            chats.push(chat);
+        }
+    }
+    Ok((chats, fewer))
 }
 
 fn chat(row: Row<'_>) -> Option<Chat> {
@@ -297,6 +366,7 @@ fn chat(row: Row<'_>) -> Option<Chat> {
         parts: Vec::new(),
         cut: false,
         fewer: false,
+        unread: false,
     })
 }
 
@@ -317,6 +387,11 @@ impl Fields {
         self.0.get(at)?.as_str()
     }
 
+    /// A text that is kept, if it is not too long to be a name.
+    fn name(&self, at: usize) -> Option<&str> {
+        self.text(at).filter(|name| name.len() <= MAX_NAME)
+    }
+
     /// A number without a sign: an hour or a count.
     fn number(&self, at: usize) -> Option<u64> {
         let value = self.0.get(at)?;
@@ -329,8 +404,24 @@ impl Fields {
     }
 }
 
-fn message(row: Row<'_>) -> Option<Message> {
-    let fields = Fields::of(&row, 3)?;
+impl Seen {
+    fn known(self) -> Option<Message> {
+        match self {
+            Self::Known(message) => Some(message),
+            _ => None,
+        }
+    }
+}
+
+fn message(row: Row<'_>) -> Seen {
+    if row.int(3) == Some(0) {
+        return Seen::Big;
+    }
+    known_message(&row).map_or(Seen::Odd, Seen::Known)
+}
+
+fn known_message(row: &Row<'_>) -> Option<Message> {
+    let fields = Fields::of(row, 4)?;
     let user = match fields.text(0)? {
         "user" => true,
         "assistant" => false,
@@ -350,7 +441,8 @@ fn message(row: Row<'_>) -> Option<Message> {
         at: row.int(1)?,
         updated: row.int(2)?,
         user,
-        agent: fields.text(3).map(str::to_owned),
+        agent: fields.name(3).map(str::to_owned),
+        named: fields.0.get(1).is_some_and(|name| !name.is_null()),
         model: fields.text(1).and_then(clean_model),
         via: fields.text(2).and_then(clean_model_via),
         tokens: consumed([7, 8, 9, 10, 11].map(|at| fields.number(at).unwrap_or(0))),
@@ -367,7 +459,7 @@ fn part(row: Row<'_>) -> Option<Part> {
         updated: row.int(1)?,
         start: fields.hour(3),
         end: fields.hour(4),
-        running: running.then(|| fields.text(1).unwrap_or_default().to_owned()),
+        running: running.then(|| fields.name(1).unwrap_or_default().to_owned()),
     })
 }
 
@@ -454,7 +546,7 @@ impl Chat {
         let mut view = agent(id, role, self.created, self.active(limit));
         view.tokens = self.tokens();
         view.counted_tenths = view.tokens.counted_tenths();
-        if let Some(last) = answers().find(|message| message.model.is_some()) {
+        if let Some(last) = answers().find(|message| message.named) {
             view.model.clone_from(&last.model);
             view.model_via.clone_from(&last.via);
         }
@@ -552,13 +644,13 @@ fn views(chats: &[Chat], now: i64, limit: i64, cfg: &Config, has_wal: bool) -> G
         let main = by_id.get(native).copied().filter(|chat| chat.parent.is_none());
         // a session begins with a message of the user, which may be before the ones that were read
         let shown = match main {
-            Some(main) => !main.archived && (main.cut || main.messages.iter().any(|message| message.user)),
-            None => group.iter().any(|chat| !chat.messages.is_empty()),
+            Some(main) => !main.archived && !main.unread && (main.cut || main.messages.iter().any(|message| message.user)),
+            None => group.iter().any(|chat| !chat.unread && !chat.messages.is_empty()),
         };
         if !shown {
             continue;
         }
-        let agents = group.iter().map(|chat| {
+        let agents = group.iter().filter(|chat| !chat.unread).map(|chat| {
             let is_main = chat.parent.is_none();
             let mut view = chat.view(is_main, limit, live.contains(chat.id.as_str()));
             if let Some(parent) = &chat.parent {
@@ -567,7 +659,7 @@ fn views(chats: &[Chat], now: i64, limit: i64, cfg: &Config, has_wal: bool) -> G
             view
         });
         let mut view = session(tool(), native, agents.collect());
-        view.tokens_partial = group.iter().any(|chat| chat.fewer);
+        view.tokens_partial = group.iter().any(|chat| chat.fewer || chat.unread);
         let done = view.agents.iter().filter(|agent| agent.activity == Activity::Done).map(|agent| agent.activity_since);
         let since = main.and_then(|main| main.finished(limit)).map(|at| done.fold(at, i64::max));
         if let Some(since) = since.filter(|since| {
@@ -578,9 +670,13 @@ fn views(chats: &[Chat], now: i64, limit: i64, cfg: &Config, has_wal: bool) -> G
         }
         let turns = main.map(|main| {
             let mut turns = main.turns(limit);
-            let children = group.iter().filter(|chat| chat.parent.is_some());
+            let children = group.iter().filter(|chat| chat.parent.is_some() && !chat.unread);
             if let Some(at) = newest(children.map(|chat| chat.active(limit)), limit) {
                 turns.work(at);
+            }
+            // nobody has it, or it was cut: an open turn would keep the task from whoever works now
+            if !live.contains(main.id.as_str()) {
+                turns.cut();
             }
             turns
         });

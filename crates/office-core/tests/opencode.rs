@@ -528,6 +528,90 @@ fn ac10_a_row_that_cannot_be_read_is_skipped() {
     assert_eq!(base.view(NOW).agents[0].model.as_deref(), Some("gemma4:31b"));
 }
 
+/// A text that would take all the memory is not taken out of the base, and its row does not stop the others.
+#[test]
+fn a_huge_text_stops_nothing_and_is_not_kept() {
+    let base = Base::new();
+    for id in ["ses_1", "ses_folder", "ses_agent", "ses_parent"] {
+        base.session(id, None, NOW - 5 * MIN, NOW).user(id, &format!("msg_{id}"), NOW - 4 * MIN);
+    }
+    // over the longest value that SQLite can give here
+    let huge = "hex(zeroblob(3000000))";
+    base.run(&format!(
+        "update session set directory = {huge} where id = 'ses_folder';
+         update session set agent = {huge} where id = 'ses_agent';
+         update session set parent_id = {huge} where id = 'ses_parent';
+         insert into session select {huge}, project_id, null, slug, directory, title, version, share_url, summary_diffs, metadata,
+            permission, agent, model, cost, 0, 0, 0, 0, 0, time_created, time_updated, null from session where id = 'ses_1';
+         insert into message values ({huge}, 'ses_1', {0}, {0}, '{{\"role\":\"user\"}}')",
+        NOW - 1_000,
+    ));
+    let found = base.read(NOW);
+    let mut ids: Vec<_> = found.sessions.iter().map(|view| view.id.as_str()).collect();
+    ids.sort_unstable();
+    assert_eq!(ids, ["opencode:ses_1", "opencode:ses_agent", "opencode:ses_folder"]);
+    assert!(!found.folders.contains_key("opencode:ses_folder") && found.folders.contains_key("opencode:ses_1"));
+
+    // the ones inside `data`, just under the limit of a row
+    let base = Base::new();
+    let long = "a".repeat(1_000_000);
+    base.session("ses_1", None, NOW - 5 * MIN, NOW)
+        .user("ses_1", "msg_1", NOW - 4 * MIN)
+        .session("ses_2", Some("ses_1"), NOW - 3 * MIN, NOW)
+        .message("ses_2", "msg_2", NOW - MIN, with(open(NOW - MIN), "agent", long.clone().into()))
+        .tool("msg_2", "prt_1", &long, NOW - 1_000)
+        .session("ses_3", Some("ses_1"), NOW - 3 * MIN, NOW)
+        .message("ses_3", "msg_3", NOW - MIN, with(open(NOW - MIN), "modelID", long.clone().into()));
+    base.run("update session set agent = null");
+    let mut reader = OpenCode::at(Some(base.path()));
+    let raw = ask(&mut reader, NOW).unwrap().unwrap();
+    // before the filter of the app
+    let said = format!("{:?}", raw.sessions);
+    assert!(said.len() < 10_000, "{}", said.len());
+    let child = |id: &str| raw.sessions[0].agents.iter().find(|agent| agent.id == id).unwrap();
+    assert_eq!((child("ses_2").activity, child("ses_2").tool_name.as_deref()), (Activity::Tool, Some("")));
+    assert_eq!((child("ses_3").activity, child("ses_3").model.as_deref()), (Activity::Thinking, None));
+
+    // and one that SQLite would make
+    let base = one_session();
+    let conn = Connection::open(base.path()).unwrap();
+    conn.execute_batch("alter table session add column more text generated always as (hex(zeroblob(400000000)))").unwrap();
+    assert_eq!(why_not(&base.path()), Some(Failure::Unknown));
+}
+
+/// With nothing that it knows in the messages it is another shape; with something, only what is wrong is skipped.
+#[test]
+fn messages_that_nobody_knows_are_a_new_shape() {
+    let base = Base::new();
+    base.session("ses_1", None, NOW - 5 * MIN, NOW).raw("ses_1", "msg_1", NOW - 3 * MIN, "{\"type\": \"user\"}");
+    assert_eq!(why_not(&base.path()), Some(Failure::Unknown));
+    base.session("ses_2", None, NOW - 5 * MIN, NOW).user("ses_2", "msg_2", NOW - MIN);
+    // the first one has messages and none could be read: it does not say that it rests
+    assert_eq!(base.view(NOW).id, "opencode:ses_2");
+    // the ones that are too big say nothing of the shape
+    let base = Base::new();
+    base.session("ses_1", None, NOW - 5 * MIN, NOW)
+        .message("ses_1", "msg_1", NOW - MIN, with(open(NOW - MIN), "summary", "x".repeat(2 << 20).into()));
+    assert_eq!(why_not(&base.path()), Some(Failure::Slow));
+}
+
+#[test]
+fn hours_that_are_not_milliseconds_are_a_new_shape() {
+    let with_hours = |created: &str, updated: &str| {
+        let base = Base::new();
+        base.session("ses_1", None, NOW - MIN, NOW).user("ses_1", "msg_1", NOW);
+        base.run(&format!("update session set time_created = {created}, time_updated = {updated}"));
+        why_not(&base.path())
+    };
+    assert_eq!(with_hours("1797978693000", "1797978753000"), None);
+    assert_eq!(with_hours("1797978693", "1797978753"), Some(Failure::Unknown));
+    assert_eq!(with_hours("1797978693000000", "1797978753000000"), Some(Failure::Unknown));
+    assert_eq!(with_hours("1797978693000", "'2026-12-22'"), Some(Failure::Unknown));
+    assert_eq!(with_hours("'2026-12-22'", "1797978753000"), Some(Failure::Unknown));
+    // nobody used it yet
+    assert!(Base::new().read(NOW).sessions.is_empty());
+}
+
 #[test]
 fn of_opencode_2_nothing_is_shown_and_the_log_says_it() {
     let base = one_session();
@@ -587,6 +671,63 @@ fn ac12_a_session_goes_in_its_task_with_a_leg_for_each_model() {
         ("opencode:ses_1", "gemma4:31b", NOW - 9 * MIN),
         ("opencode:ses_1", "deepseek/deepseek-v3", NOW - 7 * MIN),
     ]);
+}
+
+/// An open turn that nobody goes on with is not work: whoever works now in the same folder has the task.
+#[test]
+fn a_base_that_is_closed_does_not_keep_the_task() {
+    let claude = "207bc342-2222-4222-8222-222222222222";
+    let tree = tempfile::tempdir().unwrap();
+    std::fs::write(tree.path().join(".git"), "gitdir: ../repo/.git/worktrees/relevo\n").unwrap();
+    let folder = tree.path().to_str().unwrap();
+    let mut base = Base::new();
+    base.session_in("ses_1", None, folder, NOW - 5 * MIN, NOW - 3 * MIN)
+        .user("ses_1", "msg_1", NOW - 4 * MIN)
+        .message("ses_1", "msg_2", NOW - 3 * MIN, open(NOW - 3 * MIN));
+    let holder = |found: Found| {
+        let mut other = found.sessions[0].clone();
+        (other.id, other.tool) = (claude.into(), ToolView::new("claude", "Claude", &[Informs::Status]));
+        (other.started_at, other.last_activity_at, other.status) = (NOW - 2 * MIN, NOW, SessionStatus::Working);
+        other.agents[0].activity = Activity::Running;
+        let mut turns = Turns::default();
+        turns.ask(NOW - 2 * MIN);
+        turns.answer(NOW - MIN, Some("claude-opus-5-5"));
+        let mut both = found;
+        both.sessions.push(other);
+        both.traces.insert(claude.into(), Trace { turns: Some(turns), ..Trace::default() });
+        let known = Known(&both, HashMap::from([(claude.to_owned(), Folder::new(folder).unwrap())]));
+        let mut snapshot = Snapshot { sessions: both.sessions.clone(), ..Snapshot::default() };
+        Book::new(Box::new(LocalDisk), None).snapshot(&mut snapshot, &known, &Dismissals::default(), NOW);
+        assert_eq!(snapshot.places.len(), 1);
+        snapshot.places[0].holder_id.clone()
+    };
+    assert_eq!(holder(base.read(NOW)), "opencode:ses_1", "it is at work and began first");
+    base.close();
+    assert_eq!(holder(base.read(NOW)), claude);
+}
+
+/// The last answer says the model: a name that is not kept is no data, and not the one of before.
+#[test]
+fn a_model_that_is_not_kept_does_not_leave_the_one_before() {
+    let base = Base::new();
+    base.session("ses_1", None, NOW - 9 * MIN, NOW)
+        .user("ses_1", "msg_1", NOW - 9 * MIN)
+        .message("ses_1", "msg_2", NOW - 8 * MIN, answer(NOW - 8 * MIN, "gemma4:31b", "ollama"));
+    let of = || {
+        let main = base.view(NOW).agents.remove(0);
+        (main.model, main.model_via)
+    };
+    let good = (Some("gemma4:31b".to_owned()), Some("ollama".to_owned()));
+    assert_eq!(of(), good);
+    // one that says no model is not the last that says it
+    let mut without = answer(NOW - 7 * MIN, "", "");
+    without.as_object_mut().unwrap().remove("modelID");
+    base.message("ses_1", "msg_3", NOW - 7 * MIN, without);
+    assert_eq!(of(), good);
+    base.message("ses_1", "msg_4", NOW - 6 * MIN, answer(NOW - 6 * MIN, "a name with spaces", " no server "));
+    assert_eq!(of(), (None, None));
+    base.message("ses_1", "msg_5", NOW - 5 * MIN, with(answer(NOW - 5 * MIN, "", "ollama"), "modelID", json!({"id": "x"})));
+    assert_eq!(of().0, None);
 }
 
 #[test]
@@ -806,6 +947,82 @@ fn only_talks_with_something_new_are_shown() {
     let mut ids: Vec<_> = found.sessions.iter().map(|view| (view.id.as_str(), view.last_activity_at)).collect();
     ids.sort_unstable();
     assert_eq!(ids, [("opencode:ses_ahead", NOW - MIN), ("opencode:ses_in", NOW - 89 * MIN), ("opencode:ses_late", NOW)]);
+}
+
+/// The hours of a session and of its messages can be old while its last answer goes on.
+#[test]
+fn a_long_turn_does_not_leave() {
+    let long_ago = NOW - 100 * MIN;
+    let base = Base::new();
+    for id in ["ses_message", "ses_part", "ses_before"] {
+        let last = format!("msg_{id}_2");
+        base.session(id, None, long_ago, long_ago).user(id, &format!("msg_{id}_1"), long_ago);
+        base.message(id, &last, long_ago + 1, open(long_ago)).tool(&last, &format!("prt_{id}"), "bash", long_ago);
+    }
+    // the one of the part stays alone, or its subagent would bring it
+    base.session("ses_child", Some("ses_message"), long_ago, long_ago).message("ses_child", "msg_child", long_ago, open(long_ago));
+    let now = "set time_updated = 1797978693000 where id";
+    base.run(&format!("update message {now} in ('msg_ses_message_2', 'msg_child'); update part {now} = 'prt_ses_part'"));
+    // a message that is not the last one says nothing
+    base.run(&format!("update message {now} = 'msg_ses_before_1'"));
+    let found = base.read(NOW);
+    let mut shown: Vec<_> =
+        found.sessions.iter().map(|view| (view.id.as_str(), view.status, view.agents.len(), view.tokens_partial)).collect();
+    shown.sort_unstable_by_key(|one| one.0);
+    // and the subagent that was read is not one that is missing
+    assert_eq!(shown, [
+        ("opencode:ses_message", SessionStatus::Working, 2, false),
+        ("opencode:ses_part", SessionStatus::Working, 1, false),
+    ]);
+}
+
+/// Of a long talk only the latest messages are read.
+#[test]
+fn a_talk_that_is_cut_is_shown_and_says_so() {
+    let base = Base::new();
+    base.run("begin");
+    base.session("ses_1", None, NOW - 9 * MIN, NOW).user("ses_1", "msg_000", NOW - 9 * MIN);
+    for n in 1..=300 {
+        let at = NOW - 8 * MIN + n;
+        let data = if n == 300 { open(at) } else { with(answer(at, "gemma4:31b", "ollama"), "finish", "tool-calls".into()) };
+        base.message("ses_1", &format!("msg_{n:03}"), at, data);
+    }
+    base.run("commit");
+    let view = base.view(NOW);
+    let main = &view.agents[0];
+    assert_eq!((view.status, main.activity, main.model.as_deref()), (SessionStatus::Working, Activity::Thinking, Some("gemma4:31b")));
+    assert_eq!((main.tokens.input, main.tokens.partial, view.tokens_partial), (256 * 10, true, true));
+}
+
+/// What does not fit in its time is left short, and only that.
+#[test]
+fn a_heavy_session_leaves_the_others_alone() {
+    let mut base = Base::new();
+    base.run("begin");
+    let heavy = with(answer(NOW - 5 * MIN, "gemma4:31b", "ollama"), "summary", "x".repeat(1_000_000).into()).to_string();
+    for id in ["ses_1", "ses_2"] {
+        base.session(id, None, NOW - 9 * MIN, NOW).user(id, &format!("msg_{id}"), NOW - 9 * MIN);
+        for n in 0..30 {
+            base.raw(id, &format!("msg_{id}_{n:02}"), NOW - 5 * MIN + n, &heavy);
+        }
+    }
+    base.session("ses_3", None, NOW - 9 * MIN, NOW).user("ses_3", "msg_3", NOW - 9 * MIN);
+    base.run("commit");
+    base.close();
+    let mut reader = OpenCode::at(Some(base.path()));
+    // less than what the heavy ones need
+    let term = Duration::from_millis(300);
+    let start = Instant::now();
+    let found = reader.read(NOW, start + term, NOW + AHEAD, &Config::default()).unwrap().unwrap();
+    let took = start.elapsed();
+    let found = sieve(found, NOW);
+    let shown: HashMap<_, _> = found.sessions.iter().map(|view| (view.id.as_str(), (view.status, view.tokens_partial))).collect();
+    assert_eq!(shown, HashMap::from([
+        ("opencode:ses_1", (SessionStatus::Waiting, true)),
+        ("opencode:ses_2", (SessionStatus::Waiting, true)),
+        ("opencode:ses_3", (SessionStatus::Idle, false)),
+    ]));
+    assert!(took < 2 * term, "{took:?}");
 }
 
 #[test]

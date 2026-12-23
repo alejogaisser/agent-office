@@ -7,8 +7,8 @@ description = "Discovery, tail reading, parsing and state model for Agent Office
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-# reads the bases of other tools (docs/decisions/0051); `hooks` has the authorizer and the limit of a query
-rusqlite = { version = "0.44", default-features = false, features = ["bundled", "hooks"] }
+# reads the bases of other tools (docs/decisions/0051); `hooks` has the authorizer and the limit of a query, `limits` the one of a value
+rusqlite = { version = "0.44", default-features = false, features = ["bundled", "hooks", "limits"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Threading", "Win32_NetworkManagement_IpHelper"] }
