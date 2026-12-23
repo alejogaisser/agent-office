@@ -194,7 +194,7 @@ list.add(Apart::start(|| OpenCode::local(), cfg.clone(), wake), now);
 | No está instalada | No es un fallo. No se muestra nada y se vuelve a mirar cada 60 s |
 | Base bloqueada | Espera 50 ms, deja el resultado anterior y reintenta en 1, 2, 4… hasta 60 s |
 | Cambió el formato | `Unknown`. Se comprueban tablas y columnas antes de leer. Nada se adivina |
-| Archivo enorme | Topes por lectura: 64 sesiones, 256 turnos por sesión, 1 MB por fila, 250 ms por consulta y 1 MB nuevo por vuelta en JSONL. Lo que no entra marca `partial` |
+| Archivo enorme | Topes por lectura: 64 sesiones, 256 turnos por sesión, 1 MB por fila, 250 ms por consulta (la primera, que recorre el `-wal`, y la lista de sesiones tienen los 5 s de la lectura) y 1 MB nuevo por vuelta en JSONL. Lo que no entra marca `partial` |
 | Archivo dañado | `Damaged`. La fila o línea mala se saltea; si no se abre, como «cambió el formato» |
 | `panic` | Se contiene y se rehace el lector. Cuenta como fallo |
 | Lento o trabado | Ocupa su hilo y nada más. A los 30 s sin respuesta cuenta como fallo. No se lanza otro hilo |
