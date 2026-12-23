@@ -791,12 +791,13 @@ try {
     eq(said(islandCard(s, `role:${ROLES.tester.key}`, NOW)), known);
     const main = agent("main", "main", { activity: "sleeping", countedTenths: 20_000, tokens: { partial: true }, startedAt: NOW - 300 * MIN });
     const idle = session([], { agents: [main] });
-    eq(said(worldModel(idle, NOW).main), `empezó ${hhmmOf(NOW - 300 * MIN)} | al menos 2k tokens`);
+    // its start is the first line that was read, not the one of the session
+    eq(said(worldModel(idle, NOW).main), "leído en parte | al menos 2k tokens");
     eq(said(islandCard(idle, "main", NOW)), said(worldModel(idle, NOW).main));
-    // at work it is followed as always
+    // at work its time is followed as always, and its tokens still fall short
     const live = { ...half, activity: "running", startedAt: NOW - 3 * MIN, lastActivityAt: NOW };
-    eq(sign([live], [short(1, 0, 20_000)]), "3 m | 2k tokens\nopus-5-5");
-    eq(said(worldModel(session([], { agents: [{ ...main, activity: "thinking" }] }), NOW).main), "5 h 0 m | 2k tokens");
+    eq(sign([live], [short(1, 0, 20_000)]), "3 m | al menos 2k tokens\nopus-5-5");
+    eq(said(worldModel(session([], { agents: [{ ...main, activity: "thinking" }] }), NOW).main), "5 h 0 m | al menos 2k tokens");
   });
 
   check("partial-role", () => {

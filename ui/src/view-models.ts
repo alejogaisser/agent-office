@@ -379,13 +379,11 @@ function unread(s: SessionView, a: AgentView): boolean {
   return a.activity === "done" && informs(s, "tokens") && a.tokens.partial && !a.countedTenths && !a.model;
 }
 
-/**
- * An agent read in part and not at work: it has more tokens than the counted ones, and the span from its start to its
- * end can hold pauses, so it is not told as its time of work. One at work is followed as always.
- */
-function readInPart(s: SessionView, a: AgentView): boolean {
-  return informs(s, "tokens") && a.tokens.partial && !!a.countedTenths && !WORKING.has(a.activity);
-}
+/** An agent read in part: it has more tokens than the counted ones, also while it works. */
+const countsShort = (s: SessionView, a: AgentView): boolean => informs(s, "tokens") && a.tokens.partial && !!a.countedTenths;
+
+/** One read in part and not at work: the span from its start to its end can hold pauses, so it is no time of work. */
+const readInPart = (s: SessionView, a: AgentView): boolean => countsShort(s, a) && !WORKING.has(a.activity);
 
 /** What stands for the time of work of one read in part: when it started. */
 const startedText = (at: number, now: number): string => `empezó ${when(at, now)}`;
@@ -397,14 +395,16 @@ function islandOf(s: SessionView, a: AgentView, now: number): IslandModel {
   const lost = unread(s, a);
   const part = readInPart(s, a);
   const tokens = tokensOf(s, a.countedTenths ?? 0);
+  // the core looks for the real start of a subagent; the one of Main is the first line that was read
+  const partTime = a.id === "main" ? "leído en parte" : startedText(a.startedAt, now);
   return {
     agentId: a.id,
     parentId: a.id === "main" ? null : (a.parentId ?? "main"),
     roleKey: a.role.key,
     name: agentName(a, toolLabel(s)),
     ...stateOf(s, markOf(a.activity), a.activity),
-    timeText: lost ? UNREAD_TIME : part ? startedText(a.startedAt, now) : clock(end - a.startedAt),
-    tokensText: lost ? UNREAD_TOKENS : part ? atLeast(tokens) : tokens,
+    timeText: lost ? UNREAD_TIME : part ? partTime : clock(end - a.startedAt),
+    tokensText: lost ? UNREAD_TOKENS : countsShort(s, a) ? atLeast(tokens) : tokens,
     startedAt: a.startedAt,
     team: a.id === "main" ? null : (a.role.team ?? "general"),
   };
@@ -490,7 +490,7 @@ function roleIsland(s: SessionView, key: string, group: AgentView[], rt: RoleTot
       else if (worked === 0 && tenths === 0) timeText = UNREAD_TIME; // nothing of the role was read
     }
     tokensText = tenths > 0 ? atLeast(tokensText) : UNREAD_TOKENS;
-  }
+  } else if (group.some((a) => countsShort(s, a))) tokensText = atLeast(tokensText);
   return {
     agentId: `role:${key}`,
     parentId: islandIdOf(s, rep.parentId ?? "main"),
@@ -1046,7 +1046,7 @@ export function chatLine(ev: StoryEvent, s: SessionView, others: readonly string
     case "milestone": {
       speakerAgentId = ev.agentId;
       const from = agentOf(s, ev.agentId);
-      body = from && readInPart(s, from)
+      body = from && countsShort(s, from)
         ? `Llevo ${atLeast(tokensShort(ev.countedTokens))} tokens.`
         : fill(pick(MILESTONE[voiceFor(ev.agentId)], ev), { t: tokensShort(ev.countedTokens), d: humanDur(ev.elapsedMs) });
       break;

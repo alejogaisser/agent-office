@@ -183,7 +183,7 @@ try {
     eq(as({ activity: "done", tokens: { partial: true } }), "Llevo al menos 120k tokens.");
     const whole = as({ activity: "done" });
     ok(/17 minutos/.test(whole) && !/al menos/.test(whole), whole);
-    eq(as({ activity: "running", tokens: { partial: true } }), whole, "at work, as always");
+    eq(as({ activity: "running", tokens: { partial: true } }), "Llevo al menos 120k tokens.", "at work too");
   });
 
   await check("determinism", () => {
