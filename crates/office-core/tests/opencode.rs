@@ -588,11 +588,11 @@ fn messages_that_nobody_knows_are_a_new_shape() {
     base.session("ses_2", None, NOW - 5 * MIN, NOW).user("ses_2", "msg_2", NOW - MIN);
     // the first one has messages and none could be read: it does not say that it rests
     assert_eq!(base.view(NOW).id, "opencode:ses_2");
-    // the ones that are too big say nothing of the shape
+    // the ones that are too big say nothing of the shape, nor of what the session does
     let base = Base::new();
     base.session("ses_1", None, NOW - 5 * MIN, NOW)
         .message("ses_1", "msg_1", NOW - MIN, with(open(NOW - MIN), "summary", "x".repeat(2 << 20).into()));
-    assert_eq!(why_not(&base.path()), Some(Failure::Slow));
+    assert!(base.read(NOW).sessions.is_empty());
 }
 
 #[test]
@@ -606,8 +606,22 @@ fn hours_that_are_not_milliseconds_are_a_new_shape() {
     assert_eq!(with_hours("1797978693000", "1797978753000"), None);
     assert_eq!(with_hours("1797978693", "1797978753"), Some(Failure::Unknown));
     assert_eq!(with_hours("1797978693000000", "1797978753000000"), Some(Failure::Unknown));
+    assert_eq!(with_hours("1797978693", "1797978753000"), Some(Failure::Unknown));
     assert_eq!(with_hours("1797978693000", "'2026-12-22'"), Some(Failure::Unknown));
     assert_eq!(with_hours("'2026-12-22'", "1797978753000"), Some(Failure::Unknown));
+    assert_eq!(with_hours("1797978693000", "1797978753000.5"), Some(Failure::Unknown));
+    // while one is right, the others are only skipped, and they do not take its place
+    let base = Base::new();
+    base.run("begin");
+    for n in 0..600 {
+        base.session(&format!("ses_{n}"), None, NOW - MIN, NOW).user(&format!("ses_{n}"), &format!("msg_{n}"), NOW);
+    }
+    base.run(
+        "update session set time_updated = 'x' || id; update session set time_updated = 1797978753000.5 where id = 'ses_1';
+         update session set time_updated = 1797978753 where id = 'ses_2'; update session set time_created = 'x' where id = 'ses_3';
+         update session set time_updated = 1797978753000 where id in ('ses_3', 'ses_599'); commit",
+    );
+    assert_eq!(base.view(NOW).id, "opencode:ses_599");
     // nobody used it yet
     assert!(Base::new().read(NOW).sessions.is_empty());
 }
@@ -963,6 +977,13 @@ fn a_long_turn_does_not_leave() {
     base.session("ses_child", Some("ses_message"), long_ago, long_ago).message("ses_child", "msg_child", long_ago, open(long_ago));
     let now = "set time_updated = 1797978693000 where id";
     base.run(&format!("update message {now} in ('msg_ses_message_2', 'msg_child'); update part {now} = 'prt_ses_part'"));
+    // a part that is not one of the latest says nothing either: it is not read
+    base.session("ses_many", None, long_ago, long_ago).user("ses_many", "msg_many_1", long_ago);
+    base.message("ses_many", "msg_many", long_ago + 1, open(long_ago));
+    for n in 0..65 {
+        base.tool("msg_many", &format!("prt_many_{n:02}"), "bash", long_ago);
+    }
+    base.run(&format!("update part {now} = 'prt_many_00'"));
     // a message that is not the last one says nothing
     base.run(&format!("update message {now} = 'msg_ses_before_1'"));
     let found = base.read(NOW);
@@ -994,35 +1015,183 @@ fn a_talk_that_is_cut_is_shown_and_says_so() {
     assert_eq!((main.tokens.input, main.tokens.partial, view.tokens_partial), (256 * 10, true, true));
 }
 
-/// What does not fit in its time is left short, and only that.
+/// Of a session with far too much only the latest part is read, and only that one is short.
 #[test]
 fn a_heavy_session_leaves_the_others_alone() {
-    let mut base = Base::new();
+    let base = Base::new();
     base.run("begin");
     let heavy = with(answer(NOW - 5 * MIN, "gemma4:31b", "ollama"), "summary", "x".repeat(1_000_000).into()).to_string();
     for id in ["ses_1", "ses_2"] {
         base.session(id, None, NOW - 9 * MIN, NOW).user(id, &format!("msg_{id}"), NOW - 9 * MIN);
-        for n in 0..30 {
+        for n in 0..10 {
             base.raw(id, &format!("msg_{id}_{n:02}"), NOW - 5 * MIN + n, &heavy);
         }
     }
     base.session("ses_3", None, NOW - 9 * MIN, NOW).user("ses_3", "msg_3", NOW - 9 * MIN);
     base.run("commit");
-    base.close();
-    let mut reader = OpenCode::at(Some(base.path()));
-    // less than what the heavy ones need
-    let term = Duration::from_millis(300);
-    let start = Instant::now();
-    let found = reader.read(NOW, start + term, NOW + AHEAD, &Config::default()).unwrap().unwrap();
-    let took = start.elapsed();
-    let found = sieve(found, NOW);
-    let shown: HashMap<_, _> = found.sessions.iter().map(|view| (view.id.as_str(), (view.status, view.tokens_partial))).collect();
+    let found = base.read(NOW);
+    let shown: HashMap<_, _> = found
+        .sessions
+        .iter()
+        .map(|view| (view.id.as_str(), (view.status, view.agents[0].tokens.input, view.tokens_partial)))
+        .collect();
+    // the latest one, and 4 MB more
     assert_eq!(shown, HashMap::from([
-        ("opencode:ses_1", (SessionStatus::Waiting, true)),
-        ("opencode:ses_2", (SessionStatus::Waiting, true)),
-        ("opencode:ses_3", (SessionStatus::Idle, false)),
+        ("opencode:ses_1", (SessionStatus::Waiting, 50, true)),
+        ("opencode:ses_2", (SessionStatus::Waiting, 50, true)),
+        ("opencode:ses_3", (SessionStatus::Working, 0, false)),
     ]));
-    assert!(took < 2 * term, "{took:?}");
+}
+
+/// All that a read says, to compare it whole.
+fn said(found: &Found) -> String {
+    let mut traces: Vec<_> = found.traces.iter().map(|(id, trace)| format!("{id} {:?}", trace.turns)).collect();
+    traces.sort_unstable();
+    format!("{:?} {traces:?}", found.sessions)
+}
+
+/// Reads until it is not cut, as the app does: with the computer busy any read can be. Also says whether one was.
+fn patient(reader: &mut OpenCode, now: i64) -> (Option<Found>, bool) {
+    for tries in 0..100 {
+        match ask(reader, now) {
+            Err(Failure::Slow) => {}
+            read => return (read.unwrap(), tries > 0),
+        }
+    }
+    panic!("it is always cut");
+}
+
+/// The clock can stop a read, and never change what it says: with any term it says all of it or that it could not.
+#[test]
+fn a_base_that_does_not_change_always_says_the_same() {
+    let base = Base::new();
+    base.run("begin");
+    base.session("ses_1", None, NOW - 60 * MIN, NOW);
+    for n in 0..128 {
+        let at = NOW - 50 * MIN + n * 1_000;
+        let long = with(answer(at + 1, &format!("model-{}", n % 2), "ollama"), "summary", "x".repeat(50_000).into());
+        base.user("ses_1", &format!("msg_{n:03}u"), at).message("ses_1", &format!("msg_{n:03}v"), at + 1, long);
+    }
+    for n in 0..255 {
+        let id = format!("ses_n{n:03}");
+        base.session(&id, Some("ses_1"), NOW - 40 * MIN + n, NOW - n).message(&id, &format!("msg_n{n}"), NOW - 1_000, open(NOW - 1_000));
+        base.tool(&format!("msg_n{n}"), &format!("prt_n{n}"), "bash", NOW - 1_000);
+    }
+    base.run("commit");
+    let mut reader = OpenCode::at(Some(base.path()));
+    let first = patient(&mut reader, NOW).0.unwrap();
+    let all = said(&first);
+    // it is a talk that does not fit whole, with many turns
+    let main = first.sessions[0].agents.iter().find(|agent| agent.id == "main").unwrap();
+    assert!(main.tokens.partial && (500..1_280).contains(&main.tokens.input), "{}", main.tokens.input);
+    assert!(all.matches("Turn {").count() > 50);
+    // the same reader, that reads again and has nothing new
+    for n in 1..4 {
+        // after one that was cut it gives everything, and it is the same
+        let (found, was_cut) = patient(&mut reader, NOW + n * 20_000);
+        assert!(found.map_or(!was_cut, |found| was_cut && said(&found) == all), "{n}");
+    }
+    let (mut whole, mut cut) = (0, 0);
+    for term in [0, 5, 10, 20, 40, 80, 160, 320, 640, 1_280, 2_560] {
+        let mut new = OpenCode::at(Some(base.path()));
+        match new.read(NOW, Instant::now() + Duration::from_millis(term), NOW + AHEAD, &Config::default()) {
+            Ok(found) => {
+                assert!(said(&found.unwrap()) == all, "{term} ms gave something else");
+                whole += 1;
+            }
+            Err(why) => {
+                assert_eq!(why, Failure::Slow);
+                cut += 1;
+            }
+        }
+    }
+    println!("{whole} whole and {cut} cut");
+    assert!(cut >= 1);
+    assert!(said(&patient(&mut OpenCode::at(Some(base.path())), NOW).0.unwrap()) == all);
+    // one that was cut gives nothing, so the app keeps what it had; the next one gives everything
+    let late = reader.read(NOW + 80_000, Instant::now(), NOW + 80_000 + AHEAD, &Config::default());
+    assert_eq!(late.err(), Some(Failure::Slow));
+    assert!(said(&patient(&mut reader, NOW).0.unwrap()) == all);
+}
+
+/// Of a step with many parts the latest ones are read, by their id, and as far as they fit.
+#[test]
+fn of_many_parts_the_latest_ones_count() {
+    let base = Base::new();
+    let begin = NOW - 30 * MIN;
+    base.run("begin");
+    base.session("ses_1", None, begin, begin).user("ses_1", "msg_1", begin).message("ses_1", "msg_2", begin, open(begin));
+    for n in 0..100 {
+        base.tool("msg_2", &format!("prt_{n:03}"), if n < 36 { "read" } else { "edit" }, begin + 100 - n);
+    }
+    base.run("commit; update part set time_updated = 1797978693000 where id = 'prt_040'");
+    // of the 64 latest, the one that began last
+    let main = base.view(NOW).agents.remove(0);
+    assert_eq!((main.tool_name.as_deref(), main.activity_since, main.last_activity_at), (Some("edit"), begin + 64, NOW - MIN));
+    // two that began at once: always the last part, whatever the order they changed in
+    for (id, tool) in [("prt_100", "bash"), ("prt_101", "grep")] {
+        base.tool("msg_2", id, tool, NOW - 20 * MIN);
+    }
+    for changed in ["prt_100", "prt_101"] {
+        base.run(&format!("update part set time_updated = time_updated + 1000 where id = '{changed}'"));
+        assert_eq!(base.view(NOW).agents[0].tool_name.as_deref(), Some("grep"), "{changed}");
+    }
+    // the ones that do not fit are not looked into, and their hour still counts
+    let done = json!({"type": "tool", "tool": "read", "output": "x".repeat(1_000_000), "state": {"status": "completed"}});
+    base.run("delete from part where id >= 'prt_041'");
+    for n in 0..6 {
+        base.part("msg_2", &format!("prt_2{n}"), begin, done.clone());
+    }
+    let main = base.view(NOW).agents.remove(0);
+    assert_eq!((main.activity, main.last_activity_at), (Activity::Thinking, NOW - MIN));
+}
+
+/// However many parents they have.
+#[test]
+fn no_more_than_512_sessions_are_read() {
+    let base = Base::new();
+    base.run("begin");
+    for n in 0..200 {
+        // each one has three above it, from before
+        for (level, updated) in [(0, NOW - DAY), (1, NOW - DAY), (2, NOW - DAY), (3, NOW)] {
+            let (id, parent) = (format!("ses_{level}_{n}"), format!("ses_{}_{n}", level - 1));
+            base.session(&id, Some(parent.as_str()).filter(|_| level > 0), NOW - DAY, updated).user(&id, &format!("msg_{id}"), updated);
+        }
+    }
+    base.run("commit");
+    let found = ask(&mut OpenCode::at(Some(base.path())), NOW).unwrap().unwrap();
+    let read: usize = found.sessions.iter().flat_map(|view| &view.agents).filter(|agent| agent.id != "main").count();
+    let mains = found.traces.values().filter(|trace| trace.turns.is_some()).count();
+    assert_eq!(read + mains, 512);
+}
+
+/// The `-wal` that a fallen owner left is gone over whole each time, so without changes it is read less often.
+#[test]
+fn a_big_wal_that_does_not_change_is_not_read_so_often() {
+    let base = one_session();
+    let mut owner = Owner::of(&base.path());
+    // without time a read fails, so it says whether there was one
+    let reads = |after: i64| {
+        let mut reader = OpenCode::at(Some(base.path()));
+        ask(&mut reader, NOW).unwrap();
+        let then = reader.read(NOW + after, Instant::now(), NOW + after + AHEAD, &Config::default());
+        then.err() == Some(Failure::Slow)
+    };
+    // it stays in the `-wal`, or a fallen owner would leave little to go over
+    assert_eq!(owner.does("sql pragma wal_autocheckpoint = 0"), "Ok(())");
+    assert_eq!(owner.does(WRITE), "Ok(())");
+    assert_eq!([14_000, 16_000].map(reads), [false, true]);
+    assert_eq!(owner.does("sql insert into todo values ('big', hex(zeroblob(20000000)))"), "Ok(())");
+    let mut reader = OpenCode::at(Some(base.path()));
+    ask(&mut reader, NOW).unwrap();
+    // what changes is read at once
+    assert_eq!(owner.does(WRITE), "Ok(())");
+    let then = reader.read(NOW + 2_000, Instant::now(), NOW + 2_000 + AHEAD, &Config::default());
+    assert_eq!(then.err(), Some(Failure::Slow));
+    owner.crash();
+    assert_eq!([16_000, 119_000, 121_000].map(reads), [false, false, true]);
+    // 40 MB, and what is in it is read
+    assert_eq!(read(&base.path(), NOW).unwrap().sessions[0].last_activity_at, NOW);
 }
 
 #[test]

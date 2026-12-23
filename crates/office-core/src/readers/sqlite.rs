@@ -19,7 +19,8 @@ use std::time::{Duration, Instant, SystemTime};
 /// The tables a reader can see, and the columns of each one. It does not come from outside.
 pub type Allowed = &'static [(&'static str, &'static [&'static str])];
 
-/// The longest a query can take.
+/// The longest a query can take, but for the ones that go over everything there is. It only protects: a reader asks for
+/// as much as it knows to be far from this.
 const QUERY: Duration = Duration::from_millis(250);
 /// How long a lock of its owner is waited for.
 const BUSY: Duration = Duration::from_millis(50);
@@ -28,10 +29,12 @@ const STEPS: i32 = 100;
 /// The longest value SQLite can make or take out of a row, in bytes. A query leaves out by itself what is over the
 /// limits of its reader, which are lower: this is for what nobody thought of, that would take all the memory.
 const LONGEST: i32 = 4 << 20;
-/// The biggest `-wal` that is read. When its owner fell SQLite goes over all of it, and nothing can cut that. The usual
-/// one is 4 MB, which is when SQLite empties it. This is 64 times that, and a disk that reads 100 MB/s goes over it in
-/// less than the 5 s of a read.
+/// The biggest `-wal` that is read. When its owner fell SQLite goes over all of it in the first query, and nothing can
+/// cut that: so that query has all the time of the read, which is 5 s, and a disk that reads 100 MB/s needs less than 3.
+/// The usual one is 4 MB, which is when SQLite empties it, and this is 64 times that.
 const MAX_WAL: u64 = 256 << 20;
+/// Over this, a `-wal` that its owner left takes long to open.
+const BIG_WAL: u64 = 16 << 20;
 /// Reads in a row that its owner can spoil by writing in the middle.
 const TRIES: usize = 3;
 /// Where SQLite keeps what a base has.
@@ -56,6 +59,11 @@ impl Files {
     /// Nobody has the base open without this file. It being there proves nothing: a crash leaves it.
     pub fn has_wal(&self) -> bool {
         self.wal.is_some()
+    }
+
+    /// It is better not to read it again without a reason.
+    pub fn has_big_wal(&self) -> bool {
+        self.wal.is_some_and(|wal| wal.len > BIG_WAL)
     }
 
     /// There are writes that are only in the `-wal`.
@@ -209,6 +217,9 @@ fn hold(path: &Path) -> Result<File, Failure> {
 pub struct Base {
     conn: Connection,
     until: Instant,
+    /// The term that each query had.
+    #[cfg(test)]
+    pub(super) given: Vec<Instant>,
 }
 
 impl Base {
@@ -229,7 +240,12 @@ impl Base {
             conn.execute_batch("begin")?;
             Ok(conn)
         };
-        let mut base = Self { conn: open().map_err(failure)?, until };
+        let mut base = Self {
+            conn: open().map_err(failure)?,
+            until,
+            #[cfg(test)]
+            given: Vec::new(),
+        };
         for (table, _) in allowed.iter().filter(|(table, _)| *table != SCHEMA) {
             base.plain(table)?;
         }
@@ -242,86 +258,73 @@ impl Base {
     fn plain(&mut self, table: &'static str) -> Result<(), Failure> {
         // a view and a virtual table have no page
         let own = "select rootpage from sqlite_master where type = 'table' and name = ?1";
-        let own = self.whole(own, (table,), |row| row.int(0).is_some_and(|page| page > 0))?;
+        // the first of all the queries is here, and it goes over the `-wal` that a fallen owner left
+        let own = self.select(own, (table,), self.until, |row| row.int(0).is_some_and(|page| page > 0))?;
         // its last column says if one is hidden, or generated
-        let columns = self.whole(&format!("pragma main.table_xinfo(\"{table}\")"), (), |row| row.int(6) == Some(0))?;
+        let columns = format!("pragma main.table_xinfo(\"{table}\")");
+        let columns = self.select(&columns, (), Instant::now() + QUERY, |row| row.int(6) == Some(0))?;
         let ok = own == [true] && !columns.is_empty() && columns.iter().all(|plain| *plain);
         ok.then_some(()).ok_or(Failure::Unknown)
     }
 
     /// Whether the base has every table and column that `sql` names. It runs nothing.
     pub fn check(&mut self, sql: &'static str) -> Result<(), Failure> {
-        self.limit(QUERY)?;
+        self.limit(Instant::now() + QUERY)?;
         self.conn.prepare(sql).map(drop).map_err(failure)
     }
 
-    /// What `each` takes of every row. `sql` is always written in the code: what comes from outside goes in `values`.
+    /// What `each` takes of every row: all of them, or a failure. `sql` is always written in the code: what comes from
+    /// outside goes in `values`.
     pub fn rows<T>(
         &mut self,
         sql: &'static str,
         values: impl Params,
         each: impl FnMut(Row<'_>) -> T,
     ) -> Result<Vec<T>, Failure> {
-        self.whole(sql, values, each)
+        self.select(sql, values, Instant::now() + QUERY, each)
     }
 
-    /// The same, with the first rows that its time is enough for, and whether they are all. `left` is how many queries
-    /// like this one are still to be made: each has its part of the time of the read, so none leaves the others without.
-    pub fn some_rows<T>(
+    /// The same for the one that goes over a whole table, however long it is: it has all the time of the read.
+    pub fn scan<T>(
         &mut self,
         sql: &'static str,
         values: impl Params,
-        left: usize,
         each: impl FnMut(Row<'_>) -> T,
-    ) -> Result<(Vec<T>, bool), Failure> {
-        let parts = u32::try_from(left).unwrap_or(u32::MAX).saturating_add(1);
-        let term = self.limit(self.until.saturating_duration_since(Instant::now()) / parts)?;
-        let mut list = Vec::new();
-        match self.select(sql, values, term, &mut list, each).map_err(failure) {
-            Ok(all) => Ok((list, all)),
-            Err(Failure::Slow) => Ok((list, false)),
-            Err(why) => Err(why),
-        }
+    ) -> Result<Vec<T>, Failure> {
+        self.select(sql, values, self.until, each)
     }
 
-    fn whole<T>(&mut self, sql: &str, values: impl Params, each: impl FnMut(Row<'_>) -> T) -> Result<Vec<T>, Failure> {
-        let term = self.limit(QUERY)?;
-        let mut list = Vec::new();
-        let all = self.select(sql, values, term, &mut list, each).map_err(failure)?;
-        all.then_some(list).ok_or(Failure::Slow)
-    }
-
-    /// Says whether it got to the end before `term`. A few steps can take long in a big row, so it is looked at in
-    /// each one too.
     fn select<T>(
-        &self,
+        &mut self,
         sql: &str,
         values: impl Params,
         term: Instant,
-        list: &mut Vec<T>,
-        mut each: impl FnMut(Row<'_>) -> T,
-    ) -> rusqlite::Result<bool> {
-        let mut query = self.conn.prepare(sql)?;
-        let mut rows = query.query(values)?;
-        while let Some(row) = rows.next()? {
-            list.push(each(Row(row)));
-            if Instant::now() >= term {
-                return Ok(false);
-            }
-        }
-        Ok(true)
+        each: impl FnMut(Row<'_>) -> T,
+    ) -> Result<Vec<T>, Failure> {
+        self.limit(term)?;
+        list(&self.conn, sql, values, each).map_err(failure)
     }
 
-    /// The next query is cut after `most`, which is never more than `QUERY`, or when the time of the read is over.
-    fn limit(&mut self, most: Duration) -> Result<Instant, Failure> {
-        let now = Instant::now();
-        if now >= self.until {
+    /// The next query is cut at `term`, or when the time of the whole read is over.
+    fn limit(&mut self, term: Instant) -> Result<(), Failure> {
+        if Instant::now() >= self.until {
             return Err(Failure::Slow);
         }
-        let term = self.until.min(now + most.min(QUERY));
-        self.conn.progress_handler(STEPS, Some(move || Instant::now() >= term)).map_err(failure)?;
-        Ok(term)
+        let term = self.until.min(term);
+        #[cfg(test)]
+        self.given.push(term);
+        self.conn.progress_handler(STEPS, Some(move || Instant::now() >= term)).map_err(failure)
     }
+}
+
+fn list<T>(conn: &Connection, sql: &str, values: impl Params, mut each: impl FnMut(Row<'_>) -> T) -> rusqlite::Result<Vec<T>> {
+    let mut query = conn.prepare(sql)?;
+    let mut rows = query.query(values)?;
+    let mut list = Vec::new();
+    while let Some(row) = rows.next()? {
+        list.push(each(Row(row)));
+    }
+    Ok(list)
 }
 
 /// A row of a query. A value of another type is no data.
@@ -331,15 +334,6 @@ impl Row<'_> {
     pub fn int(&self, at: usize) -> Option<i64> {
         match self.0.get_ref(at) {
             Ok(ValueRef::Integer(value)) => Some(value),
-            _ => None,
-        }
-    }
-
-    /// A number of any type, without its fraction.
-    pub fn number(&self, at: usize) -> Option<i64> {
-        match self.0.get_ref(at) {
-            Ok(ValueRef::Integer(value)) => Some(value),
-            Ok(ValueRef::Real(value)) => Some(value as i64),
             _ => None,
         }
     }
@@ -471,9 +465,7 @@ mod tests {
             let base = Base::open(&path, "immutable=1", allowed, later()).unwrap();
             // that it is refused, by its code or by its words when it is a function
             let ask = |sql: &str| {
-                let mut list = Vec::new();
-                let done = base.select(sql, (), later(), &mut list, |row| row.text(0).map(str::to_owned));
-                done.map(|_| list).map_err(|err| match err {
+                list(&base.conn, sql, (), |row| row.text(0).map(str::to_owned)).map_err(|err| match err {
                     rusqlite::Error::SqlInputError { msg, .. } => msg.starts_with("not authorized to use function"),
                     err => err.sqlite_error_code() == Some(ErrorCode::AuthorizationForStatementDenied),
                 })
@@ -490,7 +482,7 @@ mod tests {
                 "select id from session_v2",
                 "select title from session",
                 "select share_url from session",
-                "select id from part",
+                "select rowid from part",
                 "select sql from sqlite_master",
                 "select id from session where title = 'PRIV_title'",
                 "select id from session order by title",
@@ -564,44 +556,12 @@ mod tests {
         conn.execute("update session set directory = hex(zeroblob(?1))", (LONGEST,)).unwrap();
         conn.close().unwrap();
         let base = Base::open(&path, "immutable=1", opencode::ALLOWED, later()).unwrap();
-        let mut list = Vec::new();
-        let long = base.select("select directory from session", (), later(), &mut list, |_| ());
+        let long = list(&base.conn, "select directory from session", (), |_| ());
         assert_eq!(long.unwrap_err().sqlite_error_code(), Some(ErrorCode::TooBig));
         // its row can still be asked for the rest
         let short = "select id, case when octet_length(directory) <= 9 then directory end from session";
-        let mut list = Vec::new();
-        base.select(short, (), later(), &mut list, |row| (row.text(0).map(str::to_owned), row.text(1).is_some())).unwrap();
-        assert_eq!(list, [(Some("ses_1".into()), false)]);
-    }
-
-    #[test]
-    fn a_query_that_is_cut_gives_what_it_had() {
-        let (_dir, path) = base();
-        let conn = Connection::open(&path).unwrap();
-        for _ in 0..6 {
-            conn.execute_batch("insert into message (id, data) select id, data from message").unwrap();
-        }
-        conn.close().unwrap();
-        let some = |left: usize, each: u64| {
-            let start = Instant::now();
-            let found = read(&path, ALLOWED, later(), |base| {
-                base.some_rows("select id from message", (), left, |_| std::thread::sleep(Duration::from_millis(each)))
-            });
-            let (rows, all) = found.unwrap().0;
-            (rows.len(), all, start.elapsed())
-        };
-        let (rows, all, _) = some(0, 0);
-        assert_eq!((rows, all), (64, true));
-        let (rows, all, took) = some(0, 20);
-        assert!((1..64).contains(&rows) && !all && took < Duration::from_secs(1), "{rows} in {took:?}");
-        // with many others to come it has less, and never nothing
-        let (fewer, all, _) = some(99, 20);
-        assert!((1..rows).contains(&fewer) && !all, "{fewer} and {rows}");
-        // the ones that are asked for whole are whole or nothing
-        let found = read(&path, ALLOWED, later(), |base| {
-            base.rows("select id from message", (), |_| std::thread::sleep(Duration::from_millis(20)))
-        });
-        assert_eq!(found.err(), Some(Failure::Slow));
+        let found = list(&base.conn, short, (), |row| (row.text(0).map(str::to_owned), row.text(1).is_some()));
+        assert_eq!(found.unwrap(), [(Some("ses_1".into()), false)]);
     }
 
     #[test]
@@ -635,9 +595,17 @@ mod tests {
             base.rows("select id from session", (), |_| ())
         });
         assert_eq!(both.unwrap().0.len(), 1);
-        // the one that can be short gives what it had, also when SQLite itself is stopped
-        let short = read(&path, ALLOWED, later(), |base| base.some_rows(ENDLESS, (), 0, |_| ()));
-        assert_eq!(short.unwrap().0, (vec![], false));
+    }
+
+    /// Going over a `-wal` cannot be cut, so with less time it would be lost and begun again for ever.
+    #[test]
+    fn the_first_query_has_all_the_time_of_the_read() {
+        let (_dir, path) = base();
+        let until = later();
+        let mut base = Base::open(&path, "immutable=1", ALLOWED, until).unwrap();
+        assert_eq!(base.given[0], until);
+        base.rows("select id from session", (), |_| ()).unwrap();
+        assert!(base.given[1] < until && *base.given.last().unwrap() < until);
     }
 
     /// Between the look at the files and the opening, its owner closed the base: its files are not made again.

@@ -23,10 +23,12 @@ const LABEL: &str = "OpenCode";
 const LOOK_MS: i64 = 2_000;
 /// The base is read after this long even if its files look the same.
 const AGAIN_MS: i64 = 15_000;
+/// The same when that takes long.
+const AGAIN_BIG_MS: i64 = 2 * 60_000;
 /// Without a sign for this long, an open turn is one that was cut: OpenCode ended before it could write it down.
 const QUIET_MS: i64 = 10 * 60_000;
-/// The ones of the base that are looked at, by their hour.
-const MAX_LISTED: usize = 512;
+/// The sessions that are looked at, by their hour, and also all the ones that are read, with their parents.
+const MAX_READ: usize = 512;
 const MAX_SESSIONS: usize = 64;
 /// More than the agents a session can show.
 const MAX_CHILDREN: usize = 256;
@@ -34,6 +36,14 @@ const MAX_CHILDREN: usize = 256;
 const MAX_UP: usize = 8;
 const MAX_MESSAGES: usize = 256;
 const MAX_PARTS: usize = 64;
+/// The bytes of a row that is read. The queries say it too.
+const MAX_ROW: i64 = 1 << 20;
+/// What a small row costs at least, as if it had these bytes: many of them take longer than a big one.
+const MIN_ROW: i64 = 4 << 10;
+/// The bytes of a session, and of the parts of its last message, without counting the latest row.
+const MAX_CHAT: i64 = 4 << 20;
+/// The bytes of a whole read: for the latest row of everything, and for the others.
+const ROOM: Room = Room { latest: 64 << 20, others: 64 << 20 };
 /// The bytes of a name that is kept. A longer one is none.
 const MAX_NAME: usize = 128;
 /// An hour in milliseconds is between these two: 1973 and 5138. In seconds or in microseconds it is not.
@@ -49,7 +59,7 @@ pub(super) const ALLOWED: Allowed = &[
         ],
     ),
     ("message", &["id", "session_id", "time_created", "time_updated", "data"]),
-    ("part", &["message_id", "time_created", "time_updated", "data"]),
+    ("part", &["id", "message_id", "time_created", "time_updated", "data"]),
 ];
 
 /// What is too long is nothing, so its row does not stop the query.
@@ -78,22 +88,26 @@ macro_rules! fields {
 }
 
 const VERSION_2: &str = "select name from sqlite_master where type = 'table' and name = 'session_v2'";
-/// The latest ones, by their own hour.
+/// The latest ones, by their own hour. The ones without a right one are at the end.
 const LISTED: &str = of_session!(
     "s.time_archived is null and octet_length(s.id) <= 128 and (s.parent_id is null or octet_length(s.parent_id) <= 128)
-        order by s.time_updated desc limit ?1"
+        order by case when s.time_updated between 100000000000 and 100000000000000 then s.time_updated end desc, s.id limit ?1"
 );
-/// Whether something happened between two hours in the last message of a session, or in a part of it: while a tool runs
-/// only its part changes.
+/// Whether something happened between two hours in the last message of a session, or in its latest parts: while a tool
+/// runs only its part changes.
 const SIGN: &str = "select 1 from
     (select case when octet_length(id) <= 128 then id end as id, time_created as at, time_updated as changed from message
         where session_id = ?1 and time_created <= ?3 order by time_created desc, message.id desc limit 1) m
     where m.at between ?2 and ?3 or m.changed between ?2 and ?3
-        or exists (select 1 from part p where p.message_id = m.id and p.time_updated between ?2 and ?3)";
+        or exists (select 1 from
+            (select time_updated as changed from part where message_id = m.id order by part.id desc limit ?4) p
+            where p.changed between ?2 and ?3)";
 const BY_ID: &str = of_session!("s.id = ?1 and (s.parent_id is null or octet_length(s.parent_id) <= 128)");
 /// The subagents from before. What the ones that are not read consumed is known to be missing.
 const OLD_CHILDREN: &str = "select case when octet_length(id) <= 128 then id end from session
     where parent_id = ?1 and time_updated < ?2 limit ?3";
+/// The latest first, as they are read. This does not load the data.
+const SIZES: &str = "select octet_length(data) from message where session_id = ?1 order by time_created desc, id desc limit ?2";
 const MESSAGES: &str = concat!(
     "select case when octet_length(id) <= 128 then id end, time_created, time_updated,
         octet_length(data) <= 1048576 and octet_length(id) <= 128, ",
@@ -103,15 +117,48 @@ const MESSAGES: &str = concat!(
     ),
     " from message where session_id = ?1 order by time_created desc, id desc limit ?2"
 );
-/// The latest ones first. The hours are put in order alone, without the data, which can be big. `+` is so that SQLite
-/// does not copy all of it to look for them.
+const PART_SIZES: &str = "select octet_length(data), time_created, time_updated from part
+    where message_id = ?1 and octet_length(id) <= 128 order by id desc limit ?2";
+/// The latest ones, chosen without their data. Nothing says that an id is not there twice: `limit` is again at the end
+/// so that no more rows are read than the ones whose sizes were asked for.
 const PARTS: &str = concat!(
-    "select q.time_created, q.time_updated, ",
+    "select p.id, p.time_created, ",
     fields!("type", "tool", "state.status", "state.time.start", "state.time.end"),
-    " from (select distinct time_created as at, time_updated as changed from part where message_id = ?1
-            order by time_updated desc, time_created desc limit ?2) p
-        cross join part q on q.message_id = ?1 and +q.time_updated = p.changed and +q.time_created = p.at limit ?2"
+    " from (select distinct id from part where message_id = ?1 and octet_length(id) <= 128 order by id desc limit ?2) latest
+        cross join part p on p.id = latest.id and p.message_id = ?1 limit ?2"
 );
+
+/// What can still be read, in bytes. How much of each session is read goes by the sizes and never by the clock, so the
+/// same base always says the same; and what is far too much in one of them is not taken from the others.
+struct Room {
+    latest: i64,
+    others: i64,
+}
+
+impl Room {
+    /// How many rows are read of the ones with these sizes, latest first.
+    fn take(&mut self, sizes: &[i64]) -> usize {
+        let mut own = MAX_CHAT;
+        let mut first = true;
+        for (n, size) in sizes.iter().enumerate() {
+            // the query leaves it out without loading it
+            if *size > MAX_ROW {
+                continue;
+            }
+            let size = (*size).max(MIN_ROW);
+            let room = if first { &mut self.latest } else { &mut self.others };
+            if size > *room || !first && size > own {
+                return n;
+            }
+            *room -= size;
+            if !first {
+                own -= size;
+            }
+            first = false;
+        }
+        sizes.len()
+    }
+}
 
 /// A session of the base. It has no `Debug` on purpose, and neither has what it is made of: it has a folder.
 struct Chat {
@@ -126,14 +173,14 @@ struct Chat {
     totals: Tokens,
     /// Oldest first.
     messages: Vec<Message>,
-    /// The ones of its last message, if its turn is open. Newest first.
+    /// The latest ones of its last message, if its turn is open. Oldest first.
     parts: Vec<Part>,
+    /// The hours of all of these, also of the ones that did not fit.
+    changed: Vec<i64>,
     /// Some of its messages were not read.
     cut: bool,
     /// Some subagent of it was not read, as far as it is known.
     fewer: bool,
-    /// It has messages and none could be read: nothing is said of it.
-    unread: bool,
 }
 
 struct Message {
@@ -172,8 +219,8 @@ enum Seen {
 }
 
 struct Part {
+    id: String,
     at: i64,
-    updated: i64,
     start: Option<i64>,
     end: Option<i64>,
     /// The tool it runs now.
@@ -211,7 +258,8 @@ impl OpenCode {
     fn advance(&mut self, now: i64, until: Instant, limit: i64, cfg: &Config) -> Result<Option<Found>, Failure> {
         let path = self.path.as_deref().ok_or(Failure::Absent)?;
         let mut files = sqlite::look(path)?;
-        let same = self.read.is_some_and(|(before, at)| before == files && (at..at + AGAIN_MS).contains(&now));
+        let again = if files.has_big_wal() { AGAIN_BIG_MS } else { AGAIN_MS };
+        let same = self.read.is_some_and(|(before, at)| before == files && (at..at + again).contains(&now));
         if !same || self.given.is_none() {
             let since = now - gone_ms(cfg);
             (self.chats, files) = sqlite::read(path, ALLOWED, until, |base| chats(base, since, limit))?;
@@ -270,7 +318,7 @@ fn base_path(own: Option<OsString>, data: Option<OsString>, home: Option<OsStrin
 
 fn chats(base: &mut Base, since: i64, limit: i64) -> Result<Vec<Chat>, Failure> {
     // if it is not the shape this knows, nothing of it is read
-    for sql in [VERSION_2, LISTED, SIGN, BY_ID, OLD_CHILDREN, MESSAGES, PARTS] {
+    for sql in [VERSION_2, LISTED, SIGN, BY_ID, OLD_CHILDREN, SIZES, MESSAGES, PART_SIZES, PARTS] {
         base.check(sql)?;
     }
     let (mut chats, fewer) = lately(base, since, limit)?;
@@ -284,66 +332,59 @@ fn chats(base: &mut Base, since: i64, limit: i64) -> Result<Vec<Chat>, Failure> 
         let parents: Vec<String> = chats[new..].iter().filter_map(|chat| chat.parent.clone()).collect();
         new = chats.len();
         for parent in parents {
+            if chats.len() == MAX_READ {
+                break;
+            }
             // also one that is not there, so it is not asked for twice
             if ids.insert(parent.clone()) {
                 chats.extend(base.rows(BY_ID, (parent,), chat)?.into_iter().flatten());
             }
         }
     }
-    let (mut known, mut odd, mut unread) = (false, false, false);
-    let count = chats.len();
-    for (n, chat) in chats.iter_mut().enumerate() {
-        // three queries for each one that is left
-        let left = 3 * (count - n);
-        let (rows, all) = base.some_rows(MESSAGES, (&chat.id, MAX_MESSAGES as i64), left - 1, message)?;
-        let read = rows.len();
+    let (mut known, mut odd, mut room) = (false, false, ROOM);
+    for chat in &mut chats {
+        let sizes = base.rows(SIZES, (&chat.id, MAX_MESSAGES as i64), |row| row.int(0).unwrap_or(0))?;
+        let rows = base.rows(MESSAGES, (&chat.id, room.take(&sizes) as i64), message)?;
         odd |= rows.iter().any(|row| matches!(row, Seen::Odd));
         chat.messages = rows.into_iter().rev().filter_map(Seen::known).collect();
         known |= !chat.messages.is_empty();
-        chat.cut = !all || read == MAX_MESSAGES || chat.messages.len() < read;
-        chat.unread = chat.messages.is_empty() && (read > 0 || !all);
+        chat.cut = sizes.len() == MAX_MESSAGES || chat.messages.len() < sizes.len();
         if let Some(last) = chat.last(limit).filter(|last| last.is_open()) {
-            let (parts, all) = base.some_rows(PARTS, (&last.id, MAX_PARTS as i64), left - 2, part)?;
-            // without any, neither its sign nor its tool is known
-            chat.unread = parts.is_empty() && !all;
+            let sizes = |row: Row<'_>| (row.int(0).unwrap_or(0), [row.int(1), row.int(2)]);
+            let (sizes, hours): (Vec<_>, Vec<_>) = base.rows(PART_SIZES, (&last.id, MAX_PARTS as i64), sizes)?.into_iter().unzip();
+            let parts = base.rows(PARTS, (&last.id, room.take(&sizes) as i64), part)?;
             chat.parts = parts.into_iter().flatten().collect();
+            chat.parts.sort_by(|one, other| one.id.cmp(&other.id));
+            chat.changed = hours.into_iter().flatten().flatten().collect();
         }
-        unread |= chat.unread;
-        let (old, all) = base.some_rows(OLD_CHILDREN, (&chat.id, since, MAX_LISTED as i64), left - 3, |row| {
-            row.text(0).is_some_and(|id| ids.contains(id))
-        })?;
-        chat.fewer = fewer || !all || old.contains(&false);
+        let old = base.rows(OLD_CHILDREN, (&chat.id, since, MAX_READ as i64), |row| row.text(0).is_some_and(|id| ids.contains(id)))?;
+        chat.fewer = fewer || old.contains(&false);
     }
     if odd && !known {
         return Err(Failure::Unknown);
-    }
-    if unread && chats.iter().all(|chat| chat.unread || chat.messages.is_empty()) {
-        return Err(Failure::Slow);
     }
     Ok(chats)
 }
 
 /// The sessions with something new since `since`, and whether there may be more subagents.
 fn lately(base: &mut Base, since: i64, limit: i64) -> Result<(Vec<Chat>, bool), Failure> {
-    let hours = |row: &Row<'_>| [4, 5].iter().all(|at| row.number(*at).is_some_and(|hour| HOURS.contains(&hour)));
-    let listed = base.rows(LISTED, (MAX_LISTED as i64,), |row| (hours(&row), chat(row)))?;
-    // the latest one says how this base writes the hours
-    if listed.first().is_some_and(|(right, _)| !right) {
+    let listed = base.scan(LISTED, (MAX_READ as i64,), chat)?;
+    let (none, all) = (listed.is_empty(), listed.len() < MAX_READ);
+    let right = |chat: &Chat| HOURS.contains(&chat.created) && HOURS.contains(&chat.updated);
+    let listed: Vec<_> = listed.into_iter().flatten().filter(right).collect();
+    if listed.is_empty() && !none {
+        // this base writes the hours in another way
         return Err(Failure::Unknown);
     }
-    let all = listed.len() < MAX_LISTED;
-    let (inside, outside): (Vec<_>, Vec<_>) =
-        listed.into_iter().filter_map(|(_, chat)| chat).partition(|chat| (since..=limit).contains(&chat.updated));
+    let (inside, outside): (Vec<_>, Vec<_>) = listed.into_iter().partition(|chat| (since..=limit).contains(&chat.updated));
     let (children, mut chats): (Vec<_>, Vec<_>) = inside.into_iter().partition(|chat| chat.parent.is_some());
     // if nothing older was listed, there may be more after the last one
     let fewer = children.len() > MAX_CHILDREN || !all && outside.iter().all(|chat| chat.updated > limit);
     chats.truncate(MAX_SESSIONS);
     chats.extend(children.into_iter().take(MAX_CHILDREN));
     // the ones whose own hour is old, or wrong
-    for (n, chat) in outside.into_iter().take(MAX_SESSIONS).enumerate() {
-        // as many again are kept for what comes after
-        let (signs, _) = base.some_rows(SIGN, (&chat.id, since, limit), 2 * MAX_SESSIONS - n, |_| ())?;
-        if !signs.is_empty() {
+    for chat in outside.into_iter().take(MAX_SESSIONS) {
+        if !base.rows(SIGN, (&chat.id, since, limit, MAX_PARTS as i64), |_| ())?.is_empty() {
             chats.push(chat);
         }
     }
@@ -364,9 +405,9 @@ fn chat(row: Row<'_>) -> Option<Chat> {
         totals: consumed([7, 8, 9, 10, 11].map(count)),
         messages: Vec::new(),
         parts: Vec::new(),
+        changed: Vec::new(),
         cut: false,
         fewer: false,
-        unread: false,
     })
 }
 
@@ -455,8 +496,8 @@ fn part(row: Row<'_>) -> Option<Part> {
     let fields = Fields::of(&row, 2)?;
     let running = fields.text(0) == Some("tool") && matches!(fields.text(2), Some("running" | "pending"));
     Some(Part {
-        at: row.int(0)?,
-        updated: row.int(1)?,
+        id: row.text(0)?.to_owned(),
+        at: row.int(1)?,
         start: fields.hour(3),
         end: fields.hour(4),
         running: running.then(|| fields.name(1).unwrap_or_default().to_owned()),
@@ -476,6 +517,11 @@ impl Message {
 }
 
 impl Chat {
+    /// It has messages and none could be read: nothing is said of it.
+    fn unread(&self) -> bool {
+        self.cut && self.messages.is_empty()
+    }
+
     /// Its last message, as far as the hours are right.
     fn last(&self, limit: i64) -> Option<&Message> {
         self.messages.iter().rev().find(|message| message.at <= limit)
@@ -512,8 +558,8 @@ impl Chat {
     /// When something of it happened for the last time. Its own hour also changes with its name, so it only counts
     /// without any other.
     fn active(&self, limit: i64) -> i64 {
-        let parts = self.parts.iter().flat_map(|part| [Some(part.at), Some(part.updated), part.start, part.end]);
-        newest(self.messages.iter().flat_map(Message::hours).chain(parts.flatten()), limit)
+        let parts = self.parts.iter().flat_map(|part| [part.start, part.end]).flatten().chain(self.changed.iter().copied());
+        newest(self.messages.iter().flat_map(Message::hours).chain(parts), limit)
             .or_else(|| newest([self.updated, self.created], limit))
             .unwrap_or(self.created)
     }
@@ -524,10 +570,12 @@ impl Chat {
         self.last(limit).is_some_and(Message::is_open) && sign.is_some_and(|sign| now.saturating_sub(sign) < QUIET_MS)
     }
 
-    /// What it does while its turn is open, with which tool, and since when.
+    /// What it does while its turn is open, with which tool, and since when. Of many tools at once, the one that began
+    /// last, and of these the last part.
     fn doing(&self, limit: i64) -> (Activity, Option<String>, i64) {
-        if let Some((part, tool)) = self.parts.iter().find_map(|part| Some((part, part.running.as_ref()?))) {
-            return (activity(tool), Some(tool.clone()), part.start.unwrap_or(part.at));
+        let running = self.parts.iter().filter_map(|part| Some((part.start.unwrap_or(part.at), part.running.as_ref()?)));
+        if let Some((since, tool)) = running.max_by_key(|(since, _)| *since) {
+            return (activity(tool), Some(tool.clone()), since);
         }
         let since = self.parts.iter().filter_map(|part| part.end).chain(self.last(limit).map(|last| last.at));
         (Activity::Thinking, None, newest(since, limit).unwrap_or(self.created))
@@ -644,13 +692,13 @@ fn views(chats: &[Chat], now: i64, limit: i64, cfg: &Config, has_wal: bool) -> G
         let main = by_id.get(native).copied().filter(|chat| chat.parent.is_none());
         // a session begins with a message of the user, which may be before the ones that were read
         let shown = match main {
-            Some(main) => !main.archived && !main.unread && (main.cut || main.messages.iter().any(|message| message.user)),
-            None => group.iter().any(|chat| !chat.unread && !chat.messages.is_empty()),
+            Some(main) => !main.archived && !main.unread() && (main.cut || main.messages.iter().any(|message| message.user)),
+            None => group.iter().any(|chat| !chat.messages.is_empty()),
         };
         if !shown {
             continue;
         }
-        let agents = group.iter().filter(|chat| !chat.unread).map(|chat| {
+        let agents = group.iter().filter(|chat| !chat.unread()).map(|chat| {
             let is_main = chat.parent.is_none();
             let mut view = chat.view(is_main, limit, live.contains(chat.id.as_str()));
             if let Some(parent) = &chat.parent {
@@ -659,7 +707,7 @@ fn views(chats: &[Chat], now: i64, limit: i64, cfg: &Config, has_wal: bool) -> G
             view
         });
         let mut view = session(tool(), native, agents.collect());
-        view.tokens_partial = group.iter().any(|chat| chat.fewer || chat.unread);
+        view.tokens_partial = group.iter().any(|chat| chat.fewer || chat.unread());
         let done = view.agents.iter().filter(|agent| agent.activity == Activity::Done).map(|agent| agent.activity_since);
         let since = main.and_then(|main| main.finished(limit)).map(|at| done.fold(at, i64::max));
         if let Some(since) = since.filter(|since| {
@@ -670,7 +718,7 @@ fn views(chats: &[Chat], now: i64, limit: i64, cfg: &Config, has_wal: bool) -> G
         }
         let turns = main.map(|main| {
             let mut turns = main.turns(limit);
-            let children = group.iter().filter(|chat| chat.parent.is_some() && !chat.unread);
+            let children = group.iter().filter(|chat| chat.parent.is_some() && !chat.unread());
             if let Some(at) = newest(children.map(|chat| chat.active(limit)), limit) {
                 turns.work(at);
             }
@@ -696,6 +744,65 @@ fn tool() -> ToolView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// By the sizes alone. The latest one has its own room, so what others took does not hide it.
+    #[test]
+    fn what_is_read_goes_by_its_size() {
+        const KB: i64 = 1 << 10;
+        let mut room = Room { latest: 3_000 * KB, others: 6_000 * KB };
+        assert_eq!(room.take(&[]), 0);
+        // 4 MB and the latest one; one that is over the limit of a row costs nothing
+        assert_eq!(room.take(&[1_000 * KB; 9]), 5);
+        assert_eq!(room.take(&[9_000 * KB, 1_000 * KB, 9_000 * KB, 1_000 * KB, 9_000 * KB]), 5);
+        // the others have 1000 KB left between all of them, and a small one costs 4 KB
+        assert_eq!(room.take(&[10; 1_500]), 251);
+        assert_eq!(room.take(&[10, 10]), 1);
+        assert_eq!(room.take(&[1_000 * KB]), 0);
+        assert_eq!(room.take(&[900 * KB, 10]), 1);
+        // the biggest rows of the most sessions: 128 MB in all
+        let mut room = ROOM;
+        assert_eq!((0..MAX_READ).map(|_| room.take(&[MAX_ROW; MAX_PARTS])).sum::<usize>(), 128);
+    }
+
+    /// Asks an invented base that has the tables and nothing that says that an id is only once.
+    fn ask<T>(rows: &str, until: Instant, work: impl FnMut(&mut Base) -> Result<T, Failure>) -> T {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("invented.db");
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        for (table, columns) in ALLOWED.iter().filter(|(table, _)| *table != "sqlite_master") {
+            conn.execute_batch(&format!("create table {table} ({})", columns.join(", "))).unwrap();
+        }
+        conn.execute_batch(rows).unwrap();
+        conn.close().unwrap();
+        sqlite::read(&path, ALLOWED, until, work).unwrap().0
+    }
+
+    /// It goes over the whole table, which can have thousands of them.
+    #[test]
+    fn the_list_of_sessions_has_all_the_time_of_the_read() {
+        let until = Instant::now() + std::time::Duration::from_secs(5);
+        let given = ask("", until, |base| {
+            lately(base, 0, 1)?;
+            Ok(base.given.last().copied())
+        });
+        assert_eq!(given, Some(until));
+    }
+
+    #[test]
+    fn parts_with_the_same_id_are_no_more_than_the_ones_that_fit() {
+        let rows = "insert into part (id, message_id, time_created, data) values
+            ('prt_1', 'msg_1', 1, '{}'), ('prt_2', 'msg_1', 2, '{}'), ('prt_2', 'msg_1', 3, '{}'), ('prt_2', 'msg_1', 4, '{}'),
+            ('prt_1', 'msg_2', 5, '{}'), ('prt_2', 'msg_2', 6, '{}')";
+        let until = Instant::now() + std::time::Duration::from_secs(5);
+        for most in 0..=6 {
+            let parts = ask(rows, until, |base| base.rows(PARTS, ("msg_1", most), part));
+            let mut hours: Vec<_> = parts.into_iter().map(|part| part.unwrap().at).collect();
+            hours.sort_unstable();
+            assert_eq!(hours.len() as i64, most.min(4), "{hours:?}");
+            // none is of the other message, and the last ones go first
+            assert!(if most > 3 { hours == [1, 2, 3, 4] } else { hours.iter().all(|at| (2..=4).contains(at)) }, "{hours:?}");
+        }
+    }
 
     /// The variables are given: the ones of this computer are not looked at.
     #[test]
