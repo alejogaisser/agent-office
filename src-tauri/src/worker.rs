@@ -1,5 +1,8 @@
 //! One thread owns the Office. It blocks on `recv_timeout` until the nearest
 //! deadline, so there is no fixed tick. Emits are coalesced to one per 100 ms.
+// Nobody registers a reader until the second slice of docs/plan/mas-ias.md: this line goes away with it.
+#[cfg_attr(not(test), expect(dead_code))]
+mod apart;
 mod codex;
 mod host;
 
@@ -21,10 +24,18 @@ use tauri::{AppHandle, Emitter};
 const DEBOUNCE_MS: i64 = 100;
 const IDLE_POLL_MS: i64 = 15_000;
 
+/// Why a source calls the worker.
+pub enum Hint {
+    /// Its files changed.
+    Files(crate::watcher::codex::Change),
+    /// Its own thread left an answer. It says nothing else: waking up is enough, the source knows it has one.
+    Ready,
+}
+
 pub enum WorkerMsg {
     Paths(Vec<PathBuf>),
     /// A hint for one source, named by the id of its tool.
-    Source { tool: &'static str, change: crate::watcher::codex::Change },
+    Source { tool: &'static str, hint: Hint },
     Visible(bool),
     // codex: the quota worker uses the existing native toast thread.
     QuotaAlert(office_core::quota_alert::QuotaNotice),
@@ -151,14 +162,14 @@ fn dismiss(office: &mut Office, sources: &mut host::Sources, id: &str, now: i64)
     }
 }
 
-/// Every tool besides Claude. A new one is a `host::Source` added here.
+/// Every tool besides Claude. A new one is a `Reader` added here with `apart::Apart::start`.
 fn sources(app: &AppHandle) -> host::Sources {
     let mut list = host::Sources::default();
     let tx = tauri::Manager::try_state::<crate::commands::AppState>(app).map(|state| state.tx.clone());
     if let (Some(root), Some(tx)) = (crate::watcher::codex::sessions_root(), tx) {
         let now = now_ms();
         let source = codex::CodexSource::new(root, now, move |change| {
-            let _ = tx.send(WorkerMsg::Source { tool: office_core::codex::TOOL_ID, change });
+            let _ = tx.send(WorkerMsg::Source { tool: office_core::codex::TOOL_ID, hint: Hint::Files(change) });
         });
         list.add(source, now);
     }
@@ -268,7 +279,8 @@ pub fn run(app: AppHandle, cfg: Config, rx: Receiver<WorkerMsg>, mut watcher: Op
                     dirty = false;
                 }
             }
-            Ok(WorkerMsg::Source { tool, change }) => sources.changed(tool, change, now_ms()),
+            Ok(WorkerMsg::Source { tool, hint: Hint::Files(change) }) => sources.changed(tool, change, now_ms()),
+            Ok(WorkerMsg::Source { hint: Hint::Ready, .. }) => {}
             Ok(WorkerMsg::Snapshot(reply)) => {
                 let now = now_ms();
                 for delta in flush(&mut book, &office, &mut sources, now) {

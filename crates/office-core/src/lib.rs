@@ -17,6 +17,7 @@ pub mod optin;
 pub mod peer;
 pub mod place;
 pub mod probe;
+pub mod readers;
 pub mod reducer;
 pub mod resources;
 pub mod roles;
