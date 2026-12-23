@@ -19,6 +19,7 @@ use crate::timeline::{self, Timeline};
 use crate::tool::{clean_model, Informs, ToolView, CLAUDE_ID};
 use serde::Deserialize;
 use std::cell::OnceCell;
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{File, Metadata, OpenOptions};
 use std::io::{Read, Seek, SeekFrom};
@@ -79,7 +80,7 @@ struct Sub {
     tl_truncated: bool,
     /// The meta file says `requestShape: "background"`: Claude Code moved it to the background by itself.
     bg_shape: bool,
-    /// Not read (old and finished): times come from the file, tokens are unknown until hydrated.
+    /// Not read (old and finished, or no complete line in its part): times come from the file, tokens are unknown.
     skipped: bool,
     /// When its file was created, read at its first launch.
     born: OnceCell<Option<i64>>,
@@ -94,6 +95,26 @@ enum SubRead {
     Finished,
     /// Old: not read, ended at its file time.
     Skip,
+}
+
+/// Order in which finished subagents are read at startup and shown: what was read goes before what was not, then the
+/// newest file, then the id. The file time is the only one known before reading.
+fn finished_order(a: &Sub, b: &Sub) -> Ordering {
+    let read_first = a.skipped.cmp(&b.skipped);
+    read_first.then_with(|| b.mtime.cmp(&a.mtime)).then_with(|| a.tracker.id.cmp(&b.tracker.id))
+}
+
+/// Splits `total` bytes: the short files take what they need and the long ones share the rest equally.
+fn split_bytes(needs: &[u64], total: u64) -> Vec<u64> {
+    let mut shortest: Vec<usize> = (0..needs.len()).collect();
+    shortest.sort_by_key(|i| needs[*i]);
+    let mut parts = vec![0; needs.len()];
+    let mut left = total;
+    for (served, i) in shortest.into_iter().enumerate() {
+        parts[i] = needs[i].min(left / (needs.len() - served) as u64);
+        left -= parts[i];
+    }
+    parts
 }
 
 struct Emitted {
@@ -271,6 +292,9 @@ impl Session {
                 if event_ts(&ev).map_or(false, |t| t > 0) {
                     timed = true;
                 }
+                if let Some(ts) = event_ts(&ev) {
+                    self.resume_unread(agent, ts.min(now));
+                }
                 if let Some(ts) = event_ts(&ev).filter(|t| *t > 0 && *t <= now) {
                     self.first_ts = Some(self.first_ts.map_or(ts, |f| f.min(ts)));
                     newest_ev = newest_ev.max(ts);
@@ -334,6 +358,19 @@ impl Session {
             }
         }
         self.resolve(now);
+    }
+
+    /// A finished subagent that was not read works again: from here on it is followed like a live one. What it did
+    /// before stays unread, so its tokens stay partial.
+    fn resume_unread(&mut self, agent: &str, ts: i64) {
+        let unread = self.subs.get_mut(agent).filter(|s| s.skipped && ts > s.tracker.last_activity_at);
+        let Some(sub) = unread else { return };
+        sub.skipped = false;
+        sub.tracker.resume_at(ts);
+        // the result of its first launch does not finish it again
+        if let Some(tool) = &sub.tool_use_id {
+            self.results.remove(tool);
+        }
     }
 
     /// The turns of the session: a request of the user that a model answered.
@@ -749,9 +786,12 @@ impl Session {
         }
         self.subs.insert(id.clone(), sub);
         if parse {
-            self.read_agent(&id, now);
+            let any = self.read_agent(&id, now);
             if mode == SubRead::Finished {
                 if let Some(s) = self.subs.get_mut(&id) {
+                    // bytes without a complete line (one longer than its part): as if it had not been read
+                    s.skipped = !any && s.tail.offset > 0;
+                    s.tracker.tokens.partial |= s.skipped;
                     let at = s.tracker.last_activity_at;
                     s.tracker.finish_at(at);
                 }
@@ -777,34 +817,25 @@ impl Session {
         s.tracker.started_at = start;
     }
 
-    /// Parses the newest finished subagents that were skipped (as many as are shown, within a byte budget),
-    /// and gives the rest a cheap start. Called only once the session is kept.
+    /// Parses the newest finished subagents that were skipped (as many as are shown), splitting a byte budget among
+    /// them, and gives the rest a cheap start. Called only once the session is kept.
     fn hydrate_finished(&mut self, keep: usize, max_initial: u64, now: i64) {
-        let mut skipped: Vec<(i64, String)> = self
-            .subs
-            .iter()
-            .filter(|(_, s)| s.skipped)
-            .map(|(id, s)| (s.mtime, id.clone()))
-            .collect();
-        skipped.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-        let mut budget = max_initial.saturating_mul(DONE_PARSE_BUDGET_FACTOR);
-        for (_, id) in skipped.iter().take(keep) {
-            let Some(sub) = self.subs.get(id) else { continue };
-            let len = std::fs::metadata(&sub.tail.path).map(|m| m.len()).unwrap_or(0);
-            let cost = len.min(max_initial);
-            if cost > budget {
-                continue;
-            }
-            budget -= cost;
-            let sf = SubFiles {
-                agent_id: id.clone(),
-                path: sub.tail.path.clone(),
-                meta_path: sub.meta_path.clone(),
-                mtime_ms: sub.mtime,
-            };
-            let announced = sub.announced;
-            self.subs.remove(id);
-            self.add_sub(sf, SubRead::Finished, now, max_initial, announced);
+        let mut skipped: Vec<&Sub> = self.subs.values().filter(|s| s.skipped).collect();
+        skipped.sort_by(|a, b| finished_order(a, b));
+        // one that cannot be opened leaves its place, and its bytes, to the next
+        let (needs, chosen): (Vec<u64>, Vec<String>) = skipped
+            .into_iter()
+            .filter_map(|s| {
+                let len = File::open(&s.tail.path).and_then(|f| f.metadata()).ok()?.len();
+                Some((len.min(max_initial), s.tracker.id.clone()))
+            })
+            .take(keep)
+            .unzip();
+        let parts = split_bytes(&needs, max_initial.saturating_mul(DONE_PARSE_BUDGET_FACTOR));
+        for (id, part) in chosen.into_iter().zip(parts) {
+            let Some(sub) = self.subs.remove(&id) else { continue };
+            let sf = SubFiles { agent_id: id, path: sub.tail.path, meta_path: sub.meta_path, mtime_ms: sub.mtime };
+            self.add_sub(sf, SubRead::Finished, now, part, sub.announced);
         }
         let rest: Vec<String> = self.subs.iter().filter(|(_, s)| s.skipped).map(|(id, _)| id.clone()).collect();
         for id in rest {
@@ -1115,20 +1146,19 @@ impl Session {
     fn views(&self, cfg: &Config, now: i64, registry_ok: bool) -> (SessionView, Vec<AgentView>) {
         let mut agents = vec![self.main.view()];
         let mut active: Vec<AgentView> = Vec::new();
-        let mut done: Vec<AgentView> = Vec::new();
+        let mut done: Vec<&Sub> = Vec::new();
         for s in self.subs.values() {
-            let v = s.tracker.view();
-            if v.activity == Activity::Done {
-                done.push(v);
+            if s.tracker.activity == Activity::Done {
+                done.push(s);
             } else {
-                active.push(v);
+                active.push(s.tracker.view());
             }
         }
-        done.sort_by(|a, b| b.last_activity_at.cmp(&a.last_activity_at));
+        done.sort_by(|a, b| finished_order(a, b));
         let keep = cfg.max_done_shown as usize;
         let archived = done.len().saturating_sub(keep) as u32;
         done.truncate(keep);
-        active.extend(done);
+        active.extend(done.into_iter().map(|s| s.tracker.view()));
         active.sort_by(|a, b| a.started_at.cmp(&b.started_at).then_with(|| a.id.cmp(&b.id)));
         agents.extend(active);
         let last = std::iter::once(self.main.last_activity_at)

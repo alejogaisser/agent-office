@@ -308,35 +308,50 @@ fn done_parse_respects_byte_budget() {
     let env = Env::new();
     let real = now_ms();
     live_main(&env, real);
-    let pad = "x".repeat(300);
-    let mut firsts = Vec::new();
-    for i in 0..6i64 {
-        let start = real - 3 * HOUR + i * 10 * MIN;
-        firsts.push(start);
-        let mut lines = vec![prompt(start)];
-        for k in 0..40 {
-            lines.push(
-                json!({"type":"user","timestamp":iso(start + 1_000 + k),"message":{"role":"user","content":pad}}).to_string(),
-            );
-        }
-        lines.push(usage_msg(start + MIN, &format!("m{i}"), 1_000, 500));
+    // every line reports 10 tokens and has the same length, so the tokens tell how many bytes were read
+    let line = |ts: i64, id: &str| usage_msg(ts, id, 6, 4);
+    let size = line(real, "a0_000").len() + 1;
+    let sub = |id: &str, start: i64, rows: i64| {
+        let mut lines: Vec<String> = (0..rows).map(|k| line(start + k * 1_000, &format!("{id}_{k:03}"))).collect();
         lines.push(end_turn(start + 3 * MIN));
-        let p = env.sub(&format!("a{i}"), ARCH, &format!("tu{i}"), 1, json!({}), &lines);
+        let p = env.sub(id, ARCH, &format!("tu_{id}"), 1, json!({}), &lines);
         set_mtime(&p, start + 3 * MIN);
+    };
+    let start = |i: i64| real - 3 * HOUR + i * 10 * MIN;
+    // the oldest one is short; the other five are longer than the limit per file
+    sub("a0", start(0), 4);
+    for i in 1..6 {
+        sub(&format!("a{i}"), start(i), 60);
     }
+    let read = |s: &SessionView, id: &str| agent(s, id).counted_tenths as usize / 100 * size;
+
     let (o, _) = scan(&env, |c| {
         c.max_initial_read_bytes = 4096;
         c.max_done_shown = 6;
     });
     let s = session(&o);
-    let parsed: Vec<&AgentView> = s.agents.iter().filter(|a| a.id != "main" && a.counted_tenths > 0).collect();
-    assert_eq!(parsed.len(), 4, "16 KiB of budget buys 4 reads of 4 KiB");
-    for i in [0usize, 1] {
+    assert_eq!(read(&s, "a0"), 4 * size, "the short one is read whole");
+    assert!(!agent(&s, "a0").tokens.partial);
+    let long: Vec<usize> = (1..6).map(|i| read(&s, &format!("a{i}"))).collect();
+    assert!(long.iter().all(|n| *n > 0 && *n == long[0]), "the long ones get equal parts: {long:?}");
+    let total = read(&s, "a0") + long.iter().sum::<usize>();
+    assert!(total <= 4 * 4096, "{total} bytes read, over 16 KiB");
+    assert!(total > 3 * 4096, "{total} bytes read: the budget is used");
+    for i in 1..6 {
         let a = agent(&s, &format!("a{i}"));
-        assert_eq!(a.counted_tenths, 0);
-        assert!(a.tokens.partial);
-        assert_eq!(a.started_at, firsts[i], "first timestamp of the file");
+        assert!(a.tokens.partial, "only its end was read");
+        assert!(a.started_at >= start(i) && a.started_at < a.last_activity_at, "a time of its own transcript");
         assert_eq!(a.activity, Activity::Done);
+    }
+
+    // with budget to spare, no file goes over its own limit
+    let (o, _) = scan(&env, |c| {
+        c.max_initial_read_bytes = 4096;
+        c.max_done_shown = 2;
+    });
+    let s = session(&o);
+    for id in ["a4", "a5"] {
+        assert!(read(&s, id) > 4096 - 3 * size && read(&s, id) <= 4096, "{} bytes of {id}", read(&s, id));
     }
 }
 
@@ -346,23 +361,47 @@ fn unparsed_start_falls_back_never_now() {
     let real = now_ms();
     live_main(&env, real);
     let big = "y".repeat(20 * 1024);
-    for i in 0..5i64 {
-        let end = real - 3 * HOUR + i * 10 * MIN;
-        let lines = vec![
-            json!({"type":"user","timestamp":iso(end - MIN),"message":{"role":"user","content":big}}).to_string(),
-            usage_msg(end - 30_000, &format!("m{i}"), 1_000, 500),
-            end_turn(end),
-        ];
-        let p = env.sub(&format!("a{i}"), ARCH, &format!("tu{i}"), 1, json!({}), &lines);
+    let sub = |id: &str, lines: &[String], end: i64| {
+        let p = env.sub(id, ARCH, &format!("tu_{id}"), 1, json!({}), lines);
         set_mtime(&p, end);
-    }
+    };
+    // the last line of these two is longer than what is read of each file, so they stay unread
+    let long_end = |ts: i64| {
+        json!({"type":"assistant","timestamp":iso(ts),"message":{"id":"m_big","stop_reason":"end_turn",
+            "usage":{"input_tokens":1000,"output_tokens":500},"content":[{"type":"text","text":big}]}})
+        .to_string()
+    };
+    let (headless, headed, read) = (real - 3 * HOUR, real - 2 * HOUR, real - 4 * HOUR);
+    sub("headless", &[long_end(headless)], headless);
+    sub("headed", &[prompt(headed - 5 * MIN), long_end(headed)], headed);
+    sub("read", &[prompt(read - MIN), usage_msg(read - 30_000, "m_r", 1_000, 500), end_turn(read)], read);
+
     let (o, real) = scan(&env, |c| c.max_initial_read_bytes = 4096);
     let s = session(&o);
-    let a = agent(&s, "a0");
-    assert_eq!(a.counted_tenths, 0, "the oldest was left out of the budget");
-    assert!(a.started_at <= a.last_activity_at, "never after its file time");
-    assert!(a.started_at < real - HOUR, "never now");
-    assert_eq!(a.started_at, a.last_activity_at, "no complete line in 16 KiB: the file time");
+    for id in ["headless", "headed"] {
+        let a = agent(&s, id);
+        assert_eq!(a.counted_tenths, 0);
+        assert!(a.tokens.partial, "it says that its tokens are missing");
+        assert_eq!(a.activity, Activity::Done);
+        assert!(a.started_at <= a.last_activity_at, "never after its file time");
+        assert!(a.started_at < real - HOUR, "never now");
+    }
+    assert_eq!(agent(&s, "headless").started_at, headless, "no complete line in 16 KiB: the file time");
+    assert_eq!(agent(&s, "headed").started_at, headed - 5 * MIN, "first timestamp of the file");
+    let rt = s.role_totals.iter().find(|r| r.key == ARCH).expect("role total");
+    assert_eq!(rt.done_worked_ms, MIN, "the unread ones add no time");
+
+    // when not all fit, what was read is shown before what could not be read
+    std::fs::remove_file(env.sub_path("headless")).unwrap();
+    old_sub(&env, "recent", ARCH, real - 10 * MIN, (1_000, 500));
+    let (o, _) = scan(&env, |c| {
+        c.max_initial_read_bytes = 4096;
+        c.max_done_shown = 2;
+    });
+    let s = session(&o);
+    assert_eq!(s.archived_done, 1);
+    assert_eq!(agent(&s, "recent").counted_tenths, 15_000);
+    assert_eq!(agent(&s, "read").counted_tenths, 15_000, "older than «headed», but read");
 }
 
 #[test]

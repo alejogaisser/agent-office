@@ -1,6 +1,6 @@
 //! Every finished subagent the snapshot shows was read: it has its model, tokens and time.
 //! Synthetic transcripts in temp dirs only.
-use office_core::{Config, Office, ProcessProbe, SessionView};
+use office_core::{Activity, Config, Office, ProcessProbe, SessionView};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 
@@ -96,7 +96,11 @@ impl Env {
         set_mtime(&path, turns.last().unwrap().1);
     }
 
-    fn scan(&self, real: i64, max_initial: usize, shown: u32) -> SessionView {
+    fn sub_path(&self, id: &str) -> PathBuf {
+        self.root.join(format!("projects/C--q/s1/subagents/agent-{id}.jsonl"))
+    }
+
+    fn office(&self, real: i64, max_initial: usize, shown: u32) -> Office {
         let cfg = Config {
             claude_dir: self.root.clone(),
             max_initial_read_bytes: max_initial as u64,
@@ -105,8 +109,23 @@ impl Env {
         };
         let mut office = Office::new(cfg, Box::new(Alive));
         office.initial_scan(real);
-        office.snapshot().sessions.into_iter().find(|s| s.id == "s1").expect("session s1")
+        office
     }
+
+    fn scan(&self, real: i64, max_initial: usize, shown: u32) -> SessionView {
+        session(&self.office(real, max_initial, shown))
+    }
+}
+
+fn session(office: &Office) -> SessionView {
+    office.snapshot().sessions.into_iter().find(|s| s.id == "s1").expect("session s1")
+}
+
+/// The ids of the subagents shown, in order of id.
+fn shown(s: &SessionView) -> Vec<&str> {
+    let mut ids: Vec<&str> = s.agents.iter().map(|a| a.id.as_str()).filter(|id| *id != "main").collect();
+    ids.sort_unstable();
+    ids
 }
 
 /// The subagents shown without model or tokens: the ones nobody read.
@@ -154,4 +173,125 @@ fn shown_finished_subs_are_the_ones_read_when_one_was_resumed() {
     let s = env.scan(real, 64 * KIB, 2);
     assert_eq!(s.archived_done, 1);
     assert_eq!(unread(&s), Vec::<&str>::new(), "shown, but never read");
+}
+
+/// Files with the same time are read and shown in the same order: by id.
+#[test]
+fn shown_finished_subs_are_the_ones_read_when_their_times_tie() {
+    let real = now_ms();
+    let env = Env::new(real);
+    let end = real - 2 * HOUR;
+    for (id, minutes) in [("a", 30), ("b", 20), ("c", 10), ("d", 5)] {
+        env.sub(id, CODER, 2 * KIB, &[(end - HOUR, end - minutes * MIN)]);
+        set_mtime(&env.sub_path(id), end);
+    }
+    let s = env.scan(real, 64 * KIB, 2);
+    assert_eq!(shown(&s), ["a", "b"]);
+    assert_eq!(unread(&s), Vec::<&str>::new(), "shown, but never read");
+}
+
+/// A transcript that cannot be opened leaves its place to the next one.
+#[test]
+fn a_transcript_that_cannot_be_opened_is_not_shown_before_the_read_ones() {
+    let real = now_ms();
+    let env = Env::new(real);
+    let at = |hours: i64| (real - hours * HOUR - 5 * MIN, real - hours * HOUR);
+    for (id, hours) in [("newest", 1), ("middle", 2), ("oldest", 3)] {
+        env.sub(id, CODER, 2 * KIB, &[at(hours)]);
+    }
+    // open without sharing it: nobody else can open it meanwhile
+    #[cfg(windows)]
+    let _held = {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new().read(true).share_mode(0).open(env.sub_path("newest")).unwrap()
+    };
+    let s = env.scan(real, 64 * KIB, 2);
+    #[cfg(windows)]
+    assert_eq!(shown(&s), ["middle", "oldest"]);
+    assert_eq!(unread(&s), Vec::<&str>::new(), "shown, but never read");
+}
+
+/// After startup, the one that finishes live is shown and the oldest one leaves.
+#[test]
+fn a_sub_that_finishes_live_is_shown() {
+    let real = now_ms();
+    let env = Env::new(real);
+    let at = |hours: i64| (real - hours * HOUR - 5 * MIN, real - hours * HOUR);
+    for (id, hours) in [("first", 1), ("second", 2), ("archived", 3)] {
+        env.sub(id, CODER, 2 * KIB, &[at(hours)]);
+    }
+    let mut office = env.office(real, 64 * KIB, 2);
+    assert_eq!(shown(&session(&office)), ["first", "second"]);
+
+    env.sub("live", TESTER, 2 * KIB, &[(real, real + MIN)]);
+    office.on_paths_changed(&[env.sub_path("live")], real + MIN);
+    let s = session(&office);
+    assert_eq!(shown(&s), ["first", "live"]);
+    assert_eq!(unread(&s), Vec::<&str>::new(), "shown, but never read");
+}
+
+/// Main writes again to one that was archived at startup: it is seen working and also when it finishes.
+#[test]
+fn an_archived_sub_resumed_live_is_shown_working_and_finished() {
+    let real = now_ms();
+    let env = Env::new(real);
+    for i in 1..=8 {
+        let end = real - i * HOUR;
+        env.sub(&format!("s{i}"), CODER, 2 * KIB, &[(end - 5 * MIN, end)]);
+    }
+    let end = real - 9 * HOUR;
+    env.sub("archived", REVIEWER, 2 * KIB, &[(end - 5 * MIN, end)]);
+    // its first launch has its result in Main
+    let launch = json!({"type":"assistant","timestamp":iso(end - 6 * MIN),"message":{"id":"m_launch","stop_reason":"tool_use",
+        "content":[{"type":"tool_use","id":"tu_archived","name":"Agent","input":{"subagent_type":REVIEWER,"description":"x","prompt":"x"}}]}});
+    let report = json!({"type":"user","timestamp":iso(end),"message":{"role":"user",
+        "content":[{"type":"tool_result","tool_use_id":"tu_archived","content":"listo"}]}});
+    let main = env.root.join("projects/C--q/s1.jsonl");
+    let rest = std::fs::read_to_string(&main).unwrap();
+    std::fs::write(&main, format!("{launch}\n{report}\n{rest}")).unwrap();
+
+    let mut office = env.office(real, 64 * KIB, 8);
+    let s = session(&office);
+    assert_eq!((shown(&s).len(), s.archived_done), (8, 1));
+    assert!(!shown(&s).contains(&"archived"));
+    let path = env.sub_path("archived");
+    let mut write = |line: String, at: i64| {
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+        writeln!(file, "{line}").unwrap();
+        drop(file);
+        set_mtime(&path, at);
+        let delta = office.on_paths_changed(&[path.clone()], at).unwrap_or_default();
+        (session(&office), delta)
+    };
+
+    // a line without a time is not work
+    let (s, _) = write(json!({"type":"custom-title","customTitle":"x"}).to_string(), real + 1);
+    assert!(!shown(&s).contains(&"archived"));
+
+    let (s, delta) = write(prompt(real + MIN), real + MIN);
+    let a = s.agents.iter().find(|a| a.id == "archived").expect("shown while it works");
+    assert_eq!(a.activity, Activity::Thinking);
+    assert_eq!((shown(&s).len(), s.archived_done), (9, 0), "the eight finished ones stay");
+    assert!(delta.story.is_empty() && delta.reports.is_empty() && delta.spawned.is_empty(), "nothing old is news");
+
+    let (s, delta) = write(answer(real + 3 * MIN, "m_again"), real + 3 * MIN);
+    let a = s.agents.iter().find(|a| a.id == "archived").expect("shown when it finishes");
+    assert_eq!(a.activity, Activity::Done);
+    assert_eq!(a.started_at, real + MIN, "since it was resumed");
+    assert_eq!(a.counted_tenths, 15_000, "only what it spent now");
+    assert!(a.tokens.partial, "what it did before was not read");
+    assert_eq!(s.archived_done, 1);
+    assert!(!shown(&s).contains(&"s8"), "the oldest one leaves");
+    assert!(delta.story.iter().all(|e| e.at_ms > real) && delta.reports.is_empty(), "nothing old is news");
+    let role = s.role_totals.iter().find(|r| r.key == REVIEWER).expect("role total");
+    assert_eq!((role.calls, role.done_worked_ms), (1, 2 * MIN), "its new turn, without the nine hours of the gap");
+    assert!(role.tokens_partial);
+
+    // Main moving on does not finish it again nor count it twice
+    office.on_paths_changed(&[main], real + 4 * MIN);
+    let s = session(&office);
+    assert!(shown(&s).contains(&"archived"));
+    let role = s.role_totals.iter().find(|r| r.key == REVIEWER).expect("role total");
+    assert_eq!(role.done_worked_ms, 2 * MIN);
 }
