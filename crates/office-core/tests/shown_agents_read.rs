@@ -96,7 +96,11 @@ impl Env {
         set_mtime(&path, turns.last().unwrap().1);
     }
 
-    fn scan(&self, real: i64, max_initial: usize, shown: u32) -> SessionView {
+    fn sub_path(&self, id: &str) -> PathBuf {
+        self.root.join(format!("projects/C--q/s1/subagents/agent-{id}.jsonl"))
+    }
+
+    fn office(&self, real: i64, max_initial: usize, shown: u32) -> Office {
         let cfg = Config {
             claude_dir: self.root.clone(),
             max_initial_read_bytes: max_initial as u64,
@@ -105,8 +109,23 @@ impl Env {
         };
         let mut office = Office::new(cfg, Box::new(Alive));
         office.initial_scan(real);
-        office.snapshot().sessions.into_iter().find(|s| s.id == "s1").expect("session s1")
+        office
     }
+
+    fn scan(&self, real: i64, max_initial: usize, shown: u32) -> SessionView {
+        session(&self.office(real, max_initial, shown))
+    }
+}
+
+fn session(office: &Office) -> SessionView {
+    office.snapshot().sessions.into_iter().find(|s| s.id == "s1").expect("session s1")
+}
+
+/// The ids of the subagents shown, in order of id.
+fn shown(s: &SessionView) -> Vec<&str> {
+    let mut ids: Vec<&str> = s.agents.iter().map(|a| a.id.as_str()).filter(|id| *id != "main").collect();
+    ids.sort_unstable();
+    ids
 }
 
 /// The subagents shown without model or tokens: the ones nobody read.
@@ -154,4 +173,68 @@ fn shown_finished_subs_are_the_ones_read_when_one_was_resumed() {
     let s = env.scan(real, 64 * KIB, 2);
     assert_eq!(s.archived_done, 1);
     assert_eq!(unread(&s), Vec::<&str>::new(), "shown, but never read");
+}
+
+/// Files with the same time are read and shown in the same order: by id.
+#[test]
+fn shown_finished_subs_are_the_ones_read_when_their_times_tie() {
+    let real = now_ms();
+    let env = Env::new(real);
+    let end = real - 2 * HOUR;
+    for (id, minutes) in [("a", 30), ("b", 20), ("c", 10), ("d", 5)] {
+        env.sub(id, CODER, 2 * KIB, &[(end - HOUR, end - minutes * MIN)]);
+        set_mtime(&env.sub_path(id), end);
+    }
+    let s = env.scan(real, 64 * KIB, 2);
+    assert_eq!(shown(&s), ["a", "b"]);
+    assert_eq!(unread(&s), Vec::<&str>::new(), "shown, but never read");
+}
+
+/// A transcript that cannot be opened leaves its place to the next one.
+#[test]
+fn a_transcript_that_cannot_be_opened_is_not_shown_before_the_read_ones() {
+    let real = now_ms();
+    let env = Env::new(real);
+    let at = |hours: i64| (real - hours * HOUR - 5 * MIN, real - hours * HOUR);
+    for (id, hours) in [("newest", 1), ("middle", 2), ("oldest", 3)] {
+        env.sub(id, CODER, 2 * KIB, &[at(hours)]);
+    }
+    // open without sharing it: nobody else can open it meanwhile
+    #[cfg(windows)]
+    let _held = {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new().read(true).share_mode(0).open(env.sub_path("newest")).unwrap()
+    };
+    let s = env.scan(real, 64 * KIB, 2);
+    #[cfg(windows)]
+    assert_eq!(shown(&s), ["middle", "oldest"]);
+    assert_eq!(unread(&s), Vec::<&str>::new(), "shown, but never read");
+}
+
+/// After startup, the one that finishes live is shown; an archived one that grows does not take a place without being read.
+#[test]
+fn a_sub_that_finishes_live_is_shown_and_an_unread_one_is_not() {
+    let real = now_ms();
+    let env = Env::new(real);
+    let at = |hours: i64| (real - hours * HOUR - 5 * MIN, real - hours * HOUR);
+    for (id, hours) in [("first", 1), ("second", 2), ("archived", 3)] {
+        env.sub(id, CODER, 2 * KIB, &[at(hours)]);
+    }
+    let mut office = env.office(real, 64 * KIB, 2);
+    assert_eq!(shown(&session(&office)), ["first", "second"]);
+
+    env.sub("live", TESTER, 2 * KIB, &[(real, real + MIN)]);
+    office.on_paths_changed(&[env.sub_path("live")], real + MIN);
+    let s = session(&office);
+    assert_eq!(shown(&s), ["first", "live"]);
+    assert_eq!(unread(&s), Vec::<&str>::new(), "shown, but never read");
+
+    use std::io::Write;
+    let path = env.sub_path("archived");
+    let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+    writeln!(file, "{}", prompt(real + 2 * MIN)).unwrap();
+    drop(file);
+    set_mtime(&path, real + 2 * MIN);
+    office.on_paths_changed(&[path], real + 2 * MIN);
+    assert_eq!(shown(&session(&office)), ["first", "live"]);
 }
