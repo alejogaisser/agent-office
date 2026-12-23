@@ -1129,7 +1129,7 @@ fn a_role_outside_the_catalog_keeps_its_name() {
         ("_", "subagent", "Subagent"),
         ("---", "subagent", "Subagent"),
         ("Tester", "Tester", "Tester (rol externo)"),
-        ("explorer", "explorer", "Explorer (rol externo)"),
+        ("explorer", "explorer", "Explorer"),
         ("main", "main/externo", "Main (rol externo)"),
     ];
     for (role, key, label) in cases {

@@ -163,8 +163,14 @@ pub(crate) fn unlisted(mut role: RoleInfo, prefixed: bool) -> RoleInfo {
     if main {
         role.key = "main/externo".into();
     }
-    if main || (!prefixed && reads_like_ours(&role.label)) {
-        role.label = format!("{} (rol externo)", role.label);
+    // Names of agents that Codex and Claude Code bring themselves: not external, and nothing here proves who defined them.
+    match role.key.as_str() {
+        "explorer" => {}
+        "claude" => role.label = "Claude (agente)".into(),
+        _ if main || (!prefixed && reads_like_ours(&role.label)) => {
+            role.label = format!("{} (rol externo)", role.label);
+        }
+        _ => {}
     }
     role
 }
@@ -400,11 +406,11 @@ mod tests {
             ("Tester", "Tester (rol externo)"),
             ("CODER", "CODER (rol externo)"),
             ("code-reviewer", "Code Reviewer (rol externo)"),
-            ("explorer", "Explorer (rol externo)"),
+            ("explorer", "Explorer"),
             ("ux", "Ux (rol externo)"),
             ("writer", "Writer (rol externo)"),
             ("content-tester", "Tester (rol externo)"),
-            ("claude", "Claude (rol externo)"),
+            ("claude", "Claude (agente)"),
             ("Codex", "Codex (rol externo)"),
         ];
         for (raw, label) in cases {
