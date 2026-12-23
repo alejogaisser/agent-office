@@ -8,11 +8,13 @@ pub use incremental::{IncrementalReader, UpdateStats, UPDATE_BYTES};
 pub use limits::{CodexLimits, CodexWindow};
 
 use crate::context::ContextView;
+use crate::launch::Mark;
 use crate::line::ParseStats;
 use crate::model::{
     Activity, AgentView, RoleInfo, RoleTotal, SessionProvider, SessionSource, SessionStatus,
     SessionView, Snapshot, Tokens, WaitInfo, WaitReason,
 };
+use crate::place::Turns;
 use crate::roles::{
     catalog, is_foreign, is_retired, outside_role, role_for, team_order, title_case, unlisted,
 };
@@ -112,6 +114,7 @@ fn snapshot(now_ms: i64, sessions: Vec<SessionView>) -> Snapshot {
     Snapshot {
         generated_at: now_ms,
         sessions,
+        places: Vec::new(),
         error: None,
     }
 }
@@ -320,6 +323,8 @@ struct Rollout {
     primary: Option<Replay>,
     continuation: Option<Replay>,
     history_limit: usize,
+    /// The mark of the first message, once it is known which one is the first.
+    first_message: Option<Option<Mark>>,
 }
 
 impl Rollout {
@@ -328,7 +333,20 @@ impl Rollout {
             primary: None,
             continuation: None,
             history_limit,
+            first_message: None,
         }
+    }
+
+    /// A line that could not be read: it may have been the first message, so the next one does not count as such.
+    fn lost_line(&mut self) {
+        self.first_message.get_or_insert(None);
+    }
+
+    /// The mark of the message that began the session. A subagent or a fork has the one of the thread it comes from.
+    fn mark(&self) -> Option<Mark> {
+        let identity = &self.thread()?.identity;
+        let own = identity.parent.is_none() && !identity.forked && !identity.inconsistent;
+        self.first_message.flatten().filter(|_| own)
     }
 
     fn thread(&self) -> Option<&Thread> {
@@ -356,9 +374,14 @@ impl Rollout {
             Ok(None) => return,
             Err(()) => {
                 stats.malformed += 1;
+                self.lost_line();
                 return;
             }
         };
+        if let Event::Message(mark) = record.event {
+            self.first_message.get_or_insert(mark);
+            return;
+        }
         if let Event::Identity(identity) = record.event {
             if identity.id == id && self.primary.is_none() {
                 let at = record.at.min(now);
@@ -517,6 +540,7 @@ struct Thread {
     /// By task name, the call of `spawn_agent` that used it and the model it asked for; nothing once two calls used
     /// the name. The model writes task names: they join threads in memory and are never shown nor logged.
     spawn_asks: HashMap<String, Option<(String, Option<String>)>>,
+    turns: Turns,
 }
 
 impl Thread {
@@ -547,6 +571,7 @@ impl Thread {
             finished: None,
             notices: HashMap::new(),
             spawn_asks: HashMap::new(),
+            turns: Turns::default(),
         }
     }
 
@@ -604,8 +629,14 @@ impl Thread {
         true
     }
 
+    /// Something only a model produces arrived inside a turn.
+    fn answered(&mut self, at: i64) {
+        self.turns.answer(at, self.model.as_deref());
+    }
+
     fn set_activity(&mut self, activity: Activity, tool_name: Option<&'static str>, at: i64) {
         self.last = self.last.max(at);
+        self.turns.touch(at);
         if self.activity != activity || self.tool_name != tool_name {
             self.changed = self.changed.max(at);
             self.activity = activity;
@@ -651,16 +682,24 @@ impl Thread {
                 self.turn = Some(turn.clone());
                 self.work_started = Some(at);
                 self.finished = None;
+                // the previous one is over even if nothing said so
+                self.turns.end();
+                self.turns.ask(at);
                 self.pending.clear();
                 self.pending_by_id.clear();
                 self.set_activity(Activity::Thinking, None, at);
             }
-            Event::End { turn, finished } if self.is_turn(Some(turn), at) => {
+            Event::End { turn, finished, answered } if self.is_turn(Some(turn), at) => {
                 self.turn = None;
                 self.pending.clear();
                 self.pending_by_id.clear();
                 self.last_ended = Some(at);
                 self.finished = finished.then_some(at);
+                if *answered {
+                    self.answered(at);
+                }
+                self.turns.touch(at);
+                self.turns.end();
                 let activity = if self.identity.parent.is_some() {
                     Activity::Done
                 } else {
@@ -680,6 +719,7 @@ impl Thread {
                     self.history_partial = true;
                     return;
                 }
+                self.answered(at);
                 self.calls_seen.insert(id.clone());
                 self.call_sequence += 1;
                 self.pending_by_id.insert(id.clone(), self.call_sequence);
@@ -712,12 +752,21 @@ impl Thread {
                 } else {
                     &mut self.legacy
                 };
+                let before = ledger.total.map(|total| total.output);
                 let update = ledger.update(*total, *invalid_total);
+                let output = ledger.total.map(|total| total.output);
                 if matches!(update, UsageUpdate::Invalid) {
                     return;
                 }
                 if let (true, Some(name)) = (*typed, model) {
                     self.set_model(name, at);
+                }
+                // Codex repeats its counters without having asked a model. Without earlier ones to compare, they count
+                // only from the start of the thread.
+                let from_start = !self.history_partial && !self.identity.needs_attribution;
+                let before = before.or(from_start.then_some(0));
+                if self.is_turn(None, at) && before.is_some_and(|before| output > Some(before)) {
+                    self.answered(at);
                 }
                 if let Some(value) = context {
                     if self.compacted_at.map_or(true, |boundary| at >= boundary)
@@ -1044,6 +1093,8 @@ fn session(
         wait_tool_use_id: None,
         source: SessionSource::Mtime,
         tool: tool(),
+        place_id: None,
+        launched_by: None,
         provider: Some(SessionProvider::Codex),
         started_at: root.started,
         last_activity_at,

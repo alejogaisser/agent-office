@@ -49,6 +49,14 @@ pub fn reason_label(r: WaitReason) -> &'static str {
     }
 }
 
+/// Title of a wait in a linked worktree: «project · task». The names are the ones of folders, already clean.
+pub fn task_title(project: Option<&str>, task: &str) -> String {
+    match project {
+        Some(project) => format!("{project} · {task}"),
+        None => task.to_string(),
+    }
+}
+
 fn clip_title(t: &str) -> String {
     if t.chars().count() <= TITLE_MAX {
         return t.to_string();
@@ -138,5 +146,39 @@ impl Notifier {
             ("Agent Office".to_string(), format!("{} sesiones te esperan", entries.len()))
         };
         Flush::Toast(ToastText { title, body, launch_session: first.session_id.clone(), sessions, reason })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn toast(project: Option<&str>, task: &str) -> ToastText {
+        let wait = WaitEntry {
+            session_id: "codex:quien-espera".into(),
+            title: task_title(project, task),
+            reason: WaitReason::Permission,
+            since: 1,
+        };
+        let mut notifier = Notifier::new(NotifyConfig::default());
+        notifier.observe(std::slice::from_ref(&wait), 1);
+        match notifier.flush(&[wait], 1 + BATCH_MS, false) {
+            Flush::Toast(toast) => toast,
+            _ => panic!("no notice"),
+        }
+    }
+
+    #[test]
+    fn a_notice_says_the_project_and_the_task_and_opens_the_session_that_waits() {
+        let sent = toast(Some("agent-office"), "quota-relevo");
+        assert_eq!(sent.title, "agent-office · quota-relevo");
+        assert_eq!(sent.launch_session, "codex:quien-espera");
+        assert_eq!(sent.sessions, ["codex:quien-espera"]);
+        assert_eq!(toast(None, "quota-relevo").title, "quota-relevo");
+    }
+
+    #[test]
+    fn long_names_fit_like_any_other_title() {
+        assert_eq!(toast(Some(&"p".repeat(80)), &"t".repeat(80)).title.chars().count(), TITLE_MAX);
     }
 }

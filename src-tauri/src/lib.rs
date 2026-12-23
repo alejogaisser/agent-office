@@ -168,7 +168,7 @@ pub fn cli_mode() -> Option<i32> {
 
 pub fn run() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![commands::get_snapshot, commands::set_visible, commands::get_ambient_fps, commands::focus_claude, commands::sync_window_state, commands::dismiss_session, commands::get_story, commands::get_agent_card, usage::usage_mark,
+        .invoke_handler(tauri::generate_handler![commands::get_snapshot, commands::set_visible, commands::get_ambient_fps, commands::focus_claude, commands::sync_window_state, commands::dismiss_session, commands::dismiss_task, commands::get_story, commands::get_agent_card, usage::usage_mark,
             options::get_options_status,
             // codex: consumption summary for the initial view.
             commands::get_quota,

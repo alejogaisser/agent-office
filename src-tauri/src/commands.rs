@@ -61,6 +61,23 @@ pub async fn dismiss_session(state: State<'_, AppState>, session_id: String) -> 
     ask_dismiss(&state.tx, session_id)
 }
 
+/// An id without the shape of the id of a place never reaches the worker.
+fn ask_dismiss_task(tx: &Sender<WorkerMsg>, place_id: String) -> Result<bool, String> {
+    if !office_core::place::valid_place_id(&place_id) {
+        return Ok(false);
+    }
+    let (reply, rx) = channel();
+    tx.send(WorkerMsg::DismissTask { place_id, reply }).map_err(|e| e.to_string())?;
+    rx.recv_timeout(Duration::from_secs(5)).map_err(|e| e.to_string())
+}
+
+/// «Dar por terminada» for a task (`PlaceView.id`). True only when the core hid all of its sessions; if one works or
+/// waits on a question or a permission, it hides none.
+#[tauri::command]
+pub async fn dismiss_task(state: State<'_, AppState>, place_id: String) -> Result<bool, String> {
+    ask_dismiss_task(&state.tx, place_id)
+}
+
 /// Fase 1: the story of one session, built by the core (ids and numbers, no text). `Ok(None)` for an unknown id.
 #[tauri::command]
 pub async fn get_story(state: State<'_, AppState>, session_id: String) -> Result<Option<StoryView>, String> {
@@ -229,8 +246,31 @@ mod dismiss_tests {
             format!("claude:{UUID}"),
         ] {
             assert_eq!(ask_dismiss(&tx, id.clone()), Ok(false), "{id:?}");
+            assert_eq!(ask_dismiss_task(&tx, id.clone()), Ok(false), "{id:?}");
             assert!(inbox.try_recv().is_err(), "{id:?}");
         }
+    }
+
+    #[test]
+    fn only_the_shape_of_a_place_reaches_the_worker() {
+        let (tx, inbox) = channel();
+        for id in ["task:", "task:0123456789ABCDEF", "task:0123456789abcde", "task:0123456789abcdef0", r"task:..\..\..\windows", "proj:0123456789abcdef/"] {
+            assert_eq!(ask_dismiss_task(&tx, id.into()), Ok(false), "{id:?}");
+        }
+        assert!(inbox.try_recv().is_err());
+        let ids = ["task:0123456789abcdef".to_string(), UUID.into(), format!("codex:{UUID}")];
+        let worker = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            while let Ok(WorkerMsg::DismissTask { place_id, reply }) = inbox.recv() {
+                let _ = reply.send(seen.is_empty());
+                seen.push(place_id);
+            }
+            seen
+        });
+        let answers = ids.clone().map(|id| ask_dismiss_task(&tx, id).unwrap());
+        assert_eq!(answers, [true, false, false], "the answer is the one of the worker");
+        drop(tx);
+        assert_eq!(worker.join().unwrap(), ids);
     }
 
     #[test]

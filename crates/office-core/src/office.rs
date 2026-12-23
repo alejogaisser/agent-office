@@ -2,11 +2,13 @@
 use crate::config::Config;
 use crate::dismiss::{DismissResult, Dismissals};
 use crate::discovery::{
-    self, created_ms, find_transcript, first_ts, list_subagents, mtime_ms, project_name, read_registry, scan_recent,
-    RegistryEntry, SessionFiles, SubFiles,
+    self, created_ms, find_transcript, first_ts, list_subagents, mtime_ms, old_transcripts, project_name, read_registry,
+    scan_recent, RegistryEntry, SessionFiles, SubFiles,
 };
+use crate::launch::Launches;
 use crate::line::{parse_into, truncate, LineEvent, ParseStats, SpawnInfo, ToolDetail, MAX_STR};
 use crate::model::*;
+use crate::place::{clean_branch, elsewhere, Folder, Listing, Past, Readers, Shelf, Trace, Turns};
 use crate::probe::ProcessProbe;
 use crate::reducer::{AgentTracker, ASK_TOOL};
 use crate::roles::{role_for, team_order};
@@ -14,10 +16,14 @@ use crate::story::{milestone_at, StoryKind, StoryLog, StoryView};
 use crate::tail::{StartAt, TailReader};
 use crate::tasks::{SubStep, TaskBoard};
 use crate::timeline::{self, Timeline};
-use crate::tool::{Informs, ToolView, CLAUDE_ID};
+use crate::tool::{clean_model, Informs, ToolView, CLAUDE_ID};
 use serde::Deserialize;
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs::{File, Metadata, OpenOptions};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 const RESCAN_MS: i64 = 15_000;
 const MAX_SPAWNS: usize = 2048;
@@ -31,6 +37,12 @@ const STALE_PROBE_BYTES: u64 = 1 << 20;
 const DONE_PARSE_BUDGET_FACTOR: u64 = 4;
 /// Fase 1.1: head of a transcript read to find its first timestamp when the file is not parsed.
 const HEAD_TS_BYTES: usize = 16 * 1024;
+/// Head of a big transcript read once, to find the folder where the session started.
+const HEAD_CWD_BYTES: u64 = 1 << 20;
+/// Model of the messages Claude Code writes by itself: nobody answered.
+const NO_MODEL: &str = "<synthetic>";
+/// How the line that Claude Code writes when the user cuts a turn begins.
+const INTERRUPTED: &str = "[Request interrupted by user";
 const MAX_DETAILS: usize = 16;
 const MAX_PENDING_REPORTS: usize = 256;
 /// S14: a registry «waiting» with no pending call is not a wait until this long after `updatedAt`.
@@ -69,6 +81,8 @@ struct Sub {
     bg_shape: bool,
     /// Not read (old and finished): times come from the file, tokens are unknown until hydrated.
     skipped: bool,
+    /// When its file was created, read at its first launch.
+    born: OnceCell<Option<i64>>,
 }
 
 /// How a subagent file is read when it is added.
@@ -128,6 +142,67 @@ struct Session {
     content_at: i64,
     /// What happened, as ids and numbers (the chat turns it into template lines).
     story: StoryLog,
+    /// Main's turns, for the way of its task.
+    turns: Turns,
+    /// The message of the last answer of Main: it takes several lines.
+    answered: Option<String>,
+    /// A usage limit rejected Main's last request.
+    blocked: bool,
+    /// First folder of a transcript read only from its end. `cwd` can be a later one.
+    head_cwd: Option<String>,
+    /// The agents that Main or a subagent launched through Orca.
+    launches: Launches,
+    /// When the file of Main was created, read at its first launch.
+    born: OnceCell<Option<i64>>,
+}
+
+/// First `cwd` of a transcript, within its first `max` bytes.
+fn first_cwd(path: &Path, max: u64) -> Option<String> {
+    use std::io::{BufRead, Read};
+    #[derive(Deserialize)]
+    struct Line {
+        cwd: Option<String>,
+    }
+    let head = std::fs::File::open(path).ok()?.take(max);
+    let lines = std::io::BufReader::new(head).split(b'\n').map_while(Result::ok);
+    lines.filter_map(|line| serde_json::from_slice::<Line>(&line).ok()?.cwd).find(|cwd| !cwd.is_empty())
+}
+
+/// Who wrote a line that looks like a request of the user.
+#[derive(PartialEq)]
+enum Prompt {
+    User,
+    /// Claude Code, for the model: the text of a skill, a notice, the summary of a compaction.
+    Tool,
+    /// Nobody: it says that the user cut the turn.
+    Cut,
+}
+
+/// The text is only compared with the mark of an interruption, and not kept.
+fn prompt_kind(line: &[u8]) -> Prompt {
+    use serde_json::Value;
+    // most lines have none of these, and a prompt can bring whole images
+    let has = |mark: &str| line.windows(mark.len()).any(|part| part == mark.as_bytes());
+    if !["\"isMeta\"", "\"isCompactSummary\"", INTERRUPTED].into_iter().any(has) {
+        return Prompt::User;
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Line {
+        #[serde(default)]
+        is_meta: Value,
+        #[serde(default)]
+        is_compact_summary: Value,
+        #[serde(default)]
+        message: Value,
+    }
+    let Ok(line) = serde_json::from_slice::<Line>(line) else { return Prompt::User };
+    if line.is_meta == true || line.is_compact_summary == true {
+        return Prompt::Tool;
+    }
+    let content = &line.message["content"];
+    let text = content.as_str().or_else(|| content.as_array()?.iter().find_map(|block| block["text"].as_str()));
+    if text.is_some_and(|text| text.starts_with(INTERRUPTED)) { Prompt::Cut } else { Prompt::User }
 }
 
 #[derive(Deserialize)]
@@ -222,6 +297,7 @@ impl Session {
                     }
                 }
                 self.on_event(agent, &ev, now);
+                self.note_turn(agent, &ev, &l, now);
             }
             last_timed = timed;
         }
@@ -258,6 +334,45 @@ impl Session {
             }
         }
         self.resolve(now);
+    }
+
+    /// The turns of the session: a request of the user that a model answered.
+    fn note_turn(&mut self, agent: &str, ev: &LineEvent, line: &[u8], now: i64) {
+        let main = agent == "main";
+        if main && matches!(ev, LineEvent::QuotaRejected { .. }) {
+            self.blocked = true;
+        }
+        let Some(at) = event_ts(ev).filter(|ts| *ts > 0).map(|ts| ts.min(now)) else { return };
+        match ev {
+            LineEvent::UserPrompt { .. } if main => match prompt_kind(line) {
+                Prompt::User => self.turns.ask(at),
+                Prompt::Tool => self.turns.note(at),
+                Prompt::Cut => self.turns.interrupt(at),
+            },
+            // a limit or an error of the service, in place of an answer
+            LineEvent::AssistantMsg { model, .. } if main && model.as_deref() == Some(NO_MODEL) => self.turns.cut(),
+            LineEvent::AssistantMsg { model, msg_id, .. } if main => {
+                if msg_id.is_some() && self.answered == *msg_id {
+                    self.turns.work(at);
+                } else {
+                    self.answered.clone_from(msg_id);
+                    self.turns.answer(at, model.as_deref().and_then(clean_model).as_deref());
+                }
+                self.blocked = false;
+            }
+            _ if main => self.turns.touch(at),
+            _ => self.turns.work(at),
+        }
+        if main && self.main.turn_ended_at.is_some() {
+            self.turns.end();
+        }
+    }
+
+    /// Where the session started: what the registry says, or else the first folder of its transcript.
+    fn folder(&self) -> Option<Folder> {
+        let registry = self.reg.as_ref().map(|r| r.cwd.as_str()).filter(|cwd| !cwd.is_empty());
+        let read = if self.tl_truncated { self.head_cwd.as_deref() } else { Some(self.cwd.as_str()) };
+        Folder::new(registry.or(read)?)
     }
 
     /// Counted tokens (whole units) of one agent so far.
@@ -448,6 +563,17 @@ impl Session {
         self.timeline.view(&self.id, &cwd, &label_of, from, new_since)
     }
 
+    /// Whether a line of that hour was written by this agent. A session made as a copy of another one brings its lines
+    /// with their hours, which are older than its file. Without the hour of the file nothing is known.
+    fn wrote(&self, agent: &str, ts: i64) -> bool {
+        let (born, path) = match self.subs.get(agent) {
+            Some(sub) => (&sub.born, &sub.tail.path),
+            None if agent == "main" => (&self.born, &self.main_tail.path),
+            None => return false,
+        };
+        born.get_or_init(|| created_ms(path)).is_some_and(|born| born <= ts)
+    }
+
     fn on_event(&mut self, agent: &str, ev: &LineEvent, now: i64) {
         // «Async agent launched…» is the acknowledgement of a launch that went to the background, not a report:
         // settle that before the timeline and the story look at the result.
@@ -471,7 +597,7 @@ impl Session {
                 }
                 if main {
                     if let Some(b) = git_branch {
-                        self.git_branch = Some(truncate(b, 200));
+                        self.git_branch = clean_branch(b);
                     }
                 }
             }
@@ -532,6 +658,12 @@ impl Session {
                 clamp(*ts),
             ),
             LineEvent::TaskCreated { tool_use_id, task_id } => self.tasks.created(tool_use_id, task_id, now),
+            LineEvent::LaunchCall { tool_use_id, ts } => {
+                if self.wrote(agent, *ts) {
+                    self.launches.call(agent, tool_use_id, *ts);
+                }
+            }
+            LineEvent::LaunchMarks { tool_use_id, marks, ts } => self.launches.answer(agent, tool_use_id, *ts, marks),
             LineEvent::ResultText { tool_use_id, first_line, .. } => {
                 self.tasks.result_text(tool_use_id, first_line, now)
             }
@@ -607,6 +739,7 @@ impl Session {
             tl_truncated,
             bg_shape: false,
             skipped: mode == SubRead::Skip,
+            born: OnceCell::new(),
         };
         if let Some(mp) = &sf.meta_path {
             apply_meta(&mut sub, mp);
@@ -1111,6 +1244,8 @@ impl Session {
             role_totals: totals.into_values().collect(),
             context: crate::context::context_view(self.main.tokens.context, self.main.model.as_deref()),
             tool: claude_tool(),
+            place_id: None,
+            launched_by: None,
             provider: None,
         };
         (header, agents)
@@ -1329,6 +1464,10 @@ impl Office {
         (&self.cfg, &mut self.dismissals)
     }
 
+    pub fn dismissals(&self) -> &Dismissals {
+        &self.dismissals
+    }
+
     pub fn parse_stats(&self) -> ParseStats {
         let mut t = ParseStats::default();
         for s in self.sessions.values() {
@@ -1475,6 +1614,9 @@ impl Office {
         let (keep, max_initial) = (self.cfg.max_done_shown as usize, self.cfg.max_initial_read_bytes);
         if let Some(s) = self.sessions.get_mut(id) {
             s.hydrate_finished(keep, max_initial, now);
+            if s.tl_truncated && s.reg.as_ref().map_or(true, |r| r.cwd.is_empty()) {
+                s.head_cwd = first_cwd(&s.main_path, HEAD_CWD_BYTES);
+            }
         }
     }
 
@@ -1545,8 +1687,15 @@ impl Office {
             tasks: TaskBoard::new(),
             content_at: 0,
             story: StoryLog::new(&files.session_id),
+            turns: Turns::default(),
+            answered: None,
+            blocked: false,
+            head_cwd: None,
+            launches: Launches::default(),
+            born: OnceCell::new(),
         };
         if s.tl_truncated {
+            s.turns.set_partial();
             s.tasks.set_partial();
             s.story.set_partial();
         }
@@ -2014,7 +2163,7 @@ impl Office {
             })
             .collect();
         sessions.sort_by(|a, b| a.started_at.cmp(&b.started_at).then_with(|| a.id.cmp(&b.id)));
-        Snapshot { generated_at, sessions, error: self.error.clone() }
+        Snapshot { generated_at, sessions, places: Vec::new(), error: self.error.clone() }
     }
 
     pub fn tracked_paths(&self) -> Vec<PathBuf> {
@@ -2035,20 +2184,25 @@ impl Office {
         })
     }
 
+    /// What `dismiss` would answer now, without hiding anything.
+    pub fn can_dismiss(&self, id: &str, now_ms: i64) -> DismissResult {
+        let Some(s) = self.sessions.get(id).filter(|s| !self.is_hidden(s)) else { return DismissResult::NotFound };
+        let wait = s.wait(now_ms, self.cfg.finished_max_ms());
+        let asks = matches!(&wait, Some(w) if w.reason != WaitReason::Finished);
+        if asks || s.status(&wait) == SessionStatus::Working {
+            return DismissResult::Busy;
+        }
+        DismissResult::Dismissed
+    }
+
     /// «Dar por terminada»: hides a session that is not working and waits on no question or permission.
     /// It stays hidden until it shows new activity; the list is written to `dismissed.json` by the host.
     pub fn dismiss(&mut self, id: &str, now_ms: i64) -> (DismissResult, Option<Delta>) {
-        let fm = self.cfg.finished_max_ms();
-        let Some(s) = self.sessions.get(id) else { return (DismissResult::NotFound, None) };
-        if self.is_hidden(s) {
-            return (DismissResult::NotFound, None);
-        }
-        let wait = s.wait(now_ms, fm);
-        let asks = matches!(&wait, Some(w) if w.reason != WaitReason::Finished);
-        if asks || s.status(&wait) == SessionStatus::Working {
-            return (DismissResult::Busy, None);
-        }
-        let mark = s.last_seen();
+        let answer = self.can_dismiss(id, now_ms);
+        let mark = match self.sessions.get(id) {
+            Some(s) if answer == DismissResult::Dismissed => s.last_seen(),
+            _ => return (answer, None),
+        };
         self.dismissals.insert(id, now_ms, mark);
         let touched: HashSet<String> = std::iter::once(id.to_string()).collect();
         (DismissResult::Dismissed, self.finish(now_ms, Some(&touched)))
@@ -2057,6 +2211,179 @@ impl Office {
     /// The story of one session (ids and numbers, oldest first), rebuilt from the transcripts after a restart.
     pub fn story(&self, id: &str) -> Option<StoryView> {
         self.sessions.get(id).filter(|s| !self.is_hidden(s)).map(|s| s.story.view())
+    }
+}
+
+/// What is read of an old transcript: the start, up to its first line with a folder, and the end, for the rest.
+const PAST_HEAD: u64 = 256 * 1024;
+const PAST_TAIL: u64 = 64 * 1024;
+const PAST_CHUNK: u64 = 16 * 1024;
+
+/// The old sessions of Claude: the ones of the folder of `projects/` of the root of a task.
+pub struct ClaudeShelf {
+    projects: PathBuf,
+}
+
+impl ClaudeShelf {
+    pub fn new(projects: PathBuf) -> Self {
+        Self { projects }
+    }
+}
+
+/// Opens an old transcript without following a link, and checks what was opened.
+fn open_past(path: &Path) -> Option<(File, Metadata)> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    let link = std::fs::symlink_metadata(path).ok()?.file_type().is_symlink();
+    (meta.is_file() && !link && !elsewhere(&meta)).then_some((file, meta))
+}
+
+fn since_epoch_ms(time: std::io::Result<SystemTime>) -> Option<i64> {
+    i64::try_from(time.ok()?.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_millis()).ok()
+}
+
+/// What the lines of a part of a transcript add to what is known of its session.
+fn note_past<'a>(past: &mut Past, meta: &Metadata, lines: impl Iterator<Item = &'a [u8]>) {
+    let created = since_epoch_ms(meta.created());
+    // a file created after its last change was copied there as it is: its creation says nothing of its lines
+    let born = created.filter(|born| since_epoch_ms(meta.modified()).is_some_and(|modified| *born <= modified));
+    // a copy brings the lines of the original with their hours: they are not its own
+    let own = |ts: i64| born.into_iter().all(|born| ts >= born);
+    let mut launches = Launches::default();
+    let mut stats = ParseStats::default();
+    for line in lines {
+        for ev in parse_into(line, &mut stats) {
+            if let Some(ts) = event_ts(&ev).filter(|ts| *ts > 0) {
+                if past.started_at == 0 {
+                    past.started_at = born.map_or(ts, |born| ts.max(born));
+                }
+            }
+            // only what a model did is work: a request with no answer, or a line of the app, is not
+            let worked = match &ev {
+                LineEvent::AssistantMsg { model, ts, .. } if model.as_deref() != Some(NO_MODEL) => {
+                    if let Some(model) = model.as_deref().and_then(clean_model).filter(|_| own(*ts)) {
+                        past.model = Some(model);
+                    }
+                    *ts
+                }
+                LineEvent::ToolUse { ts, .. } | LineEvent::ToolResult { ts, .. } => *ts,
+                LineEvent::LaunchCall { tool_use_id, ts } => {
+                    // the calls of a copy are older than its file, and without its creation none counts
+                    if created.is_some_and(|created| created <= *ts) {
+                        launches.call("main", tool_use_id, *ts);
+                    }
+                    0
+                }
+                LineEvent::LaunchMarks { tool_use_id, marks, ts } => {
+                    launches.answer("main", tool_use_id, *ts, marks);
+                    0
+                }
+                _ => 0,
+            };
+            if worked > 0 && own(worked) {
+                past.worked_at = past.worked_at.max(Some(worked));
+            }
+        }
+    }
+    past.launched.extend(launches.claims().iter().map(|claim| claim.mark));
+}
+
+impl Shelf for ClaudeShelf {
+    fn list(&self, roots: &[Folder], since: i64) -> Listing {
+        let dirs: Vec<PathBuf> = roots.iter().map(|root| self.projects.join(root.slug())).collect();
+        Box::new(dirs.into_iter().flat_map(move |dir| old_transcripts(&dir, since)))
+    }
+
+    fn file_bytes(&self) -> usize {
+        (PAST_HEAD + PAST_TAIL) as usize
+    }
+
+    fn head(&self, path: &Path) -> (Option<Past>, usize) {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Line {
+            cwd: Option<String>,
+            #[serde(default)]
+            is_sidechain: bool,
+        }
+        let Some((file, meta)) = open_past(path) else { return (None, 0) };
+        let mut file = file.take(PAST_HEAD);
+        let (mut bytes, mut seen, mut first) = (Vec::new(), 0, None);
+        // a first request can be long, with what was pasted in it: it reads until it has the line with the folder
+        let end = loop {
+            let count = Read::by_ref(&mut file).take(PAST_CHUNK).read_to_end(&mut bytes).unwrap_or(0);
+            // without the end of its last line, which the tail reads whole
+            let end = if bytes.len() as u64 >= meta.len() {
+                bytes.len()
+            } else {
+                bytes.iter().rposition(|b| *b == b'\n').map_or(0, |at| at + 1)
+            };
+            if end > seen {
+                let lines = bytes[seen..end].split(|b| *b == b'\n');
+                first = lines
+                    .filter_map(|line| serde_json::from_slice::<Line>(line).ok())
+                    .find(|line| line.cwd.as_ref().is_some_and(|cwd| !cwd.is_empty()));
+                seen = end;
+            }
+            if first.is_some() || count == 0 {
+                break end;
+            }
+        };
+        let past = first.filter(|line| !line.is_sidechain).and_then(|line| {
+            let mut past = Past {
+                id: path.file_stem()?.to_str()?.to_owned(),
+                tool: ToolTag { id: CLAUDE_ID.into(), label: claude_tool().label },
+                folder: Folder::new(line.cwd.as_deref()?)?,
+                started_at: 0,
+                worked_at: None,
+                model: None,
+                first_message: None,
+                launched: Vec::new(),
+                bytes: bytes.len(),
+                offset: end as u64,
+            };
+            note_past(&mut past, &meta, bytes[..end].split(|b| *b == b'\n').filter(|line| !line.is_empty()));
+            Some(past)
+        });
+        (past, bytes.len())
+    }
+
+    fn rest(&self, path: &Path, past: &mut Past) -> usize {
+        let Some((mut file, meta)) = open_past(path) else { return 0 };
+        let start = past.offset.max(meta.len().saturating_sub(PAST_TAIL));
+        let mut bytes = Vec::new();
+        if file.seek(SeekFrom::Start(start)).is_err() || file.take(PAST_TAIL).read_to_end(&mut bytes).is_err() {
+            return 0;
+        }
+        // after a gap the first line is a piece of one
+        let cut = usize::from(start > past.offset);
+        note_past(past, &meta, bytes.split(|b| *b == b'\n').skip(cut).filter(|line| !line.is_empty()));
+        bytes.len()
+    }
+}
+
+impl Readers for Office {
+    fn folder(&self, id: &str) -> Option<Folder> {
+        self.sessions.get(id)?.folder()
+    }
+
+    fn trace(&self, id: &str) -> Trace {
+        self.sessions.get(id).map_or_else(Trace::default, |s| Trace {
+            turns: Some(s.turns.clone()),
+            branch: s.git_branch.clone(),
+            blocked: s.blocked,
+            seen: Some(s.last_seen()),
+            launches: s.launches.claims(),
+            mark: None,
+        })
     }
 }
 
