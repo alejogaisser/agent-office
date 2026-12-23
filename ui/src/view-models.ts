@@ -200,6 +200,8 @@ function agentName(a: AgentView | undefined, tool: string): string {
 /** The plugins whose agents are ours (`OWN_PLUGINS` in the core's roles): any other prefix is somebody else's. */
 const OWN_PLUGINS = ["gaisser-agents", "dev-team"];
 const NAME_MAX = 40;
+const CORNER_NAME_MAX = 28; // the narrowest plate: at 900x600 a taller block would reach the open card
+const PLUGIN_MAX = 16; // what a long plugin keeps when the name needs the rest
 const MODEL_MAX = 24;
 
 /** Cut in the middle: the start (the name) and the end (the plugin, the version) are what tell two apart. */
@@ -207,6 +209,17 @@ function clip(text: string, max: number): string {
   if (text.length <= max) return text;
   const tail = Math.floor((max - 1) / 2);
   return `${text.slice(0, max - 1 - tail)}…${text.slice(-tail)}`;
+}
+
+/** A label cut to `max`: a foreign «Name (plugin)» keeps both parts and the brackets that say whose it is. */
+function clipLabel(label: string, max: number): string {
+  if (label.length <= max) return label;
+  const parts = /^(.+) \((.+)\)$/.exec(label);
+  if (!parts) return clip(label, max);
+  const [, name, plugin] = parts as unknown as [string, string, string];
+  const room = max - 3; // the space and the brackets
+  const kept = Math.min(plugin.length, Math.max(Math.min(PLUGIN_MAX, Math.floor(room / 2)), room - name.length));
+  return `${clip(name, room - kept)} (${clip(plugin, kept)})`;
 }
 
 /** The agent's own name: a foreign key is `<plugin>:<name>` (or `<plugin>:<folder>:<name>`). */
@@ -321,10 +334,10 @@ function roleIsland(s: SessionView, key: string, group: AgentView[], rt: RoleTot
     parentId: islandIdOf(s, rep.parentId ?? "main"),
     // the scene picks the island's shape from words in this key: the plugin's name must not be one of them
     roleKey: bareKey(rep.role),
-    name: counted(clip(agentName(rep, toolLabel(s)), NAME_MAX), callsOf(group, rt)),
+    name: counted(clipLabel(agentName(rep, toolLabel(s)), NAME_MAX), callsOf(group, rt)),
     ...stateOf(s, mark, rep.activity),
     timeText: clock(doneWorked + open),
-    tokensText: model ? `${tokensOf(s, tenths)} · ${model}` : tokensOf(s, tenths),
+    tokensText: model ? `${tokensOf(s, tenths)}\n${model}` : tokensOf(s, tenths),
     startedAt: Math.min(...group.map((a) => a.startedAt)),
     team: rep.role.team ?? "general",
   };
@@ -369,8 +382,8 @@ export function worldModel(s: SessionView, now: number): WorldModel {
   return {
     sessionId: s.id,
     title: sessionName(s).title,
-    // the central sign draws the session, not `main`: its tool and Main's model go in this line
-    elapsedText: [toolLabel(s), mainModel && clip(mainModel, MODEL_MAX), clock(now - s.startedAt)].filter(Boolean).join(" · "),
+    // the central sign draws the session, not `main`: its tool and Main's model go here, on a line of their own
+    elapsedText: `${[toolLabel(s), mainModel && clip(mainModel, MODEL_MAX)].filter(Boolean).join(" · ")}\n${clock(now - s.startedAt)}`,
     stage: stageText(s.tasks),
     main,
     islands,
@@ -892,7 +905,7 @@ export function cornerModel(s: SessionView | null, quota: QuotaSnapshot | null, 
   const age = now - s.startedAt < 60_000 ? "Sesión recién iniciada" : `Sesión ${clock(now - s.startedAt)}`;
   return {
     sessionText: `${tool} · ${age}`,
-    activeText: active ? `${clip(agentName(active, tool), NAME_MAX)} ${clock(now - active.startedAt)}` : null,
+    activeText: active ? `${clipLabel(agentName(active, tool), CORNER_NAME_MAX)} ${clock(now - active.startedAt)}` : null,
     tokensText: informs(s, "tokens") ? `${tokensShort((s.countedTenths ?? 0) / 10)} tokens` : null,
     windowText,
     codexLines: codexLines(codex, now),

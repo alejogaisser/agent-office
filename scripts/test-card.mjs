@@ -7,7 +7,8 @@
 //
 // Cases: n2.open-label, n2.open-island, n2.drag-no-open, n2.shift-no-open, n2.right-no-open, n2.hub-no-open, n2.dblclick,
 // n2.escape, n2.close-button, n2.session-switch, n2.prompt-lazy, n2.builtin, n2.main, n2.live, n2.privacy, n2.calls,
-// n2.frames-rest, n2.frames-ambient, n2.cost, r5.retired. Output: `CHECK <name> ok` or `FAIL <name>: <why>`; exit 1 if any fails.
+// n2.frames-rest, n2.frames-ambient, n2.cost, r5.retired, t4.agents, t4.warn, t4.foreign, t4.signs, t4.long (ADR 0040,
+// `&flujo=`). Output: `CHECK <name> ok` or `FAIL <name>: <why>`; exit 1 if any fails.
 // Vite: reuses one answering on http://localhost:5173/ or starts one and stops it on exit. Playwright is resolved with
 // createRequire from ui/ or from NODE_PATH (never run `playwright install`).
 import path from "node:path";
@@ -104,8 +105,8 @@ function fixtureSecrets() {
 }
 const SECRETS = fixtureSecrets();
 
-async function open(browser, { query = "", at = AT, finishScript = false } = {}) {
-  const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1, timezoneId: "UTC", locale: "es-AR" });
+async function open(browser, { query = "", at = AT, finishScript = false, size = [1280, 800] } = {}) {
+  const context = await browser.newContext({ viewport: { width: size[0], height: size[1] }, deviceScaleFactor: 1, timezoneId: "UTC", locale: "es-AR" });
   const page = await context.newPage();
   const errors = [];
   page.on("pageerror", (e) => errors.push(String(e.message ?? e)));
@@ -144,6 +145,27 @@ const card = (page) => page.evaluate(() => {
   const c = document.querySelector(".voxel-card");
   return c ? { title: c.querySelector(".voxel-card__title")?.textContent ?? "", text: c.textContent ?? "", mark: c.dataset.mark, skills: [...c.querySelectorAll(".voxel-card__skill")].map((e) => e.textContent) } : null;
 });
+
+/** ADR 0040: the card of a role island of `&flujo=`: title, «Qué hace», the rows of its agents and what was asked of the plugin. */
+async function flowCard(page, key) {
+  await page.evaluate((k) => window.__aoCard.open(`role:${k}`), key);
+  await page.clock.runFor(300);
+  const openId = await page.evaluate(() => window.__aoCard.openId());
+  expect(openId === `role:${key}`, `${key}: la ficha no abrió (abierta: ${openId})`);
+  return page.evaluate(() => {
+    const c = document.querySelector(".voxel-card");
+    return {
+      title: c.querySelector(".voxel-card__title").textContent,
+      what: c.querySelector(".voxel-card__text").textContent,
+      shown: !c.querySelector(".voxel-card__agents").closest(".voxel-card__sec").hidden,
+      rows: [...c.querySelectorAll(".voxel-card__agent")].map((r) => [...r.children].map((e) => e.textContent)),
+      warns: [...c.querySelectorAll(".voxel-card__warn")].map((e) => e.textContent),
+      more: c.querySelector(".voxel-card__agents + .voxel-card__note:not([hidden])")?.textContent ?? "",
+      asked: window.__aoFixture?.lastCard ?? null,
+      text: c.textContent,
+    };
+  });
+}
 
 /** Center of the visible sign of an island, in page pixels. */
 async function labelCenter(page, id) {
@@ -483,6 +505,114 @@ const cases = {
     } finally { await context.close(); }
   },
 };
+
+// ---- ADR 0040 (AC36-AC39) on `&flujo=` of the fixture ----
+Object.assign(cases, {
+  async "t4.agents"(browser) {
+    const { context, page, errors } = await open(browser, { query: "&qa-ambient=0&flujo=1" });
+    try {
+      const ext = await flowCard(page, "otro-plugin:tester");
+      expect(ext.title === "Tester (otro-plugin) x10", `título: ${ext.title}`);
+      expect(ext.rows.length === 8 && ext.more === "y 2 más", `filas ${ext.rows.length}, «${ext.more}»`);
+      const launchers = ext.rows.map((r) => r[1]);
+      expect(launchers.slice(0, 5).join("|") === "Lo lanzó Main|No sé quién lo lanzó|Lo lanzó un agente que ya no está|Lo lanzó Coder|Lo lanzó Main",
+        `quién lanzó, del más nuevo al más viejo: ${launchers.join("|")}`);
+      expect(ext.rows[0][2] === "Claude · sin dato de modelo" && ext.rows[1][2] === "Claude · deepseek-chat", `modelos: ${ext.rows[0][2]} / ${ext.rows[1][2]}`);
+      const times = ext.rows.map((r) => r[0].slice(2, 7));
+      expect(times.join() === [...times].sort().reverse().join(), `orden: ${times}`);
+      const tester = await flowCard(page, "software-test-engineer");
+      expect(tester.rows.map((r) => r[1]).join("|") === "Lo lanzó Main|Lo lanzó Coder", `Tester propio: ${JSON.stringify(tester.rows)}`);
+      const helper = await flowCard(page, "qa-tools:helper");
+      expect(helper.rows.length === 1 && helper.rows[0][1] === "No sé quién lo lanzó", `helper: ${JSON.stringify(helper.rows)}`);
+      expect(helper.more === "", `helper dice «${helper.more}»`);
+      for (const c of [ext, tester, helper]) {
+        expect(c.shown, "la lista está oculta");
+        privacy({ title: c.title, text: c.text });
+        expect(!/fl-|role:/.test(c.text), `un id en la ficha de ${c.title}`);
+      }
+      await page.evaluate(() => window.__aoCard.open("main"));
+      await page.clock.runFor(300);
+      expect(await page.evaluate(() => document.querySelector(".voxel-card__agents").closest(".voxel-card__sec").offsetHeight === 0), "Main muestra la lista");
+      expect(!errors.length, errors.join("; "));
+    } finally { await context.close(); }
+  },
+  async "t4.warn"(browser) {
+    const { context, page } = await open(browser, { query: "&qa-ambient=0&flujo=1" });
+    try {
+      const alias = await flowCard(page, "software-architect");
+      expect(alias.rows[0][3] === "Pidió opus" && !alias.warns.length, `alias resuelto: ${JSON.stringify(alias.rows)}`);
+      const differs = await flowCard(page, "software-engineer");
+      expect(differs.warns.join() === "Pidió opus, usó sonnet-5-5", `difiere: ${JSON.stringify(differs.warns)}`);
+      const none = await flowCard(page, "software-test-engineer");
+      expect(none.rows.every((r) => r.length === 3) && !none.warns.length, `sin pedido: ${JSON.stringify(none.rows)}`);
+      const unused = await flowCard(page, "otro-plugin:tester");
+      expect(unused.rows[0][3] === "Pidió haiku" && !unused.warns.length, `sin modelo usado: ${JSON.stringify(unused.rows[0])}`);
+      const sign = (id) => page.evaluate((i) => document.querySelector(`.voxel-label[data-agent-id="role:${i}"] .voxel-label-meta`)?.textContent ?? "", id);
+      expect((await sign("software-engineer")).endsWith("\nsonnet-5-5 ≠ pedido"), `cartel con diferencia: ${await sign("software-engineer")}`);
+      for (const id of ["software-architect", "software-test-engineer", "otro-plugin:tester"]) {
+        expect(!(await sign(id)).includes("≠"), `cartel sin diferencia: ${id}: ${await sign(id)}`);
+      }
+    } finally { await context.close(); }
+  },
+  async "t4.foreign"(browser) {
+    const { context, page } = await open(browser, { query: "&qa-ambient=0&flujo=1" });
+    try {
+      const found = await flowCard(page, "otro-plugin:tester");
+      expect(JSON.stringify(found.asked) === '["otro-plugin","tester"]', `pidió ${JSON.stringify(found.asked)}`);
+      expect(found.what === "Definicion de prueba del tester de otro plugin.", `qué hace: ${found.what}`);
+      for (const [key, plugin, name] of [["otro-plugin:software-devops", "otro-plugin", "software-devops"], ["qa-tools:helper", "qa-tools", "helper"]]) {
+        const c = await flowCard(page, key);
+        expect(JSON.stringify(c.asked) === JSON.stringify([plugin, name]), `pidió ${JSON.stringify(c.asked)}`);
+        expect(c.what === "No encontré su definición en los plugins instalados.", `${key}: ${c.what}`);
+        expect(!c.text.includes("retiró"), `${key}: lo llama retirado`);
+      }
+    } finally { await context.close(); }
+  },
+  async "t4.signs"(browser) {
+    // AC39: signs with model and long names cover no other sign and no panel, and none grows past a few lines
+    const notes = [];
+    for (const size of [[900, 600], [1280, 800]]) {
+      for (const flow of ["", "&flujo=1", "&flujo=largo"]) {
+        const { context, page, errors } = await open(browser, { query: `&qa-ambient=0${flow}`, size, finishScript: true });
+        try {
+          const out = await page.evaluate(() => {
+            const rect = (e) => { const r = e.getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height, id: e.dataset?.agentId ?? e.className }; };
+            const labels = [...document.querySelectorAll(".voxel-label")].filter((l) => l.style.visibility !== "hidden" && l.style.display !== "none").map(rect);
+            const panels = [...document.querySelectorAll(".voxel-corner, .voxel-tools, .voxel-sessions, button.voxel-edge, .voxel-dialog")].map(rect).filter((r) => r.w > 0);
+            const hits = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+            const bad = [];
+            labels.forEach((a, i) => { for (const b of [...labels.slice(i + 1), ...panels]) if (hits(a, b)) bad.push(`${a.id}/${b.id}`); });
+            const outside = labels.filter((r) => r.x < 0 || r.y < 0 || r.x + r.w > innerWidth || r.y + r.h > innerHeight).map((r) => r.id);
+            return { bad, outside, labels: labels.length, tallest: Math.max(...labels.map((r) => r.h)), main: document.querySelector('.voxel-label[data-main="true"] .voxel-label-meta').textContent };
+          });
+          const where = `${size.join("x")}${flow}`;
+          expect(!out.bad.length, `${where}: se tapan ${out.bad.join()}`);
+          expect(!out.outside.length, `${where}: fuera de la ventana ${out.outside.join()}`);
+          expect(out.tallest <= 100, `${where}: un cartel de ${out.tallest} px`);
+          if (flow === "&flujo=1") expect(out.main.startsWith("Claude · opus-5-5\n"), `${where}: cartel central «${out.main}»`);
+          notes.push(`${where}: ${out.labels} carteles, alto máx ${Math.round(out.tallest)}`);
+          expect(!errors.length, errors.join("; "));
+        } finally { await context.close(); }
+      }
+    }
+    return notes.join("; ");
+  },
+  async "t4.long"(browser) {
+    const { context, page } = await open(browser, { query: "&qa-ambient=0&flujo=largo", size: [900, 600] });
+    try {
+      const key = await page.evaluate(() => window.__ao.world().islands.find((i) => i.agentId.includes(":", 5)).agentId.slice(5));
+      const c = await flowCard(page, key);
+      expect(c.title.length >= 130 && c.rows[0][3].startsWith("Pidió haiku, usó "), `${c.title.length} ${JSON.stringify(c.rows)}`);
+      const box = await page.evaluate(() => {
+        const card = document.querySelector(".voxel-card");
+        const body = card.querySelector(".voxel-card__body");
+        const r = card.getBoundingClientRect();
+        return { wide: Math.max(card.scrollWidth - card.clientWidth, body.scrollWidth - body.clientWidth), right: r.right, bottom: r.bottom, body: body.clientHeight };
+      });
+      expect(box.wide <= 0 && box.right <= 900 && box.bottom <= 600 && box.body >= 100, `ficha: ${JSON.stringify(box)}`);
+    } finally { await context.close(); }
+  },
+});
 
 let failed = 0;
 try {

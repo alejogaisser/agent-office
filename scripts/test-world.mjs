@@ -674,7 +674,7 @@ try {
     eq(cornerModel(s, null, NOW).tokensText, null, "the corner leaves the line out");
     const w = worldModel(s, NOW);
     eq(w.main.tokensText, "sin dato de tokens");
-    eq(w.islands[0].tokensText, "sin dato de tokens · deepseek-chat"); // AC35: the sign adds the model
+    eq(w.islands[0].tokensText, "sin dato de tokens\ndeepseek-chat"); // AC35: the sign adds the model, on its own line
     eq(worldModel({ ...s, agents: [] }, NOW).main.tokensText, "sin dato de tokens");
   });
 
@@ -688,22 +688,22 @@ try {
   const testerSign = (s) => sub(worldModel(s, NOW), "tester").tokensText;
 
   check("t4-sign-model", () => {
-    eq(testerSign(session([tester("t1", { model: "claude-sonnet-5-5-20261201" })])), "1k tokens · sonnet-5-5");
-    eq(testerSign(session([tester("t1", { model: "deepseek-chat" })])), "1k tokens · deepseek-chat");
+    eq(testerSign(session([tester("t1", { model: "claude-sonnet-5-5-20261201" })])), "1k tokens\nsonnet-5-5");
+    eq(testerSign(session([tester("t1", { model: "deepseek-chat" })])), "1k tokens\ndeepseek-chat");
     eq(testerSign(session([tester("t1")])), "1k tokens", "without data the sign is the one of before");
     eq(testerSign(session([tester("t1", { model: "<synthetic>" })])), "1k tokens");
     // the same model with and without date is one; two different ones are counted; an unknown one does not count
     const two = (a, b) => testerSign(session([tester("t1", { model: a }), tester("t2", { model: b })]));
-    eq(two("claude-sonnet-5-5", "claude-sonnet-5-5-20261201"), "2k tokens · sonnet-5-5");
-    eq(two("claude-sonnet-5-5", "claude-haiku-4-5"), "2k tokens · 2 modelos");
-    eq(two("claude-sonnet-5-5", null), "2k tokens · sonnet-5-5");
+    eq(two("claude-sonnet-5-5", "claude-sonnet-5-5-20261201"), "2k tokens\nsonnet-5-5");
+    eq(two("claude-sonnet-5-5", "claude-haiku-4-5"), "2k tokens\n2 modelos");
+    eq(two("claude-sonnet-5-5", null), "2k tokens\nsonnet-5-5");
     // the central sign: tool, Main's model and the age; the title stays the session's
     const s = session([]);
-    eq(worldModel(s, NOW).elapsedText, "Claude · 1 h 0 m");
+    eq(worldModel(s, NOW).elapsedText, "Claude\n1 h 0 m");
     s.agents[0].model = "claude-opus-5-5-20261201";
-    eq(worldModel(s, NOW).elapsedText, "Claude · opus-5-5 · 1 h 0 m");
-    eq(worldModel({ ...s, tool: CODEX }, NOW).elapsedText.split(" · ")[0], "Codex");
-    eq(worldModel({ ...s, tool: undefined, agents: [] }, NOW).elapsedText, "Herramienta sin identificar · 1 h 0 m");
+    eq(worldModel(s, NOW).elapsedText, "Claude · opus-5-5\n1 h 0 m");
+    eq(worldModel({ ...s, tool: CODEX }, NOW).elapsedText, "Codex · opus-5-5\n1 h 0 m");
+    eq(worldModel({ ...s, tool: undefined, agents: [] }, NOW).elapsedText, "Herramienta sin identificar\n1 h 0 m");
     eq(worldModel(s, NOW).title, "Sesion");
   });
 
@@ -719,7 +719,7 @@ try {
     ];
     for (const [askedModel, model, modelDiffers, sign, line, warn] of rows) {
       const s = session([tester("t1", { askedModel, model, modelDiffers })]);
-      eq(testerSign(s), sign === null ? "1k tokens" : `1k tokens · ${sign}`, `sign ${askedModel}/${model}`);
+      eq(testerSign(s), sign === null ? "1k tokens" : `1k tokens\n${sign}`, `sign ${askedModel}/${model}`);
       const [row] = testerCard(s).agents;
       eq(row.asked, line, `card ${askedModel}/${model}`);
       eq(row.warn, warn, `warn ${askedModel}/${model}`);
@@ -729,7 +729,7 @@ try {
       tester("t1", { model: "claude-haiku-4-5", startedAt: NOW - 30 * MIN }),
       tester("t2", { askedModel: "opus", model: "claude-sonnet-5-5", modelDiffers: true }),
     ]);
-    eq(testerSign(mixed), "2k tokens · 2 modelos ≠ pedido");
+    eq(testerSign(mixed), "2k tokens\n2 modelos ≠ pedido");
     eq(testerCard(mixed).agents.map((a) => a.warn).join(), "true,false");
   });
 
@@ -832,9 +832,9 @@ try {
     const s = session([{ ...tester("a", { model, askedModel: "opus", modelDiffers: true }), role }]);
     const w = worldModel(s, NOW);
     const [i] = w.islands;
-    eq(i.name.length, 40);
-    ok(i.name.startsWith("Nnn") && i.name.endsWith("ppp)") && i.name.includes("…"), i.name);
-    const sign = i.tokensText.split(" · ")[1];
+    // both parts survive the cut, with the brackets that say it is another plugin's
+    ok(i.name.length <= 40 && /^Nn+…n+ \(p+…p+\)$/.test(i.name), i.name);
+    const sign = i.tokensText.split("\n")[1];
     ok(sign.length <= 24 + " ≠ pedido".length && sign.includes("…"), sign);
     s.agents[0].model = model;
     ok(worldModel(s, NOW).elapsedText.length <= "Claude · ".length + 24 + " · 1 h 0 m".length, "central sign");
@@ -844,7 +844,12 @@ try {
     eq(card.agents[0].run, `Claude · ${model}`);
     // the corner block is a plate too
     s.agents[1] = { ...s.agents[1], activity: "running" };
-    ok(cornerModel(s, null, NOW).activeText.length <= 40 + " 20 m".length, cornerModel(s, null, NOW).activeText);
+    ok(cornerModel(s, null, NOW).activeText.length <= 28 + " 20 m".length, cornerModel(s, null, NOW).activeText);
+    // a short name leaves its room to the plugin, and the other way round
+    const named = (r) => worldModel(session([{ ...tester("b"), role: r }]), NOW).islands[0].name;
+    eq(named(foreign("otro-plugin", "tester")), "Tester (otro-plugin)");
+    ok(/^Qa \(.{34,35}\)$/.test(named(foreign("q".repeat(64), "qa"))), named(foreign("q".repeat(64), "qa")));
+    ok(named(foreign("qa", "q".repeat(64))).endsWith(" (qa)"), named(foreign("qa", "q".repeat(64))));
   });
 } finally {
   rmSync(dir, { recursive: true, force: true });

@@ -373,6 +373,7 @@ body:has(.voxel-canvas) #dash {
   grid-column: 2;
   color: var(--text-2);
   font-size: 11px;
+  white-space: pre-line; /* the model goes on a line of its own (view-models.ts), so it is never split */
 }
 
 .voxel-label-mark {
@@ -773,7 +774,7 @@ body:has(.voxel-canvas) dialog.odialog .oactions::before {
 .voxel-card__meta,
 .voxel-card__text,
 .voxel-card__note { margin: 0; }
-.voxel-card__meta { color: var(--text-2); font-size: var(--fs-label); }
+.voxel-card__meta { color: var(--text-2); font-size: var(--fs-label); white-space: pre-line; }
 .voxel-card__note { color: var(--text-2); font-size: var(--fs-label); }
 
 .voxel-card__sec { display: grid; gap: var(--space-1); border-top: var(--hair) solid var(--line-strong); padding-top: var(--space-2); }
