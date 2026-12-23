@@ -336,7 +336,7 @@ function codexSessions(sessions: Snapshot["sessions"]): Snapshot["sessions"] {
 }
 
 // ADR 0038: `&tarea=` puts fx-islas (Claude, with the script) in the worktree «quota-relevo» with other sessions, and every
-// session gets its place as the core sends it. `relevo`: Codex works alone and 4 s later Claude goes on. `paralelo`: Claude
+// session gets its place as the core sends it. `relevo`: Codex works alone and a few seconds later Claude goes on. `paralelo`: Claude
 // arrives the same way, but Codex goes on too. `lanzado`: Claude launched Codex through Orca. `largo`: a closed Claude,
 // a closed Codex that changed its model, then Claude, with older legs left out and one of a session that is gone.
 // `permisos`: two Claude sessions with a permission held each, the older one asked by an Engineer. With it, the tests get
@@ -348,7 +348,7 @@ const TASK_CLAUDE = "fx-islas";
 const TASK_BEFORE = "fx-antes";
 const TASK_OTHER = "fx-otra";
 const TASK_IDS = [TASK_CX, TASK_CLAUDE, TASK_BEFORE, TASK_OTHER];
-const JOIN_AT = 4000;
+const JOIN_AT = 9500; // before the first change of the script
 const places = new Map<string, PlaceView>();
 const sent: [string, unknown][] = [];
 let permHolds: ControlPermHold[] = [];

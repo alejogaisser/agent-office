@@ -8,7 +8,7 @@
 // Cases: n2.open-label, n2.open-island, n2.drag-no-open, n2.shift-no-open, n2.right-no-open, n2.hub-no-open, n2.dblclick,
 // n2.escape, n2.close-button, n2.session-switch, n2.prompt-lazy, n2.builtin, n2.main, n2.live, n2.privacy, n2.calls,
 // n2.frames-rest, n2.frames-ambient, n2.cost, r5.retired, t4.agents, t4.warn, t4.foreign, t4.titles, t4.signs, t4.long (ADR 0040,
-// `&flujo=`). Output: `CHECK <name> ok` or `FAIL <name>: <why>`; exit 1 if any fails.
+// `&flujo=`), p6.relay, p6.parallel, p6.launched, p6.card, p6.room, p6.perms, p6.history, p6.dismiss (ADR 0038, `&tarea=`). Output: `CHECK <name> ok` or `FAIL <name>: <why>`; exit 1 if any fails.
 // Vite: reuses one answering on http://localhost:5173/ or starts one and stops it on exit. Playwright is resolved with
 // createRequire from ui/ or from NODE_PATH (never run `playwright install`).
 import path from "node:path";
@@ -188,6 +188,53 @@ async function flowCard(page, key) {
     };
   });
 }
+
+// ADR 0038: the scenes of `&tarea=`. fx-islas is Claude; TASK_CX and TASK_OTHER share its task.
+const TASK = "task:00000000000000aa";
+const TASK_CX = "codex:00000000-0000-4000-8000-0000000000a1";
+const TASK_OTHER = "fx-otra";
+const taskPage = (browser, kind, o = {}) => open(browser, { size: o.size, at: o.at, query: `&qa-ambient=0&tarea=${kind}${o.query ?? ""}` });
+/** What a person sees of the task: the corner, the signs, the box and where each island is. */
+const taskView = async (page) => ({
+  ...await page.evaluate(() => {
+    const seen = (e) => e && e.style.visibility !== "hidden" && e.style.display !== "none";
+    return {
+      world: window.__ao.world().sessionId,
+      trail: document.querySelector(".voxel-corner__trail").textContent,
+      signs: Object.fromEntries([...document.querySelectorAll(".voxel-label")].filter(seen).map((l) => [l.dataset.agentId, l.innerText])),
+      said: document.querySelector(".voxel-dialog--live")?.textContent ?? "",
+      arrows: document.querySelectorAll("button.voxel-edge").length,
+      paused: document.querySelector(".voxel-sessions")?.textContent ?? "",
+    };
+  }),
+  ...await page.evaluate(() => {
+    const s = window.__aoScene.stats();
+    return { swaps: s.travel.swaps, at: Object.fromEntries(s.recipes.map((r) => [r.agentId, [r.x, r.z]])) };
+  }),
+});
+/** What the card of an island says of the task: the title of its section and its lines. */
+const placeOf = async (page, id) => {
+  await page.evaluate((i) => window.__aoCard.open(i), id);
+  await page.clock.runFor(300);
+  return page.evaluate(() => {
+    const c = document.querySelector(".voxel-card");
+    const sec = [...c.querySelectorAll(".voxel-card__sec")].find((e) => ["Recorrido", "Origen"].includes(e.querySelector(".voxel-card__label")?.textContent) && !e.hidden);
+    const body = c.querySelector(".voxel-card__body");
+    return {
+      id: window.__aoCard.openId(), label: sec?.querySelector(".voxel-card__label").textContent ?? null,
+      legs: [...(sec?.querySelectorAll(".voxel-card__leg") ?? [])].map((l) => l.textContent),
+      notes: [...(sec?.querySelectorAll(".voxel-card__note, .voxel-card__text") ?? [])].map((l) => l.textContent),
+      wide: Math.max(c.scrollWidth - c.clientWidth, body.scrollWidth - body.clientWidth), text: c.textContent,
+    };
+  });
+};
+/** No id, path nor own text of a session reaches the page (nor its tooltips). */
+const taskPrivacy = async (page, where) => {
+  const text = await page.evaluate(() => [document.body.innerText, ...[...document.querySelectorAll("[title], [aria-label]")].flatMap((e) => [e.title, e.getAttribute("aria-label")])].join("\n"));
+  for (const x of [TASK, TASK_CX, "fx-islas", "fx-otra", "fx-antes", "00000000-0000", "proj:", "SECRET-TASK-TITLE", ...SECRETS.never]) expect(!text.includes(x), `${where}: se ve «${x}»`);
+};
+/** The commands of the kind `cmd` that the window sent, in order. */
+const sentOf = (page, cmd) => page.evaluate((c) => window.__aoSent().filter(([x]) => x === c).map(([, args]) => args), cmd);
 
 /** Center of the visible sign of an island, in page pixels. */
 async function labelCenter(page, id) {
@@ -709,6 +756,212 @@ Object.assign(cases, {
         return { wide: Math.max(card.scrollWidth - card.clientWidth, body.scrollWidth - body.clientWidth), right: r.right, bottom: r.bottom, body: body.clientHeight };
       });
       expect(box.wide <= 0 && box.right <= 900 && box.bottom <= 600 && box.body >= 100, `ficha: ${JSON.stringify(box)}`);
+    } finally { await context.close(); }
+  },
+  async "p6.relay"(browser) {
+    // AC18: Codex works alone and Claude goes on: no trip, nothing moves, and everything says who has it
+    const { context, page, errors } = await taskPage(browser, "relevo", { at: 0 });
+    try {
+      const before = await taskView(page);
+      expect(before.world === TASK && before.trail === "", `antes: ${before.world} «${before.trail}»`);
+      const mine = `@fx-islas/main`;
+      expect(!(mine in before.at), "la isla de Claude ya estaba");
+      await page.clock.runFor(8000);
+      for (let i = 0; i < 40 && !(await stats(page)).settled; i++) await page.clock.runFor(250);
+      const after = await taskView(page);
+      expect(after.world === TASK && after.swaps === before.swaps, `viajes: ${before.swaps} -> ${after.swaps}`);
+      for (const [id, at] of Object.entries(before.at)) expect(JSON.stringify(after.at[id]) === JSON.stringify(at), `${id} se movió: ${at} -> ${after.at[id]}`);
+      expect(mine in after.at, "no apareció la isla de Claude");
+      expect(after.trail === "Recorrido: Codex → Claude", `esquina «${after.trail}»`);
+      expect(after.signs[mine]?.includes("Claude") && after.signs[mine].includes("ahora"), `cartel «${after.signs[mine]}»`);
+      expect(!after.signs.main.includes("ahora"), `cartel de Codex «${after.signs.main}»`);
+      expect(after.arrows === 0, `${after.arrows} flechas en una sola tarea`);
+      await page.click("#voxel-history-toggle");
+      await page.clock.runFor(300);
+      const lines = await page.evaluate(() => [...document.querySelectorAll(".voxel-history__line")].map((e) => e.textContent));
+      expect(lines.filter((l) => l.includes("Ahora sigue Claude.")).length === 1, `historial: ${JSON.stringify(lines)}`);
+      expect(lines.some((l) => l.includes("Codex no informa historial")), `historial: ${JSON.stringify(lines)}`);
+      await taskPrivacy(page, "relevo");
+      expect(!errors.length, errors.join("; "));
+    } finally { await context.close(); }
+  },
+  async "p6.parallel"(browser) {
+    // AC41: two at once: nobody took it from anybody, nobody is said to have launched the other
+    const { context, page, errors } = await taskPage(browser, "paralelo", { at: 11000 });
+    try {
+      const v = await taskView(page);
+      expect(v.trail === "Recorrido: Codex, con Claude a la vez", `esquina «${v.trail}»`);
+      expect(v.signs.main.includes("ahora") && v.signs["@fx-islas/main"].includes("a la vez"), `carteles «${v.signs.main}» «${v.signs["@fx-islas/main"]}»`);
+      const lines = await page.evaluate(() => document.querySelector(".voxel-history__list").textContent);
+      expect(!v.said.includes("Ahora sigue") && !lines.includes("Ahora sigue"), "dijo que siguió otra");
+      const c = await placeOf(page, "@fx-islas/main");
+      expect(c.label === "Recorrido" && c.legs.length === 1 && c.legs[0].includes("a la vez"), JSON.stringify(c.legs));
+      expect(!/lanz/i.test(await page.evaluate(() => document.body.innerText)), "dice que una lanzó a la otra");
+      expect(!errors.length, errors.join("; "));
+    } finally { await context.close(); }
+  },
+  async "p6.launched"(browser) {
+    // AC45: launched through Orca: an agent of Claude, without trail, arrow, «ahora» nor «a la vez»
+    const { context, page, errors } = await taskPage(browser, "lanzado", { at: 11000 });
+    try {
+      const v = await taskView(page);
+      const sign = v.signs[`@${TASK_CX}/main`];
+      expect(sign?.includes("Codex") && !/ahora|a la vez/.test(sign), `cartel «${sign}»`);
+      expect(v.trail === "" && v.arrows === 0, `esquina «${v.trail}», ${v.arrows} flechas`);
+      const c = await placeOf(page, `@${TASK_CX}/main`);
+      expect(c.label === "Origen" && c.notes.join() === "Lo lanzó Main", JSON.stringify(c));
+      expect((await placeOf(page, "main")).label === null, "la de Claude tiene recorrido");
+      await taskPrivacy(page, "lanzado");
+      expect(!errors.length, errors.join("; "));
+    } finally { await context.close(); }
+  },
+  async "p6.card"(browser) {
+    // AC19: the way of the task on the card, at both sizes
+    for (const size of [[1280, 800], [900, 600]]) {
+      const { context, page, errors } = await taskPage(browser, "largo", { size });
+      try {
+        const c = await placeOf(page, "main");
+        const hour = "\\d\\d:\\d\\d";
+        const wanted = [`^Claude · opus-5-5 ${hour} – ${hour} parcial$`, `^Claude · sonnet-5-5 ${hour} – ${hour}$`, `^Codex · gpt-6.2-sol ${hour} – ${hour}$`, `^Codex · sin dato ${hour} – ${hour}$`, `^Claude · opus-5-5 desde ${hour} ahora$`];
+        expect(c.label === "Recorrido" && c.legs.length === wanted.length, JSON.stringify(c));
+        wanted.forEach((w, i) => expect(new RegExp(w).test(c.legs[i]), `tramo ${i}: «${c.legs[i]}»`));
+        expect(c.notes[0] === "y 3 más, de antes" && c.notes[1].startsWith("Parcial:") && c.notes.length === 2, JSON.stringify(c.notes));
+        expect(c.wide <= 0, `la ficha se pasa ${c.wide} px de ancho`);
+        const own = await placeOf(page, `@${TASK_CX}/main`);
+        expect(own.legs.length === 2 && own.legs.every((l) => l.startsWith("Codex · ")) && !own.notes.length, JSON.stringify(own));
+        const role = await page.evaluate(() => window.__ao.world().islands.find((i) => i.agentId.startsWith("role:") || i.agentId.includes("/role:")).agentId);
+        expect((await placeOf(page, role)).label === null, "un rol tiene recorrido");
+        await taskPrivacy(page, "largo");
+        expect(!errors.length, errors.join("; "));
+      } finally { await context.close(); }
+    }
+  },
+  async "p6.room"(browser) {
+    // AC23: with the tallest corner and the arrows, nothing of the frame covers another part of it, and the trail is 2 lines at most
+    const notes = [];
+    for (const size of [[1280, 800], [900, 600]]) {
+      for (const kind of ["relevo", "paralelo", "lanzado", "largo", "permisos"]) {
+        const { context, page, errors } = await taskPage(browser, kind, { size, query: "&limites=ok&sessions=8" });
+        try {
+          const out = await page.evaluate(() => {
+            const seen = (e) => e.style.visibility !== "hidden" && e.style.display !== "none" && e.getBoundingClientRect().width > 0;
+            const rect = (e) => { const r = e.getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height, id: e.dataset?.agentId ?? e.className }; };
+            const parts = [...document.querySelectorAll(".voxel-label, .voxel-corner, .voxel-tools, .voxel-sessions, button.voxel-edge, .voxel-dialog")].filter(seen).map(rect);
+            const hits = (a, b) => a.x < b.x + b.w - 0.5 && b.x < a.x + a.w - 0.5 && a.y < b.y + b.h - 0.5 && b.y < a.y + a.h - 0.5;
+            const bad = [];
+            parts.forEach((a, i) => { for (const b of parts.slice(i + 1)) if (hits(a, b)) bad.push(`${a.id}/${b.id}`); });
+            const trail = document.querySelector(".voxel-corner__trail");
+            return {
+              bad, outside: parts.filter((r) => r.x < 0 || r.y < 0 || r.x + r.w > innerWidth || r.y + r.h > innerHeight).map((r) => r.id),
+              corner: Math.round(document.querySelector(".voxel-corner").getBoundingClientRect().height),
+              lines: trail.hidden ? 0 : Math.round(trail.getBoundingClientRect().height / parseFloat(getComputedStyle(trail).lineHeight)),
+            };
+          });
+          const where = `${size.join("x")} ${kind}`;
+          expect(!out.bad.length, `${where}: se tapan ${out.bad.join()} (esquina ${out.corner} px)`);
+          expect(!out.outside.length, `${where}: fuera de la ventana ${out.outside.join()}`);
+          expect(!(out.lines > 2), `${where}: el recorrido ocupa ${out.lines} líneas`);
+          expect(!errors.length, errors.join("; "));
+          notes.push(`${where}: esquina ${out.corner} px`);
+        } finally { await context.close(); }
+      }
+    }
+    return notes.join("; ");
+  },
+  async "p6.perms"(browser) {
+    // AC20: one dialog at a time, the oldest first, and the answer goes to the session that asked. And a click that was on
+    // its way when another request took the place of the one on screen answers nothing, by mouse or by key
+    const { context, page, errors } = await taskPage(browser, "permisos", { at: 1000 });
+    const shown = () => page.evaluate(() => {
+      const all = [...document.querySelectorAll(".voxel-dialog--wait")];
+      return { n: all.length, who: all[0]?.querySelector(".voxel-dialog__name")?.textContent ?? null, cmd: all[0]?.querySelector("pre")?.textContent ?? null };
+    });
+    const approve = page.locator(".voxel-dialog--wait button", { hasText: /^Aprobar/ });
+    const decided = () => sentOf(page, "control_decide");
+    try {
+      const first = await shown();
+      expect(first.n === 1 && first.who === "Engineer · Claude" && first.cmd === "npm run build", `primero: ${JSON.stringify(first)}`);
+      expect((await taskView(page)).world === TASK, "otra tarea");
+      // solved outside: another one takes its place with the pointer already on the button
+      const spot = await approve.boundingBox();
+      await page.evaluate(() => window.__aoHolds(["perm-1", "perm-3"]));
+      const second = await shown();
+      expect(second.n === 1 && second.cmd === "git push origin alejo/quota", `segundo: ${JSON.stringify(second)}`);
+      await page.mouse.click(spot.x + spot.width / 2, spot.y + spot.height / 2);
+      await approve.click();
+      expect((await decided()).length === 0, `un clic en viaje contestó: ${JSON.stringify(await decided())}`);
+      await page.clock.runFor(800);
+      await approve.click();
+      await page.clock.runFor(50);
+      expect(JSON.stringify(await decided()) === JSON.stringify([{ sessionId: "fx-islas", holdId: "perm-1", allow: true }]), `mandó ${JSON.stringify(await decided())}`);
+      // the third one, by key: at once, and with Enter held down from before
+      const third = await shown();
+      expect(third.cmd === "npm test", `tercero: ${JSON.stringify(third)}`);
+      await approve.focus();
+      await page.keyboard.press("Enter");
+      await page.keyboard.press("Space");
+      await page.clock.runFor(300);
+      await page.keyboard.down("Enter");
+      await page.clock.runFor(800);
+      await page.keyboard.down("Enter"); // the same key, still down: it repeats
+      await page.keyboard.down("Enter");
+      expect((await decided()).length === 1, `una tecla en viaje contestó: ${JSON.stringify(await decided())}`);
+      await page.keyboard.up("Enter");
+      await page.keyboard.press("Enter");
+      await page.clock.runFor(50);
+      expect(JSON.stringify((await decided())[1]) === JSON.stringify({ sessionId: TASK_OTHER, holdId: "perm-3", allow: true }), `mandó ${JSON.stringify(await decided())}`);
+      await page.clock.runFor(1000);
+      expect((await shown()).n === 0, "quedó un diálogo");
+      expect(!errors.length, errors.join("; "));
+    } finally { await context.close(); }
+    // the other order: the oldest one is of the other session
+    const other = await taskPage(browser, "permisos", { at: 1000 });
+    try {
+      const box = other.page.locator(".voxel-dialog--wait button", { hasText: /^Rechazar/ });
+      await box.click();
+      await other.page.clock.runFor(50);
+      expect(JSON.stringify(await sentOf(other.page, "control_decide")) === JSON.stringify([{ sessionId: TASK_OTHER, holdId: "perm-2", allow: false }]), `mandó ${JSON.stringify(await sentOf(other.page, "control_decide"))}`);
+    } finally { await other.context.close(); }
+  },
+  async "p6.history"(browser) {
+    // the history of all its sessions in one, by hour, and what has none says it
+    const { context, page, errors } = await taskPage(browser, "largo");
+    try {
+      await page.click("#voxel-history-toggle");
+      await page.clock.runFor(300);
+      const lines = await page.evaluate(() => [...document.querySelectorAll(".voxel-history__line")].map((e) => e.textContent));
+      const at = (x) => lines.findIndex((l) => l.includes(x));
+      const order = [at("Sin historial de Claude: esa sesión ya no está"), at("Code reviewer"), at("Codex no informa historial"), at("Architect")];
+      expect(order.every((i) => i >= 0) && order.join() === [...order].sort((a, b) => a - b).join(), `orden ${order}: ${JSON.stringify(lines)}`);
+      const hours = lines.map((l) => l.match(/\d\d:\d\d/)?.[0]);
+      expect(hours.every(Boolean), `una línea sin hora: ${JSON.stringify(lines)}`);
+      expect(hours.join() === [...hours].sort().join(), `horas ${hours}`); // the script stays within one day (UTC)
+      expect(JSON.stringify([...new Set((await sentOf(page, "get_story")).map((a) => a.sessionId))].sort()) === JSON.stringify(["fx-antes", "fx-islas"]), "pidió el historial de quien no lo informa");
+      await taskPrivacy(page, "historial");
+      expect(!errors.length, errors.join("; "));
+    } finally { await context.close(); }
+  },
+  async "p6.dismiss"(browser) {
+    // «Dar por terminada» goes to the task, whole; if it refuses, the chat says it
+    const { context, page, errors } = await taskPage(browser, "largo", { at: AFTER_SCRIPT });
+    try {
+      await page.click("[data-fid='voxel-pause']");
+      await page.clock.runFor(200);
+      const button = page.locator(`[data-fid="voxel-dismiss:${TASK}"]`);
+      await page.evaluate((id) => window.__aoRefuse.push(id), TASK);
+      await button.click();
+      await page.clock.runFor(200);
+      expect((await taskView(page)).world === TASK, "se fue igual");
+      await page.click("#voxel-history-toggle");
+      await page.clock.runFor(300);
+      expect((await page.evaluate(() => document.querySelector(".voxel-history__list").textContent)).includes("No se pudo dar por terminada"), "no avisó");
+      await page.evaluate(() => { window.__aoRefuse.length = 0; });
+      await button.click();
+      await page.clock.runFor(1000);
+      expect((await taskView(page)).world !== TASK, "la tarea sigue");
+      expect(JSON.stringify(await sentOf(page, "dismiss_task")) === JSON.stringify([{ placeId: TASK }, { placeId: TASK }]), `mandó ${JSON.stringify(await sentOf(page, "dismiss_task"))}`);
+      expect((await sentOf(page, "dismiss_session")).length === 0, "mandó dismiss_session");
+      expect(!errors.length, errors.join("; "));
     } finally { await context.close(); }
   },
 });
