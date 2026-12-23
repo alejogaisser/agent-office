@@ -70,6 +70,12 @@ export class Panel {
     this.render();
   }
 
+  /** Tells apart what the dialog asks: another session, another wait, or another permission of the same session. */
+  requestKey(s: SessionView): string {
+    const held = s.wait?.reason === "permission" ? this.control.permModeFor(s) : null;
+    return `${s.id}:${held?.kind === "interactive" ? held.hold.holdId : (s.waitToolUseId ?? s.wait?.since ?? 0)}`;
+  }
+
   /** What the dialog's options depend on besides the session: the control's state and the open details. */
   choicesSignature(): string {
     return `${this.control.signature()}|${[...this.detail].join(",")}`;

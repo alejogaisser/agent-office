@@ -798,6 +798,20 @@ body:has(.voxel-canvas) dialog.odialog .oactions::before {
 .voxel-card__agent[data-mark="done"] .voxel-card__mark { color: var(--text); }
 .voxel-card__warn { color: var(--ctx-warn); }
 
+/* ADR 0038: the legs of a task on the card of its sessions, and the line of the corner block with the same. */
+.voxel-card__leg { display: grid; font-size: var(--fs-label); }
+.voxel-card__leg-who { color: var(--text); }
+.voxel-card__leg-tag { color: var(--text-2); }
+.voxel-card__leg[data-mark="ahora"] .voxel-card__leg-tag { color: var(--text); }
+.voxel-corner__trail {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--text-2);
+  font-size: var(--fs-label);
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
 .voxel-card__summary { color: var(--text); cursor: pointer; }
 .voxel-card__prompt {
   margin: var(--space-2) 0 0;

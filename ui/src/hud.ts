@@ -81,7 +81,7 @@ export const createHud: CreateHud = (root) => {
   const corner = control("voxel-corner", "voxel-consumo");
   corner.title = "Ver Consumo";
   corner.addEventListener("click", () => handlers.onConsumo());
-  const cornerLabels = ["session", "active", "tokens", "window"]
+  const cornerLabels = ["session", "active", "trail", "tokens", "window"]
     .map((name) => el("span", `voxel-corner__${name}`));
   const ctxBox = el("span", "voxel-corner__ctx");
   ctxBox.hidden = true;
@@ -154,7 +154,7 @@ export const createHud: CreateHud = (root) => {
   return {
     render(model, bar, nextHandlers) {
       handlers = nextHandlers;
-      const lines = [model.sessionText, model.activeText, model.tokensText, model.windowText];
+      const lines = [model.sessionText, model.activeText, model.trailText, model.tokensText, model.windowText];
       lines.forEach((line, index) => {
         const label = cornerLabels[index];
         if (label.textContent !== (line ?? "")) label.textContent = line;

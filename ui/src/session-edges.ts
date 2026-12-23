@@ -4,8 +4,7 @@
 // prompt, and never `waitDetail`). `EdgeInput` is the contract for N8: another source only has to build these inputs.
 import { taskNames } from "./session-name";
 import { toolLabel } from "./session-presentation";
-import { groupTasks, taskState, type Task } from "./task-place";
-import type { SessionView } from "./types";
+import { taskState, type Task } from "./task-place";
 import type { TravelDir } from "./world-api";
 
 /** `idle` is not shown as an arrow: it only keeps its place in the order (the selected session may be one). */
@@ -77,9 +76,6 @@ export function taskInputs(tasks: Iterable<Task>): EdgeInput[] {
     };
   });
 }
-
-/** The same for sessions that share no task, as a core without tasks sends them. */
-export const edgeInputs = (sessions: Iterable<SessionView>): EdgeInput[] => taskInputs(groupTasks(sessions).values());
 
 const empty = (order: string[]): EdgeModel => ({
   visible: false, left: [], right: [], moreLeft: 0, moreRight: 0, moreLeftId: null, moreRightId: null,

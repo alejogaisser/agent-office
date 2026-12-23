@@ -3,9 +3,10 @@
 // the agent's definition in the installed plugin (`get_agent_card`, read once per opening, never per delta);
 // the state, the used model and the skill names come from the session model. Only `textContent`: nothing here
 // is ever parsed as markup, and no path reaches the screen.
+import type { TrailRow } from "./task-place";
 import type { AgentCard } from "./types";
 import { el } from "./ui-kit";
-import type { CardAgent, IslandCardModel, RetiredInto } from "./view-models";
+import type { CardAgent, CardPlace, IslandCardModel, RetiredInto } from "./view-models";
 
 const MARKS = { work: "●", wait: "○", done: "✓" } as const;
 
@@ -23,6 +24,8 @@ const TEXT = {
   noSkills: "Ninguna por ahora",
   partial: "Puede faltar alguna: la sesión se leyó en parte.",
   truncated: "Recortado a 32 KB.",
+  noLegs: "sin dato",
+  partialLeg: "Parcial: no leí ese tramo entero, puede faltar algún cambio.",
 } as const;
 
 const RETIRED_TEXT: Record<RetiredInto, string> = {
@@ -62,6 +65,17 @@ function agentRow(a: CardAgent): HTMLElement {
   return row;
 }
 
+/** One leg of the task (ADR 0038): tool and model over its hours, and what it is to the others. */
+function legRow(r: TrailRow): HTMLElement {
+  const row = el("li", "voxel-card__leg");
+  if (r.mark) row.dataset.mark = r.mark;
+  const line = el("span", "voxel-card__agent-line");
+  line.append(el("span", "voxel-card__agent-head", r.hours));
+  for (const tag of [r.mark, r.partial ? "parcial" : null]) if (tag) line.append(" ", el("span", "voxel-card__leg-tag", tag));
+  row.append(el("span", "voxel-card__leg-who", `${r.tool} · ${r.model}`), " ", line);
+  return row;
+}
+
 const kb = (bytes: number): string => `${(bytes / 1024).toFixed(1).replace(".", ",")} KB`;
 
 /** Writes only what changed: setting the same text again still dirties the layout of the whole card. */
@@ -83,7 +97,7 @@ export class IslandCard {
   private parts!: {
     mark: HTMLElement; title: HTMLElement; meta: HTMLElement; what: HTMLElement; model: HTMLElement;
     skills: HTMLElement; skillsNote: HTMLElement; prompt: HTMLElement; foot: HTMLElement;
-    agentsSec: HTMLElement; agentsNote: HTMLElement; agents: HTMLElement; more: HTMLElement;
+    placeSec: HTMLElement; agentsSec: HTMLElement; agentsNote: HTMLElement; agents: HTMLElement; more: HTMLElement;
   };
 
   constructor(private readonly root: HTMLElement, private readonly fetchDef: Fetcher) {}
@@ -193,6 +207,7 @@ export class IslandCard {
     const skills = el("div", "voxel-card__skills");
     const skillsNote = el("p", "voxel-card__note");
     const prompt = el("div", "voxel-card__sec");
+    const placeSec = el("div", "voxel-card__sec");
     const agentsNote = el("p", "voxel-card__note");
     const agents = el("ul", "voxel-card__agents");
     const more = el("p", "voxel-card__note");
@@ -202,6 +217,7 @@ export class IslandCard {
     // the head, the meta line and the footnotes stay put; only the body scrolls
     const body = el("div", "voxel-card__body");
     body.append(
+      placeSec,
       agentsSec,
       this.section("Qué hace", what),
       this.section("Modelo", model),
@@ -216,7 +232,7 @@ export class IslandCard {
       head, meta, body, foot,
     );
     this.box = box;
-    this.parts = { mark, title, meta, what, model, skills, skillsNote, prompt, foot, agentsSec, agentsNote, agents, more };
+    this.parts = { mark, title, meta, what, model, skills, skillsNote, prompt, foot, placeSec, agentsSec, agentsNote, agents, more };
     this.root.replaceChildren(box);
   }
 
@@ -235,6 +251,7 @@ export class IslandCard {
     setText(p.mark, MARKS[m.mark]);
     setText(p.title, m.title);
     setText(p.meta, `${m.statusText} · ${m.timeText} · ${m.tokensText}`);
+    this.paintPlace(m.place);
     this.paintAgents(m);
     const def = this.def;
     const card = def && def !== "loading" ? def : null;
@@ -251,6 +268,26 @@ export class IslandCard {
     setText(p.skillsNote, m.skillsPartial ? TEXT.partial : "");
     p.skillsNote.hidden = !m.skillsPartial;
     this.paintPrompt(card);
+  }
+
+  /** The way of the task, or who launched the session. Rebuilt only when it changes: the hours move with a turn. */
+  private paintPlace(place: CardPlace | undefined): void {
+    const sec = this.parts.placeSec;
+    sec.hidden = place === undefined;
+    const sig = JSON.stringify(place ?? null);
+    if (sec.dataset.sig === sig) return;
+    sec.dataset.sig = sig;
+    sec.replaceChildren();
+    if (!place) return;
+    if (place.launched !== null) {
+      sec.append(el("h3", "voxel-card__label", "Origen"), el("p", "voxel-card__text", place.launched));
+      return;
+    }
+    const list = el("ol", "voxel-card__agents");
+    list.append(...place.legs.map(legRow));
+    sec.append(el("h3", "voxel-card__label", "Recorrido"), place.legs.length > 0 ? list : el("p", "voxel-card__note", TEXT.noLegs));
+    if (place.moreLegs > 0) sec.append(el("p", "voxel-card__note", `y ${place.moreLegs} más, de antes`));
+    if (place.legs.some((l) => l.partial)) sec.append(el("p", "voxel-card__note", TEXT.partialLeg));
   }
 
   /** Main has no list: it is not one of the agents. Rebuilt only when a row changes. */

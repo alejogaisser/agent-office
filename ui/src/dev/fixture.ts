@@ -6,7 +6,8 @@
 // resetsAt, generatedAt) is an offset in ms from the script start (the same basis as `t`); it becomes epoch ms here.
 // Durations (workedMs, elapsedMs, sessionElapsedMs) are not shifted.
 //
-// Query: `fixture=islas`, `flujo=1|largo` (ADR 0040: models, asked models and agents of other plugins), `loop=1` (repeat), `speed=2` (play faster), `sessions=N` (N7: 2-8, extra static sessions), `codex=1` (N8B-B2: two Codex sessions), `roles=1` (Fase 1.1: after the first run, each role
+// Query: `fixture=islas`, `flujo=1|largo` (ADR 0040: models, asked models and agents of other plugins), `loop=1` (repeat), `speed=2` (play faster), `sessions=N` (N7: 2-8, extra static sessions), `codex=1` (N8B-B2: two Codex sessions),
+// `tarea=relevo|paralelo|lanzado|largo|permisos` (ADR 0038: fx-islas shares its task with other sessions), `roles=1` (Fase 1.1: after the first run, each role
 // is called a second time: `islas-roles.ndjson`, offsets from the same script start; 6 relays). The script is the one
 // `simulate.mjs --scenario islas` plays (phases 1-6; `--repeat` plays the roles tail), plus `fixtureOnly` sibling legs
 // the real data never has.
@@ -14,7 +15,9 @@ import raw from "./islas.ndjson?raw";
 import rolesRaw from "./islas-roles.ndjson?raw";
 import { informs } from "../session-presentation";
 import { Store } from "../store";
-import type { AgentCard, AgentView, CodexLimits, Delta, QuotaUpdate, Snapshot, StoryEvent, StoryView, ToolInfo } from "../types";
+import type {
+  AgentCard, AgentView, CodexLimits, ControlPermHold, ControlStatus, Delta, LegView, PlaceView, QuotaUpdate, SessionView, Snapshot, StoryEvent, StoryView, ToolInfo,
+} from "../types";
 
 interface Msg {
   t: number;
@@ -40,6 +43,7 @@ const LIVE_SKILL = "fixture-agents:n2-live";
 
 const query = new URLSearchParams(location.search);
 const withRoles = query.get("roles") === "1";
+const taskCase = query.get("tarea");
 
 const script: Msg[] = (withRoles ? `${raw}\n${rolesRaw}` : raw)
   .split("\n")
@@ -76,7 +80,7 @@ function decorate(a: AgentView): AgentView {
   if (a.role.key === "software-architect" || a.role.key === "software-engineer") a.role.plugin = "fixture-agents";
   if (a.id === "main") a.skills = ["gaisser-agents:software-team", "claude-api"];
   if (a.role.key === "software-architect") a.skills = ["fixture-agents:diseno", "adr", ...(liveSkill ? [LIVE_SKILL] : [])];
-  if (flow !== null) Object.assign(a, FLOW_MODELS[a.id]);
+  if (flow !== null || taskCase !== null) Object.assign(a, FLOW_MODELS[a.id]);
   return a;
 }
 
@@ -173,7 +177,10 @@ function retiredAgents(main: AgentView): AgentView[] {
 }
 
 function decorated(d: Delta): Delta {
-  for (const s of d.sessionsUpserted) s.tool ??= CLAUDE_TOOL;
+  for (const s of d.sessionsUpserted) {
+    s.tool ??= CLAUDE_TOOL;
+    if (taskCase !== null) s.placeId = TASK_IDS.includes(s.id) ? TASK_ID : s.id;
+  }
   for (const [, a] of d.agentsUpserted) decorate(a);
   return d;
 }
@@ -216,6 +223,8 @@ function agentCard(plugin: unknown, name: unknown): AgentCard {
 
 function emit(d: Delta): void {
   state.apply(d);
+  for (const id of d.placesRemoved ?? []) places.delete(id);
+  for (const p of d.placesUpserted ?? []) places.set(p.id, p);
   if (d.story?.length) story.push(...d.story);
   for (const cb of [...listeners]) cb(d);
 }
@@ -268,7 +277,7 @@ const withCodex = query.get("codex") === "1";
 const CODEX_TITLES: Record<string, string> = { "cx-coder": "Revisar el importador", "cx-writer": "Escribir la guía", "cx-unknown": "Buscar la fuga de memoria" };
 const CODEX_IDS = ["codex:00000000-0000-4000-8000-000000000001", "codex:00000000-0000-4000-8000-000000000002"];
 const calls: Record<string, number> = {};
-if (withCodex) {
+if (withCodex || taskCase !== null) {
   Object.assign(window as unknown as Record<string, unknown>, {
     __aoDelta: (d: Delta): void => emit(structuredClone(d)),
     __aoCalls: (): Record<string, number> => ({ ...calls }),
@@ -326,6 +335,146 @@ function codexSessions(sessions: Snapshot["sessions"]): Snapshot["sessions"] {
   return [working, paused];
 }
 
+// ADR 0038: `&tarea=` puts fx-islas (Claude, with the script) in the worktree «quota-relevo» with other sessions, and every
+// session gets its place as the core sends it. `relevo`: Codex works alone and 4 s later Claude goes on. `paralelo`: Claude
+// arrives the same way, but Codex goes on too. `lanzado`: Claude launched Codex through Orca. `largo`: a closed Claude,
+// a closed Codex that changed its model, then Claude, with older legs left out and one of a session that is gone.
+// `permisos`: two Claude sessions with a permission held each, the older one asked by an Engineer. With it, the tests get
+// `__aoSent()` (the commands with their arguments) and `__aoHolds(holds)` (what the hook holds now, as if it had been
+// solved outside).
+const TASK_ID = "task:00000000000000aa";
+const TASK_CX = "codex:00000000-0000-4000-8000-0000000000a1";
+const TASK_CLAUDE = "fx-islas";
+const TASK_BEFORE = "fx-antes";
+const TASK_OTHER = "fx-otra";
+const TASK_IDS = [TASK_CX, TASK_CLAUDE, TASK_BEFORE, TASK_OTHER];
+const JOIN_AT = 4000;
+const places = new Map<string, PlaceView>();
+const sent: [string, unknown][] = [];
+let permHolds: ControlPermHold[] = [];
+let controlRev = 1;
+const controlListeners = new Set<(s: ControlStatus) => void>();
+if (taskCase !== null) {
+  Object.assign(window as unknown as Record<string, unknown>, {
+    __aoSent: () => sent.map(([cmd, args]) => [cmd, args]),
+    __aoHolds: (ids: string[]): void => setHolds(permHolds.filter((h) => ids.includes(h.holdId))),
+  });
+}
+
+function controlStatus(): ControlStatus {
+  return {
+    state: permHolds.length > 0 || taskCase === "permisos" ? "active" : "off", timeoutSec: 60, timeoutInvalid: false, activatedAt: 0, appStartedAt: 0,
+    settingsPath: "", backupPath: "", portFile: "", hookExe: null, hookExeMissing: false, holds: [], readOnly: [], permHolds, permReadOnly: [], note: null, rev: controlRev,
+  };
+}
+
+function setHolds(holds: ControlPermHold[]): void {
+  permHolds = holds;
+  controlRev++;
+  for (const cb of [...controlListeners]) cb(controlStatus());
+}
+
+/** Turns the snapshot into the one of the case, and leaves for later what arrives on its own. */
+function shareTask(snap: Snapshot): void {
+  const MIN = 60_000;
+  const claude = snap.sessions.find((s) => s.id === TASK_CLAUDE)!;
+  const main = claude.agents.find((a) => a.id === "main")!;
+  const agent = (id: string, role: Partial<AgentView["role"]>, from: number, to: number | null, over: Partial<AgentView> = {}): AgentView => ({
+    ...structuredClone(main), id, parentId: id === "main" ? null : "main", role: { ...main.role, ...role }, skills: [], description: null,
+    activity: to === null ? "running" : "done", activitySince: base + from * MIN, startedAt: base + from * MIN,
+    lastActivityAt: to === null ? base : base + to * MIN, spawnDepth: id === "main" ? 0 : 1, ...over,
+  });
+  const soft = (key: string, label: string) => ({ key, label, team: "software", room: key });
+  const session = (id: string, tool: ToolInfo, from: number, agents: AgentView[], over: Partial<SessionView> = {}): SessionView => ({
+    ...structuredClone(claude), id, title: "SECRET-TASK-TITLE", displayName: null, project: "quota-relevo", cwd: "", tool, startedAt: base + from * MIN,
+    lastActivityAt: base, agents, placeId: TASK_ID, tasks: null, context: null, roleTotals: undefined, storyRev: 0, countedTenths: 2_400_000, ...over,
+  });
+  const leg = (s: SessionView, from: number, to: number | null, model: string | null, over: Partial<LegView> = {}): LegView => ({
+    sessionId: s.id, tool: { id: s.tool!.id, label: s.tool!.label }, model, startedAt: base + from * MIN, endedAt: to === null ? null : base + to * MIN, partial: false, ...over,
+  });
+  const place = (sessions: SessionView[], holder: SessionView, legs: LegView[], moreLegs = 0): PlaceView => ({
+    id: TASK_ID, name: "quota-relevo", branch: "alejo/quota", project: { id: "proj:00000000000000bb", name: "agent-office", hint: null },
+    startedAt: Math.min(...sessions.map((s) => s.startedAt)), holderId: holder.id, sessionIds: sessions.map((s) => s.id), legs, moreLegs,
+  });
+  const later = (sessions: SessionView[], p: PlaceView): void => {
+    timers.push(window.setTimeout(() => emit({
+      ...snapshotAsDelta({ generatedAt: Date.now(), sessions, error: null }), placesUpserted: [p],
+    }), JOIN_AT / speed));
+  };
+  claude.placeId = TASK_ID;
+  claude.project = "quota-relevo";
+  const opus = "claude-opus-5-5", sol = "gpt-6.2-sol";
+  const codex = (status: SessionView["status"], from: number, to: number | null, over: Partial<SessionView> = {}): SessionView => session(TASK_CX, CODEX_TOOL, from, [
+    agent("main", {}, from, null, { activity: status === "working" ? "delegating" : "sleeping", model: sol, countedTenths: 1_400_000 }),
+    agent("tk-arch", soft("software-architect", "Architect"), from + 2, to === null ? null : to - 1, { model: sol, countedTenths: 700_000 }),
+    agent("tk-exp", { key: "Explore", label: "Explorer", team: "general", room: "Explore" }, from + 1, from + 4, { model: "gpt-6.1-mini", countedTenths: 300_000 }),
+  ], { status, lastActivityAt: base + (to ?? 0) * MIN, ...over });
+  let here: SessionView[] = [claude];
+  let shared = place([claude], claude, [leg(claude, 0, null, opus)]);
+  switch (taskCase) {
+    case "relevo":
+    case "paralelo": {
+      const goes = codex("working", -29, null);
+      here = [goes];
+      shared = place(here, goes, [leg(goes, -29, null, sol)]);
+      if (taskCase === "paralelo") later([claude], place([goes, claude], goes, [leg(goes, -29, null, sol), leg(claude, 0, null, opus)]));
+      else {
+        const ends = codex("idle", -29, 0);
+        later([ends, claude], place([ends, claude], claude, [leg(ends, -29, 0, sol), leg(claude, 0, null, opus)]));
+      }
+      break;
+    }
+    case "lanzado": {
+      const kid = codex("working", 0, null, { launchedBy: { sessionId: TASK_CLAUDE, agentId: "main" } });
+      later([kid], { ...shared, sessionIds: [claude.id, kid.id] });
+      break;
+    }
+    case "largo": {
+      const before = session(TASK_BEFORE, CLAUDE_TOOL, -190, [
+        agent("main", {}, -190, -120, { activity: "sleeping", model: "claude-sonnet-5-5", countedTenths: 900_000 }),
+        agent("tk-rev", soft("software-code-reviewer", "Code reviewer"), -150, -130, { model: "claude-sonnet-5-5", countedTenths: 200_000 }),
+      ], { status: "closed", lastActivityAt: base - 120 * MIN, storyRev: 3 });
+      const cx = codex("closed", -110, -20);
+      here = [before, cx, claude];
+      const gone = leg(before, -300, -240, opus, { sessionId: "00000000-0000-4000-8000-0000000000ff", partial: true });
+      shared = place(here, claude, [gone, leg(before, -190, -120, "claude-sonnet-5-5"), leg(cx, -110, -60, sol), leg(cx, -59, -20, null), leg(claude, 0, null, opus)], 3);
+      const said = (seq: number, at: number, ev: object): StoryEvent => ({ sessionId: TASK_BEFORE, seq, atMs: base + at * MIN, ...ev }) as StoryEvent;
+      story.push(
+        said(1, -150, { kind: "delegated", fromAgentId: "main", toAgentId: "tk-rev", toRole: "software-code-reviewer" }),
+        said(2, -130, { kind: "handback", fromAgentId: "tk-rev", toAgentId: "main", workedMs: 20 * MIN }),
+        said(3, -120, { kind: "turnEnded", sessionElapsedMs: 70 * MIN }),
+      );
+      break;
+    }
+    case "permisos": {
+      const other = session(TASK_OTHER, CLAUDE_TOOL, -40, [
+        agent("main", {}, -40, null, { activity: "delegating", model: "claude-sonnet-5-5" }),
+        agent("tk-eng", soft("software-engineer", "Engineer"), -30, null, { model: "claude-sonnet-5-5" }),
+      ]);
+      here = [other, claude];
+      shared = place(here, other, [leg(other, -40, null, "claude-sonnet-5-5"), leg(claude, 0, null, opus)]);
+      const hold = (sessionId: string, holdId: string, agentId: string | null, command: string, ago: number): ControlPermHold => ({
+        sessionId, holdId, agentId, agentType: agentId && "software-engineer", toolName: "Bash", toolInput: { command }, createdAt: base - ago, deadline: base + 10 * MIN, sending: false,
+      });
+      permHolds = [
+        hold(TASK_CLAUDE, "perm-1", null, "git push origin alejo/quota", 20_000), hold(TASK_OTHER, "perm-2", "tk-eng", "npm run build", 40_000),
+        hold(TASK_OTHER, "perm-3", null, "npm test", 10_000),
+      ];
+      break;
+    }
+    default: throw new Error(`fixture: tarea desconocida: ${taskCase}`);
+  }
+  snap.sessions = [...snap.sessions.filter((s) => s.id !== TASK_CLAUDE), ...here];
+  places.set(TASK_ID, shared);
+  for (const s of snap.sessions) {
+    if (s.placeId === TASK_ID) continue;
+    s.placeId = s.id;
+    places.set(s.id, {
+      id: s.id, name: null, branch: s.gitBranch, project: null, startedAt: s.startedAt, holderId: s.id, sessionIds: [s.id], legs: [leg(s, 0, s.status === "working" ? null : 0, null)], moreLegs: 0,
+    });
+  }
+}
+
 function play(first: boolean): void {
   base = Date.now();
   story = [];
@@ -341,6 +490,7 @@ function play(first: boolean): void {
     const main = islas?.agents.find((a) => a.id === "main");
     if (islas && main) islas.agents.push(...retiredAgents(main), ...flowAgents(main));
     snap.sessions.push(...extraSessions(snap.sessions), ...codexSessions(snap.sessions));
+    if (taskCase !== null) shareTask(snap);
     state.load(snap);
   } else emit(snapshotAsDelta(snap));
   for (const m of rest) {
@@ -374,7 +524,7 @@ function ensureStarted(): void {
 
 function snapshotNow(): Snapshot {
   ensureStarted();
-  return { generatedAt: Date.now(), sessions: structuredClone([...state.sessions.values()]), error: null };
+  return { generatedAt: Date.now(), sessions: structuredClone([...state.sessions.values()]), ...(taskCase !== null && { places: structuredClone([...places.values()]) }), error: null };
 }
 
 // N4: `&limites=ok|parcial|vencido|sin|over` adds invented Codex limits; without it, the update is the one of before.
@@ -423,7 +573,8 @@ function quota(): QuotaUpdate {
 
 /** Stands in for Tauri's `invoke`. Unknown commands reject so a missing stub is loud. */
 export async function fixtureInvoke(cmd: string, args?: Record<string, unknown>): Promise<unknown> {
-  if (withCodex) calls[cmd] = (calls[cmd] ?? 0) + 1;
+  if (withCodex || taskCase !== null) calls[cmd] = (calls[cmd] ?? 0) + 1;
+  if (taskCase !== null) sent.push([cmd, structuredClone(args ?? null)]);
   switch (cmd) {
     case "get_snapshot": return snapshotNow();
     case "get_ambient_fps": return 12;
@@ -440,10 +591,20 @@ export async function fixtureInvoke(cmd: string, args?: Record<string, unknown>)
         usage: { enabled: false, newSince: null, path: null }, usageFirstAt: null, usageRecent: [], ambientFps: 12,
       };
     case "get_control_status":
-      return {
-        state: "off", timeoutSec: 60, timeoutInvalid: false, activatedAt: 0, appStartedAt: 0, settingsPath: "", backupPath: "",
-        portFile: "", hookExe: null, hookExeMissing: false, holds: [], readOnly: [], permHolds: [], permReadOnly: [], note: null, rev: 1,
-      };
+      ensureStarted();
+      return controlStatus();
+    case "control_check":
+      return controlStatus();
+    case "control_decide":
+      setHolds(permHolds.filter((h) => h.sessionId !== args?.sessionId || h.holdId !== args?.holdId));
+      return undefined;
+    case "dismiss_task": {
+      const id = String(args?.placeId ?? "");
+      if ((window as unknown as { __aoRefuse: string[] }).__aoRefuse.includes(id)) return false;
+      const gone = [...state.sessions.values()].filter((s) => s.placeId === id).map((s) => s.id);
+      emit({ sessionsUpserted: [], sessionsRemoved: gone, agentsUpserted: [], agentsRemoved: [], spawned: [], handoffs: [], placesRemoved: [id] });
+      return true;
+    }
     case "dismiss_session": {
       const id = String(args?.sessionId ?? "");
       if (withCodex && (window as unknown as { __aoRefuse: string[] }).__aoRefuse.includes(id)) return false;
@@ -466,6 +627,11 @@ export function fixtureListen(event: string, cb: (payload: unknown) => void): ()
     const quotaFn = (u: QuotaUpdate): void => cb(u);
     quotaListeners.add(quotaFn);
     return () => { quotaListeners.delete(quotaFn); };
+  }
+  if (event === "office://control") {
+    const controlFn = (s: ControlStatus): void => cb(s);
+    controlListeners.add(controlFn);
+    return () => { controlListeners.delete(controlFn); };
   }
   if (event !== "office://delta") return () => {};
   const fn = (d: Delta): void => cb(d);

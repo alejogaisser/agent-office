@@ -35,11 +35,12 @@ const entry = join(dir, "entry.ts");
 writeFileSync(entry, [
   `export * from ${src("task-place.ts")};`,
   `export { Store } from ${src("store.ts")};`,
-  `export { edgeInputs, edgeModel, taskInputs } from ${src("session-edges.ts")};`,
+  `export { edgeModel, taskInputs } from ${src("session-edges.ts")};`,
   `export { taskNames } from ${src("session-name.ts")};`,
-  `export { cornerModel, hhmm, hotbarModel, waitDialog, worldModel } from ${src("view-models.ts")};`,
+  `export { cornerModel, hhmm, islandCard, waitDialog, worldModel } from ${src("view-models.ts")};`,
   `export { ControlUi } from ${src("control.ts")};`,
   `export { Panel } from ${src("panel.ts")};`,
+  `export { ClickGuard, GONE_MS, GUARD_MS } from ${src("click-guard.ts")};`,
   `export { dismissTask } from ${src("ipc.ts")};`,
   `export { createIsland, hubModels, isHub, layoutStats, makeRoute } from ${src("scene/voxel-layout.ts")};`,
   `export { recipeId } from ${src("scene/voxel-recipes.ts")};`,
@@ -135,6 +136,11 @@ const codex = within(T, session(CX, CODEX, NOW - 60 * MIN, {}, [agent("a1", role
 const claude = within(T, session(CL, CLAUDE, NOW - 30 * MIN, working, [agent("a1", role("software-architect")), agent("b1", role("software-engineer"), { activity: "writing" })]));
 const lone = session(CL2, CLAUDE, NOW - 10 * MIN, { ...working, project: "otra", placeId: CL2 });
 
+/** Another session launched through Orca by the Engineer of `claude`. */
+const worker = (o = {}, by = "b1") => launchedBy(CL, by, within(T, session(CX2, OTHER, NOW - 5 * MIN, { ...working, ...o }, [agent("w1", role("software-test-engineer"))])));
+
+const REL = `@${CL}/main`;
+
 // ---- one place ----
 await check("place.one", () => {
   const paused = { status: "waiting", wait: { reason: "finished", since: NOW - 5 * MIN } };
@@ -202,7 +208,6 @@ function crossings(islands) {
   return found;
 }
 
-const REL = `@${CL}/main`;
 await check("place.handoff", () => {
   const before = opened([{ ...codex, ...working }], [place([codex], CX, [leg(codex, NOW - 60 * MIN, null)])]);
   const w0 = world(before);
@@ -269,6 +274,24 @@ await check("place.trail", () => {
   eq(p.trailText(both(models)), "Claude opus-5-5 → Claude sonnet-5-5");
   eq(p.trailText(both([leg(claude, NOW - 60 * MIN, NOW - 40 * MIN, { sessionId: CL2 }), leg(claude, NOW - 39 * MIN, null)])), "Claude → Claude");
   eq(p.trailText(both([leg(codex, NOW - 60 * MIN, NOW - 40 * MIN, { tool: { id: "x", label: " " } })], CX)), "Herramienta sin identificar");
+});
+
+// AC19: what the card of each session's island gets; test:card looks at how it is drawn
+await check("place.card", () => {
+  const h = (min) => p.hhmm(NOW - min * MIN);
+  const kid = worker();
+  const legs = [leg(codex, NOW - 60 * MIN, NOW - 31 * MIN, { partial: true }), leg(claude, NOW - 30 * MIN, null, { model: null })];
+  const all = [codex, claude, kid];
+  const t = opened(all, [place(all, CL, legs, { moreLegs: 4 })]).selectedTask();
+  const cx = { tool: "Codex", model: "gpt-6.2-sol", hours: `${h(60)} – ${h(31)}`, mark: null, partial: true };
+  const cl = { tool: "Claude", model: "sin dato", hours: `desde ${h(30)}`, mark: "ahora", partial: false };
+  eq(p.taskCard(t, "main", NOW).place, { legs: [cx, cl], moreLegs: 4, launched: null });
+  eq(p.taskCard(t, REL, NOW).place, { legs: [cl], moreLegs: 0, launched: null }, "the ones left out may not be of this session");
+  eq(p.taskCard(t, `@${CX2}/main`, NOW).place, { legs: [], moreLegs: 0, launched: "Lo lanzó L-software-engineer" });
+  for (const id of ["role:software-architect", `@${CL}/role:software-engineer`]) ok(!("place" in p.taskCard(t, id, NOW)), id);
+  // with nobody but an agent of its own, the middle one has no way to tell
+  const near = launchedBy(CX, "main", within(T, session(CX2, OTHER, NOW - 5 * MIN, working)));
+  ok(!("place" in p.taskCard(opened([codex, near], [place([codex, near], CX, legs.slice(0, 1))]).selectedTask(), "main", NOW)));
 });
 
 await check("place.no-legs", () => {
@@ -376,7 +399,6 @@ await check("place.swap", () => {
 });
 
 // ---- launched by Orca ----
-const worker = (o = {}, by = "b1") => launchedBy(CL, by, within(T, session(CX2, OTHER, NOW - 5 * MIN, { ...working, ...o }, [agent("w1", role("software-test-engineer"))])));
 await check("place.launched", () => {
   const kid = worker();
   const store = opened([codex, claude, kid], [place([codex, claude, kid], CL, [leg(codex, NOW - 60 * MIN, NOW - 31 * MIN), leg(claude, NOW - 30 * MIN, null)])]);
@@ -427,7 +449,7 @@ async function answer(store, permHolds, button, keep = null) {
   control.status = { state: "on", activatedAt: 0, appStartedAt: 0, holds: [], readOnly: [], permHolds, permReadOnly: [], rev: 1 };
   const panel = new p.Panel(new Node0("div"), store, { onGoClaude: () => {} }, control);
   const waiting = p.waitOf(store.selectedTask(), panel.cards(), keep);
-  const dialog = p.waitDialog(waiting, control);
+  const dialog = p.taskDialog(store.selectedTask(), waiting, control);
   const host = new Node0("div");
   panel.renderChoices(host, dialog.sessionId);
   sent.length = 0;
@@ -486,6 +508,65 @@ await check("place.dismiss", async () => {
   eq([store.tasks().get(T).known, store.tasks().get(CL2).known], [true, false], "a made up place is not a task of the core");
 });
 
+await check("place.dialog", () => {
+  const control = new p.ControlUi(() => {});
+  const by = (agentId) => { control.status = { state: "on", activatedAt: 0, appStartedAt: 0, holds: [], readOnly: [], permHolds: [{ ...hold(CL, "h", 1), agentId }], permReadOnly: [], rev: 1 }; };
+  const a = asks(claude, NOW, "Bash");
+  const shared = opened([codex, a], [place([codex, a], CX)]).selectedTask();
+  const alone = opened([{ ...a, placeId: CL }]).selectedTask();
+  const who = (t) => { const d = p.taskDialog(t, a, control); return [d.sessionId, d.speaker, d.speakerAgentId]; };
+  by(null);
+  eq([who(shared), who(alone)], [[CL, "Claude", `${CL}/main`], [CL, "Claude", `${CL}/main`]]);
+  by("b1"); // two sessions may have an Engineer each
+  eq([who(shared), who(alone)], [[CL, "L-software-engineer · Claude", `${CL}/b1`], [CL, "L-software-engineer", `${CL}/b1`]]);
+  by("nadie");
+  eq(who(shared)[1], "Claude", "one that is not here: the tool speaks");
+  eq(p.taskDialog(shared, claude, control), null, "it asks for nothing");
+  // a session that came without its Main speaks with the name of its tool
+  by(null);
+  eq(p.taskDialog(alone, { ...a, agents: [] }, control).speaker, "Claude");
+  eq(p.taskDialog(alone, { ...a, agents: [], tool: undefined }, control).speaker, "Herramienta sin identificar");
+});
+
+await check("place.request", () => {
+  const control = new p.ControlUi(() => {});
+  const panel = new p.Panel(new Node0("div"), opened([codex], []), { onGoClaude: () => {} }, control);
+  const set = (...permHolds) => { control.status = { state: "on", activatedAt: 0, appStartedAt: 0, holds: [], readOnly: [], permHolds, permReadOnly: [], rev: 1 }; };
+  const at = (since) => panel.requestKey(asks(claude, since, "Bash"));
+  set(hold(CL, "h1", 1), hold(CL, "h2", 2));
+  const first = at(5);
+  eq(at(9), first, "the core dates the same permission later than the hook");
+  set(hold(CL, "h2", 2));
+  ok(at(5) !== first, "the next permission of the same session");
+  set();
+  ok(at(5) !== at(9), "another wait");
+  ok(panel.requestKey(asks(codex, 5, "Bash")) !== at(5), "another session");
+});
+
+// The clock is the one of the caller; test:card tries it with the pointer and the keys
+await check("place.guard", () => {
+  const { GUARD_MS, GONE_MS } = p;
+  const g = new p.ClickGuard();
+  g.show(null, 0);
+  g.show("a", 10);
+  ok(!g.blocks(10), "the first one takes nobody's place");
+  g.show("a", 5000);
+  ok(!g.blocks(5000), "the same one drawn again");
+  g.show("b", 6000);
+  ok(g.blocks(6000) && g.blocks(6000 + GUARD_MS - 1) && !g.blocks(6000 + GUARD_MS));
+  // it left, and the next one came in another delta
+  g.show(null, 10_000);
+  g.show("c", 10_000 + GONE_MS - 1);
+  ok(g.blocks(10_000 + GONE_MS));
+  g.show(null, 20_000);
+  g.show("d", 20_000 + GONE_MS);
+  ok(!g.blocks(20_000 + GONE_MS), "long after, nobody was about to click");
+  // one after the other: each one counts from its own change
+  g.show("e", 30_000);
+  g.show("f", 30_000 + GUARD_MS - 1);
+  ok(g.blocks(30_000 + GUARD_MS));
+});
+
 // ---- a core without tasks, or a session alone: as before ----
 await check("place.alone", () => {
   const { placeId: _, ...bare } = lone;
@@ -506,8 +587,13 @@ await check("place.alone", () => {
       eq(p.taskWorld(t, NOW), p.worldModel(s, NOW), label);
       eq(p.trailLine(t), null, label);
     }
-    eq(p.taskBar(store.tasks().values(), CL2, NOW), p.hotbarModel([...store.sessions.values()], CL2, NOW), label);
-    eq(p.taskInputs(store.tasks().values()), p.edgeInputs(many), label);
+    const slot = (sessionId, title, elapsedText, o = {}) => ({ sessionId, title, working: true, waiting: false, elapsedText, selected: false, ...o });
+    const bar = p.taskBar(store.tasks().values(), CL2, NOW);
+    eq(bar.active, [slot(CL2, "otra", "10 m", { selected: true }), slot(CX, "Con nombre", "8 m"), slot("s6", "otra", "5 m", { working: false, waiting: true })], label);
+    eq([bar.visible, bar.paused.map((x) => [x.sessionId, x.title])], [true, [[CL, "otra"]]], label);
+    ok(/^Claude · en pausa hace 1 m · inicio \d\d:\d\d:\d\d$/.test(bar.paused[0].meta), bar.paused[0].meta); // a twin of the folder
+    eq(p.taskCard(store.selectedTask(), "main", NOW), p.islandCard(store.selected(), "main", NOW), label);
+    eq(p.taskInputs(store.tasks().values()), p.taskInputs(p.groupTasks(many).values()), label);
     eq(store.selectedTaskId, CL2, label);
     // a session that closes and leaves
     store.select(CX);

@@ -28,6 +28,7 @@ import {
   usageMark,
 } from "./ipc";
 import { createChat } from "./chat";
+import { ClickGuard } from "./click-guard";
 import { createEdges } from "./edge-arrows"; // N7
 import { createHud } from "./hud";
 import { IslandCard } from "./island-card"; // N2
@@ -39,7 +40,9 @@ import { adjacent, edgeModel, neighbors, taskInputs, travelDir, type EdgeModel }
 import { sessionNames } from "./session-name"; // codex: use display names in the session rankings.
 import { Store } from "./store";
 import { StoryFeed } from "./story-feed";
-import { arrivals, speakerIsland, speakerRef, taskBar, taskCard, taskRelay, taskWorld, waitKey, waitOf, type Task } from "./task-place";
+import {
+  arrivals, isShared, relayText, speakerIsland, speakerRef, taskBar, taskCard, taskDialog, taskRelay, taskWorld, trailLine, waitKey, waitOf, type Task,
+} from "./task-place";
 import type { CodexLimits, Delta, QuotaSnapshot, QuotaUpdate, ResourceUsage, SessionView } from "./types";
 import { el } from "./ui-kit";
 import { usagePanel } from "./usage-panel";
@@ -173,6 +176,8 @@ function syncPreload(): void {
   world.preload(models);
 }
 
+/** The steps of the trail that fit in the corner block; the card of the island in the middle has them all. */
+const CORNER_STEPS = 3;
 let hudSig = "";
 const hudHandlers: HudHandlers = {
   onSelect: (id) => selectTask(id),
@@ -183,7 +188,8 @@ const hudHandlers: HudHandlers = {
 };
 function renderHud(): void {
   const now = Date.now();
-  const corner = cornerModel(store.selected(), quota, now, resources, codexLimits);
+  const task = store.selectedTask();
+  const corner = cornerModel(store.selected(), quota, now, resources, codexLimits, task && trailLine(task, CORNER_STEPS));
   const all = taskBar(store.tasks().values(), store.selectedTaskId, now);
   // N7: with arrows the bar keeps only «Pausa» (the active sessions are the arrows)
   lastEdges = edgeModel(taskInputs(store.tasks().values()), store.selectedTaskId);
@@ -197,6 +203,9 @@ function renderHud(): void {
   hud.render(corner, bar, hudHandlers);
 }
 
+/** The buttons of a request that takes the place of another one ignore a click that was meant for the one before. */
+const guard = new ClickGuard();
+guard.watch(document, ".voxel-dialog--wait");
 let dialogSig = "";
 /** The wait on screen (`waitKey`): it keeps its place until it is solved. */
 let shownWait: string | null = null;
@@ -205,10 +214,11 @@ let shownWait: string | null = null;
  * goes to `waiting`, the session that asked, which may not be the one that has the task (ADR 0038).
  */
 function syncDialog(force = false): void {
-  const waiting = waitOf(store.selectedTask(), panel.cards(), shownWait);
+  const task = store.selectedTask();
+  const waiting = waitOf(task, panel.cards(), shownWait);
   shownWait = waiting ? waitKey(waiting) : null;
-  const asked = waiting ? waitDialog(waiting, control) : null;
-  const dialog = asked && { ...asked, speakerAgentId: speakerRef(asked.sessionId, asked.speakerAgentId) };
+  const dialog = task && waiting ? taskDialog(task, waiting, control) : null;
+  guard.show(dialog && waiting ? panel.requestKey(waiting) : null, performance.now());
   const sig = JSON.stringify([dialog, dialog ? waiting?.waitDetail : null, waiting?.wait?.since, panel.choicesSignature()]);
   if (!force && sig === dialogSig) return;
   dialogSig = sig;
@@ -260,26 +270,34 @@ function refreshAll(): void {
 // ---- the chat: story lines (templates with real numbers) and the history ----
 
 function historyLines(): ChatLine[] {
-  const s = store.selected();
-  return s ? feed.lines(s) : [];
+  const t = store.selectedTask();
+  return t ? feed.taskLines(t) : [];
 }
 
+let historySig = "";
+/** The history of the whole task (ADR 0038). While it is closed there is nothing to do: opening it makes it again. */
+function drawHistory(opening = false): void {
+  if (!opening && document.getElementById("voxel-history")?.hidden !== false) return;
+  const t = store.selectedTask();
+  // a session alone without story has nothing to list: the empty text says it
+  const mute = t && t.sessions.length === 1 && !isShared(t) && !informs(t.holder, "story") ? `${toolLabel(t.holder)} no informa historial` : undefined;
+  const lines = mute ? [] : historyLines();
+  const sig = JSON.stringify([mute, lines]);
+  if (!opening && sig === historySig) return;
+  historySig = sig;
+  chat.setHistory(lines, mute);
+}
+
+/** Asks the core for the story of the sessions of the task that have a newer one. */
 async function loadHistory(force = false): Promise<void> {
-  const s = store.selected();
-  if (!s) {
-    chat.setHistory([]);
-    return;
-  }
-  if (!informs(s, "story")) {
-    chat.setHistory([], `${toolLabel(s)} no informa historial`); // nothing to ask the core for
-    return;
-  }
-  await feed.load(s, force);
-  if (store.selected()?.id === s.id) chat.setHistory(feed.lines(s));
+  const sessions = store.selectedTask()?.sessions.filter((s) => informs(s, "story")) ?? [];
+  const news = await Promise.all(sessions.map((s) => feed.load(s, force)));
+  if (news.includes(true)) drawHistory();
 }
 
 async function toggleHistory(): Promise<void> {
   await loadHistory(true);
+  drawHistory(true);
   chat.toggleHistory();
 }
 
@@ -311,6 +329,22 @@ function say(line: ChatLine): void {
   chat.say({ ...line, speakerAgentId: speakerRef(line.sessionId, line.speakerAgentId) });
 }
 chat.onSpeaker((ref) => world.focus(speakerIsland(store.selectedTask(), ref)));
+
+/** Who had the task on screen when it was last looked at. */
+let heldBy: { taskId: string; session: SessionView } | null = null;
+/** «Ahora sigue Claude.»: once per relay, and only of one that happened on screen (`quiet`: what was there is not news). */
+function sayRelay(t: Task | null, quiet = false): void {
+  if (!t || quiet || heldBy?.taskId !== t.id) {
+    heldBy = t && { taskId: t.id, session: t.holder };
+    return;
+  }
+  const text = relayText(heldBy.session, t);
+  if (!text) return;
+  // the one that had it says it, and the camera looks at the one that goes on
+  const { id } = t.holder;
+  say(feed.addLocal(id, { ...localLine(id, toolLabel(heldBy.session), text), urgent: false }));
+  heldBy = { taskId: t.id, session: t.holder };
+}
 
 /** Permissions have no line in the transcript: the UI says «pedí permiso» once per wait, and does not keep it. */
 const permSeen = new Set<string>();
@@ -363,6 +397,7 @@ function selectTask(id: string): void {
   card.close();
   store.select(id);
   refreshAll();
+  drawHistory();
   void loadHistory();
 }
 
@@ -458,19 +493,17 @@ function onDeltaMsg(d: Delta): void {
     store.pendingHandoffs = [];
     return;
   }
-  const had = store.selected()?.id;
   store.apply(d);
   store.pendingHandoffs = [];
   feed.forget(d.sessionsRemoved);
   const task = store.selectedTask();
-  const sel = store.selected();
   const fresh = feed.push(d.story);
   const before = lastWorld;
   const started = import.meta.env.DEV ? performance.now() : 0;
   refreshAll();
   if (import.meta.env.DEV) deltaMs.push(performance.now() - started);
-  if (!task || !sel) {
-    chat.setHistory([]);
+  if (!task) {
+    drawHistory();
     return;
   }
   for (const r of arrivals(before, lastWorld, Date.now())) world.relay(r);
@@ -480,18 +513,19 @@ function onDeltaMsg(d: Delta): void {
     const s = task.sessions.find((x) => x.id === ev.sessionId);
     if (s) say(feed.say(ev, s));
   }
-  if (fresh.some((ev) => ev.sessionId === sel.id)) chat.setHistory(feed.lines(sel));
-  else if (sel.storyRev !== undefined || sel.id !== had) void loadHistory();
+  sayRelay(task);
+  drawHistory();
+  void loadHistory();
 }
 
 async function reloadSnapshot(): Promise<void> {
   store.load(await getSnapshot());
   feed.invalidate();
-  const sel = store.selected();
   for (const s of store.sessions.values()) sayPermission(s, true); // what already waits is not news
   refreshAll();
-  if (sel) void loadHistory(true);
-  else chat.setHistory([]);
+  sayRelay(store.selectedTask(), true);
+  drawHistory();
+  void loadHistory(true);
 }
 
 /** A notification was clicked: reload, then show that session's dialog in its task, ahead of an older one. */

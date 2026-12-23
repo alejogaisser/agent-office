@@ -4,13 +4,14 @@
 //
 // The joined view is only for drawing. A permission or a question belongs to the session that asked, so `waitOf` gives
 // back that real session: never answer with `Task.id`, `PlaceView.holderId` or `launchedBy.sessionId`.
+import type { ControlUi } from "./control";
 import type { EdgeState } from "./session-edges";
 import { taskNames } from "./session-name";
 import { informs, isWorking, toolLabel } from "./session-presentation";
 import type { LegView, PlaceView, SessionView } from "./types";
 import {
-  clock, hhmm, islandCard, islandIdOf, islandRelay, modelLabel, worldModel,
-  type HotbarModel, type IslandCardModel, type IslandModel, type Mark, type WorldModel,
+  agentCalled, clock, hhmm, islandCard, islandIdOf, islandRelay, shortModel, waitDialog, worldModel,
+  type CardPlace, type HotbarModel, type IslandCardModel, type IslandModel, type Mark, type WaitDialog, type WorldModel,
 } from "./view-models";
 import type { RelayEvent } from "./world-api";
 
@@ -125,7 +126,7 @@ export function taskState(t: Task): EdgeState {
   return (["paused", "unknown"] as const).find((state) => own.includes(state)) ?? "idle";
 }
 
-/** The selector's bar with one entry per task (`sessionId` is the id of the task). Same texts as `hotbarModel`. */
+/** The selector's bar with one entry per task (`sessionId` is the id of the task). */
 export function taskBar(tasks: Iterable<Task>, selectedTaskId: string | null, now: number): HotbarModel {
   const active: HotbarModel["active"] = [];
   const paused: HotbarModel["paused"] = [];
@@ -166,6 +167,17 @@ export const waitKey = (s: SessionView): string => `${s.id}:${s.wait?.since ?? 0
 export function waitOf(t: Task | null, waits: SessionView[], keep: string | null): SessionView | undefined {
   const mine = t ? waits.filter((w) => member(t, w.id) !== undefined) : [];
   return mine.find((w) => waitKey(w) === keep) ?? mine[0];
+}
+
+/**
+ * The dialog of the session `s` of the task, which is the one that gets the answer. Where several sessions share the
+ * place, an agent says with which tool it runs: two of them may have an Engineer.
+ */
+export function taskDialog(t: Task, s: SessionView, control: ControlUi): WaitDialog | null {
+  const d = waitDialog(s, control);
+  if (!d) return null;
+  const speaker = t.sessions.length > 1 && agentCalled(s, d.speakerAgentId) !== null && d.speakerAgentId !== "main" ? `${d.speaker} · ${toolLabel(s)}` : d.speaker;
+  return { ...d, speaker, speakerAgentId: speakerRef(s.id, d.speakerAgentId) };
 }
 
 // ---- the islands ----
@@ -251,7 +263,17 @@ export function taskCard(t: Task | null, id: string, now: number): IslandCardMod
   const spot = t && islandSpot(t, id);
   if (!t || !spot) return null;
   const card = islandCard(spot.session, spot.local, clockOf(t, spot.session, now));
-  return card && { ...dimmed(t, spot.session, card), islandId: id };
+  if (!card) return null;
+  const place = spot.local === "main" ? cardPlace(t, spot.session) : undefined;
+  return { ...dimmed(t, spot.session, card), islandId: id, ...(place && { place }) };
+}
+
+/** The part of a session in the task, for its card: the whole way in the middle, its own legs on the others. */
+function cardPlace(t: Task, s: SessionView): CardPlace | undefined {
+  if (t.launched.has(s.id)) return { legs: [], moreLegs: 0, launched: launchedText(t, s) };
+  if (!isShared(t)) return undefined;
+  // the core counts the legs it left out for the whole task, so only the whole way can say how many
+  return s === t.center ? { legs: trailRows(t), moreLegs: t.place.moreLegs, launched: null } : { legs: trailRows(t, s.id), moreLegs: 0, launched: null };
 }
 
 /** A relay between agents of one session of the task, as a relay between islands of its world. */
@@ -283,7 +305,8 @@ export function speakerIsland(t: Task | null, ref: string): string {
 export function launchedText(t: Task, s: SessionView): string | null {
   if (!t.launched.has(s.id) || !s.launchedBy) return null;
   const { sessionId, agentId } = s.launchedBy;
-  const by = agentId === "main" ? "Main" : member(t, sessionId)?.agents.find((a) => a.id === agentId)?.role.label;
+  const from = member(t, sessionId);
+  const by = agentId === "main" ? "Main" : from && agentCalled(from, agentId);
   return by ? `Lo lanzó ${by}` : "Lo lanzó un agente que ya no está";
 }
 
@@ -302,9 +325,6 @@ export interface TrailRow {
   /** Recovered without its start: it does not show the comings and goings inside it. */
   partial: boolean;
 }
-
-/** As the signs shorten it (`shortModel` in view-models.ts). */
-const shortModel = (id: string | null | undefined): string | null => modelLabel(id)?.replace(/^claude-/, "") ?? null;
 
 const legTool = (l: LegView): string => toolLabel({ tool: { ...l.tool, informs: [] } });
 
@@ -329,7 +349,7 @@ function sessionMark(t: Task, s: SessionView): LegMark | null {
   if (s.id === t.holder.id) return "ahora";
   const last = t.place.legs.map((l) => l.sessionId).lastIndexOf(s.id);
   if (last >= 0) return legMarks(t)[last] ?? null;
-  return isWorking(s) || (s.wait != null && s.wait.reason !== "finished") ? "a la vez" : null;
+  return atIt(s) ? "a la vez" : null;
 }
 
 /** «ahora», «a la vez» or the hour it took the task; null for a launched one, which is an agent. */
@@ -371,3 +391,17 @@ export function trailText(t: Task, max = Infinity): string {
 
 /** The line of the corner block; null for a session that shares its task with nobody. */
 export const trailLine = (t: Task, max?: number): string | null => (isShared(t) ? `Recorrido: ${trailText(t, max)}` : null);
+
+/** Whether the session is at it: its tool says that it works, or it waits for the user. */
+const atIt = (s: SessionView): boolean => isWorking(s) || (s.wait != null && s.wait.reason !== "finished" && s.status !== "closed");
+
+/**
+ * What the chat says when another session took the task on; null while the one that `had` it still has it. The new one
+ * must be at it: the task also goes back to an old session when the last one leaves, and nobody follows then.
+ */
+export function relayText(had: SessionView, t: Task): string | null {
+  if (t.holder.id === had.id || !atIt(t.holder)) return null;
+  if (!t.holder.tool?.label.trim()) return "Ahora sigue otra sesión.";
+  const [before, now] = [had, t.holder].map(toolLabel);
+  return before === now ? `Ahora sigue otra sesión de ${now}.` : `Ahora sigue ${now}.`;
+}
