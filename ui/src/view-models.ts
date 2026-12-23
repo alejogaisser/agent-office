@@ -1169,7 +1169,8 @@ export function waitDialog(s: SessionView, control: ControlUi, others: readonly 
     const hold = m.kind === "interactive" ? m.hold : null;
     if (hold?.agentId || hold?.agentType) {
       speakerAgentId = hold.agentId ?? "subagent";
-      if (!agentOf(s, speakerAgentId)) unknown = `Subagente ${visible(hold.agentType ?? "", true).text}`.trim();
+      // a type alone is also what the main thread of a session opened with `--agent` sends: it is not called a subagent
+      if (!agentOf(s, speakerAgentId)) unknown = `${hold.agentId ? "Subagente" : "Agente"} ${visible(hold.agentType ?? "", true).text}`.trim();
     }
     const d = s.waitDetail;
     // what gets the answer is the permission held, and the core may still tell of another one

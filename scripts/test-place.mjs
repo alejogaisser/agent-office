@@ -828,7 +828,8 @@ await check("place.subagent", () => {
   for (const [o, speaker, line, hidden] of [
     [{ agentId: "nadie", agentType: "software-engineer" }, "Subagente software-engineer", "Lo pide software-engineer (subagente).", false],
     [{ agentId: "nadie" }, "Subagente", "Lo pide un subagente.", false],
-    [{ agentType: "Main" }, "Subagente Main", "Lo pide Main (subagente).", false],
+    // a session opened with `--agent` sends its type and no id: it is no subagent
+    [{ agentType: "Main" }, "Agente Main", "Lo pide Main.", false],
     [{ agentId: "b1", agentType: "x" }, "L-software-engineer", "Lo pide L-software-engineer (subagente).", true],
     [{}, null, null, false],
   ]) {
@@ -838,7 +839,7 @@ await check("place.subagent", () => {
     const panel = new p.Panel(new Node0("div"), alone, { onGoClaude: () => {} }, control);
     eq([p.taskDialog(alone.selectedTask(), a, control, NOW).speaker, p.taskDialog(shared.selectedTask(), a, control, NOW).speaker],
       [speaker ?? "Claude", `Claude · a la vez${speaker ? ` · ${speaker}` : ""}`]);
-    if (speaker?.startsWith("Subagente")) eq(p.taskDialog(alone.selectedTask(), a, control, NOW).roleKey, "subagent");
+    if (/^(Suba|A)gente/.test(speaker ?? "")) eq(p.taskDialog(alone.selectedTask(), a, control, NOW).roleKey, "subagent");
     const host = new Node0("div");
     panel.renderChoices(host, CL);
     ok(host.querySelector(".wperm--compact"));

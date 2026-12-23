@@ -338,7 +338,7 @@ export class ControlUi {
       // the compact card leaves it to the name above, which knows only the ones of the session
       const known = h.agentId !== null && this.agentLabel(s.id, h.agentId) !== null;
       const who = this.who(s, h);
-      box.append(el("p", known ? "wagent wintro" : "wagent", who === SOMEBODY ? `Lo pide ${who}.` : `Lo pide ${who} (subagente).`));
+      box.append(el("p", known ? "wagent wintro" : "wagent", who === SOMEBODY || !h.agentId ? `Lo pide ${who}.` : `Lo pide ${who} (subagente).`));
     }
     for (const e of permDetail(h, `${s.id}:${h.holdId}`)) {
       box.append(e);
