@@ -152,11 +152,17 @@ pub struct Claim {
     /// The agent that made the call: `main` or a subagent.
     pub agent: String,
     call: String,
+    /// Another run saved it and the transcript has not said it yet (ADR 0045).
+    recalled: bool,
 }
 
 impl Claim {
     pub(crate) fn call(&self) -> &str {
         &self.call
+    }
+
+    pub(crate) fn is_recalled(&self) -> bool {
+        self.recalled
     }
 }
 
@@ -165,17 +171,14 @@ impl Claim {
 pub struct Launches {
     calls: VecDeque<(String, String, i64)>,
     claims: Arc<Vec<Claim>>,
-    /// The ones that were saved by another run and that the transcript has not said yet (ADR 0045).
-    recalled: Vec<Claim>,
 }
 
 impl Launches {
     /// A launch that another run saved. Whatever the transcript says of it goes first.
     pub(crate) fn recall(&mut self, mark: Mark, agent: &str, call: &str) {
-        let claim = Claim { mark, agent: agent.to_owned(), call: call.to_owned() };
+        let claim = Claim { mark, agent: agent.to_owned(), call: call.to_owned(), recalled: true };
         if self.claims.len() < MAX_CLAIMS && !self.claims.contains(&claim) {
-            Arc::make_mut(&mut self.claims).push(claim.clone());
-            self.recalled.push(claim);
+            Arc::make_mut(&mut self.claims).push(claim);
         }
     }
 
@@ -185,10 +188,9 @@ impl Launches {
     }
 
     fn forget_recalled(&mut self, wrong: impl Fn(&Claim) -> bool) {
-        if self.recalled.iter().any(&wrong) {
-            let recalled = &self.recalled;
-            Arc::make_mut(&mut self.claims).retain(|claim| !wrong(claim) || !recalled.contains(claim));
-            self.recalled.retain(|claim| !wrong(claim));
+        let wrong = |claim: &Claim| claim.recalled && wrong(claim);
+        if self.claims.iter().any(wrong) {
+            Arc::make_mut(&mut self.claims).retain(|claim| !wrong(claim));
         }
     }
 
@@ -208,7 +210,7 @@ impl Launches {
         let Some((_, _, called)) = self.calls.iter().find(|(who, call, _)| who == agent && call == id) else { return };
         let called = *called;
         for mark in marks.iter().take(MAX_MARKS).filter(|mark| mark.made_between(called, at)) {
-            let claim = Claim { mark: *mark, agent: agent.to_owned(), call: id.to_owned() };
+            let claim = Claim { mark: *mark, agent: agent.to_owned(), call: id.to_owned(), recalled: false };
             if self.claims.contains(&claim) {
                 continue;
             }

@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::OpenOptions;
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const FILE_NAME: &str = "launches.json";
 const VERSION: u64 = 1;
@@ -20,8 +21,11 @@ pub const MAX_PARENTS: usize = 200;
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 const MAX_AGE_MS: i64 = 30 * DAY_MS;
 const MAX_ID: usize = 200;
+/// After a write that failed, how long until the next one.
+const RETRY_MS: i64 = 60_000;
 
 /// The launches of a session.
+#[derive(Clone, PartialEq)]
 pub struct Known {
     /// The last time something was added.
     at: i64,
@@ -74,22 +78,25 @@ pub struct Launchers {
     path: Option<PathBuf>,
     writable: bool,
     sessions: BTreeMap<String, Known>,
+    /// What the file had the last time. Whatever else it has now is from another instance of the app.
+    seen: BTreeMap<String, Known>,
     changed: bool,
+    expired_at: i64,
+    failed_at: Option<i64>,
 }
 
 impl Launchers {
-    /// A missing, broken or too big file reads as empty. So does one of a newer version or one that is not a plain file
-    /// that can be read, and then it is not written either.
+    /// A missing or broken file reads as empty, and so does one that is not of this app (`read`).
     pub fn load(path: PathBuf, writable: bool) -> Launchers {
-        let (sessions, ours) = read(&path);
-        Launchers { path: Some(path), writable: writable && ours, sessions, changed: false }
+        let sessions = read(&path).unwrap_or_default();
+        Launchers { path: Some(path), writable, seen: sessions.clone(), sessions, ..Launchers::default() }
     }
 
-    /// Forgets what is too old or too much. Called when the app opens, before `recall`.
+    /// Forgets what is too old or too much. Called when the app opens, before `recall`, and once a day (`save`).
     pub fn expire(&mut self, now: i64) {
+        self.expired_at = now;
         let before = self.sessions.len();
-        self.sessions.retain(|_, known| known.is_recent(now));
-        fit(&mut self.sessions);
+        bound(&mut self.sessions, now);
         self.changed |= self.sessions.len() < before;
     }
 
@@ -112,69 +119,106 @@ impl Launchers {
         }
     }
 
-    /// Writes what changed, if anything did. A failure is ignored: the app goes on as without the file.
+    /// Writes what changed, if anything did. After a failure the app goes on as without the file, and it is tried again
+    /// a moment later.
     pub fn save(&mut self, now: i64) {
-        if !std::mem::take(&mut self.changed) || !self.writable {
-            return;
+        if now.abs_diff(self.expired_at) >= DAY_MS as u64 {
+            self.expire(now);
         }
-        let Some(path) = &self.path else { return };
-        self.sessions.retain(|_, known| known.is_recent(now));
-        fit(&mut self.sessions);
-        loop {
-            let sessions: Map<String, Value> = self.sessions.iter().map(|(id, known)| (id.clone(), known.write())).collect();
-            let bytes = json!({"v": VERSION, "sessions": sessions}).to_string();
-            if bytes.len() as u64 <= MAX_BYTES {
-                let _ = replace(path, bytes.as_bytes());
-                return;
+        let waits = self.failed_at.is_some_and(|at| now.abs_diff(at) < RETRY_MS as u64);
+        if self.changed && self.writable && !waits {
+            self.changed = self.write(now).is_none();
+            self.failed_at = self.changed.then_some(now);
+        }
+    }
+
+    fn write(&mut self, now: i64) -> Option<()> {
+        let path = self.path.as_deref()?;
+        let saved = read(path)?;
+        let mut all = self.sessions.clone();
+        self.join(&saved, &mut all);
+        bound(&mut all, now);
+        if all != saved {
+            let sessions: Map<String, Value> = all.iter().map(|(id, known)| (id.clone(), known.write())).collect();
+            replace(path, json!({"v": VERSION, "sessions": sessions}).to_string().as_bytes()).ok()?;
+        }
+        self.seen.clone_from(&all);
+        self.sessions = all;
+        Some(())
+    }
+
+    /// Adds to `all` what another instance saved. What was there before and is not here any more was forgotten here.
+    fn join(&self, saved: &BTreeMap<String, Known>, all: &mut BTreeMap<String, Known>) {
+        for (session, theirs) in saved {
+            let seen = self.seen.get(session);
+            let Some(known) = all.get_mut(session) else {
+                if seen.map_or(true, |seen| theirs.at > seen.at) {
+                    all.insert(session.clone(), theirs.clone());
+                }
+                continue;
+            };
+            known.at = known.at.max(theirs.at);
+            for claim in &theirs.orca {
+                let old = seen.is_some_and(|seen| seen.orca.contains(claim)) || known.orca.contains(claim);
+                if !old && known.orca.len() < MAX_ORCA {
+                    known.orca.push(claim.clone());
+                }
             }
-            forget_oldest(&mut self.sessions);
+            for (agent, by) in &theirs.parents {
+                let old = seen.is_some_and(|seen| seen.parents.get(agent) == Some(by)) || known.parents.contains_key(agent);
+                if !old && known.parents.len() < MAX_PARENTS {
+                    known.parents.insert(agent.clone(), by.clone());
+                }
+            }
         }
     }
 }
 
-fn forget_oldest(sessions: &mut BTreeMap<String, Known>) {
-    let oldest = sessions.iter().min_by_key(|(_, known)| known.at).map(|(id, _)| id.clone());
-    oldest.map(|id| sessions.remove(&id));
+/// Leaves the newest sessions that fit, without the ones that are too old.
+fn bound(sessions: &mut BTreeMap<String, Known>, now: i64) {
+    let recent = sessions.iter().filter(|(_, known)| known.is_recent(now));
+    // with its quotes, its colon and its comma
+    let size = |id: &str, known: &Known| known.write().to_string().len() as u64 + id.len() as u64 + 4;
+    let mut newest: Vec<(i64, String, u64)> = recent.map(|(id, known)| (known.at, id.clone(), size(id, known))).collect();
+    newest.sort_by(|a, b| b.cmp(a));
+    let mut left = MAX_BYTES - 64;
+    let fits = |(_, _, size): &(i64, String, u64)| left.checked_sub(*size).map(|rest| left = rest).is_some();
+    let kept: BTreeSet<String> = newest.into_iter().take(MAX_SESSIONS).take_while(fits).map(|(_, id, _)| id).collect();
+    sessions.retain(|id, _| kept.contains(id));
 }
 
-fn fit(sessions: &mut BTreeMap<String, Known>) {
-    while sessions.len() > MAX_SESSIONS {
-        forget_oldest(sessions);
-    }
-}
-
-/// The sessions of a file, and whether it can be written.
-fn read(path: &Path) -> (BTreeMap<String, Known>, bool) {
-    let nothing = BTreeMap::new;
+/// The sessions of a file: none if it is missing or broken. Nothing if it cannot be read or this app did not write it (a
+/// newer version, a link, one that is too big), and then it stays as it is.
+fn read(path: &Path) -> Option<BTreeMap<String, Known>> {
     if std::fs::symlink_metadata(path).is_err_and(|err| err.kind() == ErrorKind::NotFound) {
-        return (nothing(), true);
+        return Some(BTreeMap::new());
     }
-    let Some((file, _)) = open_past(path) else { return (nothing(), false) };
     let mut bytes = Vec::new();
-    if file.take(MAX_BYTES + 1).read_to_end(&mut bytes).is_err() {
-        return (nothing(), false);
-    }
+    open_past(path)?.0.take(MAX_BYTES + 1).read_to_end(&mut bytes).ok()?;
     if bytes.len() as u64 > MAX_BYTES {
-        return (nothing(), true);
+        return None;
     }
     let file = serde_json::from_slice::<Value>(&bytes).unwrap_or_default();
     match file["v"].as_u64() {
         Some(VERSION) => {
             let sessions = file["sessions"].as_object().into_iter().flatten();
-            (sessions.filter_map(|(session, known)| Some((id(session)?, Known::read(known)?))).collect(), true)
+            Some(sessions.filter_map(|(session, known)| Some((id(session)?, Known::read(known)?))).collect())
         }
-        version => (nothing(), version.map_or(true, |version| version < VERSION)),
+        Some(newer) if newer > VERSION => None,
+        _ => Some(BTreeMap::new()),
     }
 }
 
-/// In one step: a cut in the middle leaves the old file. The temporary one is always made here, so a link with its name
-/// is never followed.
+/// In one step: a cut in the middle leaves the old file. The temporary one has a name of its own, so two instances do not
+/// share it, and it is always made here, so a link with its name is never followed.
 fn replace(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    static COUNT: AtomicU64 = AtomicU64::new(0);
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let tmp = path.with_extension("json.tmp");
-    let _ = std::fs::remove_file(&tmp);
-    let written = OpenOptions::new().write(true).create_new(true).open(&tmp).and_then(|mut file| file.write_all(bytes));
+    let tmp = path.with_extension(format!("{}-{}.tmp", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed)));
+    let mut file = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+    let written = file.write_all(bytes);
+    drop(file);
     written.and_then(|()| std::fs::rename(&tmp, path)).inspect_err(|_| drop(std::fs::remove_file(&tmp)))
 }

@@ -39,10 +39,15 @@ impl Disk {
 
     /// The app, opened at that hour. Without `writable`, as `office-dump` does.
     fn open_as(&self, now: i64, writable: bool) -> Office {
+        self.open_beside(self, now, writable)
+    }
+
+    /// Its sessions, with the saved file of another one.
+    fn open_beside(&self, saved: &Disk, now: i64, writable: bool) -> Office {
         // nobody is read again whole: only what is recent
         let cfg = Config { claude_dir: self.env.root.clone(), max_initial_read_bytes: READ, max_done_shown: 0, ..Config::default() };
         let mut office = Office::new(cfg, Box::new(Alive));
-        office.set_dismissals(Dismissals::load(&self.env.root.join("datos/dismissed.json"), now, writable));
+        office.set_dismissals(Dismissals::load(&saved.env.root.join("datos/dismissed.json"), now, writable));
         office.initial_scan(now);
         office
     }
@@ -85,6 +90,10 @@ impl Readers for Both<'_> {
 
 /// Who launched the session whose first message has that mark.
 fn launcher(office: &Office, mark: &str, now: i64) -> Option<LaunchedBy> {
+    launcher_in(&mut Book::new(Box::new(LocalDisk), None), office, mark, now)
+}
+
+fn launcher_in(book: &mut Book, office: &Office, mark: &str, now: i64) -> Option<LaunchedBy> {
     let mut all = office.snapshot();
     let mut child: SessionView = serde_json::from_value(json!({
         "id": CHILD, "tool": ToolView::new("inventada", "Inventada", &[Informs::Status]), "title": "x", "project": "x", "cwd": "",
@@ -93,7 +102,6 @@ fn launcher(office: &Office, mark: &str, now: i64) -> Option<LaunchedBy> {
     .unwrap();
     child.status = SessionStatus::Idle;
     all.sessions.push(child);
-    let mut book = Book::new(Box::new(LocalDisk), None);
     book.snapshot(&mut all, &Both(office, mark), office.dismissals(), now);
     let find = |all: &Snapshot| all.sessions.iter().find(|s| s.id == CHILD).unwrap().launched_by.clone();
     find(&all)
@@ -226,6 +234,13 @@ fn what_is_not_ours_is_not_written() {
     disk.orca(&mut disk.open(disk.now), "toolu_1", &mark(at, 1), at);
     assert_eq!(std::fs::read_to_string(disk.file()).unwrap(), newer);
 
+    // the app never writes one of more than 1 MiB
+    let disk = Disk::new();
+    let big = json!({"v": 1, "sessions": {}}).to_string() + &" ".repeat(2 * KIB * KIB);
+    disk.put(&big);
+    disk.orca(&mut disk.open(disk.now), "toolu_1", &mark(at, 1), at);
+    assert_eq!(std::fs::metadata(disk.file()).unwrap().len(), big.len() as u64);
+
     // a link: what it names is neither read nor written. Without the privilege to make one, a folder is the same case
     let disk = Disk::new();
     nested(&disk);
@@ -258,6 +273,7 @@ fn what_is_not_ours_is_not_written() {
     let id = mark(at, 1);
     disk.orca(&mut office, "toolu_1", &id, at);
     assert!(launcher(&office, &id, at + 1_000).is_some(), "the app goes on");
+    assert_eq!(std::fs::read_dir(disk.file().parent().unwrap()).unwrap().count(), 1, "no temporary file is left");
     set(false);
 }
 
@@ -364,4 +380,90 @@ fn a_file_changed_by_hand_puts_nobody_in_another_task() {
     let office = disk.open(disk.now);
     assert_eq!(parent(&office, "c"), (Some("b".into()), true), "the transcript of `b` has the call");
     assert_eq!(parent(&office, "b"), (Some("main".into()), true), "its `.meta.json` says that Main launched it");
+}
+
+/// ADR 0045: two instances of the app share the file, and each one keeps what the other one saved.
+#[test]
+fn two_instances_keep_the_launches_of_both() {
+    let (disk, other) = (Disk::new(), Disk::new());
+    let at = disk.now + 5_000;
+    // both opened before either of them saved anything
+    let (mut one, mut two) = (disk.open(disk.now), other.open_beside(&disk, disk.now, true));
+    let calls = || -> Vec<String> {
+        let rows = disk.saved()["sessions"]["s1"]["orca"].as_array().unwrap().clone();
+        let mut calls: Vec<String> = rows.iter().map(|row| row[2].as_str().unwrap().to_owned()).collect();
+        calls.sort();
+        calls
+    };
+    disk.orca(&mut one, "toolu_1", &mark(at, 1), at);
+    other.orca(&mut two, "toolu_2", &mark(at + 10, 2), at + 10);
+    assert_eq!(calls(), ["toolu_1", "toolu_2"]);
+    disk.orca(&mut one, "toolu_3", &mark(at + 2_000, 3), at + 2_000);
+    assert_eq!(calls(), ["toolu_1", "toolu_2", "toolu_3"]);
+}
+
+/// A launch that the transcript denied is not brought back from the file.
+#[test]
+fn what_was_denied_does_not_come_back_from_the_file() {
+    let disk = Disk::new();
+    let at = disk.now + 5_000;
+    let wrong = mark(at + 600, 9);
+    disk.put(&json!({"v": 1, "sessions": {"s1": {"at": disk.now, "orca": [[wrong, "main", "toolu_1"]], "parents": {}}}}).to_string());
+    disk.orca(&mut disk.open(disk.now), "toolu_1", &mark(at, 1), at);
+    assert_eq!(disk.saved()["sessions"]["s1"]["orca"], json!([[mark(at, 1), "main", "toolu_1"]]));
+}
+
+/// A write that fails is tried again, a minute later and not in every cycle.
+#[test]
+fn a_write_that_failed_is_tried_again() {
+    let disk = Disk::new();
+    let at = disk.now + 5_000;
+    let mut office = disk.open(disk.now);
+    // what is there is not a file, so it cannot be written
+    std::fs::create_dir(disk.file()).unwrap();
+    disk.orca(&mut office, "toolu_1", &mark(at, 1), at);
+    std::fs::remove_dir(disk.file()).unwrap();
+    office.tick(at + 30_000);
+    assert!(!disk.file().exists(), "not in every cycle");
+    office.tick(at + 62_000);
+    assert_eq!(disk.saved()["sessions"]["s1"]["orca"][0][2], "toolu_1");
+}
+
+/// ADR 0045: a launch that a transcript has goes before one that only the file has, also when it is of another session
+/// and whichever was seen first. While the true one is not here, the file is all that is known.
+#[test]
+fn a_launch_that_was_read_beats_a_saved_one_of_another_session() {
+    let disk = Disk::new();
+    let (at, dir) = (disk.now + 5_000, disk.env.main_path().parent().unwrap().to_path_buf());
+    append(&dir.join("s2.jsonl"), &[prompt(disk.now - 2 * MIN), end(disk.now - MIN, "m")]);
+    let real = mark(at + 500, 1);
+    disk.put(&json!({"v": 1, "sessions": {"s2": {"at": disk.now, "orca": [[real, "main", "toolu_9"]], "parents": {}}}}).to_string());
+    let mut office = disk.open(disk.now);
+    let by = |id: &str| Some(LaunchedBy { session_id: id.into(), agent_id: "main".into() });
+    let mut book = Book::new(Box::new(LocalDisk), None);
+    assert_eq!(launcher_in(&mut book, &office, &real, at), by("s2"));
+    disk.orca(&mut office, "toolu_1", &real, at);
+    assert_eq!(launcher_in(&mut book, &office, &real, at + 1_000), by("s1"));
+    assert_eq!(launcher(&office, &real, at + 1_000), by("s1"), "both at once");
+}
+
+/// What is a month old goes too while the app stays open, and when the folder of Claude Code is not there.
+#[test]
+fn what_is_old_goes_without_opening_the_app_again() {
+    let disk = Disk::new();
+    let entry = |at: i64| json!({"at": at, "orca": [], "parents": {"c": "b"}});
+    let put = |days: i64| disk.put(&json!({"v": 1, "sessions": {"vieja": entry(disk.now - days * DAY), "nueva": entry(disk.now)}}).to_string());
+    let kept = || disk.saved()["sessions"].as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+    put(29);
+    let mut office = disk.open(disk.now);
+    assert_eq!(kept(), ["nueva", "vieja"]);
+    office.tick(disk.now + 2 * DAY);
+    assert_eq!(kept(), ["nueva"]);
+
+    put(31);
+    let cfg = Config { claude_dir: disk.env.root.join("no-existe"), ..Config::default() };
+    let mut office = Office::new(cfg, Box::new(Alive));
+    office.set_dismissals(Dismissals::load(&disk.env.root.join("datos/dismissed.json"), disk.now, true));
+    office.initial_scan(disk.now);
+    assert_eq!(kept(), ["nueva"]);
 }
