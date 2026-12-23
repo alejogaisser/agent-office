@@ -124,3 +124,31 @@ fn the_ranking_explains_the_total_when_the_percentage_is_unavailable() {
     assert_eq!(totals(&scanner.rankings(view, now())), (vec![600], vec![500, 100]));
     assert!(scanner.costs(view, now()).is_some(), "and what each model spent");
 }
+
+/// Eight sessions, calls out of the window and a line that could not be read: the parts still add up to the total, and
+/// no percentage of the limit comes from them.
+#[test]
+fn ranking_and_costs_add_up_to_the_total_without_a_percentage() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("C--sim-many");
+    fs::create_dir_all(&project).unwrap();
+    for i in 1..=8u64 {
+        let mut lines = vec![
+            call("old", "2026-11-30T02:00:00.000Z", 9000).to_string(),
+            call("now", "2026-11-30T17:00:00.000Z", i * 100).to_string(),
+            call("now", "2026-11-30T17:00:00.000Z", i * 100).to_string(), // the same answer, in another line
+        ];
+        if i == 1 {
+            lines.push(oversize_answer());
+        }
+        write_lines(&project.join(format!("00000000-0000-4000-8000-0000000000b{i}.jsonl")), &lines);
+    }
+    let mut scanner = Scanner::new(dir.path().to_path_buf());
+    let view = scanner.initialize(now());
+    assert_eq!(estimate(view), (QuotaStatus::Unavailable, None, 3600));
+    let ranks = scanner.rankings(view, now());
+    assert_eq!(totals(&ranks).0, [800, 700, 600, 500, 400]);
+    assert_eq!(ranks.more_sessions, 3, "the ones that add the other 600");
+    assert_eq!(ranks.sessions[0].percent_tenths, 222, "its part of the total, not of the limit");
+    assert_eq!(scanner.costs(view, now()).unwrap().by_model.values().sum::<u128>(), 36_000);
+}
