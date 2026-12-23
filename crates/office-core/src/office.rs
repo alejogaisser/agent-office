@@ -7,11 +7,13 @@ use crate::discovery::{
 };
 use crate::launch::Launches;
 use crate::line::{parse_into, truncate, LineEvent, ParseStats, SpawnInfo, ToolDetail, MAX_STR};
+use crate::metrics::{auto_kind, AutoKind};
 use crate::model::*;
 use crate::place::{clean_branch, elsewhere, Folder, Listing, Past, Readers, Shelf, Trace, Turns};
 use crate::probe::ProcessProbe;
 use crate::reducer::{AgentTracker, ASK_TOOL};
 use crate::roles::{role_for, team_order};
+use crate::story::relay::{Author, People, Prints, Relays};
 use crate::story::{milestone_at, StoryKind, StoryLog, StoryView};
 use crate::tail::{StartAt, TailReader};
 use crate::tasks::{SubStep, TaskBoard};
@@ -232,6 +234,20 @@ impl Sub {
     }
 }
 
+impl People for BTreeMap<String, Sub> {
+    fn has(&self, agent: &str) -> bool {
+        self.contains_key(agent)
+    }
+
+    fn of_launch(&self, call: &str) -> Option<&str> {
+        self.iter().find(|(_, sub)| sub.tool_use_id.as_deref() == Some(call)).map(|(id, _)| id.as_str())
+    }
+
+    fn is_of_main(&self, agent: &str) -> bool {
+        self.get(agent).is_some_and(|sub| sub.tracker.parent_known && sub.tracker.parent_id.as_deref() == Some("main"))
+    }
+}
+
 struct Emitted {
     header: SessionView,
     agents: HashMap<String, AgentView>,
@@ -279,6 +295,8 @@ struct Session {
     content_at: i64,
     /// What happened, as ids and numbers (the chat turns it into template lines).
     story: StoryLog,
+    /// The messages between its agents and what is needed to tell whose report one carries.
+    relays: Relays,
     /// Main's turns, for the way of its task.
     turns: Turns,
     /// The message of the last answer of Main: it takes several lines.
@@ -315,12 +333,21 @@ enum Prompt {
     Cut,
 }
 
+fn has(line: &[u8], mark: &str) -> bool {
+    line.windows(mark.len()).any(|part| part == mark.as_bytes())
+}
+
+/// The user wrote it: it is not the notice that an agent finished, which comes in the middle of the work.
+fn is_typed(line: &[u8]) -> bool {
+    let notice = has(line, "<task-notification>") && auto_kind(line) == AutoKind::TaskNotification;
+    !notice && prompt_kind(line) == Prompt::User
+}
+
 /// The text is only compared with the mark of an interruption, and not kept.
 fn prompt_kind(line: &[u8]) -> Prompt {
     use serde_json::Value;
     // most lines have none of these, and a prompt can bring whole images
-    let has = |mark: &str| line.windows(mark.len()).any(|part| part == mark.as_bytes());
-    if !["\"isMeta\"", "\"isCompactSummary\"", INTERRUPTED].into_iter().any(has) {
+    if !["\"isMeta\"", "\"isCompactSummary\"", INTERRUPTED].into_iter().any(|mark| has(line, mark)) {
         return Prompt::User;
     }
     #[derive(Deserialize)]
@@ -446,6 +473,7 @@ impl Session {
                     }
                 }
                 self.on_event(agent, &ev, now);
+                self.note_message(agent, &ev, &l, now);
                 self.note_turn(agent, &ev, &l, now);
             }
             last_timed = timed;
@@ -483,6 +511,40 @@ impl Session {
             }
         }
         self.resolve(now);
+    }
+
+    /// The messages between agents, and the reports they may carry. The texts are looked at here, in the line.
+    fn note_message(&mut self, agent: &str, ev: &LineEvent, line: &[u8], now: i64) {
+        let clamp = |ts: i64| if ts <= 0 || ts > now { now } else { ts };
+        let main = agent == "main";
+        if let Some(ts) = event_ts(ev).filter(|ts| main && *ts > 0) {
+            self.relays.seen(clamp(ts));
+        }
+        match ev {
+            LineEvent::UserPrompt { ts } if main && *ts > 0 && is_typed(line) => self.relays.turn(clamp(*ts)),
+            LineEvent::MessageCall { tool_use_id, to, ts } => {
+                let prints = Prints::of_call(line, "SendMessage", Some(tool_use_id));
+                self.relays.call(agent, tool_use_id, to, clamp(*ts), prints);
+            }
+            LineEvent::MessageAnswer { tool_use_id, delivered, agent_id } => {
+                self.relays.answer(agent, tool_use_id, *delivered, agent_id.as_deref())
+            }
+            LineEvent::ToolResult { tool_use_id, is_error, ts } => {
+                self.relays.result(agent, tool_use_id, *is_error, clamp(*ts))
+            }
+            LineEvent::Handback { ts, .. } if !main => {
+                let prints = Prints::of_call(line, "SubagentHandback", None);
+                self.relays.report(Author::Agent(agent.to_string()), clamp(*ts), prints);
+            }
+            LineEvent::ResultText { tool_use_id, ts, .. }
+                if self.spawns.get(tool_use_id.as_str()).is_some_and(|rec| rec.owner == agent)
+                    && !self.is_background(tool_use_id) =>
+            {
+                let by = Author::Launch(truncate(tool_use_id, 200));
+                self.relays.report(by, clamp(*ts), Prints::of_result(line, tool_use_id));
+            }
+            _ => {}
+        }
     }
 
     /// The turns of the session: a request of the user that a model answered.
@@ -1441,7 +1503,10 @@ impl Session {
 
     /// Turns the events staged while reading into numbered story entries.
     fn commit_story(&mut self) {
-        let Session { story, subs, .. } = self;
+        let Session { story, subs, relays, .. } = self;
+        for (message, at) in relays.settle(subs) {
+            story.push(message, at);
+        }
         story.commit(&|tool| {
             subs.iter()
                 .find(|(_, s)| s.tool_use_id.as_deref() == Some(tool))
@@ -1877,6 +1942,7 @@ impl Office {
             tasks: TaskBoard::new(),
             content_at: 0,
             story: StoryLog::new(&files.session_id),
+            relays: Relays::default(),
             turns: Turns::default(),
             answered: None,
             blocked: false,
