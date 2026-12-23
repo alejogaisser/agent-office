@@ -1,10 +1,8 @@
-//! Host-side state for Codex. IPC can read the cached projection in constant I/O.
+//! The Codex source: its watcher, when to read and what to read. `host` publishes what it finds.
+use super::host::Source;
 use crate::watcher::codex::{Change, CodexWatcher};
-use office_core::codex::{CodexLimits, CodexWindow, IncrementalReader, UPDATE_BYTES};
-use office_core::{
-    Config, Delta, DismissResult, Dismissals, SessionStatus, SessionView, Snapshot, WaitReason,
-};
-use std::collections::HashMap;
+use office_core::codex::{CodexLimits, CodexWindow, IncrementalReader, TOOL_ID, UPDATE_BYTES};
+use office_core::{Config, SessionView};
 use std::path::PathBuf;
 
 const FALLBACK_MS: i64 = 15_000;
@@ -20,13 +18,9 @@ enum ScanIssue {
     Root(std::io::ErrorKind),
 }
 
-pub(super) struct CodexHost {
+pub(super) struct CodexSource {
     reader: IncrementalReader,
     watcher: Option<CodexWatcher>,
-    snapshot: Snapshot,
-    published: Snapshot,
-    next_emit: i64,
-    dirty: bool,
     next_scan: i64,
     last_scan: i64,
     scan_issue: Option<ScanIssue>,
@@ -37,16 +31,12 @@ pub(super) struct CodexHost {
     next_limit: i64,
 }
 
-impl CodexHost {
+impl CodexSource {
     pub(super) fn new(root: PathBuf, now: i64, send: impl Fn(Change) + Send + 'static) -> Self {
         let watcher = CodexWatcher::start(root.clone(), send).ok();
         Self {
             reader: IncrementalReader::new(root),
             watcher,
-            snapshot: Snapshot::default(),
-            published: Snapshot::default(),
-            next_emit: now,
-            dirty: false,
             next_scan: now,
             last_scan: now.saturating_sub(MIN_RESCAN_MS),
             scan_issue: None,
@@ -56,8 +46,14 @@ impl CodexHost {
             next_limit: i64::MAX,
         }
     }
+}
 
-    pub(super) fn changed(&mut self, change: Change, now: i64) {
+impl Source for CodexSource {
+    fn tool(&self) -> &'static str {
+        TOOL_ID
+    }
+
+    fn changed(&mut self, change: Change, now: i64) {
         match change {
             Change::Paths(paths) => {
                 self.reader.queue_paths(paths);
@@ -78,21 +74,15 @@ impl CodexHost {
         }
     }
 
-    pub(super) fn deadline(&self) -> i64 {
-        let work = self
-            .next_scan
+    fn deadline(&self) -> i64 {
+        self.next_scan
             .min(self.next_batch)
             .min(self.next_projection)
-            .min(self.next_limit);
-        if self.dirty {
-            work.min(self.next_emit)
-        } else {
-            work
-        }
+            .min(self.next_limit)
     }
 
     /// N4: the limits to publish, only when they changed, including a window that expired.
-    pub(super) fn take_limits(&mut self, now: i64) -> Option<CodexLimits> {
+    fn take_limits(&mut self, now: i64) -> Option<CodexLimits> {
         let current = self.reader.limits(now);
         self.next_limit = self.reader.limits_deadline(now).unwrap_or(i64::MAX);
         if same_window(self.limits.five_hour, current.five_hour)
@@ -104,26 +94,7 @@ impl CodexHost {
         Some(current)
     }
 
-    pub(super) fn append_to(&self, snapshot: &mut Snapshot) {
-        snapshot
-            .sessions
-            .extend(self.snapshot.sessions.iter().cloned());
-    }
-
-    #[cfg(test)]
-    fn snapshot(&self) -> &Snapshot {
-        &self.snapshot
-    }
-
-    pub(super) fn advance(
-        &mut self,
-        now: i64,
-        cfg: &Config,
-        dismissals: &mut Dismissals,
-    ) -> Option<Delta> {
-        if now < self.deadline() {
-            return None;
-        }
+    fn advance(&mut self, now: i64, cfg: &Config) -> Option<Vec<SessionView>> {
         let mut refresh = now >= self.next_projection;
         if now >= self.next_scan {
             refresh = true;
@@ -172,69 +143,15 @@ impl CodexHost {
             }
         }
 
-        if refresh {
-            let mut snapshot = self.reader.snapshot(now, cfg);
-            self.reader.prune(now, cfg, &snapshot);
-            self.next_projection =
-                IncrementalReader::next_deadline(&snapshot, now, cfg).unwrap_or(i64::MAX);
-            hide_dismissed(&mut snapshot, dismissals);
-            self.dirty |= snapshot.sessions != self.snapshot.sessions;
-            self.snapshot = snapshot;
-        }
-        if !self.dirty || now < self.next_emit {
+        if !refresh {
             return None;
         }
-        self.dirty = false;
-        let delta = diff(&self.published, &self.snapshot);
-        if delta.is_empty() {
-            return None;
-        }
-        self.published = self.snapshot.clone();
-        self.next_emit = now + PATH_DEBOUNCE_MS;
-        Some(delta)
+        let snapshot = self.reader.snapshot(now, cfg);
+        self.reader.prune(now, cfg, &snapshot);
+        self.next_projection =
+            IncrementalReader::next_deadline(&snapshot, now, cfg).unwrap_or(i64::MAX);
+        Some(snapshot.sessions)
     }
-
-    /// «Dar por terminada», with the rules of `Office::dismiss`.
-    pub(super) fn dismiss(
-        &mut self,
-        id: &str,
-        now: i64,
-        dismissals: &mut Dismissals,
-    ) -> (DismissResult, Option<Delta>) {
-        let Some(index) = self.snapshot.sessions.iter().position(|s| s.id == id) else {
-            return (DismissResult::NotFound, None);
-        };
-        let session = &self.snapshot.sessions[index];
-        let asks = matches!(&session.wait, Some(w) if w.reason != WaitReason::Finished);
-        if asks || session.status == SessionStatus::Working {
-            return (DismissResult::Busy, None);
-        }
-        dismissals.insert(id, now, session.last_activity_at);
-        self.snapshot.sessions.remove(index);
-        self.dirty = false;
-        let mut delta = diff(&self.published, &self.snapshot);
-        // `get_snapshot` may have shown it before its first delta went out: always name it.
-        if !delta.sessions_removed.iter().any(|removed| removed == id) {
-            delta.sessions_removed.push(id.to_owned());
-        }
-        self.published = self.snapshot.clone();
-        self.next_emit = now + PATH_DEBOUNCE_MS;
-        (DismissResult::Dismissed, Some(delta))
-    }
-}
-
-/// Keeps dismissed sessions out until they show newer activity, which forgets the dismissal.
-fn hide_dismissed(snapshot: &mut Snapshot, dismissals: &mut Dismissals) {
-    snapshot.sessions.retain(|session| {
-        let Some(entry) = dismissals.get(&session.id) else {
-            return true;
-        };
-        let back = session.last_activity_at > entry.mark;
-        if back {
-            dismissals.remove(&session.id);
-        }
-        back
-    });
 }
 
 fn same_window(published: Option<CodexWindow>, current: Option<CodexWindow>) -> bool {
@@ -248,68 +165,19 @@ fn same_window(published: Option<CodexWindow>, current: Option<CodexWindow>) -> 
     }
 }
 
-fn diff(previous: &Snapshot, current: &Snapshot) -> Delta {
-    let mut delta = Delta::default();
-    let old: HashMap<_, _> = previous
-        .sessions
-        .iter()
-        .map(|s| (s.id.as_str(), s))
-        .collect();
-    let new: HashMap<_, _> = current
-        .sessions
-        .iter()
-        .map(|s| (s.id.as_str(), s))
-        .collect();
-    for session in &previous.sessions {
-        if !new.contains_key(session.id.as_str()) {
-            delta.sessions_removed.push(session.id.clone());
-        }
-    }
-    for session in &current.sessions {
-        let next_header = header(session);
-        let prior = old.get(session.id.as_str()).copied();
-        if prior.map_or(true, |session| header(session) != next_header) {
-            delta.sessions_upserted.push(next_header);
-        }
-        let old_agents: HashMap<_, _> = prior
-            .into_iter()
-            .flat_map(|session| &session.agents)
-            .map(|agent| (agent.id.as_str(), agent))
-            .collect();
-        let new_agents: HashMap<_, _> = session
-            .agents
-            .iter()
-            .map(|agent| (agent.id.as_str(), agent))
-            .collect();
-        for agent in &session.agents {
-            if old_agents.get(agent.id.as_str()).copied() != Some(agent) {
-                delta
-                    .agents_upserted
-                    .push((session.id.clone(), agent.clone()));
-            }
-        }
-        for agent in prior.into_iter().flat_map(|s| &s.agents) {
-            if !new_agents.contains_key(agent.id.as_str()) {
-                delta
-                    .agents_removed
-                    .push((session.id.clone(), agent.id.clone()));
-            }
-        }
-    }
-    delta
-}
+#[cfg(test)]
+use super::host::Host;
 
-fn header(session: &SessionView) -> SessionView {
-    SessionView {
-        agents: Vec::new(),
-        ..session.clone()
-    }
+#[cfg(test)]
+fn test_host(root: PathBuf, now: i64) -> Host<CodexSource> {
+    Host::new(CodexSource::new(root, now, |_| {}), now)
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::host::{diff, Sources};
     use super::*;
-    use office_core::{Activity, SessionStatus};
+    use office_core::{Activity, Dismissals, SessionStatus, Snapshot};
     use std::fs;
     use std::io::Write;
 
@@ -340,7 +208,7 @@ mod tests {
         ).unwrap();
         drop(synthetic);
         let time = office_core::line::parse_ts("2026-12-01T11:00:10Z");
-        let mut host = CodexHost::new(tmp.clone(), time, |_| {});
+        let mut host = test_host(tmp.clone(), time);
         let initial = host
             .advance(time, &cfg, &mut Dismissals::default())
             .unwrap();
@@ -349,14 +217,15 @@ mod tests {
         assert_eq!(initial.agents_upserted.len(), 1);
         let json = serde_json::to_string(&initial).unwrap();
         assert!(!json.contains(private) && !json.contains("rollout-"));
-        let json = serde_json::to_string(host.snapshot()).unwrap();
+        let json = serde_json::to_string(&host.sessions).unwrap();
         assert!(!json.contains(private) && !json.contains("rollout-"));
-        assert_eq!(host.snapshot().sessions[0].status, SessionStatus::Idle);
+        assert_eq!(host.sessions[0].status, SessionStatus::Idle);
 
-        let mut legacy = host.snapshot().sessions[0].clone();
+        let mut legacy = host.sessions[0].clone();
         legacy.id = id.into();
         legacy.title = "Claude".into();
         legacy.provider = None;
+        legacy.tool.id = "claude".into();
         let legacy_snapshot = Snapshot {
             sessions: vec![legacy.clone()],
             ..Snapshot::default()
@@ -369,7 +238,11 @@ mod tests {
         let super::super::WorkerMsg::Snapshot(reply) = inbox.recv().unwrap() else {
             panic!("expected snapshot request");
         };
-        super::super::reply_snapshot(legacy_snapshot, Some(&host), reply);
+        let mut sources = Sources::default();
+        sources.add(CodexSource::new(tmp.clone(), time, |_| {}), time);
+        sources.advance(time, &cfg, &mut Dismissals::default());
+        super::super::reply_snapshot(legacy_snapshot, &sources, reply);
+        drop(sources);
         let joined = result.recv().unwrap();
         assert_eq!(joined.sessions.len(), 2);
         assert_eq!(joined.sessions[0], legacy);
@@ -377,6 +250,7 @@ mod tests {
         let json = serde_json::to_value(&joined).unwrap();
         assert!(json["sessions"][0].get("provider").is_none());
         assert_eq!(json["sessions"][1]["provider"], "codex");
+        assert_eq!(json["sessions"][1]["tool"]["id"], "codex");
         let serialized = serde_json::to_vec(&json).unwrap();
         assert_eq!(
             serde_json::from_slice::<Snapshot>(&serialized).unwrap(),
@@ -386,7 +260,7 @@ mod tests {
         let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
         file.write_all(b"{\"timestamp\":\"2026-12-01T11:00:11Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\",\"turn_id\":\"fresh\"}}\n").unwrap();
         drop(file);
-        host.changed(Change::Paths(vec![path.clone()]), time + 1000);
+        host.source.changed(Change::Paths(vec![path.clone()]), time + 1000);
         assert!(host
             .advance(time + 1000, &cfg, &mut Dismissals::default())
             .is_none());
@@ -396,31 +270,31 @@ mod tests {
         assert_eq!(delta.sessions_upserted[0].status, SessionStatus::Working);
         assert_eq!(delta.agents_upserted[0].1.activity, Activity::Thinking);
 
-        let before = host.snapshot().clone();
+        let before = host.sessions.clone();
         let mut after = before.clone();
-        let agent = &mut after.sessions[0].agents[0];
+        let agent = &mut after[0].agents[0];
         agent.id = "replacement-agent".to_owned();
-        after.sessions[0].title = "Synthetic update".to_owned();
+        after[0].title = "Synthetic update".to_owned();
         let patch = diff(&before, &after);
         assert_eq!(patch.agents_removed.len(), 1);
         assert!(patch.sessions_upserted[0].agents.is_empty());
         let mut reconstructed = patch.sessions_upserted[0].clone();
-        reconstructed.agents = before.sessions[0].agents.clone();
+        reconstructed.agents = before[0].agents.clone();
         for (_, id) in patch.agents_removed {
             reconstructed.agents.retain(|agent| agent.id != id);
         }
         for (_, agent) in patch.agents_upserted {
             reconstructed.agents.push(agent);
         }
-        assert_eq!(reconstructed, after.sessions[0]);
+        assert_eq!(reconstructed, after[0]);
 
         fs::remove_file(&path).unwrap();
-        host.changed(Change::Paths(vec![path]), time + 1200);
+        host.source.changed(Change::Paths(vec![path]), time + 1200);
         let removed = host
             .advance(time + 1300, &cfg, &mut Dismissals::default())
             .unwrap();
         assert_eq!(removed.sessions_removed, vec![format!("codex:{id}")]);
-        assert!(host.snapshot().sessions.is_empty());
+        assert!(host.sessions.is_empty());
         drop(host);
         for dir in tmp.join(relative).ancestors().skip(1).take(4) {
             fs::remove_dir(dir).unwrap();
@@ -431,6 +305,7 @@ mod tests {
 #[cfg(test)]
 mod limits_tests {
     use super::*;
+    use office_core::Dismissals;
     use crate::commands::QuotaHost;
     use office_core::line::parse_ts;
     use std::fs;
@@ -465,16 +340,16 @@ mod limits_tests {
             Self { dir, path }
         }
 
-        fn append(&self, host: &mut CodexHost, text: &str, now: i64) -> Option<CodexLimits> {
+        fn append(&self, host: &mut Host<CodexSource>, text: &str, now: i64) -> Option<CodexLimits> {
             let mut file = fs::OpenOptions::new()
                 .append(true)
                 .open(&self.path)
                 .unwrap();
             file.write_all(text.as_bytes()).unwrap();
             drop(file);
-            host.changed(Change::Paths(vec![self.path.clone()]), now);
+            host.source.changed(Change::Paths(vec![self.path.clone()]), now);
             host.advance(now + PATH_DEBOUNCE_MS, &Config::default(), &mut Dismissals::default());
-            host.take_limits(now + PATH_DEBOUNCE_MS)
+            host.source.take_limits(now + PATH_DEBOUNCE_MS)
         }
     }
 
@@ -489,18 +364,35 @@ mod limits_tests {
         let now = parse_ts("2026-12-01T11:00:10Z");
         let reset = parse_ts("2026-12-01T11:00:15Z");
         let rollout = Rollout::new("expiry", &sample("11:00:05", 41.0, reset));
-        let mut host = CodexHost::new(rollout.dir.clone(), now, |_| {});
+        let mut host = test_host(rollout.dir.clone(), now);
         host.advance(now, &Config::default(), &mut Dismissals::default());
-        let limits = host.take_limits(now).unwrap();
+        let limits = host.source.take_limits(now).unwrap();
         assert_eq!(limits.five_hour.map(|w| w.used_tenths), Some(410));
         assert_eq!(host.deadline(), reset);
-        assert!(host.take_limits(reset - 1).is_none());
+        assert!(host.source.take_limits(reset - 1).is_none());
 
         assert!(host.advance(reset, &Config::default(), &mut Dismissals::default()).is_none());
-        assert_eq!(host.take_limits(reset), Some(CodexLimits::default()));
-        assert_eq!(host.next_limit, i64::MAX);
+        assert_eq!(host.source.take_limits(reset), Some(CodexLimits::default()));
+        assert_eq!(host.source.next_limit, i64::MAX);
         assert!(host.deadline() > reset);
-        assert!(host.take_limits(reset).is_none());
+        assert!(host.source.take_limits(reset).is_none());
+    }
+
+    #[test]
+    fn the_list_of_sources_hands_over_the_limits_of_codex_once() {
+        let now = parse_ts("2026-12-01T11:00:10Z");
+        let reset = parse_ts("2026-12-01T11:00:15Z");
+        let rollout = Rollout::new("list", &sample("11:00:05", 41.0, reset));
+        let mut sources = super::super::host::Sources::default();
+        sources.add(CodexSource::new(rollout.dir.clone(), now, |_| {}), now);
+        sources.advance(now, &Config::default(), &mut Dismissals::default());
+        let limits: Vec<_> = sources.take_limits(now).collect();
+        assert_eq!(limits.len(), 1);
+        assert_eq!(limits[0].five_hour.map(|w| w.used_tenths), Some(410));
+        assert_eq!(sources.take_limits(now).count(), 0);
+        // The reset of the window reaches the deadline of the list and publishes no data.
+        assert_eq!(sources.deadline(), Some(reset));
+        assert_eq!(sources.take_limits(reset).collect::<Vec<_>>(), [CodexLimits::default()]);
     }
 
     #[test]
@@ -509,9 +401,9 @@ mod limits_tests {
         let reset = parse_ts("2026-12-01T13:00:00Z");
         let first = sample("11:00:05", 41.0, reset);
         let rollout = Rollout::new("repeated", &first);
-        let mut host = CodexHost::new(rollout.dir.clone(), now, |_| {});
+        let mut host = test_host(rollout.dir.clone(), now);
         host.advance(now, &Config::default(), &mut Dismissals::default());
-        assert!(host.take_limits(now).is_some());
+        assert!(host.source.take_limits(now).is_some());
 
         assert_eq!(rollout.append(&mut host, &first, now + 1_000), None);
         let close = sample("11:01:04", 41.0, reset);
@@ -574,7 +466,7 @@ mod limits_tests {
 mod dismiss_tests {
     use super::*;
     use office_core::line::parse_ts;
-    use office_core::{Office, SystemProbe};
+    use office_core::{DismissResult, Dismissals, Office, SystemProbe};
     use std::fs;
     use std::io::Write;
     use std::path::Path;
@@ -621,8 +513,8 @@ mod dismiss_tests {
             Dismissals::load(&self.dismissed(), self.now, true)
         }
 
-        fn host(&self) -> CodexHost {
-            CodexHost::new(self.dir.join("sessions"), self.now, |_| {})
+        fn host(&self) -> Host<CodexSource> {
+            test_host(self.dir.join("sessions"), self.now)
         }
 
         fn event(&self, sec: u8, kind: &str) {
@@ -692,10 +584,8 @@ mod dismiss_tests {
         writeln!(file, "{line}").unwrap();
     }
 
-    fn listed(host: &CodexHost) -> Vec<String> {
-        let mut snapshot = Snapshot::default();
-        host.append_to(&mut snapshot);
-        snapshot.sessions.into_iter().map(|s| s.id).collect()
+    fn listed(host: &Host<CodexSource>) -> Vec<String> {
+        host.sessions.iter().map(|s| s.id.clone()).collect()
     }
 
     #[test]
@@ -718,14 +608,14 @@ mod dismiss_tests {
             &env.rollout(),
             r#"{"timestamp":"2026-12-01T11:00:11Z","type":"future_unknown_format","payload":{}}"#,
         );
-        host.changed(Change::Paths(vec![env.rollout()]), env.now + 1_000);
+        host.source.changed(Change::Paths(vec![env.rollout()]), env.now + 1_000);
         assert!(host
             .advance(env.now + 1_100, &cfg, &mut dismissals)
             .is_none());
         assert!(listed(&host).is_empty());
 
         env.event(12, "task_started");
-        host.changed(Change::Paths(vec![env.rollout()]), env.now + 2_000);
+        host.source.changed(Change::Paths(vec![env.rollout()]), env.now + 2_000);
         let delta = host
             .advance(env.now + 2_100, &cfg, &mut dismissals)
             .unwrap();
@@ -774,7 +664,7 @@ mod dismiss_tests {
             &env.rollout(),
             r#"{"timestamp":"2026-12-01T11:00:02Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"turno-1"}}"#,
         );
-        host.changed(Change::Paths(vec![env.rollout()]), env.now + 1_000);
+        host.source.changed(Change::Paths(vec![env.rollout()]), env.now + 1_000);
         host.advance(env.now + 1_100, &cfg, &mut dismissals)
             .unwrap();
         let (result, _) = host.dismiss(&id, env.now + 1_100, &mut dismissals);
