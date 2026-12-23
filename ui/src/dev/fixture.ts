@@ -340,8 +340,8 @@ function codexSessions(sessions: Snapshot["sessions"]): Snapshot["sessions"] {
 // arrives the same way, but Codex goes on too. `lanzado`: Claude launched Codex through Orca. `largo`: a closed Claude,
 // a closed Codex that changed its model, then Claude, with older legs left out and one of a session that is gone.
 // `permisos`: two Claude sessions with a permission held each, the older one asked by an Engineer. With it, the tests get
-// `__aoSent()` (the commands with their arguments) and `__aoHolds(holds)` (what the hook holds now, as if it had been
-// solved outside).
+// `__aoTask()` (its sessions), `__aoSent()` (the commands with their arguments) and `__aoHolds(holds)` (what the hook holds
+// now, as if it had been solved outside).
 const TASK_ID = "task:00000000000000aa";
 const TASK_CX = "codex:00000000-0000-4000-8000-0000000000a1";
 const TASK_CLAUDE = "fx-islas";
@@ -356,6 +356,7 @@ let controlRev = 1;
 const controlListeners = new Set<(s: ControlStatus) => void>();
 if (taskCase !== null) {
   Object.assign(window as unknown as Record<string, unknown>, {
+    __aoTask: () => structuredClone([...state.sessions.values()].filter((s) => s.placeId === TASK_ID)),
     __aoSent: () => sent.map(([cmd, args]) => [cmd, args]),
     __aoHolds: (ids: string[]): void => setHolds(permHolds.filter((h) => ids.includes(h.holdId))),
   });
@@ -583,6 +584,7 @@ export async function fixtureInvoke(cmd: string, args?: Record<string, unknown>)
     case "get_story": {
       ensureStarted();
       const id = String(args?.sessionId ?? "");
+      if (state.sessions.get(id)?.status === "closed") return null; // the core keeps no story of one that left
       return { entries: story.filter((e) => e.sessionId === id), partial: false } satisfies StoryView;
     }
     case "get_options_status":

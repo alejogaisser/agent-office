@@ -185,13 +185,15 @@ export const createChat: CreateChat = (root) => {
         nextSpeech();
         return;
       }
-      const key = JSON.stringify(dialog);
+      // who asks may be told in other words while the request is the same: the box stays, with its focus
+      const key = JSON.stringify({ ...dialog, speaker: null });
       if (key !== waitingKey) {
         waiting?.remove();
         waitingKey = key;
         removeCurrent();
         const { box, body, name } = speech(dialog.roleKey, dialog.speaker);
         name.id = "voxel-wait-speaker";
+        name.classList.toggle("voxel-dialog__name--session", dialog.several === true);
         const question = el("p", "voxel-dialog__question", dialog.text);
         question.id = "voxel-wait-question";
         waitingChoices = el("div", "voxel-dialog__choices");
@@ -204,6 +206,8 @@ export const createChat: CreateChat = (root) => {
         root.append(box);
         speakerChanged?.(dialog.speakerAgentId);
       }
+      const name = waiting?.querySelector<HTMLElement>("#voxel-wait-speaker");
+      if (name && name.textContent !== dialog.speaker) name.textContent = dialog.speaker;
       if (waitingChoices) {
         const active = document.activeElement;
         const fid = active instanceof HTMLElement && waitingChoices.contains(active) ? active.dataset.fid : null;

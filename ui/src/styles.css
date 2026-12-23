@@ -811,6 +811,8 @@ body:has(.voxel-canvas) dialog.odialog .oactions::before {
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
 }
+/* Which session asks and then its agent, on one line: a second one would push the buttons down. */
+.voxel-dialog__name--session { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* The card ends above the corner block, which is two lines taller with the trail. */
 body:has(.voxel-corner__trail:not([hidden])) .voxel-card { max-height: calc(100vh - 240px); }
 

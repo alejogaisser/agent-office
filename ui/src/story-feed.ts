@@ -7,11 +7,15 @@ import { getStory } from "./ipc";
 import { informs, toolLabel } from "./session-presentation";
 import { isShared, type Task } from "./task-place";
 import type { SessionView, StoryEvent, StoryView } from "./types";
-import { chatLine, hhmm, type ChatLine, type WaitDialog } from "./view-models";
+import { chatLine, hhmm, when, type ChatLine, type WaitDialog } from "./view-models";
 
 const MAX_LOCAL = 50;
 
-const past = (entries: Local[]): ChatLine[] => entries.map((x) => ({ ...x.line, live: false }));
+/** An hour that is not of today says its day. */
+const past = (entries: Local[], now: number): ChatLine[] => entries.map((x) => ({ ...x.line, time: when(x.atMs, now), live: false }));
+
+/** How many events the core keeps of a session (`MAX_ENTRIES` in its story.rs). */
+const CORE_KEEPS = 200;
 
 interface Local {
   atMs: number;
@@ -29,6 +33,10 @@ export class StoryFeed {
   private local = new Map<string, Local[]>();
   /** `storyRev` of each session when its history was last fetched; a bigger one means a refetch. */
   private fetched = new Map<string, number>();
+  /** Sessions whose history the core did not have when it was asked: it keeps none of one that left while its task goes on. */
+  private refused = new Set<string>();
+  /** How each session was last seen, to know when it is told again from the start. */
+  private seen = new Map<string, { closed: boolean; rev: number }>();
 
   constructor(private fetch: (sessionId: string) => Promise<StoryView | null> = getStory) {}
 
@@ -55,9 +63,28 @@ export class StoryFeed {
     return fresh.sort((a, b) => a.seq - b.seq);
   }
 
-  /** The live line of an event (it is spoken). */
-  say(ev: StoryEvent, s: SessionView): ChatLine {
-    return chatLine(ev, s);
+  /**
+   * Before `push`, the sessions of a delta or a snapshot. The core reads again one that comes back, and numbers its
+   * events anew: with the old numbers kept, the new ones would pass for known. What only this window knows stays.
+   */
+  meet(sessions: Iterable<SessionView>): void {
+    for (const s of sessions) {
+      const was = this.seen.get(s.id);
+      const now = { closed: s.status === "closed", rev: s.storyRev ?? 0 };
+      this.seen.set(s.id, now);
+      if (was && ((was.closed && !now.closed) || now.rev < was.rev)) this.restart(s.id);
+    }
+  }
+
+  private restart(id: string): void {
+    this.events.delete(id);
+    this.fetched.delete(id);
+    this.refused.delete(id);
+  }
+
+  /** The live line of an event (it is spoken). `tools`: the names of the other tools at hand. */
+  say(ev: StoryEvent, s: SessionView, tools: readonly string[] = []): ChatLine {
+    return chatLine(ev, s, tools);
   }
 
   /** Fetches the core's history when the session has a newer `storyRev` than the last fetch. True if it changed. */
@@ -71,11 +98,19 @@ export class StoryFeed {
       return false;
     }
     this.fetched.set(s.id, rev);
-    if (!view) return false;
+    if (!view) {
+      const news = !this.refused.has(s.id);
+      this.refused.add(s.id);
+      return news;
+    }
+    const back = this.refused.delete(s.id);
+    // numbered anew while the window was hidden, so no delta told that it came back
+    const known = this.events.get(s.id);
+    if (view.entries.some((ev) => (known?.get(ev.seq)?.atMs ?? ev.atMs) !== ev.atMs)) this.events.set(s.id, new Map());
     const before = this.events.get(s.id)?.size ?? 0;
     const completed = this.completed;
     this.push(view.entries);
-    return (this.events.get(s.id)?.size ?? 0) !== before || this.completed !== completed;
+    return (this.events.get(s.id)?.size ?? 0) !== before || this.completed !== completed || back;
   }
 
   /** Forget what was fetched (the window came back after being hidden: deltas were dropped meanwhile). */
@@ -107,45 +142,58 @@ export class StoryFeed {
     };
   }
 
+  /**
+   * What is missing of the history of a closed session: the core has it no more, and this window did not hear it all.
+   * Null when nothing is, which is the usual thing for one that worked while the window was open.
+   */
+  private lost(s: SessionView): "all" | "some" | null {
+    const rev = s.storyRev ?? 0;
+    if (s.status !== "closed" || !this.refused.has(s.id) || rev === 0) return null;
+    const known = this.events.get(s.id);
+    if (!known?.size) return "all";
+    for (let seq = Math.max(1, rev - CORE_KEEPS + 1); seq <= rev; seq++) if (!known.has(seq)) return "some";
+    return null;
+  }
+
   /** Oldest first; at the same millisecond, in the order they were said. Without the events in `told`. */
-  private entries(s: SessionView, told?: ReadonlySet<string>): Local[] {
-    const story = [...(this.events.get(s.id)?.values() ?? [])].filter((ev) => !told?.has(saying(ev))).map((ev) => ({ atMs: ev.atMs, seq: ev.seq, line: chatLine(ev, s) }));
+  private entries(s: SessionView, tools: readonly string[], told?: ReadonlySet<string>): Local[] {
+    const story = [...(this.events.get(s.id)?.values() ?? [])].filter((ev) => !told?.has(saying(ev))).map((ev) => ({ atMs: ev.atMs, seq: ev.seq, line: chatLine(ev, s, tools) }));
     const local = (this.local.get(s.id) ?? []).map((l) => ({ atMs: l.atMs, seq: Number.MAX_SAFE_INTEGER, line: l.line }));
     return [...story, ...local].sort((a, b) => a.atMs - b.atMs || a.seq - b.seq);
   }
 
   /** The history of a session, oldest first, as lines that are not live. */
-  lines(s: SessionView): ChatLine[] {
-    return past(this.entries(s));
+  lines(s: SessionView, now = Date.now(), tools: readonly string[] = []): ChatLine[] {
+    return past(this.entries(s, tools), now);
   }
 
   /**
    * ADR 0038: the history of all the sessions of a task in one, by hour. Where a stretch has none, a line at its hour
    * says why. A task of one session gives exactly its `lines`.
    */
-  taskLines(t: Task): ChatLine[] {
+  taskLines(t: Task, now = Date.now()): ChatLine[] {
     const several = t.sessions.length > 1;
-    const all = several || isShared(t) ? gaps(t) : [];
+    const all = several || isShared(t) ? gaps(t, (s) => this.lost(s)) : [];
     const told = new Set<string>();
     for (const s of t.sessions) {
-      all.push(...this.entries(s, told));
+      all.push(...this.entries(s, t.toolNames, told));
       if (several) for (const ev of this.events.get(s.id)?.values() ?? []) told.add(saying(ev));
     }
-    return past(all.sort((a, b) => a.atMs - b.atMs)); // stable: the ones of a session at the same millisecond keep their order
+    return past(all.sort((a, b) => a.atMs - b.atMs), now); // stable: the ones of a session at the same millisecond keep their order
   }
 
   /** Drops what is kept for sessions that left. */
   forget(ids: string[]): void {
     for (const id of ids) {
-      this.events.delete(id);
+      this.restart(id);
       this.local.delete(id);
-      this.fetched.delete(id);
+      this.seen.delete(id);
     }
   }
 }
 
-/** What the history of a task cannot tell: the legs of a tool without story, and of a session that is not here any more. */
-function gaps(t: Task): Local[] {
+/** What the history of a task cannot tell: the legs of a tool without story or of a session that is gone, and what one that closed left untold. */
+function gaps(t: Task, lost: (s: SessionView) => "all" | "some" | null): Local[] {
   const here = new Map(t.sessions.map((s) => [s.id, s]));
   const line = (sessionId: string, speaker: string, atMs: number, text: string): Local => ({
     atMs,
@@ -159,5 +207,11 @@ function gaps(t: Task): Local[] {
   });
   // one without legs: launched by another, or no model answered yet
   const rest = t.sessions.filter((s) => !informs(s, "story") && !t.place.legs.some((l) => l.sessionId === s.id));
-  return [...legs, ...rest.map((s) => line(s.id, toolLabel(s), s.startedAt, `${toolLabel(s)} no informa historial`))];
+  const cut = t.sessions.flatMap((s) => {
+    const what = informs(s, "story") ? lost(s) : null;
+    if (what === null) return [];
+    const text = `${what === "all" ? `Sin historial de ${toolLabel(s)}` : `Historial incompleto de ${toolLabel(s)}`}: esa sesión ya se cerró`;
+    return [line(s.id, toolLabel(s), t.place.legs.find((l) => l.sessionId === s.id)?.startedAt ?? s.startedAt, text)];
+  });
+  return [...legs, ...rest.map((s) => line(s.id, toolLabel(s), s.startedAt, `${toolLabel(s)} no informa historial`)), ...cut];
 }

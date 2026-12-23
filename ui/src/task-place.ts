@@ -8,9 +8,9 @@ import type { ControlUi } from "./control";
 import type { EdgeState } from "./session-edges";
 import { taskNames } from "./session-name";
 import { informs, isWorking, toolLabel } from "./session-presentation";
-import type { LegView, PlaceView, SessionView } from "./types";
+import type { LaunchedBy, LegView, PlaceView, SessionView } from "./types";
 import {
-  agentCalled, clock, hhmm, islandCard, islandIdOf, islandRelay, shortModel, waitDialog, worldModel,
+  agentCalled, agentRole, clock, hhmm, islandCard, islandIdOf, islandRelay, shortModel, waitDialog, when, worldModel,
   type CardPlace, type HotbarModel, type IslandCardModel, type IslandModel, type Mark, type WaitDialog, type WorldModel,
 } from "./view-models";
 import type { RelayEvent } from "./world-api";
@@ -41,6 +41,8 @@ export interface Task {
   holder: SessionView;
   /** Ids of the sessions that are agents of another one of this task. */
   launched: ReadonlySet<string>;
+  /** The names of the tools of all the sessions at hand, of any task: an agent whose title is one is not called so. */
+  toolNames: readonly string[];
 }
 
 // ---- which sessions make a task ----
@@ -59,7 +61,7 @@ function inCircle(s: SessionView, byId: ReadonlyMap<string, SessionView>): boole
   return false;
 }
 
-function taskOf(place: PlaceView, known: boolean, members: SessionView[], centerId: string | null): Task {
+function taskOf(place: PlaceView, known: boolean, members: SessionView[], centerId: string | null, toolNames: readonly string[]): Task {
   const at = new Map(place.sessionIds.map((id, i) => [id, i]));
   const sessions = [...members].sort((a, b) => (at.get(a.id) ?? Infinity) - (at.get(b.id) ?? Infinity) || a.startedAt - b.startedAt || a.id.localeCompare(b.id));
   const byId = new Map(sessions.map((s) => [s.id, s]));
@@ -71,6 +73,7 @@ function taskOf(place: PlaceView, known: boolean, members: SessionView[], center
     center: own.find((s) => s.id === centerId) ?? own[0]!,
     holder: own.find((s) => s.id === place.holderId) ?? latest,
     launched: new Set(sessions.filter((s) => !own.includes(s)).map((s) => s.id)),
+    toolNames,
   };
 }
 
@@ -84,7 +87,9 @@ export function groupTasks(
   kept: { taskId: string; sessionId: string } | null = null,
 ): Map<string, Task> {
   const members = new Map<string, { place: PlaceView; known: boolean; list: SessionView[] }>();
+  const tools = new Set<string>();
   for (const s of sessions) {
+    tools.add(toolLabel(s));
     const sent = places.get(s.placeId ?? "");
     const known = sent?.sessionIds.includes(s.id) ?? false;
     const place = known ? sent! : placeOfOne(s);
@@ -95,7 +100,7 @@ export function groupTasks(
       if (known && !group.known) Object.assign(group, { place, known });
     }
   }
-  return new Map([...members].map(([id, m]) => [id, taskOf(m.place, m.known, m.list, kept?.taskId === id ? kept.sessionId : null)]));
+  return new Map([...members].map(([id, m]) => [id, taskOf(m.place, m.known, m.list, kept?.taskId === id ? kept.sessionId : null, [...tools])]));
 }
 
 const member = (t: Task, id: string): SessionView | undefined => t.sessions.find((s) => s.id === id);
@@ -161,28 +166,61 @@ export function taskBar(tasks: Iterable<Task>, selectedTaskId: string | null, no
   return { visible: active.length > 1 || paused.length > 0, active, paused };
 }
 
-/** One wait of one session: a new question of the same session is another one. */
-export const waitKey = (s: SessionView): string => `${s.id}:${s.wait?.since ?? 0}`;
+/** What a session asks, by everything that can name it: its hour alone changes, first the hook dates it and then the core. */
+export interface Asked {
+  sessionId: string;
+  /** The permission that the hook holds, which is what gets the answer. */
+  holdId: string | null;
+  toolUseId: string | null;
+  since: number;
+}
+
+export const askedBy = (s: SessionView, holdId: string | null = null): Asked =>
+  ({ sessionId: s.id, holdId, toolUseId: s.waitToolUseId ?? null, since: s.wait?.since ?? 0 });
+
+/** Whether it is one request: by the first name that both have. */
+export function sameAsked(a: Asked, b: Asked): boolean {
+  if (a.sessionId !== b.sessionId) return false;
+  if (a.holdId !== null && b.holdId !== null) return a.holdId === b.holdId;
+  if (a.toolUseId !== null && b.toolUseId !== null) return a.toolUseId === b.toolUseId;
+  return a.since === b.since;
+}
 
 /**
  * The wait to show while looking at a task: `keep` (the one on screen, or the one of a notice that was clicked) until
  * it is solved, so a dialog never turns into another one under the pointer; then the oldest. `waits` comes as
- * `Panel.cards()` gives it, oldest first. What comes back is the session that asked, and the answer goes to its id.
+ * `Panel.cards()` gives it, oldest first, and `asked` tells what each one asks (`Panel.asked`). What comes back is the
+ * session that asked, and the answer goes to its id.
  */
-export function waitOf(t: Task | null, waits: SessionView[], keep: string | null): SessionView | undefined {
+export function waitOf(t: Task | null, waits: SessionView[], keep: Asked | null, asked: (s: SessionView) => Asked = askedBy): SessionView | undefined {
   const mine = t ? waits.filter((w) => member(t, w.id) !== undefined) : [];
-  return mine.find((w) => waitKey(w) === keep) ?? mine[0];
+  return (keep && mine.find((w) => sameAsked(asked(w), keep))) ?? mine[0];
+}
+
+/** «Claude · a la vez», «Claude · lo lanzó Main»: which session it is, with nothing that an AI wrote. */
+function whichSession(t: Task, s: SessionView, now: number): string {
+  const part = (x: SessionView): string =>
+    t.launched.has(x.id) && x.launchedBy ? `lo lanzó ${launcherName(t, x.launchedBy, agentRole)}` : (sessionMark(t, x) ?? when(x.startedAt, now));
+  const said = (x: SessionView): string => `${toolLabel(x)} · ${part(x)}`;
+  const same = t.sessions.filter((x) => said(x) === said(s));
+  if (same.length === 1) return said(s);
+  // two launched by the same agent, or two at once: the hour they started, and their order if it is the same one
+  const dated = (x: SessionView): string => `${said(x)}, ${when(x.startedAt, now)}`;
+  const twins = same.filter((x) => dated(x) === dated(s));
+  return twins.length === 1 ? dated(s) : `${dated(s)} (${twins.indexOf(s) + 1})`;
 }
 
 /**
  * The dialog of the session `s` of the task, which is the one that gets the answer. Where several sessions share the
- * place, an agent says with which tool it runs: two of them may have an Engineer.
+ * place it starts by which one asks, and then the agent: its name can be the title that an AI gave it.
  */
-export function taskDialog(t: Task, s: SessionView, control: ControlUi): WaitDialog | null {
-  const d = waitDialog(s, control);
+export function taskDialog(t: Task, s: SessionView, control: ControlUi, now: number): WaitDialog | null {
+  const d = waitDialog(s, control, t.toolNames);
   if (!d) return null;
-  const speaker = t.sessions.length > 1 && agentCalled(s, d.speakerAgentId) !== null && d.speakerAgentId !== "main" ? `${d.speaker} · ${toolLabel(s)}` : d.speaker;
-  return { ...d, speaker, speakerAgentId: speakerRef(s.id, d.speakerAgentId) };
+  const speakerAgentId = speakerRef(s.id, d.speakerAgentId);
+  if (t.sessions.length === 1) return { ...d, speakerAgentId };
+  const agent = d.speakerAgentId !== "main" && agentCalled(s, d.speakerAgentId) !== null ? ` · ${d.speaker}` : "";
+  return { ...d, speaker: `${whichSession(t, member(t, s.id) ?? s, now)}${agent}`, speakerAgentId, several: true };
 }
 
 // ---- the islands ----
@@ -221,7 +259,7 @@ function launcherIsland(t: Task, s: SessionView, worlds: ReadonlyMap<string, Wor
 
 /** The whole task as one world. A session alone gives exactly its `worldModel`, under the name of the task. */
 export function taskWorld(t: Task, now: number): WorldModel {
-  const worlds = new Map(t.sessions.map((s) => [s.id, worldModel(s, clockOf(t, s, now))]));
+  const worlds = new Map(t.sessions.map((s) => [s.id, worldModel(s, clockOf(t, s, now), t.toolNames)]));
   const base = worlds.get(t.center.id)!;
   const islands: IslandModel[] = [];
   // the middle one last: when a world opens whole, the branch of a later session needs the room before its agents do
@@ -266,18 +304,18 @@ export function taskWorld(t: Task, now: number): WorldModel {
 export function taskCard(t: Task | null, id: string, now: number): IslandCardModel | null {
   const spot = t && islandSpot(t, id);
   if (!t || !spot) return null;
-  const card = islandCard(spot.session, spot.local, clockOf(t, spot.session, now));
+  const card = islandCard(spot.session, spot.local, clockOf(t, spot.session, now), t.toolNames);
   if (!card) return null;
-  const place = spot.local === "main" ? cardPlace(t, spot.session) : undefined;
+  const place = spot.local === "main" ? cardPlace(t, spot.session, now) : undefined;
   return { ...dimmed(t, spot.session, card), islandId: id, ...(place && { place }) };
 }
 
 /** The part of a session in the task, for its card: the whole way in the middle, its own legs on the others. */
-function cardPlace(t: Task, s: SessionView): CardPlace | undefined {
+function cardPlace(t: Task, s: SessionView, now: number): CardPlace | undefined {
   if (t.launched.has(s.id)) return { legs: [], moreLegs: 0, launched: launchedText(t, s) };
   if (!isShared(t)) return undefined;
   // the core counts the legs it left out for the whole task, so only the whole way can say how many
-  return s === t.center ? { legs: trailRows(t), moreLegs: t.place.moreLegs, launched: null } : { legs: trailRows(t, s.id), moreLegs: 0, launched: null };
+  return s === t.center ? { legs: trailRows(t, now), moreLegs: t.place.moreLegs, launched: null } : { legs: trailRows(t, now, s.id), moreLegs: 0, launched: null };
 }
 
 /** A relay between agents of one session of the task, as a relay between islands of its world. */
@@ -307,11 +345,12 @@ export function speakerIsland(t: Task | null, ref: string): string {
 
 /** Who launched a session through Orca, with the words of the card; null for the others. */
 export function launchedText(t: Task, s: SessionView): string | null {
-  if (!t.launched.has(s.id) || !s.launchedBy) return null;
-  const { sessionId, agentId } = s.launchedBy;
-  const from = member(t, sessionId);
-  const by = agentId === "main" ? "Main" : from && agentCalled(from, agentId);
-  return by ? `Lo lanzó ${by}` : "Lo lanzó un agente que ya no está";
+  return t.launched.has(s.id) && s.launchedBy ? `Lo lanzó ${launcherName(t, s.launchedBy, agentCalled)}` : null;
+}
+
+function launcherName(t: Task, by: LaunchedBy, name: typeof agentCalled): string {
+  const from = member(t, by.sessionId);
+  return (by.agentId === "main" ? "Main" : from && name(from, by.agentId, t.toolNames)) || "un agente que ya no está";
 }
 
 // ---- the way of the task ----
@@ -362,13 +401,13 @@ function sessionTag(t: Task, s: SessionView): string | null {
   return sessionMark(t, s) ?? hhmm(t.place.legs.filter((l) => l.sessionId === s.id).at(-1)?.startedAt ?? s.startedAt);
 }
 
-/** The legs, oldest first: all of them, or the ones of one session. */
-export function trailRows(t: Task, sessionId?: string): TrailRow[] {
+/** The legs, oldest first: all of them, or the ones of one session. An hour that is not of today says its day. */
+export function trailRows(t: Task, now: number, sessionId?: string): TrailRow[] {
   const marks = legMarks(t);
   return t.place.legs.flatMap((l, i) => sessionId !== undefined && l.sessionId !== sessionId ? [] : [{
     tool: legTool(l),
     model: shortModel(l.model) ?? NO_DATA,
-    hours: l.endedAt === null ? `desde ${hhmm(l.startedAt)}` : `${hhmm(l.startedAt)} – ${hhmm(l.endedAt)}`,
+    hours: l.endedAt === null ? `desde ${when(l.startedAt, now)}` : `${when(l.startedAt, now)} – ${when(l.endedAt, l.startedAt)}`,
     mark: marks[i] ?? null,
     partial: l.partial,
   }]);
@@ -406,6 +445,29 @@ export function cornerTrail(t: Task): string | null {
 
 /** Whether the session is at it: its tool says that it works, or it waits for the user. */
 const atIt = (s: SessionView): boolean => isWorking(s) || (s.wait != null && s.wait.reason !== "finished" && s.status !== "closed");
+
+/** Follows who has the task on screen, to say each relay once. */
+export class RelayWatch {
+  private held: { taskId: string; session: SessionView } | null = null;
+
+  /** What was there when the task came on screen is not news. */
+  see(t: Task | null): void {
+    this.held = t && { taskId: t.id, session: t.holder };
+  }
+
+  /** The relay that just happened on the task on screen, with who had it; null without one. */
+  next(t: Task | null): { from: SessionView; text: string } | null {
+    if (!t || this.held?.taskId !== t.id) {
+      this.see(t);
+      return null;
+    }
+    const from = this.held.session;
+    const text = relayText(from, t);
+    if (text === null) return null;
+    this.see(t);
+    return { from, text };
+  }
+}
 
 /**
  * What the chat says when another session took the task on; null while the one that `had` it still has it. The new one

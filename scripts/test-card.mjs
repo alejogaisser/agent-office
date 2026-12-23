@@ -8,7 +8,8 @@
 // Cases: n2.open-label, n2.open-island, n2.drag-no-open, n2.shift-no-open, n2.right-no-open, n2.hub-no-open, n2.dblclick,
 // n2.escape, n2.close-button, n2.session-switch, n2.prompt-lazy, n2.builtin, n2.main, n2.live, n2.privacy, n2.calls,
 // n2.frames-rest, n2.frames-ambient, n2.cost, r5.retired, t4.agents, t4.warn, t4.foreign, t4.titles, t4.signs, t4.long (ADR 0040,
-// `&flujo=`), p6.relay, p6.parallel, p6.launched, p6.card, p6.room, p6.perms, p6.history, p6.dismiss (ADR 0038, `&tarea=`). Output: `CHECK <name> ok` or `FAIL <name>: <why>`; exit 1 if any fails.
+// `&flujo=`), p6.relay, p6.parallel, p6.launched, p6.card, p6.room, p6.perms, p6.keep, p6.asker, p6.history,
+// p6.dismiss, p6.back (ADR 0038, `&tarea=`). Output: `CHECK <name> ok` or `FAIL <name>: <why>`; exit 1 if any fails.
 // Vite: reuses one answering on http://localhost:5173/ or starts one and stops it on exit. Playwright is resolved with
 // createRequire from ui/ or from NODE_PATH (never run `playwright install`).
 import path from "node:path";
@@ -905,7 +906,7 @@ Object.assign(cases, {
     const decided = () => sentOf(page, "control_decide");
     try {
       const first = await shown();
-      expect(first.n === 1 && first.who === "Engineer · Claude" && first.cmd === "npm run build", `primero: ${JSON.stringify(first)}`);
+      expect(first.n === 1 && first.who === "Claude · ahora · Engineer" && first.cmd === "npm run build", `primero: ${JSON.stringify(first)}`);
       expect((await taskView(page)).world === TASK, "otra tarea");
       // solved outside: another one takes its place with the pointer already on the button
       const spot = await approve.boundingBox();
@@ -915,7 +916,12 @@ Object.assign(cases, {
       await page.mouse.click(spot.x + spot.width / 2, spot.y + spot.height / 2);
       await approve.click();
       expect((await decided()).length === 0, `un clic en viaje contestó: ${JSON.stringify(await decided())}`);
+      // pressed before the limit and let go after it
+      await page.clock.runFor(100);
+      await page.mouse.down();
       await page.clock.runFor(800);
+      await page.mouse.up();
+      expect((await decided()).length === 0, `un clic que empezó antes contestó: ${JSON.stringify(await decided())}`);
       await approve.click();
       await page.clock.runFor(50);
       expect(JSON.stringify(await decided()) === JSON.stringify([{ sessionId: "fx-islas", holdId: "perm-1", allow: true }]), `mandó ${JSON.stringify(await decided())}`);
@@ -948,6 +954,63 @@ Object.assign(cases, {
       expect(JSON.stringify(await sentOf(other.page, "control_decide")) === JSON.stringify([{ sessionId: TASK_OTHER, holdId: "perm-2", allow: false }]), `mandó ${JSON.stringify(await sentOf(other.page, "control_decide"))}`);
     } finally { await other.context.close(); }
   },
+  async "p6.keep"(browser) {
+    // the core dates the permission on screen later than the hook, and another session has an older one now: it stays
+    const { context, page, errors } = await taskPage(browser, "permisos", { at: 1000 });
+    try {
+      const cmd = () => page.evaluate(() => document.querySelector(".voxel-dialog--wait pre")?.textContent ?? null);
+      expect(await cmd() === "npm run build", `primero «${await cmd()}»`);
+      await page.locator(".voxel-dialog--wait button", { hasText: /^Aprobar/ }).focus();
+      await page.evaluate(async (id) => {
+        const s = (await window.__aoTask()).find((x) => x.id === id);
+        window.__aoDelta({ sessionsUpserted: [{ ...s, status: "waiting", wait: { reason: "permission", since: Date.now() }, waitDetail: { kind: "tool", tool: "Bash", command: "npm run build", target: null, truncated: false }, agents: [] }],
+          sessionsRemoved: [], agentsUpserted: [], agentsRemoved: [], spawned: [], handoffs: [] });
+      }, TASK_OTHER);
+      await page.clock.runFor(100);
+      expect(await cmd() === "npm run build", `saltó a «${await cmd()}»`);
+      await page.locator(".voxel-dialog--wait button", { hasText: /^Aprobar/ }).click();
+      await page.clock.runFor(50);
+      expect(JSON.stringify(await sentOf(page, "control_decide")) === JSON.stringify([{ sessionId: TASK_OTHER, holdId: "perm-2", allow: true }]), "contestó a otro");
+      expect(!errors.length, errors.join("; "));
+    } finally { await context.close(); }
+  },
+  async "p6.asker"(browser) {
+    // the name says which session asks on one line, so the buttons are where they would be with a short name
+    for (const size of [[900, 600], [1280, 800]]) {
+      const { context, page, errors } = await taskPage(browser, "permisos", { at: 1000, size });
+      try {
+        const out = await page.evaluate(() => {
+          const name = document.querySelector(".voxel-dialog--wait .voxel-dialog__name");
+          const button = [...document.querySelectorAll(".voxel-dialog--wait button")].find((b) => b.textContent === "Aprobar");
+          const said = name.textContent, top = () => Math.round(button.getBoundingClientRect().top);
+          const now = top();
+          name.textContent = `${said} · ${"Título muy largo de un agente ".repeat(4)}`;
+          const long = top();
+          name.textContent = "Claude";
+          return { said, now, long, short: top() };
+        });
+        expect(out.said === "Claude · ahora · Engineer" && out.now === out.short && out.long === out.short, `${size}: ${JSON.stringify(out)}`);
+        expect(!errors.length, errors.join("; "));
+      } finally { await context.close(); }
+    }
+  },
+  async "p6.back"(browser) {
+    // the relay is the first thing that happens after coming back to the task
+    const { context, page, errors } = await taskPage(browser, "relevo", { at: 0 });
+    try {
+      const other = await page.evaluate(() => document.querySelector("[data-fid^='voxel-edge:']").dataset.fid);
+      await page.click(`[data-fid="${other}"]`);
+      await page.clock.runFor(2500);
+      expect((await taskView(page)).world !== TASK, "no viajó");
+      await page.click(`[data-fid="voxel-edge:${TASK}"]`);
+      await page.clock.runFor(8000);
+      await page.click("#voxel-history-toggle");
+      await page.clock.runFor(300);
+      const lines = await page.evaluate(() => document.querySelector(".voxel-history__list").textContent);
+      expect((await taskView(page)).world === TASK && lines.includes("Ahora sigue Claude."), `historial: ${lines}`);
+      expect(!errors.length, errors.join("; "));
+    } finally { await context.close(); }
+  },
   async "p6.history"(browser) {
     // the history of all its sessions in one, by hour, and what has none says it
     const { context, page, errors } = await taskPage(browser, "largo");
@@ -956,7 +1019,7 @@ Object.assign(cases, {
       await page.clock.runFor(300);
       const lines = await page.evaluate(() => [...document.querySelectorAll(".voxel-history__line")].map((e) => e.textContent));
       const at = (x) => lines.findIndex((l) => l.includes(x));
-      const order = [at("Sin historial de Claude: esa sesión ya no está"), at("Code reviewer"), at("Codex no informa historial"), at("Architect")];
+      const order = [at("Sin historial de Claude: esa sesión ya no está"), at("Sin historial de Claude: esa sesión ya se cerró"), at("Codex no informa historial"), at("Architect")];
       expect(order.every((i) => i >= 0) && order.join() === [...order].sort((a, b) => a - b).join(), `orden ${order}: ${JSON.stringify(lines)}`);
       const hours = lines.map((l) => l.match(/\d\d:\d\d/)?.[0]);
       expect(hours.every(Boolean), `una línea sin hora: ${JSON.stringify(lines)}`);

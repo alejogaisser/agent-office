@@ -41,12 +41,12 @@ import { sessionNames } from "./session-name"; // codex: use display names in th
 import { Store } from "./store";
 import { StoryFeed } from "./story-feed";
 import {
-  arrivals, cornerTrail, isShared, relayText, speakerIsland, speakerRef, taskBar, taskCard, taskDialog, taskRelay, taskWorld, waitKey, waitOf, type Task,
+  arrivals, cornerTrail, isShared, RelayWatch, sameAsked, speakerIsland, speakerRef, taskBar, taskCard, taskDialog, taskRelay, taskWorld, waitOf, type Asked, type Task,
 } from "./task-place";
 import type { CodexLimits, Delta, QuotaSnapshot, QuotaUpdate, ResourceUsage, SessionView } from "./types";
 import { el } from "./ui-kit";
 import { usagePanel } from "./usage-panel";
-import { cornerModel, hhmm, waitDialog, type ChatLine, type CornerModel, type WorldModel } from "./view-models";
+import { cornerModel, hhmm, type ChatLine, type CornerModel, type WorldModel } from "./view-models";
 import { isHidden, setMinimized as setWaitsMinimized, syncWaitClock } from "./waits";
 import type { HudHandlers, RelayEvent } from "./world-api";
 
@@ -202,21 +202,21 @@ function renderHud(): void {
 }
 
 /** The buttons of a request that takes the place of another one ignore a click that was meant for the one before. */
-const guard = new ClickGuard();
+const guard = new ClickGuard((then) => requestAnimationFrame(() => requestAnimationFrame(then)), () => performance.now());
 guard.watch(document, ".voxel-dialog--wait");
 let dialogSig = "";
-/** The wait on screen (`waitKey`): it keeps its place until it is solved. */
-let shownWait: string | null = null;
+/** The request on screen: it keeps its place until it is solved. */
+let shownWait: Asked | null = null;
 /**
  * One wait of the task on screen as a dialog; the options come from the panel. Redraws only when it changed. The answer
  * goes to `waiting`, the session that asked, which may not be the one that has the task (ADR 0038).
  */
 function syncDialog(force = false): void {
   const task = store.selectedTask();
-  const waiting = waitOf(task, panel.cards(), shownWait);
-  shownWait = waiting ? waitKey(waiting) : null;
-  const dialog = task && waiting ? taskDialog(task, waiting, control) : null;
-  guard.show(dialog && waiting ? panel.requestKey(waiting) : null, performance.now());
+  const waiting = waitOf(task, panel.cards(), shownWait, (s) => panel.asked(s));
+  shownWait = waiting ? panel.asked(waiting) : null;
+  const dialog = task && waiting ? taskDialog(task, waiting, control, Date.now()) : null;
+  guard.show(dialog && waiting ? panel.requestKey(waiting) : null);
   const sig = JSON.stringify([dialog, dialog ? waiting?.waitDetail : null, waiting?.wait?.since, panel.choicesSignature()]);
   if (!force && sig === dialogSig) return;
   dialogSig = sig;
@@ -328,33 +328,31 @@ function say(line: ChatLine): void {
 }
 chat.onSpeaker((ref) => world.focus(speakerIsland(store.selectedTask(), ref)));
 
-/** Who had the task on screen when it was last looked at. */
-let heldBy: { taskId: string; session: SessionView } | null = null;
-/** «Ahora sigue Claude.»: once per relay, and only of one that happened on screen (`quiet`: what was there is not news). */
-function sayRelay(t: Task | null, quiet = false): void {
-  if (!t || quiet || heldBy?.taskId !== t.id) {
-    heldBy = t && { taskId: t.id, session: t.holder };
-    return;
-  }
-  const text = relayText(heldBy.session, t);
-  if (!text) return;
+const relayWatch = new RelayWatch();
+/** «Ahora sigue Claude.»: once per relay, and only of one that happened on screen. */
+function sayRelay(t: Task | null): void {
+  const relay = relayWatch.next(t);
+  if (!t || !relay) return;
   // the one that had it says it, and the camera looks at the one that goes on
   const { id } = t.holder;
-  say(feed.addLocal(id, { ...localLine(id, toolLabel(heldBy.session), text), urgent: false }));
-  heldBy = { taskId: t.id, session: t.holder };
+  say(feed.addLocal(id, { ...localLine(id, toolLabel(relay.from), relay.text), urgent: false }));
 }
 
 /** Permissions have no line in the transcript: the UI says «pedí permiso» once per wait, and does not keep it. */
-const permSeen = new Set<string>();
-function sayPermission(s: SessionView, seed: boolean): void {
+const permSeen: Asked[] = [];
+/** `t` is null for what already waited when the window opened: it is not news. */
+function sayPermission(t: Task | null, s: SessionView): void {
   const cs = panel.cards().find((c) => c.id === s.id);
   if (!cs?.wait || cs.wait.reason !== "permission") return;
-  const key = waitKey(cs);
-  if (permSeen.has(key)) return;
-  permSeen.add(key);
-  if (seed) return;
-  const d = waitDialog(cs, control);
-  if (d) say(feed.addLocal(cs.id, feed.permissionLine(cs, d)));
+  const asked = panel.asked(cs);
+  const known = permSeen.findIndex((x) => sameAsked(x, asked));
+  if (known >= 0) {
+    permSeen[known] = asked; // the same one, maybe under a newer hour
+    return;
+  }
+  permSeen.push(asked);
+  const d = t && taskDialog(t, cs, control, Date.now());
+  if (d) chat.say(feed.addLocal(cs.id, feed.permissionLine(cs, d))); // its speaker already says of which session
 }
 
 // ---- the relays: the packets that travel along the links ----
@@ -395,6 +393,7 @@ function selectTask(id: string): void {
   card.close();
   store.select(id);
   refreshAll();
+  relayWatch.see(store.selectedTask()); // whoever takes it from now on is news
   drawHistory();
   void loadHistory();
 }
@@ -494,6 +493,7 @@ function onDeltaMsg(d: Delta): void {
   store.apply(d);
   store.pendingHandoffs = [];
   feed.forget(d.sessionsRemoved);
+  feed.meet(d.sessionsUpserted);
   const task = store.selectedTask();
   const fresh = feed.push(d.story);
   const before = lastWorld;
@@ -506,10 +506,10 @@ function onDeltaMsg(d: Delta): void {
   }
   for (const r of arrivals(before, lastWorld, Date.now())) world.relay(r);
   relays(task, d);
-  for (const s of task.sessions) sayPermission(s, false);
+  for (const s of task.sessions) sayPermission(task, s);
   for (const ev of fresh) {
     const s = task.sessions.find((x) => x.id === ev.sessionId);
-    if (s) say(feed.say(ev, s));
+    if (s) say(feed.say(ev, s, task.toolNames));
   }
   sayRelay(task);
   drawHistory();
@@ -519,9 +519,10 @@ function onDeltaMsg(d: Delta): void {
 async function reloadSnapshot(): Promise<void> {
   store.load(await getSnapshot());
   feed.invalidate();
-  for (const s of store.sessions.values()) sayPermission(s, true); // what already waits is not news
+  feed.meet(store.sessions.values());
+  for (const s of store.sessions.values()) sayPermission(null, s); // what already waits is not news
   refreshAll();
-  sayRelay(store.selectedTask(), true);
+  relayWatch.see(store.selectedTask());
   drawHistory();
   void loadHistory(true);
 }
@@ -533,7 +534,7 @@ async function handleNotifyClick(id: string | null): Promise<void> {
   if (task) {
     closeLayer();
     const waiting = panel.cards().find((c) => c.id === id);
-    if (waiting) shownWait = waitKey(waiting);
+    if (waiting) shownWait = panel.asked(waiting);
     selectTask(task.id);
     syncDialog();
     panel.focusChoices();

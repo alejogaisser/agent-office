@@ -5,6 +5,7 @@ import { ALERT_REASONS, RO_PERM_TEXT, RO_TEXT, withHeldPerms, type ControlUi } f
 import { permSummary } from "./perm-card"; // S21: a one-line command shows the compact card
 import { REASON_LABEL } from "./waits";
 import { sessionName } from "./session-name"; // codex: shared presentation.
+import { askedBy, type Asked } from "./task-place";
 import { el } from "./ui-kit"; // v3: the shared DOM helper.
 
 export interface PanelHandlers {
@@ -70,10 +71,16 @@ export class Panel {
     this.render();
   }
 
+  /** What the session asks: with a permission held, that one is what gets the answer. */
+  asked(s: SessionView): Asked {
+    const held = s.wait?.reason === "permission" ? this.control.permModeFor(s) : null;
+    return askedBy(s, held?.kind === "interactive" ? held.hold.holdId : null);
+  }
+
   /** Tells apart what the dialog asks: another session, another wait, or another permission of the same session. */
   requestKey(s: SessionView): string {
-    const held = s.wait?.reason === "permission" ? this.control.permModeFor(s) : null;
-    return `${s.id}:${held?.kind === "interactive" ? held.hold.holdId : (s.waitToolUseId ?? s.wait?.since ?? 0)}`;
+    const a = this.asked(s);
+    return `${a.sessionId}:${a.holdId ?? a.toolUseId ?? a.since}`;
   }
 
   /** What the dialog's options depend on besides the session: the control's state and the open details. */

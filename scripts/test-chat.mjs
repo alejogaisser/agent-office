@@ -263,8 +263,13 @@ try {
     const t = task([a, cx, c], "c", legs);
     for (const s of [c, a]) await feed.load(s); // in any order
     feed.addLocal("c", { key: "local:x", sessionId: "c", speakerAgentId: "main", roleKey: "main", speaker: "Codex", text: "Codex: Ahora sigue Claude.", time: "ya", live: true });
-    const lines = feed.taskLines(t);
-    eq(lines.map((l) => `${l.time} ${l.sessionId}`).join(), "09:40 gone,10:05 a,10:10 codex:b,10:35 c,10:40 a,10:40 c,ya c");
+    const lines = feed.taskLines(t, AT);
+    eq(lines.slice(0, -1).map((l) => `${l.time} ${l.sessionId}`).join(), "09:40 gone,10:05 a,10:10 codex:b,10:35 c,10:40 a,10:40 c");
+    eq(lines.at(-1).text, "Codex: Ahora sigue Claude.");
+    // looked at another day, each hour says its own
+    const later = AT + 24 * 60 * MIN;
+    eq(feed.taskLines(t, later).slice(0, 2).map((l) => l.time).join(), "01/01 09:40,01/01 10:05");
+    eq(feed.lines(a, later)[0].time, "01/01 10:05", "also in a session alone");
     eq(lines[0].text, "Sin historial de Claude: esa sesión ya no está");
     eq(lines[2].text, "Codex no informa historial");
     ok(lines.every((l) => l.live === false && l.time), "an old line without its hour");
@@ -290,6 +295,70 @@ try {
     feed.push([...both.map((k, i) => told("a-copia", i + 1, 5, k)), told("a-copia", 3, 6), told("a-copia", 4, 9)]);
     const lines = feed.taskLines(task([a, b], b.id, [legOf(a, 0, 6), legOf(b, 7, null)]));
     eq(lines.map((l) => l.key).join(), "a:1,a:2,a:3,a-copia:4", "two launches at once are two");
+  });
+
+  await check("p6-return", async () => {
+    // it closed with 60 events, and the core read it again when it came back: 48, numbered from the first one
+    const events = (n, from) => Array.from({ length: n }, (_, i) => told("a", i + 1, from + i / 10));
+    const live = sess("a", "claude", 0, { storyRev: 60, status: "working" });
+    const t = (s) => task([s, sess("codex:b", "codex", 1)], s.id, []);
+    const seqs = (feed, s) => feed.taskLines(t(s), AT).filter((l) => l.sessionId === "a" && !l.key.startsWith("local")).map((l) => Number(l.key.split(":")[1]));
+    let entries = events(60, 0);
+    const feed = new StoryFeed(async () => entries && { entries, partial: false });
+    feed.meet([live]);
+    await feed.load(live);
+    feed.addLocal("a", { key: "local:kept", sessionId: "a", speakerAgentId: "main", roleKey: "main", speaker: "Claude", text: "Claude: nota", time: "", live: true });
+    entries = null; // the core has it no more
+    feed.meet([{ ...live, status: "closed" }]);
+    entries = events(48, 20);
+    const back = { ...live, storyRev: 49 };
+    feed.meet([back]);
+    eq(feed.push([told("a", 49, 30)]).map((e) => e.seq).join(), "49", "the first thing it does is news");
+    eq(await feed.load(back), true);
+    eq(seqs(feed, back).join(), Array.from({ length: 48 }, (_, i) => i + 1).concat(49).join());
+    ok(feed.taskLines(t(back), AT).some((l) => l.text === "Claude: nota"), "what only this window knows stays");
+    // the same when only the count says it, and nothing when it just goes on
+    entries = events(48, 40);
+    feed.meet([{ ...back, storyRev: 48 }]);
+    eq(feed.push([told("a", 49, 50)]).length, 1);
+    feed.meet([{ ...back, storyRev: 50 }]);
+    eq(feed.push([told("a", 49, 50), told("a", 50, 51)]).map((e) => e.seq).join(), "50");
+    // it left and came back with the window hidden, and has more events than before
+    entries = events(70, 80);
+    const more = { ...back, storyRev: 70 };
+    feed.invalidate();
+    feed.meet([more]);
+    eq(await feed.load(more, true), true);
+    eq([seqs(feed, more).length, feed.taskLines(t(more), AT).find((l) => l.key === "a:1").time].join(), "70,11:20");
+  });
+
+  await check("p6-lost", async () => {
+    // the core answers nothing for a closed one: it is said only if this window did not hear it all
+    const shut = (rev) => sess("a", "claude", 0, { storyRev: rev, status: "closed" });
+    const other = sess("c", "claude", 30);
+    const said = async (heard, rev, o = {}) => {
+      const feed = new StoryFeed(async () => null);
+      feed.push(heard.map((seq) => told("a", seq, seq)));
+      const s = { ...shut(rev), ...o };
+      const changed = await feed.load(s);
+      eq([changed, await feed.load(s, true)].join(), "true,false", "drawn once");
+      return feed.taskLines(task([s, other], "c", [legOf(s, 2, 9), legOf(other, 30, null)]), AT).filter((l) => l.key.startsWith("gap")).map((l) => `${l.time} ${l.text}`).join("|");
+    };
+    eq(await said([], 3), "10:02 Sin historial de Claude: esa sesión ya se cerró");
+    eq(await said([2, 3], 3), "10:02 Historial incompleto de Claude: esa sesión ya se cerró");
+    eq(await said([1, 2, 3], 3), "", "all of it was heard live");
+    eq(await said([], 0), "", "it never said anything");
+    eq(await said([], 3, { status: "working" }), "", "one that goes on may answer later");
+    const long = Array.from({ length: 200 }, (_, i) => 51 + i);
+    eq(await said(long, 250), "", "the core keeps no more than the last ones either");
+    eq(await said(long.slice(1), 250), "10:02 Historial incompleto de Claude: esa sesión ya se cerró");
+    // it answers again, and there is nothing to say
+    let view = null;
+    const feed = new StoryFeed(async () => view);
+    await feed.load(shut(1));
+    view = { entries: [told("a", 1, 5)], partial: false };
+    eq(await feed.load(shut(1), true), true);
+    ok(!feed.taskLines(task([shut(1), other], "c", []), AT).some((l) => l.key.startsWith("gap")));
   });
 
   await check("p6-no-main", () => {

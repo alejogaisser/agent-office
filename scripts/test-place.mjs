@@ -37,7 +37,7 @@ writeFileSync(entry, [
   `export { Store } from ${src("store.ts")};`,
   `export { edgeModel, taskInputs } from ${src("session-edges.ts")};`,
   `export { taskNames } from ${src("session-name.ts")};`,
-  `export { cornerModel, hhmm, islandCard, waitDialog, worldModel } from ${src("view-models.ts")};`,
+  `export { cornerModel, hhmm, islandCard, waitDialog, when, worldModel } from ${src("view-models.ts")};`,
   `export { ControlUi } from ${src("control.ts")};`,
   `export { permDetail, permSummary, visible } from ${src("perm-card.ts")};`,
   `export { Panel } from ${src("panel.ts")};`,
@@ -262,11 +262,11 @@ await check("place.trail", () => {
   const h = (min) => p.hhmm(NOW - min * MIN);
   const both = (legs, holder = CL, o = {}) => opened([codex, claude], [place([codex, claude], holder, legs, o)]).tasks().get(T);
   const relay = both([leg(codex, NOW - 60 * MIN, NOW - 31 * MIN), leg(claude, NOW - 30 * MIN, null, { model: null })]);
-  eq(p.trailRows(relay), [
+  eq(p.trailRows(relay, NOW), [
     { tool: "Codex", model: "gpt-6.2-sol", hours: `${h(60)} – ${h(31)}`, mark: null, partial: false },
     { tool: "Claude", model: "sin dato", hours: `desde ${h(30)}`, mark: "ahora", partial: false },
   ]);
-  eq(p.trailRows(relay, CX).length, 1, "the ones of one session");
+  eq(p.trailRows(relay, NOW, CX).length, 1, "the ones of one session");
   const back = [leg(codex, NOW - 60 * MIN, NOW - 40 * MIN), leg(claude, NOW - 39 * MIN, NOW - 20 * MIN), leg(codex, NOW - 19 * MIN, null)];
   eq(p.trailText(both(back, CX)), "Codex → Claude → Codex");
   eq(p.trailText(both(back, CX), 2), "… → Claude → Codex");
@@ -300,7 +300,7 @@ await check("place.card", () => {
 
 await check("place.no-legs", () => {
   const t = opened([codex, claude], [place([codex, claude], CL)]).tasks().get(T);
-  eq([p.trailText(t), p.trailLine(t), p.trailRows(t)], ["sin dato", "Recorrido: sin dato", []]);
+  eq([p.trailText(t), p.trailLine(t), p.trailRows(t, NOW)], ["sin dato", "Recorrido: sin dato", []]);
   const w = p.taskWorld(t, NOW);
   eq(island(w, REL).tokensText.split(" · ").at(-1), "ahora");
   ok(!w.elapsedText.includes("ahora"));
@@ -310,7 +310,7 @@ await check("place.recovered", () => {
   const gone = leg(codex, NOW - 90 * MIN, NOW - 70 * MIN, { sessionId: "codex:gone", partial: true });
   const t = opened([claude], [place([claude], CL, [gone, leg(claude, NOW - 30 * MIN, null)])]).tasks().get(T);
   eq(p.trailLine(t), "Recorrido: Codex → Claude");
-  eq(p.trailRows(t).map((r) => r.partial), [true, false]);
+  eq(p.trailRows(t, NOW).map((r) => r.partial), [true, false]);
   eq(p.taskWorld(t, NOW).islands.length, 2, "only the agents of the session that is here");
   // a leg without its start says nothing about who worked inside it
   const wide = leg(codex, NOW - 90 * MIN, NOW, { sessionId: "codex:gone", partial: true });
@@ -322,11 +322,11 @@ await check("place.parallel", () => {
   const store = opened([{ ...codex, ...working }, claude], [place([codex, claude], CX, [leg(codex, NOW - 60 * MIN, null), leg(claude, NOW - 30 * MIN, null)])]);
   const t = store.selectedTask();
   eq(p.trailLine(t), "Recorrido: Codex, con Claude a la vez");
-  eq(p.trailRows(t).map((r) => r.mark), ["ahora", "a la vez"]);
+  eq(p.trailRows(t, NOW).map((r) => r.mark), ["ahora", "a la vez"]);
   const w = world(store);
   eq(island(w, REL).tokensText, "1k tokens\nopus-5-5 · a la vez");
   ok(w.elapsedText.endsWith("· ahora"));
-  ok(!texts([w, p.trailRows(t), p.taskCard(t, REL, NOW)]).some((x) => /lanz/i.test(x)), "says that somebody launched it");
+  ok(!texts([w, p.trailRows(t, NOW), p.taskCard(t, REL, NOW)]).some((x) => /lanz/i.test(x)), "says that somebody launched it");
   eq(p.launchedText(t, t.sessions[1]), null);
   // the same once the other one ended
   const over = opened([{ ...codex, ...working }, { ...claude, status: "idle" }], [place([codex, claude], CX, [leg(codex, NOW - 60 * MIN, null), leg(claude, NOW - 30 * MIN, NOW - 20 * MIN)])]);
@@ -453,7 +453,7 @@ async function answer(store, permHolds, button, keep = null) {
   control.status = { state: "on", activatedAt: 0, appStartedAt: 0, holds: [], readOnly: [], permHolds, permReadOnly: [], rev: 1 };
   const panel = new p.Panel(new Node0("div"), store, { onGoClaude: () => {} }, control);
   const waiting = p.waitOf(store.selectedTask(), panel.cards(), keep);
-  const dialog = p.taskDialog(store.selectedTask(), waiting, control);
+  const dialog = p.taskDialog(store.selectedTask(), waiting, control, NOW);
   const host = new Node0("div");
   panel.renderChoices(host, dialog.sessionId);
   sent.length = 0;
@@ -472,7 +472,8 @@ await check("place.perms", async () => {
     for (const holder of [CX, CL]) for (const button of ["approve", "reject"]) {
       const store = opened(pair, [place(pair, holder)]);
       const got = await answer(store, holds, button);
-      const [who, name, id] = a < b ? [CX, "Uno", "perm-cx"] : [CL, "Claude", "perm-cl"];
+      const [who, tool, id] = a < b ? [CX, "Uno", "perm-cx"] : [CL, "Claude", "perm-cl"];
+      const name = `${tool} · ${who === holder ? "ahora" : "a la vez"}`;
       eq(got, { speaker: name, args: ["control_decide", { sessionId: who, holdId: id, allow: button === "approve" }] });
       // solved: now the other one
       store.apply(delta({ sessionsUpserted: [{ ...pair.find((s) => s.id === who), ...working, wait: null, waitDetail: null, agents: [] }] }));
@@ -484,7 +485,7 @@ await check("place.perms", async () => {
   const kid = asks(worker(), t0, "Bash");
   const store = opened([codex, claude, kid], [place([codex, claude, kid], CL)]);
   const got = await answer(store, [hold(CX2, "perm-kid", t0)], "approve");
-  eq(got, { speaker: "Otra", args: ["control_decide", { sessionId: CX2, holdId: "perm-kid", allow: true }] });
+  eq(got, { speaker: "Otra · lo lanzó L-software-engineer", args: ["control_decide", { sessionId: CX2, holdId: "perm-kid", allow: true }] });
 });
 
 // ---- what is asked is read as it is, and no text of a request leaves the dialog ----
@@ -522,11 +523,30 @@ await check("place.wait-order", () => {
   eq(waits.map((s) => s.id), [CL2, CL, CX]);
   const t = store.selectedTask();
   eq(p.waitOf(t, waits, null).id, CL, "the oldest one of this task, never of another");
-  eq(p.waitOf(t, waits, p.waitKey(a)).id, CX, "the one on screen stays under the pointer");
-  eq(p.waitOf(t, waits, p.waitKey({ ...a, wait: { reason: "permission", since: 1 } })).id, CL, "the one on screen was solved");
-  eq(p.waitOf(t, waits, p.waitKey(c)).id, CL, "one of another task is not kept");
+  eq(p.waitOf(t, waits, p.askedBy(a)).id, CX, "the one on screen stays under the pointer");
+  eq(p.waitOf(t, waits, p.askedBy({ ...a, wait: { reason: "permission", since: 1 } })).id, CL, "the one on screen was solved");
+  eq(p.waitOf(t, waits, p.askedBy(c)).id, CL, "one of another task is not kept");
   eq(p.waitOf(t, [c], null), undefined);
   eq(p.waitOf(null, waits, null), undefined);
+  // the hook dates a permission and then the core does it again: the same one stays, though an older one is there
+  const control = new p.ControlUi(() => {});
+  control.status = { state: "on", activatedAt: 0, appStartedAt: 0, holds: [], readOnly: [], permHolds: [hold(CX, "h1", 90)], permReadOnly: [], rev: 1 };
+  const held = opened([codex, b], [place([codex, b], CL)]);
+  const panel = new p.Panel(new Node0("div"), held, { onGoClaude: () => {} }, control);
+  const shown = (keep) => p.waitOf(held.selectedTask(), panel.cards(), keep, (s) => panel.asked(s));
+  eq([shown(null).id, shown(null).wait.since], [CX, 90]);
+  const keep = panel.asked(shown(null)); // on screen, or just chosen from a notice
+  held.apply(delta({ sessionsUpserted: [{ ...codex, ...asks(codex, 500, "Bash"), tool: { ...CLAUDE, label: "Uno" }, agents: [] }] }));
+  eq([shown(null).id, shown(keep).id, shown(keep).wait.since], [CL, CX, 500], "the dialog went to another session with its request alive");
+  // solved, with another one of that session behind it: now the oldest
+  control.status.permHolds = [hold(CX, "h2", 95)];
+  eq(shown(keep).id, CL);
+  // the same words for one without a hold: by its tool use, else by its hour
+  const by = (o) => ({ sessionId: CX, holdId: null, toolUseId: null, since: 5, ...o });
+  for (const [x, y, one] of [
+    [{ toolUseId: "t", since: 1 }, { toolUseId: "t" }, true], [{ toolUseId: "t" }, { toolUseId: "u" }, false], [{}, {}, true], [{}, { since: 6 }, false],
+    [{}, { holdId: "h" }, true], [{ holdId: "h", toolUseId: "t" }, { holdId: "h", toolUseId: "u", since: 9 }, true], [{}, { sessionId: CL }, false],
+  ]) eq(p.sameAsked(by(x), by(y)), one, JSON.stringify([x, y]));
   // a closed one asks for nothing
   eq(opened([{ ...b, ...closed }], [place([b], CL)]).waitingForUser(), []);
 });
@@ -545,18 +565,38 @@ await check("place.dialog", () => {
   const a = asks(claude, NOW, "Bash");
   const shared = opened([codex, a], [place([codex, a], CX)]).selectedTask();
   const alone = opened([{ ...a, placeId: CL }]).selectedTask();
-  const who = (t) => { const d = p.taskDialog(t, a, control); return [d.sessionId, d.speaker, d.speakerAgentId]; };
+  const who = (t) => { const d = p.taskDialog(t, a, control, NOW); return [d.sessionId, d.speaker, d.speakerAgentId]; };
   by(null);
-  eq([who(shared), who(alone)], [[CL, "Claude", `${CL}/main`], [CL, "Claude", `${CL}/main`]]);
+  eq([who(shared), who(alone)], [[CL, "Claude · a la vez", `${CL}/main`], [CL, "Claude", `${CL}/main`]]);
   by("b1"); // two sessions may have an Engineer each
-  eq([who(shared), who(alone)], [[CL, "L-software-engineer · Claude", `${CL}/b1`], [CL, "L-software-engineer", `${CL}/b1`]]);
+  eq([who(shared), who(alone)], [[CL, "Claude · a la vez · L-software-engineer", `${CL}/b1`], [CL, "L-software-engineer", `${CL}/b1`]]);
   by("nadie");
-  eq(who(shared)[1], "Claude", "one that is not here: the tool speaks");
-  eq(p.taskDialog(shared, claude, control), null, "it asks for nothing");
+  eq(who(shared)[1], "Claude · a la vez", "one that is not here: the tool speaks");
+  eq(p.taskDialog(shared, claude, control, NOW), null, "it asks for nothing");
+  // two of the same tool: which one asks, with nothing that an AI wrote
+  const titled = agent("b1", role("general-purpose", "general"), { description: "Codex · ahora", activity: "writing" });
+  const first = asks({ ...claude, agents: [claude.agents[0], titled] }, NOW, "Bash");
+  const second = asks(within(T, session(CL2, CLAUDE, NOW - 20 * MIN, working)), NOW, "Bash");
+  const third = { ...second, id: "s3" };
+  const names = (list, t) => list.map((s) => p.taskDialog(t, s, control, NOW).speaker);
+  const pairs = (list, places) => names(list, opened(list, places).selectedTask());
+  control.status.permHolds = [];
+  eq(pairs([first, second], [place([first, second], CL)]), ["Claude · ahora", "Claude · a la vez"]);
+  const kid = launchedBy(CL, "main", second), kid2 = launchedBy(CL, "main", third), sub = launchedBy(CL, "b1", second);
+  eq(pairs([first, kid], [place([first, kid], CL)]), ["Claude · ahora", "Claude · lo lanzó Main"]);
+  eq(pairs([first, sub], [place([first, sub], CL)])[1], "Claude · lo lanzó L-general-purpose", "the role of who launched it, not its title");
+  const h = p.hhmm(second.startedAt);
+  eq(pairs([first, kid, kid2], [place([first, kid, kid2], CL)]).slice(1), [`Claude · lo lanzó Main, ${h} (1)`, `Claude · lo lanzó Main, ${h} (2)`]);
+  const late = { ...kid2, startedAt: NOW - 5 * MIN };
+  eq(pairs([first, kid, late], [place([first, kid, late], CL)])[2], `Claude · lo lanzó Main, ${p.hhmm(late.startedAt)}`);
+  // the title of an agent goes after who asks, and none of these says the title of the session
+  by("b1");
+  eq(pairs([first, second], [place([first, second], CL)])[0], "Claude · ahora · Codex · ahora");
+  ok(!pairs([first, kid, kid2], [place([first, kid, kid2], CL)]).some((x) => x.includes("PRIV")));
   // a session that came without its Main speaks with the name of its tool
   by(null);
-  eq(p.taskDialog(alone, { ...a, agents: [] }, control).speaker, "Claude");
-  eq(p.taskDialog(alone, { ...a, agents: [], tool: undefined }, control).speaker, "Herramienta sin identificar");
+  eq(p.taskDialog(alone, { ...a, agents: [] }, control, NOW).speaker, "Claude");
+  eq(p.taskDialog(alone, { ...a, agents: [], tool: undefined }, control, NOW).speaker, "Herramienta sin identificar");
 });
 
 await check("place.request", () => {
@@ -574,28 +614,146 @@ await check("place.request", () => {
   ok(panel.requestKey(asks(codex, 5, "Bash")) !== at(5), "another session");
 });
 
-// The clock is the one of the caller; test:card tries it with the pointer and the keys
+// ---- an agent does not pass for the tool of another session ----
+await check("place.names", () => {
+  const posing = (description) => ({ ...claude, agents: [claude.agents[0], agent("g1", role("general-purpose", "general"), { description, activity: "writing" })] });
+  const name = (store, id = `@${CL}/role:general-purpose`) => island(world(store), id)?.name;
+  const near = (s, ...others) => opened([codex, s, ...others], [place([codex, s], CX)]);
+  eq(name(near(posing("Medir el arranque"))), "Medir el arranque");
+  for (const title of ["Codex", " codex. ", "CÓDEX".normalize("NFC").replace("Ó", "O")]) eq(name(near(posing(title))), "L-general-purpose", title);
+  // whatever the tool is called, and also when it is of another task
+  const s = posing("Otra");
+  eq(name(near(s)), "Otra", "no session of it is here");
+  const elsewhere = near(s, { ...lone, tool: OTHER });
+  elsewhere.select(T);
+  eq(name(elsewhere), "L-general-purpose");
+  const t = elsewhere.selectedTask();
+  eq(p.taskCard(t, `@${CL}/role:general-purpose`, NOW).title, "L-general-purpose");
+  const control = new p.ControlUi(() => {});
+  control.status = { state: "on", activatedAt: 0, appStartedAt: 0, holds: [], readOnly: [], permHolds: [{ ...hold(CL, "h", 1), agentId: "g1" }], permReadOnly: [], rev: 1 };
+  eq(p.taskDialog(t, asks(s, 1, "Bash"), control, NOW).speaker, "Claude · a la vez · L-general-purpose");
+});
+
+// ---- who has the task ----
+await check("place.relay-watch", () => {
+  const w = new p.RelayWatch();
+  const at = (holder, o = {}) => opened([codex, { ...claude, ...o }], [place([codex, claude], holder)]).selectedTask();
+  eq(w.next(at(CX)), null, "what was there is not news");
+  eq(w.next(at(CL)).text, "Ahora sigue Claude.");
+  eq(w.next(at(CL)), null, "once");
+  // it came on screen with one session, and the first delta is the relay
+  const other = opened([lone]).selectedTask();
+  w.see(other);
+  w.see(at(CX));
+  const relay = w.next(at(CL));
+  eq([relay.from.id, relay.text], [CX, "Ahora sigue Claude."]);
+  // the new one is not at it yet: it is said when it is
+  w.see(at(CX));
+  eq(w.next(at(CL, { status: "idle" })), null);
+  eq(w.next(at(CL)).text, "Ahora sigue Claude.");
+  eq([w.next(null), w.next(at(CL))], [null, null]);
+});
+
+// ---- an hour of another day ----
+await check("place.days", () => {
+  const day = 24 * 60 * MIN;
+  const noon = new Date(2026, 11, 23, 12, 0).getTime();
+  eq([p.when(noon, noon + MIN), p.when(noon - day, noon), p.when(NaN, noon)], ["12:00", "22/12 12:00", "-"]);
+  const legs = [leg(codex, noon - 2 * day, noon - 2 * day + 13 * MIN), leg(codex, noon - day, noon - MIN), leg(claude, noon - MIN, null), leg(claude, noon - day, null)];
+  const t = opened([codex, claude], [place([codex, claude], CL, legs)]).selectedTask();
+  eq(p.trailRows(t, noon).map((r) => r.hours), ["21/12 12:00 – 12:13", "22/12 12:00 – 23/12 11:59", "desde 11:59", "desde 22/12 12:00"]);
+  eq(p.taskCard(t, "main", noon).place.legs[0].hours, "21/12 12:00 – 12:13");
+  const old = opened([{ ...lone, agents: [agent("main"), agent("a", role("Explore", "general"), { startedAt: noon - day })] }]).selectedTask();
+  ok(p.taskCard(old, "role:Explore", noon).agents[0].head.startsWith("22/12 12:00 · "));
+  ok(p.taskCard(old, "role:Explore", noon - day + MIN).agents[0].head.startsWith("12:00 · "));
+});
+
+// test:card tries it with the pointer and the keys
 await check("place.guard", () => {
   const { GUARD_MS, GONE_MS } = p;
-  const g = new p.ClickGuard();
-  g.show(null, 0);
-  g.show("a", 10);
+  let now = 0, paints = [];
+  const paint = () => { for (const then of paints.splice(0)) then(); };
+  const fresh = () => { paints = []; return new p.ClickGuard((then) => paints.push(then), () => now); };
+  const show = (g, key, at) => { now = at; g.show(key); };
+  let g = fresh();
+  show(g, null, 0);
+  show(g, "a", 10);
   ok(!g.blocks(10), "the first one takes nobody's place");
-  g.show("a", 5000);
+  show(g, "a", 5000);
   ok(!g.blocks(5000), "the same one drawn again");
-  g.show("b", 6000);
-  ok(g.blocks(6000) && g.blocks(6000 + GUARD_MS - 1) && !g.blocks(6000 + GUARD_MS));
+  show(g, "b", 6000);
+  ok(g.blocks(9000), "not painted yet: nobody read it");
+  now = 9000;
+  paint();
+  ok(g.blocks(9000 + GUARD_MS - 1) && !g.blocks(9000 + GUARD_MS), "it counts from the paint");
   // it left, and the next one came in another delta
-  g.show(null, 10_000);
-  g.show("c", 10_000 + GONE_MS - 1);
-  ok(g.blocks(10_000 + GONE_MS));
-  g.show(null, 20_000);
-  g.show("d", 20_000 + GONE_MS);
+  show(g, null, 10_000);
+  show(g, "c", 10_000 + GONE_MS - 1);
+  ok(g.blocks(1e9));
+  paint();
+  show(g, null, 20_000);
+  show(g, "d", 20_000 + GONE_MS);
   ok(!g.blocks(20_000 + GONE_MS), "long after, nobody was about to click");
-  // one after the other: each one counts from its own change
-  g.show("e", 30_000);
-  g.show("f", 30_000 + GUARD_MS - 1);
-  ok(g.blocks(30_000 + GUARD_MS));
+  // one after the other: the paint of the first does not count for the second
+  show(g, "e", 30_000);
+  const [first] = paints.splice(0);
+  show(g, "f", 30_010);
+  first();
+  ok(g.blocks(1e9), "the paint of one that is gone");
+  paint();
+  ok(!g.blocks(30_010 + GUARD_MS));
+
+  // the events, as the page gives them: a press, and the click it ends in, each with its own hour
+  class Element0 { constructor(inside = true) { this.inside = inside; } closest(sel) { return sel === "button" || this.inside ? this : null; } }
+  class Key0 { constructor(o) { Object.assign(this, { repeat: false, key: "" }, o); } }
+  Object.assign(globalThis, { Element: Element0, KeyboardEvent: Key0 });
+  const on = {};
+  const send = (type, at, o = {}) => {
+    let dropped = false;
+    const e = Object.assign(type === "keydown" ? new Key0(o) : { ...o }, { type, timeStamp: at, target: o.target ?? new Element0(), preventDefault() {}, stopImmediatePropagation() { dropped = true; } });
+    for (const fn of on[type] ?? []) fn(e);
+    return !dropped;
+  };
+  const start = () => {
+    for (const k of Object.keys(on)) delete on[k];
+    g = fresh();
+    g.watch({ addEventListener: (type, fn) => (on[type] ??= []).push(fn) }, ".x");
+    show(g, "old", 0);
+    show(g, "new", 10_000);
+  };
+  // pressed at 100 ms and let go at 750, by pointer and by key
+  for (const [type, o] of [["pointerdown", {}], ["keydown", { key: " " }]]) {
+    start();
+    paint();
+    send(type, 10_100, o);
+    ok(!send("click", 10_750), `${type}: a press from before the limit`);
+    send(type, 10_800, o);
+    ok(send("click", 10_850), `${type}: the next one is good`);
+  }
+  // the page was stuck 900 ms before it could paint: the press made meanwhile is heard later
+  start();
+  now = 10_900;
+  paint();
+  send("pointerdown", 10_300);
+  ok(!send("click", 10_350), "made before anything was painted");
+  send("pointerdown", 11_500);
+  ok(!send("click", 11_590), "700 ms after the change, but not of having it in sight");
+  send("pointerdown", 11_600);
+  ok(send("click", 11_650));
+  // a press from before the change, let go long after; a click without a press; one outside the dialog
+  start();
+  paint();
+  send("pointerdown", 9_990);
+  ok(!send("click", 60_000));
+  ok(send("click", 61_000));
+  start();
+  ok(!send("click", 10_001) && send("click", 10_002, { target: new Element0(false) }));
+  // a key held down repeats: none of those presses a button, and its hour is the one of the first
+  start();
+  paint();
+  send("keydown", 10_100, { key: "Enter" });
+  ok(!send("keydown", 10_900, { key: "Enter", repeat: true }));
+  ok(!send("click", 10_901));
 });
 
 // ---- a core without tasks, or a session alone: as before ----
@@ -707,7 +865,7 @@ await check("place.random", () => {
           ok(w.islands.every((i) => ids.has(i.parentId)), `${why}: an island hangs from nothing`);
         }
         return {
-          tasks: tasks.map((t) => [t.id, t.known, t.holder.id, t.center.id, t.sessions.map((s) => s.id), [...t.launched].sort(), p.trailRows(t), p.trailText(t)]),
+          tasks: tasks.map((t) => [t.id, t.known, t.holder.id, t.center.id, t.sessions.map((s) => s.id), [...t.launched].sort(), p.trailRows(t, NOW), p.trailText(t)]),
           worlds: tasks.map((t) => p.taskWorld(t, NOW)),
           edges: p.edgeModel(p.taskInputs(tasks), live.selectedTaskId),
           bar: p.taskBar(tasks, live.selectedTaskId, NOW),
@@ -726,19 +884,21 @@ const CATALOGUE = [
   ...["architect", "engineer", "test-engineer", "code-reviewer", "debugger", "security-reviewer"].map((k) => role(`software-${k}`)),
   ...["Explore", "general-purpose", "Plan", "otro:tester"].map((k) => role(k, "general")), role("product-discovery", "product"), role("content-scout", "content"),
 ];
+/** With the team whose hub the sessions of a task share (`RELAY_TEAM`). */
+const WITH_GAME = [...CATALOGUE, role("game-designer", "game"), role("game-programmer", "game")];
 /** Sessions of `size` agents with different roles, taken at random. */
-function crowd(count, size, seed) {
+function crowd(count, size, seed, catalogue = CATALOGUE) {
   const next = random(seed);
   return [CX, CL, CX2].slice(0, count).map((id, i) => {
-    const roles = CATALOGUE.map((r) => [next(), r]).sort((a, b) => a[0] - b[0]).slice(0, size);
+    const roles = catalogue.map((r) => [next(), r]).sort((a, b) => a[0] - b[0]).slice(0, size);
     const start = NOW - (90 - i * 30) * MIN;
     return within(T, session(id, i % 2 ? CLAUDE : CODEX, start, {}, roles.map(([, r], k) => agent(`a${k}`, r, { startedAt: start + (k + 1) * MIN }))));
   });
 }
 const SEEDS = 20;
 await check("place.layout", () => {
-  for (const [count, size] of [[2, 3], [2, 5], [2, 8], [3, 3], [3, 5]]) for (let seed = 1; seed <= SEEDS; seed++) {
-    const list = crowd(count, size, seed);
+  for (const roles of [CATALOGUE, WITH_GAME]) for (const [count, size] of [[2, 3], [2, 5], [2, 8], [3, 3], [3, 5]]) for (let seed = 1; seed <= SEEDS; seed++) {
+    const list = crowd(count, size, seed, roles);
     const cross = crossings(layOut(world(opened(list, [place(list, list.at(-1).id)]))));
     eq(cross, [], `${count} sesiones de ${size}, semilla ${seed}`);
   }
@@ -747,8 +907,9 @@ await check("place.layout", () => {
 
 // The same places while they fill, agent by agent: what is placed does not move, so the last ones take what is left.
 await check("place.layout-grown", () => {
-  for (const [count, size] of [[2, 5], [3, 5], [2, 8]]) for (let seed = 1; seed <= SEEDS; seed++) {
-    const list = crowd(count, size, seed);
+  let tight = 0;
+  for (const roles of [CATALOGUE, WITH_GAME]) for (const [count, size] of [[2, 5], [3, 5], [2, 8]]) for (let seed = 1; seed <= SEEDS; seed++) {
+    const list = crowd(count, size, seed, roles);
     const store = opened([{ ...list[0], agents: list[0].agents.slice(0, 1) }], [place([list[0]], CX)]);
     const islands = new Map();
     for (let i = 0; i < count; i++) for (let k = 0; k <= size; k++) {
@@ -757,9 +918,13 @@ await check("place.layout-grown", () => {
       const now = spots(layOut(world(store), islands));
       for (const id of Object.keys(was)) eq(now[id], was[id], `${id} moved`);
     }
-    eq(crossings(islands), [], `${count} sesiones de ${size}, semilla ${seed}`);
+    const cross = crossings(islands);
+    // agents of that team take room on the hub of the sessions: a few bridges may cross until the task is opened again
+    if (roles === CATALOGUE) eq(cross, [], `${count} sesiones de ${size}, semilla ${seed}`);
+    else ok(cross.length <= 3, `${count} sesiones de ${size}, semilla ${seed}: ${cross.join("; ")}`);
+    tight += Number(cross.length > 0);
   }
-  return `${SEEDS} mezclas de roles por tamaño`;
+  return `con roles de game, ${tight} de ${3 * SEEDS} mezclas con algún cruce; sin ellos, ninguna`;
 });
 
 await check("place.privacy", () => {
@@ -768,7 +933,7 @@ await check("place.privacy", () => {
   store.select(T);
   const t = store.selectedTask();
   const w = world(store);
-  const shown = texts([w, p.trailRows(t), p.trailLine(t), p.taskBar(store.tasks().values(), T, NOW), p.edgeModel(p.taskInputs(store.tasks().values()), T),
+  const shown = texts([w, p.trailRows(t, NOW), p.trailLine(t), p.taskBar(store.tasks().values(), T, NOW), p.edgeModel(p.taskInputs(store.tasks().values()), T),
     [w.main, ...w.islands].map((i) => p.taskCard(t, i.agentId, NOW))]).join(" | ");
   for (const bad of ["PRIV-", "codex:", CL, CX2.slice(6), "task:", "proj:"]) ok(!shown.includes(bad), `shows ${bad}`);
 });
