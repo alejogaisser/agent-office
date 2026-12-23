@@ -23,7 +23,7 @@ const MAX_CLAIMS: usize = 256;
 const MAX_CALL_ID: usize = 200;
 
 /// The id Orca gave to a message: 13 digits with its hour and 32 hexadecimal ones. Its `Debug` does not say it.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Mark {
     at: i64,
     rest: u128,
@@ -98,7 +98,8 @@ fn mark_of(object: &str) -> Option<Mark> {
 }
 
 /// The marks in the output of a command: the ones of the JSON objects that begin a line. An object inside another
-/// one or in the middle of a text does not count, and neither does one that was cut.
+/// value or in the middle of a text does not count, and neither does one that was cut. If it is not clear whether
+/// something is still open, nothing else is read.
 pub fn marks(output: &str) -> Vec<Mark> {
     let mut end = output.len().min(MAX_OUTPUT);
     while !output.is_char_boundary(end) {
@@ -111,21 +112,29 @@ pub fn marks(output: &str) -> Vec<Mark> {
     }
     let mut broken = 0;
     while found.len() < MAX_MARKS && broken < MAX_BROKEN {
-        if rest.starts_with('{') {
-            let mut objects = serde_json::Deserializer::from_str(rest).into_iter::<IgnoredAny>();
-            match objects.next() {
+        if rest.starts_with(['{', '[']) {
+            let mut values = serde_json::Deserializer::from_str(rest).into_iter::<IgnoredAny>();
+            match values.next() {
                 Some(Ok(_)) => {
-                    let (object, after) = rest.split_at(objects.byte_offset());
-                    found.extend(mark_of(object).filter(|mark| !found.contains(mark)));
+                    let (value, after) = rest.split_at(values.byte_offset());
+                    // what follows says that it was a part of something that began in the middle of a line
+                    let alone = !after.trim_start().starts_with([',', ']', '}']);
+                    if alone && value.starts_with('{') {
+                        found.extend(mark_of(value).filter(|mark| !found.contains(mark)));
+                    }
                     rest = after;
-                    continue;
                 }
-                // it never ends: whatever follows is a part of it
-                Some(Err(err)) if err.is_eof() => break,
-                _ => broken += 1,
+                // it never ends, or it breaks further down: whatever follows can be a part of it
+                Some(Err(err)) if err.is_eof() || err.line() > 1 => break,
+                _ if rest.starts_with('{') => broken += 1,
+                // a text such as `[12:00] …`
+                _ => {}
             }
         }
-        let Some((_, next)) = rest.split_once('\n') else { break };
+        let Some((line, next)) = rest.split_once('\n') else { break };
+        if line.trim_end().ends_with(['{', '[', ',']) {
+            break;
+        }
         rest = next;
     }
     found

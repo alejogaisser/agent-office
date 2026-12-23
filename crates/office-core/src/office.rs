@@ -18,6 +18,7 @@ use crate::tasks::{SubStep, TaskBoard};
 use crate::timeline::{self, Timeline};
 use crate::tool::{clean_model, Informs, ToolView, CLAUDE_ID};
 use serde::Deserialize;
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -77,6 +78,8 @@ struct Sub {
     bg_shape: bool,
     /// Not read (old and finished): times come from the file, tokens are unknown until hydrated.
     skipped: bool,
+    /// When its file was created, read at its first launch.
+    born: OnceCell<Option<i64>>,
 }
 
 /// How a subagent file is read when it is added.
@@ -146,6 +149,8 @@ struct Session {
     head_cwd: Option<String>,
     /// The agents that Main or a subagent launched through Orca.
     launches: Launches,
+    /// When the file of Main was created, read at its first launch.
+    born: OnceCell<Option<i64>>,
 }
 
 /// First `cwd` of a transcript, within its first `max` bytes.
@@ -555,6 +560,17 @@ impl Session {
         self.timeline.view(&self.id, &cwd, &label_of, from, new_since)
     }
 
+    /// Whether a line of that hour was written by this agent. A session made as a copy of another one brings its lines
+    /// with their hours, which are older than its file. Without the hour of the file nothing is known.
+    fn wrote(&self, agent: &str, ts: i64) -> bool {
+        let (born, path) = match self.subs.get(agent) {
+            Some(sub) => (&sub.born, &sub.tail.path),
+            None if agent == "main" => (&self.born, &self.main_tail.path),
+            None => return false,
+        };
+        born.get_or_init(|| created_ms(path)).is_some_and(|born| born <= ts)
+    }
+
     fn on_event(&mut self, agent: &str, ev: &LineEvent, now: i64) {
         // «Async agent launched…» is the acknowledgement of a launch that went to the background, not a report:
         // settle that before the timeline and the story look at the result.
@@ -639,7 +655,11 @@ impl Session {
                 clamp(*ts),
             ),
             LineEvent::TaskCreated { tool_use_id, task_id } => self.tasks.created(tool_use_id, task_id, now),
-            LineEvent::LaunchCall { tool_use_id, ts } => self.launches.call(agent, tool_use_id, *ts),
+            LineEvent::LaunchCall { tool_use_id, ts } => {
+                if self.wrote(agent, *ts) {
+                    self.launches.call(agent, tool_use_id, *ts);
+                }
+            }
             LineEvent::LaunchMarks { tool_use_id, marks, ts } => self.launches.answer(agent, tool_use_id, *ts, marks),
             LineEvent::ResultText { tool_use_id, first_line, .. } => {
                 self.tasks.result_text(tool_use_id, first_line, now)
@@ -716,6 +736,7 @@ impl Session {
             tl_truncated,
             bg_shape: false,
             skipped: mode == SubRead::Skip,
+            born: OnceCell::new(),
         };
         if let Some(mp) = &sf.meta_path {
             apply_meta(&mut sub, mp);
@@ -1668,6 +1689,7 @@ impl Office {
             blocked: false,
             head_cwd: None,
             launches: Launches::default(),
+            born: OnceCell::new(),
         };
         if s.tl_truncated {
             s.turns.set_partial();

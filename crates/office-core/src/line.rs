@@ -386,6 +386,8 @@ struct Output {
 
 impl Output {
     fn of(s: &str) -> Self {
+        #[cfg(test)]
+        tests::LOOKED.with(|looked| looked.set(looked.get() + 1));
         Self { first_line: first_line_of(s), marks: launch::marks(s) }
     }
 }
@@ -410,17 +412,15 @@ impl ResultFirst {
 }
 
 fn first_text_block<'de, A: SeqAccess<'de>>(mut seq: A) -> Result<ResultFirst, A::Error> {
-    let mut found: Option<Output> = None;
     while let Some(b) = seq.next_element::<Lenient<TextBlock>>()? {
-        if found.is_none() {
-            if let Some(b) = b.0 {
-                if b.ty.as_deref() == Some("text") {
-                    found = b.text.filter(|text| text.first_line.is_some());
-                }
-            }
+        let text = b.0.filter(|b| b.ty.as_deref() == Some("text")).and_then(|b| b.text);
+        if let Some(text) = text.filter(|text| text.first_line.is_some()) {
+            // the rest is not looked at
+            skip_seq::<_, ()>(seq)?;
+            return Ok(ResultFirst(text));
         }
     }
-    Ok(ResultFirst(found.unwrap_or_default()))
+    Ok(ResultFirst::default())
 }
 
 lenient_text!(ResultFirst, first_text_block);
@@ -1108,4 +1108,26 @@ pub(crate) fn parse_quota_line(bytes: &[u8]) -> Option<QuotaEvent> {
         .and_then(crate::flow::model_name).map(str::to_owned);
     let launches = message.content;
     Some(QuotaEvent::Activity { id, sample: crate::quota::Activity { at, usage }, model, launches })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    thread_local! {
+        /// Texts of results that were looked at.
+        pub(super) static LOOKED: Cell<usize> = const { Cell::new(0) };
+    }
+
+    #[test]
+    fn a_result_is_looked_at_up_to_its_first_text() {
+        let text = |text: &str| serde_json::json!({"type": "text", "text": text});
+        let blocks = [vec![text(" "), text("el primero")], vec![text("otro"); 50]].concat();
+        let row = serde_json::json!({"type": "user", "timestamp": "2026-12-22T20:02:00Z",
+            "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": blocks}]}});
+        let events = parse_line(row.to_string().as_bytes()).unwrap();
+        assert!(events.iter().any(|event| matches!(event, LineEvent::ResultText { first_line, .. } if first_line == "el primero")));
+        assert_eq!(LOOKED.with(Cell::get), 2);
+    }
 }

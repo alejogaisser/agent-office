@@ -35,6 +35,8 @@ pub const MAX_COPIES: usize = 6;
 const MAX_TRAIL: usize = 32;
 /// Sessions whose place is remembered after they leave the app.
 const MAX_SPOTS: usize = 512;
+/// Marks whose launcher and session are remembered.
+const MAX_PROOFS: usize = 4_096;
 /// How far from the launch a session may begin for its mark to be asked for again.
 const LAUNCH_NEAR_MS: i64 = 10 * 60_000;
 
@@ -760,12 +762,62 @@ fn root<'a>(links: &'a Links, mut id: &'a str) -> &'a str {
     id
 }
 
+/// Who had something since the app started.
+#[derive(Default)]
+enum Who<T> {
+    #[default]
+    Nobody,
+    One(T),
+    Many,
+}
+
+impl<T: PartialEq> Who<T> {
+    fn add(&mut self, who: T) {
+        match self {
+            Who::Nobody => *self = Who::One(who),
+            Who::One(known) if *known == who => {}
+            _ => *self = Who::Many,
+        }
+    }
+}
+
+/// What is known of a mark: the call that got it, with its session, and the session it began.
+#[derive(Default)]
+struct Proof {
+    call: Who<(String, Claim)>,
+    first: Who<String>,
+}
+
+/// The marks that were seen, also of sessions that are gone: one that two ever had proves nothing any more, even if
+/// only one of them is left. Past `MAX_PROOFS` the oldest one goes, and it joins nobody: read again it is still the
+/// oldest, so it goes again.
+#[derive(Default)]
+struct Proofs(BTreeMap<Mark, Proof>);
+
+impl Proofs {
+    fn note(&mut self, mark: Mark, add: impl FnOnce(&mut Proof)) {
+        add(self.0.entry(mark).or_default());
+        if self.0.len() > MAX_PROOFS {
+            self.0.pop_first();
+        }
+    }
+
+    /// The only call that got the mark, if it began a single session.
+    fn launcher(&self, mark: Mark) -> Option<&(String, Claim)> {
+        match self.0.get(&mark)? {
+            Proof { call: Who::One(call), first: Who::One(_) } => Some(call),
+            _ => None,
+        }
+    }
+}
+
 /// Every session of the app and the place where it belongs. It sees each delta on its way to the window.
 pub struct Book {
     disk: Box<dyn Disk>,
     home: Option<Route>,
     members: BTreeMap<String, Member>,
     links: Links,
+    proofs: Proofs,
     tasks: BTreeMap<String, Task>,
     /// What was found for each session, oldest first. A worktree deleted afterwards changes nothing.
     spots: HashMap<String, Spot>,
@@ -779,6 +831,7 @@ impl Book {
             home: home.and_then(Path::to_str).and_then(Route::absolute),
             members: BTreeMap::new(),
             links: Links::new(),
+            proofs: Proofs::default(),
             tasks: BTreeMap::new(),
             spots: HashMap::new(),
             spot_order: VecDeque::new(),
@@ -1012,7 +1065,15 @@ impl Book {
     /// Asks the reader about a session with news.
     fn refresh(&mut self, id: &str, readers: &dyn Readers) {
         let Some(member) = self.members.get_mut(id) else { return };
-        member.trace = readers.trace(id);
+        let old = std::mem::replace(&mut member.trace, readers.trace(id));
+        if !Arc::ptr_eq(&old.launches, &member.trace.launches) {
+            for claim in member.trace.launches.iter() {
+                self.proofs.note(claim.mark, |proof| proof.call.add((id.to_owned(), claim.clone())));
+            }
+        }
+        if let Some(mark) = member.trace.mark.filter(|mark| old.mark != Some(*mark)) {
+            self.proofs.note(mark, |proof| proof.first.add(id.to_owned()));
+        }
         if member.spot.is_none() {
             member.spot = self.spots.get(id).cloned();
         }
@@ -1046,35 +1107,23 @@ impl Book {
             let near = |mark: &Mark| member.view.started_at.abs_diff(mark.at()) <= LAUNCH_NEAR_MS as u64;
             if member.here == Here::Live && member.trace.mark.is_none() && !news.contains(id) && missing.iter().any(near) {
                 member.trace.mark = readers.trace(id).mark;
+                if let Some(mark) = member.trace.mark {
+                    self.proofs.note(mark, |proof| proof.first.add(id.clone()));
+                }
             }
         }
     }
 
-    /// Who launched whom: the mark of the first message of a single session is the one that a single call got. It
-    /// depends only on what there is now, never on what arrived first.
+    /// Who launched whom: the mark of the first message of a single session is the one that a single call got. Both the
+    /// one that launched and its call have to be here still.
     fn find_links(&self) -> Links {
-        // nothing once a second one says the same
-        let mut calls: HashMap<Mark, Option<(&str, &str)>> = HashMap::new();
-        for (id, member) in &self.members {
-            for claim in member.trace.launches.iter() {
-                calls.entry(claim.mark).and_modify(|call| *call = None).or_insert(Some((id, &claim.agent)));
-            }
-        }
         let mut links = Links::new();
-        if calls.is_empty() {
-            return links;
-        }
-        let mut firsts: HashMap<Mark, Option<&str>> = HashMap::new();
         for (id, member) in &self.members {
-            if let Some(mark) = member.trace.mark {
-                firsts.entry(mark).and_modify(|first| *first = None).or_insert(Some(id));
-            }
-        }
-        for (mark, first) in firsts {
-            let (Some(id), Some(Some((session, agent)))) = (first, calls.get(&mark)) else { continue };
+            let Some((session, claim)) = member.trace.mark.and_then(|mark| self.proofs.launcher(mark)) else { continue };
             // one of the trail is not on screen: nothing can hang from it
-            if self.members[*session].here != Here::Trail {
-                links.insert(id.to_owned(), LaunchedBy { session_id: session.to_string(), agent_id: agent.to_string() });
+            let launcher = self.members.get(session).filter(|launcher| launcher.here != Here::Trail);
+            if launcher.is_some_and(|launcher| launcher.trace.launches.contains(claim)) {
+                links.insert(id.clone(), LaunchedBy { session_id: session.clone(), agent_id: claim.agent.clone() });
             }
         }
         let circles: Vec<String> = links.keys().filter(|id| in_circle(&links, id)).cloned().collect();
@@ -1262,8 +1311,9 @@ impl Book {
         }
     }
 
-    /// Keeps the closed sessions of a task within bounds: the first session never goes, and the oldest go first. One
-    /// with agents that it launched on screen stays while they do, and a launched one leaves no trail.
+    /// Keeps the closed sessions of a task within bounds: the first session never goes, the launched ones go before
+    /// the ones of the task, and the oldest go first. One with agents that it launched on screen stays while they do, and
+    /// a launched one leaves no trail.
     fn trim(&mut self, place: &str, cut: i64, delta: &mut Delta) {
         let Some(task) = self.tasks.get_mut(place) else { return };
         loop {
@@ -1273,7 +1323,11 @@ impl Book {
             let holds = |id: &str| task.members.iter().any(|other| self.links.get(other).is_some_and(|by| by.session_id == id));
             let oldest = |here: Here| {
                 let others = of(here).filter(|member| Some(&member.view.id) != first && !holds(&member.view.id));
-                others.min_by_key(|member| (member.view.last_activity_at, &member.view.id)).map(|m| m.view.id.clone())
+                let order = |member: &&Member| {
+                    let own = !self.links.contains_key(&member.view.id);
+                    (own, member.view.last_activity_at, member.view.id.clone())
+                };
+                others.min_by_key(order).map(|member| member.view.id.clone())
             };
             let extra = (of(Here::Copy).count() > MAX_COPIES).then(|| oldest(Here::Copy)).flatten();
             if let Some(id) = extra {

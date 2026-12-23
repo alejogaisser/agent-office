@@ -135,6 +135,19 @@ impl Case {
     }
 }
 
+/// Sets when a file was created: the one of the test is made now, and the hours of its lines are invented.
+fn born(path: &Path, at: i64) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileTimesExt;
+        let at = std::time::UNIX_EPOCH + std::time::Duration::from_millis(at as u64);
+        let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+        file.set_times(std::fs::FileTimes::new().set_created(at)).unwrap();
+    }
+    #[cfg(not(windows))]
+    let _ = (path, at);
+}
+
 struct Dead;
 
 impl ProcessProbe for Dead {
@@ -180,6 +193,7 @@ impl World {
     fn write(&self, path: &Path, rows: Vec<Value>) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, rows.iter().map(|row| format!("{row}\n")).collect::<String>()).unwrap();
+        born(path, T - 2 * MIN);
         filetime::set_file_mtime(path, filetime::FileTime::from_unix_time(T / 1_000 + 9, 0)).unwrap();
     }
 
@@ -187,6 +201,12 @@ impl World {
         let first = json!({"type": "user", "timestamp": ts(-MIN), "cwd": self.root.join(folder), "gitBranch": "alejo/una",
             "message": {"role": "user", "content": "PRIV-PEDIDO"}});
         self.write(&self.root.join(format!("claude/projects/C--x/{id}.jsonl")), [&[first], rows].concat());
+    }
+
+    /// A session made at `at` as a copy of another one: its lines are older than its file.
+    fn copied(&self, id: &str, folder: &str, rows: &[Value], at: i64) {
+        self.claude(id, folder, rows);
+        born(&self.root.join(format!("claude/projects/C--x/{id}.jsonl")), T + at);
     }
 
     fn codex_path(&self, id: &str) -> PathBuf {
@@ -434,6 +454,106 @@ fn ac52_the_same_launch_in_two_sessions_is_of_none() {
     assert_eq!(find(&world.read(T + 10_000), CHILD).launched_by, None);
 }
 
+/// A copy of the session that launched has the call and its result, with their hours, in a file made later.
+#[test]
+fn ac52_a_copied_session_launched_nothing_of_what_it_copied() {
+    let world = World::new();
+    let case = Case::new();
+    world.claude(CLAUDE, "wt/una", &case.claude());
+    world.codex(CHILD, "wt/hija", &json!({}), &case.codex());
+    // even if it was made right after the call, and with a launch of its own
+    let own = [call("toolu_2", "Bash", LAUNCH, 7_000), result("toolu_2", reply(&mark_text(7_100, 2)), Some(false), 7_200)];
+    world.copied(OTHER, "wt/otra", &[case.claude(), own.to_vec()].concat(), 1);
+    world.codex(SAME, "wt/otra", &json!({}), &[message(json!(mark_text(7_100, 2)), 7_500)]);
+    let all = world.read(T + 10_000);
+    assert_eq!((find(&all, CHILD).launched_by.clone(), find(&all, SAME).launched_by.clone()), (by(CLAUDE, "main"), by(OTHER, "main")));
+
+    // the app opens again, and only the copy is left
+    std::fs::remove_file(world.root.join(format!("claude/projects/C--x/{CLAUDE}.jsonl"))).unwrap();
+    let all = world.read(T + 10_000);
+    assert_eq!((find(&all, CHILD).launched_by.clone(), find(&all, SAME).launched_by.clone()), (None, by(OTHER, "main")));
+
+    // the copy of a subagent is told by its own file
+    let world = World::new();
+    world.claude(CLAUDE, "wt/una", &[call("toolu_0", "Read", "", -500)]);
+    let sub = world.root.join(format!("claude/projects/C--x/{CLAUDE}/subagents/agent-abc.jsonl"));
+    world.write(&sub, case.claude());
+    world.codex(CHILD, "wt/hija", &json!({}), &case.codex());
+    assert_eq!(find(&world.read(T + 10_000), CHILD).launched_by, by(CLAUDE, "abc"));
+    born(&sub, T + 1);
+    assert_eq!(find(&world.read(T + 10_000), CHILD).launched_by, None);
+}
+
+/// If the hour of a file does not say that it is a copy, a mark that two ever had proves nothing any more.
+#[test]
+fn ac52_a_mark_that_two_ever_had_joins_nobody_again() {
+    // a second launcher, that comes before the first one leaves or after it
+    for together in [true, false] {
+        let mut bench = Bench::pair("wt/una", "wt/hija");
+        if !together {
+            bench.dismissals.insert(CLAUDE, T + MIN, T + MIN);
+            bench.gone(&[CLAUDE], T + MIN);
+        }
+        let copy = bench.put(OTHER, "wt/otra", T + MIN);
+        bench.launched(OTHER, &[mark(868, 1)]);
+        bench.show(vec![copy], T + MIN);
+        bench.gone(&[CLAUDE], T + MIN);
+        assert_eq!(bench.by(CHILD), None, "{together}");
+        // neither when the first one is alone again
+        bench.gone(&[OTHER], T + 2 * MIN);
+        bench.dismissals.remove(CLAUDE);
+        let claude = bench.put(CLAUDE, "wt/una", T);
+        bench.show(vec![claude], T + 2 * MIN);
+        assert_eq!(bench.by(CHILD), None, "{together}");
+    }
+    // a second session with the same first message
+    for together in [true, false] {
+        let mut bench = Bench::pair("wt/una", "wt/hija");
+        if !together {
+            bench.dismissals.insert(CHILD, T + MIN, T + MIN);
+            bench.gone(&[CHILD], T + MIN);
+        }
+        let twin = bench.put(SAME, "wt/otra", T + MIN);
+        bench.trace(SAME).mark = Some(mark(868, 1));
+        bench.show(vec![twin], T + MIN);
+        bench.dismissals.insert(CHILD, T + MIN, T + MIN);
+        bench.gone(&[CHILD], T + MIN);
+        assert_eq!(bench.by(SAME), None, "{together}");
+    }
+}
+
+/// The marks that are remembered have a limit. What was forgotten joins nobody, and new launches still do.
+#[test]
+fn ac52_a_forgotten_mark_joins_nobody() {
+    let mut bench = Bench::pair("wt/una", "wt/hija");
+    let old = "codex:vieja";
+    bench.launched(CLAUDE, &[mark(868, 1), mark(900, 3)]);
+    let (claude, view) = (bench.put(CLAUDE, "wt/una", T), bench.put(old, "wt/hija", T));
+    bench.trace(old).mark = Some(mark(900, 3));
+    bench.show(vec![claude, view], T);
+    assert_eq!(bench.by(old), by(CLAUDE, "main"));
+    let copy = bench.put(OTHER, "wt/otra", T);
+    bench.launched(OTHER, &[mark(868, 1)]);
+    bench.show(vec![copy.clone()], T);
+    bench.gone(&[OTHER], T);
+    for round in 0..17 {
+        let marks: Vec<Mark> = (0..256).map(|n| mark(1_000 + round, n)).collect();
+        bench.launched(OTHER, &marks);
+        bench.show(vec![copy.clone()], T);
+    }
+    let newer = mark(9_000, 2);
+    assert_eq!(bench.by(old), None, "the oldest ones were forgotten");
+    bench.launched(CLAUDE, &[mark(868, 1), mark(900, 3), newer]);
+    let (claude, twin, new) = (bench.put(CLAUDE, "wt/una", T), bench.put(CHILD, "wt/hija", T), bench.put(SAME, "wt/hija", T));
+    bench.trace(SAME).mark = Some(newer);
+    // read again from the start: nobody would remember that it was of two
+    bench.dismissals.insert(CHILD, T, T);
+    bench.gone(&[CHILD], T);
+    bench.dismissals.remove(CHILD);
+    bench.show(vec![claude, twin, new], T);
+    assert_eq!((bench.by(CHILD), bench.by(old), bench.by(SAME)), (None, None, by(CLAUDE, "main")));
+}
+
 #[test]
 fn ac52_a_subagent_of_codex_has_no_mark() {
     let world = World::new();
@@ -547,6 +667,46 @@ fn a_result_is_read_up_to_its_bounds() {
     let long = format!("{id}{}", format!("{{\"a\":[{}\n", "1,".repeat(8_000)).repeat(15));
     assert!(marks(&long).is_empty());
     assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+}
+
+/// Only an object that is alone from the start of its line, and when it is sure that nothing is open before it.
+#[test]
+fn an_object_inside_another_value_does_not_count() {
+    let (one, two) = (mark_text(868, 1), mark_text(868, 2));
+    let flat = |mark: &str| json!({"ok": true, "result": {"prompt": {"messageId": mark}}}).to_string();
+    for inside in [
+        format!("[\n{}]\n", reply(&one)),
+        format!("[\n{},\n{}]\n", flat(&one), flat(&two)),
+        format!("[[],\n{}\n]", flat(&one)),
+        // open and cut, or that breaks later
+        format!("[\n{}\n", flat(&one)),
+        format!("[\n{}\nno es json\n{}\n", flat(&one), flat(&two)),
+        format!("[1\n{}\n", flat(&one)),
+        format!("{{\"a\": 1\n{}\n", flat(&one)),
+        format!("{{\"a\": 1,\n{}\n", flat(&one)),
+        // open in the middle of a line
+        format!("log: [\n{}\n]\n", flat(&one)),
+        format!("log: [\n{}\n", flat(&one)),
+        format!("log: [1,\n{}\n", flat(&one)),
+        format!("log: [1\n,2,3\n{}\n]\n", flat(&one)),
+        // glued to the one before
+        format!("{{}}{}\n", flat(&one)),
+        format!("{{}} {}", reply(&one)),
+        format!("[]{}\n", flat(&one)),
+    ] {
+        assert_eq!(marks(&inside), [], "{inside}");
+    }
+    let both = [mark(868, 1), mark(868, 2)];
+    for apart in [
+        format!("{}{}", reply(&one), reply(&two)),
+        format!("{}\r\n\r\n{}", flat(&one), flat(&two)),
+        format!("[1, 2]\n{}\n[12:00] listo\n{}", flat(&one), flat(&two)),
+        format!("[1] 4242\n{}[\n1]\n{}", reply(&one), flat(&two)),
+        format!("{}{{}}\n{}", reply(&one), flat(&two)),
+    ] {
+        assert_eq!(marks(&apart), both, "{apart}");
+    }
+    assert_eq!(marks(&(flat(&one) + &flat(&two))), both[..1], "only the first one begins the line");
 }
 
 #[test]
@@ -915,7 +1075,7 @@ fn a_launcher_that_says_it_is_closed_is_shown_so_while_its_agent_works() {
 
 #[test]
 fn circles_and_repeated_marks_join_nobody() {
-    let (one, two) = (mark(100, 1), mark(200, 2));
+    let (one, two, four) = (mark(100, 1), mark(200, 2), mark(400, 4));
     let mut bench = Bench::new();
     let all: Vec<SessionView> = [(CLAUDE, "wt/una"), (OTHER, "wt/otra"), (SAME, "wt/hija"), (CHILD, "wt/hija")]
         .into_iter()
@@ -932,8 +1092,9 @@ fn circles_and_repeated_marks_join_nobody() {
     assert_eq!(joined(&mut bench), [""; 0]);
     // each other, with a third one that hangs from the circle and does have a launcher
     bench.launched(OTHER, &[two, mark(300, 3)]);
+    bench.launched(CLAUDE, &[one, four]);
     bench.trace(CLAUDE).mark = Some(two);
-    bench.trace(OTHER).mark = Some(one);
+    bench.trace(OTHER).mark = Some(four);
     bench.trace(CHILD).mark = Some(mark(300, 3));
     assert_eq!(joined(&mut bench), [CHILD]);
     assert_eq!(bench.place(CHILD).session_ids, [OTHER, CHILD]);
@@ -942,13 +1103,15 @@ fn circles_and_repeated_marks_join_nobody() {
     assert_eq!(joined(&mut bench), [OTHER, CHILD]);
     assert_eq!((bench.by(CHILD), bench.by(OTHER)), (by(OTHER, "main"), by(CLAUDE, "main")));
     assert_eq!((bench.place(CHILD).name.as_deref(), bench.place(CHILD).session_ids.len()), (Some("una"), 3));
-    // a second session with the same mark, and then a second call
+    // a second session with the same mark, and a second call: it proves nothing from then on
     bench.trace(SAME).mark = Some(mark(300, 3));
     assert_eq!(joined(&mut bench), [OTHER]);
     bench.trace(SAME).mark = None;
-    assert_eq!(joined(&mut bench), [OTHER, CHILD]);
-    bench.launched(CLAUDE, &[one, mark(300, 3)]);
     assert_eq!(joined(&mut bench), [OTHER]);
+    bench.launched(SAME, &[four]);
+    assert_eq!(joined(&mut bench), [""; 0]);
+    bench.launched(SAME, &[]);
+    assert_eq!(joined(&mut bench), [""; 0]);
 }
 
 #[test]
@@ -1001,6 +1164,28 @@ fn nothing_hangs_from_a_session_that_is_not_on_screen_any_more() {
     bench.trace(CHILD).mark = Some(mark(868, 1));
     bench.show(vec![codex], T + 5_000);
     assert_eq!((bench.by(CHILD), bench.place(CHILD).name.as_deref()), (None, Some("hija")));
+}
+
+#[test]
+fn closed_launched_ones_go_before_the_sessions_of_the_task() {
+    let mut bench = Bench::new();
+    // the one that is the first, one that closes before all of them, and the one that launches
+    let own: Vec<SessionView> = (0..2).map(|n| bench.put(&format!("propia-{n}"), "wt/una", T - 9 * MIN + n)).collect();
+    let claude = bench.put(CLAUDE, "wt/una", T);
+    let marks: Vec<Mark> = (0..MAX_COPIES as u32 + 2).map(|n| mark(i64::from(n), n)).collect();
+    bench.launched(CLAUDE, &marks);
+    bench.show([own, vec![claude]].concat(), T);
+    bench.gone(&["propia-0", "propia-1"], T);
+    for (n, mark) in marks.iter().enumerate() {
+        let id = format!("codex:lanzada-{n}");
+        let view = bench.put(&id, "wt/hija", T + MIN + n as i64);
+        bench.trace(&id).mark = Some(*mark);
+        bench.show(vec![view], T + MIN);
+        bench.gone(&[&id], T + MIN);
+    }
+    let shown = &bench.place(CLAUDE).session_ids;
+    assert_eq!(shown[..3], ["propia-0", "propia-1", CLAUDE]);
+    assert_eq!(shown[3..], ["codex:lanzada-4", "codex:lanzada-5", "codex:lanzada-6", "codex:lanzada-7"], "the newest ones");
 }
 
 // ---- «Dar por terminada» and notices ---------------------------------------------------------------
@@ -1109,7 +1294,9 @@ fn following_the_deltas_is_the_same_as_asking_for_everything() {
     }
     let mut live: BTreeMap<String, SessionView> = BTreeMap::new();
     let (mut now, mut most, mut linked, mut closed) = (T, 0, 0, 0);
-    for step in 0..6_000 {
+    for step in 0..8_000 {
+        // new launches from time to time: a mark that two had proves nothing any more
+        let batch = step / 15;
         now += roll(60_000) as i64;
         let id = ids[roll(12)].clone();
         match roll(10) {
@@ -1139,12 +1326,12 @@ fn following_the_deltas_is_the_same_as_asking_for_everything() {
                 bench.dismissals.remove(&id);
                 // the ones of Claude launch, and any may bring any mark
                 if roll(3) == 0 {
-                    let marks: Vec<Mark> = (0..8).filter(|_| roll(3) == 0).map(|n| mark(0, n)).collect();
+                    let marks: Vec<Mark> = (0..8).filter(|_| roll(3) == 0).map(|n| mark(batch, n)).collect();
                     let anyone = roll(6) == 0;
                     bench.launched(&id, if !id.contains(':') || anyone { &marks } else { &[] });
                 }
                 if roll(3) == 0 {
-                    bench.trace(&id).mark = (roll(5) > 0).then(|| mark(0, roll(8) as u32));
+                    bench.trace(&id).mark = (roll(5) > 0).then(|| mark(batch, roll(8) as u32));
                 }
                 let status = ["idle", "working", "closed"][roll(3)];
                 let started = T + ids.iter().position(|other| *other == id).unwrap() as i64;

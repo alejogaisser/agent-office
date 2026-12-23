@@ -483,7 +483,16 @@ mod tests {
                 "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": answer}]}}),
             said("end_turn", json!([])),
         ];
-        std::fs::write(project.join(format!("{CLAUDE}.jsonl")), rows.map(|row| format!("{row}\n")).concat()).unwrap();
+        let transcript = project.join(format!("{CLAUDE}.jsonl"));
+        std::fs::write(&transcript, rows.map(|row| format!("{row}\n")).concat()).unwrap();
+        // its lines have an invented hour, and a file made after them is a copy
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::FileTimesExt;
+            let at = std::time::UNIX_EPOCH + std::time::Duration::from_millis(NOW as u64);
+            let file = std::fs::OpenOptions::new().write(true).open(&transcript).unwrap();
+            file.set_times(std::fs::FileTimes::new().set_created(at)).unwrap();
+        }
         let cfg = Config { claude_dir: tmp.join("claude"), use_session_registry: false, ..Config::default() };
         let mut office = Office::new(cfg, Box::new(SystemProbe));
         office.initial_scan(NOW + 1_000);
