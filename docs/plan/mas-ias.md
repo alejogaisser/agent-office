@@ -257,6 +257,12 @@ Lo probé con `rusqlite` 0.44 sobre bases inventadas, en Windows. Abrir «en sol
 - **Una sesión pesada no apaga a las demás, y la misma base da siempre lo mismo:** cuánto se lee de cada una se decide por tamaño y cantidad, nunca por el reloj. Lo que no entra queda parcial. Si el tiempo corta una lectura, vale la anterior entera.
 - **Modelo con un nombre que no pasa las reglas:** «sin dato», no el anterior.
 - **OpenCode cerrado a mitad de una respuesta:** sus turnos se cortan, para que no retenga la tarea.
+- **Límites aceptados del tramo 2:**
+  - Un `-wal` de más de 256 MiB no se lee: sin dato hasta que OpenCode lo achique o se cierre. Lo normal son unos 4 MB.
+  - Si las últimas filas de todas las sesiones pasan 64 MB, algún subagente no se ve. Con más de 16.384 filas viejas en el plazo, puede faltar el nombre de la herramienta.
+  - Con OpenCode escribiendo sin pausa puede haber rachas cortas de `Busy`: el dato se atrasa unos segundos.
+  - De las sesiones con hora vieja se miran 64, y de un mensaje, sus 64 partes más nuevas.
+- **Por comprobar en AC16:** que sus tablas no tengan columnas generadas (si no, `Unknown` siempre), que los `id` de las partes crezcan con el tiempo y que un comando largo actualice su parte.
 - `informs`: `status`, `subagents`, `tokens`, `model`. **No** `waits`: permisos y preguntas pendientes viven solo en su memoria (código público, 1.19.6).
 
 ### OpenCode 2
