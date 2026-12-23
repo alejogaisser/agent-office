@@ -16,7 +16,8 @@ import {
   onControl,
 } from "./ipc";
 import { confirmEnable, confirmUndo, showWriteError } from "./optin-dialog";
-import { isCommandTool, permDetail } from "./perm-card"; // S14
+import { isCommandTool, permDetail, visible } from "./perm-card"; // S14
+import { quoted } from "./view-models";
 import { sessionName } from "./session-name";
 import type {
   ControlHold,
@@ -39,6 +40,8 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: 
   return e;
 }
 
+/** A subagent without a name nor a type. */
+const SOMEBODY = "un subagente";
 /** A question seen for less than this long has no hold yet: «Conectando con Claude…». */
 export const PENDING_MS = 1000;
 /** `control_check` runs at most this often. */
@@ -330,9 +333,14 @@ export class ControlUi {
     box.dataset.control = "perm";
     box.dataset.holdId = h.holdId;
     const intro = el("p", "whint wintro", "Pide permiso para usar ");
-    intro.append(el("strong", undefined, h.toolName), ":");
+    intro.append(el("strong", undefined, visible(h.toolName, true).text), ":");
     box.append(intro);
-    if (h.agentId || h.agentType) box.append(el("p", "wagent wintro", `Lo pide ${this.who(s, h)} (subagente).`));
+    if (h.agentId || h.agentType) {
+      // the compact card leaves it to the name above, which knows only the ones of the session
+      const known = h.agentId !== null && this.agentLabel(s.id, h.agentId) !== null;
+      const who = this.who(s, h);
+      box.append(el("p", known ? "wagent wintro" : "wagent", who === SOMEBODY || !h.agentId ? `Lo pide ${who}.` : `Lo pide ${who} (subagente).`));
+    }
     for (const e of permDetail(h, `${s.id}:${h.holdId}`)) {
       box.append(e);
       if (e instanceof HTMLPreElement) {
@@ -385,13 +393,13 @@ export class ControlUi {
     return box;
   }
 
-  /** «Main» or the label of the subagent that asks. */
+  /** The label of the subagent that asks, or the type it says it is, between quotes. */
   private who(s: SessionView, h: ControlPermHold): string {
     if (h.agentId) {
       const label = this.agentLabel(s.id, h.agentId);
-      if (label) return label;
+      if (label) return quoted(label);
     }
-    return h.agentType ?? "un subagente";
+    return h.agentType ? quoted(h.agentType) : SOMEBODY;
   }
 
   /** One tap on «Aprobar» or «Rechazar»: no confirmation (A14). A second tap does nothing. */
@@ -402,7 +410,7 @@ export class ControlUi {
     this.onChange();
     try {
       await controlDecide(s.id, h.holdId, allow);
-      const what = isCommandTool(h) ? "el comando" : h.toolName;
+      const what = isCommandTool(h) ? "el comando" : visible(h.toolName, true).text;
       this.onNote(
         allow
           ? `Aprobaste ${what} en ${sessionName(s).title}.${isCommandTool(h) ? " Se ejecuta ahora." : ""}`

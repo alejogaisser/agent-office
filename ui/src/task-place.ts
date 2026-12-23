@@ -186,11 +186,15 @@ export function sameAsked(a: Asked, b: Asked): boolean {
   return a.since === b.since;
 }
 
-/** Whether nobody was told of this request yet; `seen` keeps it, with every name it ever had: a solved hold is still that one. */
+/** `asked` with the names that the same request had `before`: a solved hold is still that one. */
+export const alsoNamed = (asked: Asked, before: Asked): Asked =>
+  ({ ...asked, holdId: asked.holdId ?? before.holdId, toolUseId: asked.toolUseId ?? before.toolUseId });
+
+/** Whether nobody was told of this request yet; `seen` keeps it, with every name it ever had. */
 export function isNews(seen: Asked[], asked: Asked): boolean {
   const at = seen.findIndex((x) => sameAsked(x, asked));
   if (at < 0) seen.push(asked);
-  else seen[at] = { ...asked, holdId: asked.holdId ?? seen[at].holdId, toolUseId: asked.toolUseId ?? seen[at].toolUseId };
+  else seen[at] = alsoNamed(asked, seen[at]);
   return at < 0;
 }
 
@@ -236,7 +240,9 @@ export function taskDialog(t: Task, s: SessionView, control: ControlUi, now: num
   if (!d) return null;
   const speakerAgentId = speakerRef(s.id, d.speakerAgentId);
   if (t.sessions.length === 1) return { ...d, speakerAgentId };
-  const agent = d.speakerAgentId !== "main" && agentCalled(s, d.speakerAgentId) !== null ? ` · ${d.speaker}` : "";
+  // which session it is already says Main, unless it was opened with another agent
+  const main = agentCalled(s, "main", t.toolNames) ?? toolLabel(s);
+  const agent = d.speakerAgentId !== "main" || d.speaker !== main ? ` · ${d.speaker}` : "";
   return { ...d, speaker: `${whichSession(t, member(t, s.id) ?? s, now)}${agent}`, speakerAgentId, several: true };
 }
 

@@ -319,6 +319,18 @@ const FULL_PATH = new RegExp(
  * selectors. The one list of the app: perm-card.ts uses it too.
  */
 export const UNSEEN = /[\p{C}\u2028\u2029\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\ufe00-\ufe0f\uffa0\u{e0000}-\u{e0fff}]/gu;
+/** `s` with those characters spelled out, and how many there were. A tab and a line feed stay, unless it is a `name`. */
+export function visible(s: string, name = false): { text: string; hidden: number } {
+  let hidden = 0;
+  const text = s.replace(UNSEEN, (c) => {
+    if (!name && (c === "\t" || c === "\n")) return c;
+    hidden++;
+    return `⟨U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}⟩`;
+  });
+  return { text, hidden };
+}
+/** A name that the app did not give, between quotes that it cannot close: a whole sentence in it does not pass for one of the app. */
+export const quoted = (name: string): string => `«${visible(name, true).text.replace(/[«»]/g, (c) => (c === "«" ? "⟨U+00AB⟩" : "⟨U+00BB⟩"))}»`;
 const bare = (text: string): string => text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
 
 /** The title ready to be drawn; null on Main, without one, with a path in it, or when it only says the agent's name again. */
@@ -1205,6 +1217,7 @@ export function waitDialog(s: SessionView, control: ControlUi, others: readonly 
   const reason = s.wait?.reason;
   if (reason !== "question" && reason !== "permission") return null;
   let speakerAgentId = "main";
+  let unknown: string | null = null; // one that is not in the session, or Main with the name of `--agent`
   let text: string;
   if (reason === "question") {
     const d = s.waitDetail;
@@ -1212,18 +1225,23 @@ export function waitDialog(s: SessionView, control: ControlUi, others: readonly 
   } else {
     const m = control.permModeFor(s);
     const hold = m.kind === "interactive" ? m.hold : null;
-    if (hold?.agentId) speakerAgentId = hold.agentId;
+    if (hold?.agentId || hold?.agentType) {
+      // a type alone is what the main thread of a session opened with `--agent` sends: it is Main, with another name
+      speakerAgentId = hold.agentId ?? "main";
+      if (!hold.agentId || !agentOf(s, hold.agentId)) unknown = `${hold.agentId ? "Subagente" : "Agente"}${hold.agentType ? ` ${quoted(hold.agentType)}` : ""}`;
+    }
     const d = s.waitDetail;
     // what gets the answer is the permission held, and the core may still tell of another one
-    text = permissionText(`${s.id}:${s.wait?.since ?? 0}`, hold?.toolName ?? (d?.kind === "tool" ? d.tool : null));
+    const tool = hold?.toolName ?? (d?.kind === "tool" ? d.tool : null);
+    text = permissionText(`${s.id}:${s.wait?.since ?? 0}`, tool && visible(tool, true).text);
   }
   const a = agentOf(s, speakerAgentId);
   const who = a ?? agentOf(s, "main");
   return {
     sessionId: s.id,
     speakerAgentId,
-    roleKey: a?.role.key ?? "main",
-    speaker: who ? calledName(who, toolLabel(s), others) : toolLabel(s), // a session may come without its Main
+    roleKey: a?.role.key ?? (speakerAgentId === "main" ? "main" : "subagent"),
+    speaker: unknown ?? (who ? calledName(who, toolLabel(s), others) : toolLabel(s)), // a session may come without its Main
     kind: reason,
     text,
   };

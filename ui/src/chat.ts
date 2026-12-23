@@ -28,6 +28,13 @@ function historyLine(line: ChatLine): HTMLElement {
   return item;
 }
 
+/** The top on screen of the first row of buttons of `box`; null when it has none or it is out of the scroll. */
+function inSight(box: HTMLElement): number | null {
+  const row = box.querySelector(".wrow")?.getBoundingClientRect();
+  const frame = box.getBoundingClientRect();
+  return row && row.bottom > frame.top && row.top < frame.bottom ? row.top : null;
+}
+
 function historyButton(): HTMLElement | null {
   return document.getElementById("voxel-history-toggle");
 }
@@ -178,7 +185,7 @@ export const createChat: CreateChat = (root) => {
       if (!history.hidden) drawHistory();
     },
     toggleHistory,
-    setWait(dialog: WaitDialog | null, choices, request) {
+    setWait(dialog: WaitDialog | null, choices, request, news) {
       if (!dialog) {
         waiting?.remove();
         waiting = waitingChoices = null;
@@ -191,7 +198,9 @@ export const createChat: CreateChat = (root) => {
       const key = JSON.stringify([request, { ...dialog, speaker: null }]);
       // read before anything leaves the page: the focus and the scroll are only for the same request drawn again
       const same = waiting !== null && request === waitingRequest;
-      const another = waiting !== null && !same;
+      const another = news && waiting !== null && !same;
+      // where the buttons are, if they are in sight: what grows above them must not move them under the pointer
+      const row = same ? inSight(waiting!) : null;
       const active = document.activeElement;
       const inside = active instanceof HTMLElement && waiting?.contains(active) === true;
       const fid = same && inside ? active.dataset.fid : undefined;
@@ -236,6 +245,8 @@ export const createChat: CreateChat = (root) => {
           // on the box no key presses anything, Tab goes on to its first control, and a screen reader reads who asks and what
           if (inside && !waiting.contains(document.activeElement)) waiting.focus({ preventScroll: true });
           waiting.scrollTop = scroll;
+          const now = row === null ? undefined : waiting.querySelector(".wrow")?.getBoundingClientRect().top;
+          if (row !== null && now !== undefined) waiting.scrollTop += now - row;
         }
         if (another && !inside) status.textContent = `Otro pedido. ${dialog.speaker}: ${dialog.text}`;
       }
