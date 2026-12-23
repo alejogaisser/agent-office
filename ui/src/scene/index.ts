@@ -46,8 +46,8 @@ import {
 import { createSigns, createTags, type FigureState, type SignOrder, type TagText } from "./voxel-signs";
 import { createLife } from "./voxel-life";
 import { agentState, createAgents } from "./voxel-agents";
-import { createCrews, peopleOf } from "./voxel-people";
-import { createEvents } from "./voxel-events";
+import { createCrews, peopleOf, topAt } from "./voxel-people";
+import { createEvents, type Floating } from "./voxel-events";
 
 const BUILD = 860;
 // F10d: a messenger bird carries the packet (630 ms was a blur for a bird).
@@ -98,6 +98,8 @@ interface Relay {
   from: string;
   to: string;
   legs: Leg[];
+  /** Points flown past the bridge, up to the person a message is for; the last one is where it lands. */
+  tail: Floating[];
   start: number;
   outbound: boolean;
   arrived: boolean;
@@ -998,9 +1000,9 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
         const at = item.legs.findIndex((leg) => leg.route === route);
         if (at < 0) return [];
         const global = eventProgress(item.start, now, TRAVEL);
-        if (item.legs.length === 1) return [{ outbound: item.outbound, reverse: item.legs[0].reverse, travel: global }];
+        if (item.legs.length === 1 && !item.tail.length) return [{ outbound: item.outbound, reverse: item.legs[0].reverse, travel: global }];
         // N1: the packet flies the legs one after the other; each leg's lights follow its own share of the flight
-        const total = item.legs.reduce((n, leg) => n + leg.route.points.length, 0);
+        const total = item.legs.reduce((n, leg) => n + leg.route.points.length, item.tail.length);
         const before = item.legs.slice(0, at).reduce((n, leg) => n + leg.route.points.length, 0);
         const local = clamp((global * total - before) / points.length);
         if ((local >= 1 && at < item.legs.length - 1) || (local <= 0 && at > 0)) return [];
@@ -1194,8 +1196,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
         pulses++;
         pulsesUntil.set(to, { end: now + PULSE, outbound: item.outbound });
         // A returned packet lands with sparkles at the bridge's end, on the exact arrival time.
-        const last = legs[legs.length - 1];
-        const end = last.reverse ? last.route.points[0] : last.route.points.at(-1);
+        const last = legs.at(-1);
+        const end = item.tail.at(-1)?.point ?? (last?.reverse ? last.route.points[0] : last?.route.points.at(-1));
         if (!item.outbound && end) events.sparkle(to, item.start + TRAVEL, end);
         worldDirty = true;
       }
@@ -1710,6 +1712,83 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     preloader.request(models.filter((m) => m.sessionId !== model?.sessionId));
   }
 
+  /** The legs as one line, in the direction of the flight; a short straight run joins them over a hub. */
+  function flightOf(legs: readonly Leg[]): Vector3[] {
+    const flight: Vector3[] = [];
+    for (const { route, reverse } of legs) {
+      const part = reverse ? [...route.points].reverse() : route.points;
+      const last = flight.at(-1);
+      if (last) {
+        const gap = last.distanceTo(part[0]);
+        for (let k = 1; k < Math.floor(gap / 1.5); k++) flight.push(last.clone().lerp(part[0], k / Math.floor(gap / 1.5)));
+      }
+      flight.push(...part);
+    }
+    return flight;
+  }
+
+  /** A little over the head of a person sitting at its place: where a packet is handed over. Null without a body. */
+  function handOf(island: Island, personId: string | undefined): Vector3 | null {
+    const id = island.model.agentId, seat = personId === undefined ? null : crews.seat(id, personId);
+    return seat && new Vector3(island.center.x + seat.x, island.center.y + seat.y + 3.4, island.center.z + seat.z);
+  }
+
+  /** From a point to another over one island, clear of what is on the way. The heights are with the island at rest. */
+  function overIsland(island: Island, from: Vector3, to: Vector3, arc: number): Floating[] {
+    const { recipe, center } = island, count = Math.max(4, Math.round(Math.hypot(to.x - from.x, to.z - from.z) / 1.5));
+    const over = Array.from({ length: count + 1 }, (_, k) => topAt(recipe, from.x + (to.x - from.x) * k / count - center.x, from.z + (to.z - from.z) * k / count - center.z));
+    return over.map((_, k) => {
+      const at = from.clone().lerp(to, k / count);
+      at.y += arc * Math.sin(Math.PI * k / count);
+      // the ends stay; between them it rises over the highest thing within two points
+      const top = Math.max(...over.slice(Math.max(0, k - 2), k + 3)) + center.y + 2;
+      const ease = Math.min(1, 2 * k / count, 2 * (1 - k / count));
+      if (top > at.y) at.y += (top - at.y) * Math.min(1, 1.6 * ease);
+      return { id: island.model.agentId, point: at, rest: at.y };
+    });
+  }
+
+  /**
+   * ADR 0042 and 0043: whoever wrote to whom, up to the very person. A message is a packet with its bird, in any direction; a
+   * deduced relay is a dotted line without one. Both go along the bridges there are (or over their island, between two of
+   * its persons), and neither draws a new one: without a way, only the pulse of the message shows.
+   */
+  function write(event: RelayEvent, from: Island, to: Island): void {
+    const message = event.kind === "message", now = performance.now();
+    const start = handOf(from, event.fromPersonId), end = handOf(to, event.toPersonId);
+    if (from === to && event.fromPersonId === event.toPersonId) return;
+    const steps = from === to ? [] : pathLegs(islands, event.fromAgentId, event.toAgentId);
+    const legs = steps.flatMap(([a, b]): Leg[] => {
+      const route = routes.get(routeKey(a, b));
+      return route?.points.length ? [{ route, reverse: a !== route.from }] : [];
+    });
+    const way = from === to ? start !== null && end !== null : legs.length === steps.length;
+    const animated = ambient && fps > 0 && !reduced.matches && !minimized;
+    // all the way up, to the one it depends on, a message is violet as a report is
+    const outbound = !legs.length || legs.some((leg) => !leg.reverse);
+    lastSceneActivityAt = now;
+    if (message) packets++;
+    if (animated && way) {
+      const flight = flightOf(legs);
+      const atRest = (id: string, point: Vector3) => point.clone().setY(point.y - liftOf(id));
+      const tail = !end ? [] : from === to ? overIsland(to, start!, end, 5) : overIsland(to, atRest(event.toAgentId, flight.at(-1)!), end, 0);
+      const building = legs.find((leg) => leg.route.building !== null)?.route.building ?? null;
+      const at = Math.max(now, building === null ? now : building + LAUNCH);
+      if (message) {
+        queued.push({ from: event.fromAgentId, to: event.toAgentId, legs, tail, outbound, start: at, arrived: false, created: now, fresh: false });
+        events.messenger({ from: event.fromAgentId, to: event.toAgentId, points: [...flight, ...tail.map(({ point }) => point)], reverse: false, start: at, outbound, tail });
+      } else {
+        const head = from === to || !start ? [] : overIsland(from, start, atRest(event.fromAgentId, flight[0]), 0);
+        events.dotted({ from: event.fromAgentId, to: event.toAgentId, points: [...head.map(({ point }) => point), ...flight, ...tail.map(({ point }) => point)], start: at, ends: [...head, ...tail] });
+      }
+    } else if (message) {
+      pulses++;
+      pulsesUntil.set(event.toAgentId, { end: now + PULSE, outbound });
+    } else return;
+    worldDirty = true;
+    schedule();
+  }
+
   function relay(event: RelayEvent): void {
     if (!meshReady) {
       if (!meshError) pending.push(() => relay(event));
@@ -1719,7 +1798,12 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     const started = measureBuild ? performance.now() : 0;
     const from = islands.get(event.fromAgentId);
     const to = islands.get(event.toAgentId);
-    if (!from || !to || from === to) return;
+    if (!from || !to || from.hub !== null || to.hub !== null) return;
+    if (event.kind === "message" || event.kind === "relay") {
+      write(event, from, to);
+      return;
+    }
+    if (from === to) return;
     const spawn = event.kind === "spawn";
     const real = spawn ? to.model.parentId === from.model.agentId : from.model.parentId === to.model.agentId;
     if (!real && !(import.meta.env.DEV && event.fixtureOnly && to.model.parentId && to.model.parentId === from.model.parentId)) return;
@@ -1768,22 +1852,11 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       const building = legs.find((leg) => leg.route.building !== null)?.route.building ?? null;
       const start = Math.max(now, building === null ? now : building + LAUNCH);
       queued.push({
-        from: event.fromAgentId, to: event.toAgentId, legs,
+        from: event.fromAgentId, to: event.toAgentId, legs, tail: [],
         outbound: spawn,
         start, arrived: false, created: now, fresh: expanding,
       });
-      // the bird flies the legs as one line, in the direction of the flight; a short straight run joins the legs over the hub
-      const flight: Vector3[] = [];
-      for (const { route, reverse } of legs) {
-        const part = reverse ? [...route.points].reverse() : route.points;
-        const last = flight.at(-1);
-        if (last) {
-          const gap = last.distanceTo(part[0]);
-          for (let k = 1; k < Math.floor(gap / 1.5); k++) flight.push(last.clone().lerp(part[0], k / Math.floor(gap / 1.5)));
-        }
-        flight.push(...part);
-      }
-      events.messenger({ from: event.fromAgentId, to: event.toAgentId, points: flight, reverse: false, start, outbound: spawn });
+      events.messenger({ from: event.fromAgentId, to: event.toAgentId, points: flightOf(legs), reverse: false, start, outbound: spawn });
     } else {
       pulses++;
       pulsesUntil.set(event.toAgentId, { end: now + PULSE, outbound: spawn });

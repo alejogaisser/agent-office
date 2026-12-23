@@ -327,6 +327,94 @@ const cases = {
     expect(still.frames === alone.frames && still.frames <= 3, `con movimiento reducido, ${still.frames} cuadros en 12 s con 30 y ${alone.frames} con 3`);
     return `${one.frames} y ${many.frames} cuadros en 12 s con 3 y con 30; ${one.calls} draw calls con 3, 30 y 200; con movimiento reducido, ${still.frames} cuadros con 3 y con 30`;
   },
+  // AC10 and AC20 (scene): a message is a packet with a bird that ends at the person it is for, whoever wrote it.
+  async "message.lands"(browser) {
+    const { context, page, errors } = await open(browser, "fixture=islas&personas=12", { at: 76000 });
+    try {
+      let s = await stats(page);
+      const birds = (await stats(page)).events.total.messenger;
+      const people = await worldPeople(page), arch = people.find(([id]) => id.includes("architect")), eng = people.filter(([id]) => id === ENGINEER), test = people.find(([id]) => id.includes("test-engineer"));
+      const main = ["main", "main"], notes = [];
+      const cases = [["Main a una persona", main, eng[4], "gold"], ["Main a otra", main, eng[9], "gold"], ["una persona a Main", eng[4], main, "violet"], ["entre roles", arch, eng[2], "gold"],
+        ["en la misma isla", eng[1], eng[7], "gold"], ["a quien lo lanzó", test, eng[0], "violet"]];
+      for (const [name, a, b, tone] of cases) {
+        const before = await stats(page), rows = [];
+        await page.evaluate(([x, y]) => window.__aoScene.relay({ kind: "message", fromAgentId: x[0], fromPersonId: x[1], toAgentId: y[0], toPersonId: y[1], atMs: Date.now() }), [a, b]);
+        for (let t = 0; t < 1300; t += 25) {
+          await page.clock.runFor(25);
+          s = await stats(page);
+          if (s.events.birds.length) rows.push({ bird: s.events.birds[0], tone: s.activeRelay?.tone });
+        }
+        const seat = s.agents.find((x) => x.person === b[1]), last = rows.at(-1)?.bird;
+        expect(last && last.progress > 0.95, `${name}: sin ave`);
+        expect(rows.every((r) => !r.tone || r.tone === tone), `${name}: ${rows[0].tone}`);
+        // the seat of who walks is not where it is now: only the ones sitting are measured
+        const off = (p) => Math.hypot(p[0] - seat.position[0], p[2] - seat.position[2]), d = off(last.land);
+        // the last step on screen (1/12 s) may be a few blocks before the end of the flight
+        if (seat.state === "sit") expect(d <= 0.5 && off(last.position) <= 9, `${name}: el vuelo termina a ${d.toFixed(1)} bloques, y el último paso a ${off(last.position).toFixed(1)}`);
+        expect(last.position[1] > seat.position[1], `${name}: el ave termina bajo tierra`);
+        expect(s.events.total.messenger === before.events.total.messenger + 1 && s.events.messengers === 0 && s.expansions === before.expansions, `${name}: ${JSON.stringify(s.events.total)}`);
+        expect(s.routes.length === before.routes.length, `${name}: un puente nuevo`);
+        await page.clock.runFor(1500);
+        expect((await stats(page)).settled, `${name}: no termina`);
+        notes.push(`${name} ${seat.state === "sit" ? d.toFixed(1) : "(camina)"}`);
+      }
+      // the same agents twice: nothing to draw
+      await page.evaluate(([x]) => window.__aoScene.relay({ kind: "message", fromAgentId: x[0], fromPersonId: x[1], toAgentId: x[0], toPersonId: x[1], atMs: 0 }), [eng[1]]);
+      expect((await stats(page)).events.total.messenger === birds + cases.length, "un mensaje a sí mismo");
+      expect(!errors.length, errors.join("; "));
+      return notes.join("; ");
+    } finally { await context.close(); }
+  },
+  // AC20 (scene): a deduced relay is a dotted line along the bridges there are, without a bird, that ends with nothing left.
+  async "message.relay"(browser) {
+    const { context, page } = await open(browser, "fixture=islas&personas=12", { at: 76000 });
+    try {
+      const people = await worldPeople(page), eng = people.filter(([id]) => id === ENGINEER), test = people.find(([id]) => id.includes("test-engineer")), notes = [];
+      for (const [name, a, b] of [["Test engineer → Engineer", test, eng[4]], ["en la misma isla", eng[3], eng[8]]]) {
+        const before = await stats(page);
+        await page.evaluate(([x, y]) => window.__aoScene.relay({ kind: "relay", fromAgentId: x[0], fromPersonId: x[1], toAgentId: y[0], toPersonId: y[1], atMs: Date.now() }), [a, b]);
+        let most = 0, ends = null;
+        for (let t = 0; t < 2300; t += 50) {
+          await page.clock.runFor(50);
+          const s = await stats(page);
+          most = Math.max(most, s.events.dots);
+          ends ??= s.events.lines[0]?.ends;
+          expect(s.events.messengers === 0 && s.activeRelay === null && s.pulses === before.pulses && s.packets === before.packets, `${name}: lleva ave, luces o pulso`);
+          expect(s.calls <= before.calls + 1, `${name}: ${s.calls} draw calls, antes ${before.calls}`);
+        }
+        expect(most >= 4, `${name}: ${most} puntos`);
+        const s = await stats(page);
+        for (const [i, [, id]] of [a, b].entries()) {
+          const one = s.agents.find((x) => x.person === id);
+          if (one.state === "sit") expect(Math.hypot(ends[i][0] - one.position[0], ends[i][2] - one.position[2]) < 0.5, `${name}: el trazo no llega a ${id}`);
+        }
+        expect(s.events.dots === 0 && s.events.lines.length === 0 && s.routes.length === before.routes.length, `${name}: queda algo`);
+        notes.push(`${name}: hasta ${most} puntos a la vez`);
+      }
+      return `${notes.join("; ")}; sin ave, luces ni puentes nuevos`;
+    } finally { await context.close(); }
+  },
+  // Without animation a message is the pulse of its island and a relay nothing; and opening the app flies nothing.
+  async "message.still"(browser) {
+    const { context, page } = await open(browser, "fixture=islas&personas=12&mensajes=1", { at: 0, reducedMotion: "reduce" });
+    try {
+      const s0 = await stats(page);
+      expect(s0.events.total.messenger === 0 && s0.events.total.dotted === 0, "al abrir vuela algo");
+      await page.clock.runFor(76000);
+      const people = await worldPeople(page), eng = people.filter(([id]) => id === ENGINEER);
+      const before = await stats(page);
+      const send = (kind) => page.evaluate(([k, y]) => window.__aoScene.relay({ kind: k, fromAgentId: "main", fromPersonId: "main", toAgentId: y[0], toPersonId: y[1], atMs: 0 }), [kind, eng[4]]);
+      await send("relay");
+      expect((await stats(page)).pulses === before.pulses, "un relevo sin animación pulsa");
+      await send("message");
+      const s = await stats(page);
+      expect(s.pulses === before.pulses + 1 && s.events.total.messenger === before.events.total.messenger, "un mensaje sin animación no pulsa");
+      await page.clock.runFor(1000);
+      expect((await stats(page)).settled, "no termina");
+      return "0 aves al abrir; el mensaje pulsa, el relevo no se dibuja";
+    } finally { await context.close(); }
+  },
   // AC21 (scene): Codex shows one person per agent and no packet.
   async "people.codex"(browser) {
     const { context, page } = await open(browser, "fixture=islas&tarea=lanzados", { at: 20000 });

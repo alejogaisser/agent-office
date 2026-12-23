@@ -30,6 +30,13 @@ const BIRD_SCALE = 2;
 const dustTones = [0x8f7d66, 0xa48f74, 0x75695b, 0xbba98c].map((hex) => new Color(hex));
 const birdTones = { body: new Color(0xf6f3ec), wing: new Color(0x93a9c6), tip: new Color(0x6f86a8), beak: new Color(0xf2b33d) };
 const packetTones = { outbound: new Color(0xffce61), inbound: new Color(0xbb91ff) };
+/** ADR 0043: the dotted line of a deduced relay: how long it lasts, and the blocks between its dots. */
+export const DOTTED_MS = 2200;
+const DOT_GAP = 5;
+/** The part of its time the line takes to get there, and the part each dot stays. */
+const DOT_TRAVEL = 0.62;
+const DOT_STAY = 1 - DOT_TRAVEL;
+const dotTone = new Color(0x1d4fb4);
 const sparkTones = [0xffc94a, 0xa67cff, 0xffffff, 0x5cc8ff].map((hex) => new Color(hex));
 
 export interface EventIsland {
@@ -45,7 +52,14 @@ export interface Messenger {
   reverse: boolean;
   start: number;
   outbound: boolean;
+  /** The last stretch, over the island it goes to: it floats with it. */
+  tail?: Floating[];
 }
+/** A point over an island, and its height with the island at rest. */
+export interface Floating { id: string; point: Vector3; rest: number }
+
+/** ADR 0043: a dotted line along `points`, without a bird. */
+export interface Dotted { from: string; to: string; points: Vector3[]; start: number; ends: Floating[] }
 
 interface Burst { id: string; start: number; at: Vector3; outbound: boolean }
 
@@ -85,12 +99,13 @@ export function createEvents(scene: Scene, geometry: BufferGeometry, islandOf: (
   const rises = new Map<string, number>();
   const birds: Messenger[] = [];
   const bursts: Burst[] = [];
-  const total = { rise: 0, messenger: 0, sparkle: 0 };
+  const lines: Dotted[] = [];
+  const total = { rise: 0, messenger: 0, sparkle: 0, dotted: 0 };
   const matrix = new Matrix4(), local = new Matrix4(), turn = new Matrix4();
   const spin = new Quaternion(), axis = new Vector3(), scale = new Vector3(), position = new Vector3();
   const point = new Vector3();
-  let counts = { dust: 0, messengers: 0, sparkles: 0, active: 0 };
-  let birdStats: { from: string; to: string; progress: number; position: number[]; nearest: number }[] = [];
+  let counts = { dust: 0, messengers: 0, sparkles: 0, dots: 0, active: 0 };
+  let birdStats: { from: string; to: string; progress: number; position: number[]; nearest: number; land: number[] }[] = [];
   let solidCount = 0, glowCount = 0;
 
   function grow(mesh: InstancedMesh, needed: number, material: MeshStandardMaterial | MeshBasicMaterial): InstancedMesh {
@@ -182,7 +197,7 @@ export function createEvents(scene: Scene, geometry: BufferGeometry, islandOf: (
     let nearest = Infinity;
     const center = new Vector3(point.x, point.y - 0.12 * flap, point.z);
     for (const q of item.points) nearest = Math.min(nearest, q.distanceTo(center));
-    birdStats.push({ from: item.from, to: item.to, progress: p, position: center.toArray(), nearest });
+    birdStats.push({ from: item.from, to: item.to, progress: p, position: center.toArray(), nearest, land: item.points[item.reverse ? 0 : item.points.length - 1].toArray() });
   }
 
   /** Stars bursting up and out of the point where a returned packet landed, twinkling as they shrink. */
@@ -216,6 +231,29 @@ export function createEvents(scene: Scene, geometry: BufferGeometry, islandOf: (
     return n;
   }
 
+  /** The dots light up one after the other from the start of the line and go out the same way. */
+  function dotted({ points, start }: Dotted, now: number): number {
+    const p = eventProgress(start, now, DOTTED_MS), count = dotsOf(points);
+    let n = 0;
+    for (let k = 0; k < count; k++) {
+      const f = k / Math.max(1, count - 1), u = (p - f * DOT_TRAVEL) / DOT_STAY;
+      if (u < 0 || u >= 1) continue;
+      along(points, false, f, point);
+      const size = 1.6 * Math.min(1, 5 * u + 0.4, 3 * (1 - u));
+      box("glow", point.x, point.y + BIRD_HEIGHT, point.z, size, size, size, dotTone);
+      n++;
+    }
+    return n;
+  }
+  const dotsOf = (points: Vector3[]): number => {
+    let length = 0;
+    for (let i = 1; i < points.length; i++) length += points[i].distanceTo(points[i - 1]);
+    return Math.max(3, Math.round(length / DOT_GAP) + 1);
+  };
+  const float = (points: Floating[], lifts: ReadonlyMap<string, number>) => {
+    for (const { id, point: at, rest } of points) at.y = rest + (lifts.get(id) ?? 0);
+  };
+
   return {
     /** A new island starts rising from RISE_DEPTH below its place (with dust). */
     rise(id: string, now: number) {
@@ -232,19 +270,27 @@ export function createEvents(scene: Scene, geometry: BufferGeometry, islandOf: (
       birds.push(item);
       total.messenger++;
     },
+    /** A dotted line runs from one end to the other over DOTTED_MS. */
+    dotted(item: Dotted) {
+      lines.push(item);
+      total.dotted++;
+    },
     /** Sparkles at `at` (a bridge end, lifted with its island) where a returned packet landed. */
     sparkle(id: string, now: number, at: Vector3, outbound = false) {
       bursts.push({ id: `${id}:${total.sparkle}`, start: now, at, outbound });
       total.sparkle++;
     },
     /** True while any event is registered and not yet over (before `update` draws it). */
-    busy: () => rises.size + birds.length + bursts.length > 0,
+    busy: () => rises.size + birds.length + bursts.length + lines.length > 0,
     /** Draws every event at `now`; returns how many are still running (waiting birds included). */
     update(now: number, lifts: Map<string, number>): number {
       solidCount = glowCount = 0;
       birdStats = [];
       const needSolid = rises.size * (DUST_CRUMBS + DUST_RING) + birds.length * 5;
-      const needGlow = birds.length + bursts.length * SPARKLES * 2;
+      for (let i = lines.length - 1; i >= 0; i--) {
+        if (!islandOf(lines[i].from) || !islandOf(lines[i].to) || eventProgress(lines[i].start, now, DOTTED_MS) >= 1) lines.splice(i, 1);
+      }
+      const needGlow = birds.length + bursts.length * SPARKLES * 2 + lines.reduce((sum, { points }) => sum + dotsOf(points), 0);
       solid = grow(solid, needSolid, solidMaterial);
       glow = grow(glow, needGlow, glowMaterial);
       let dustCount = 0, flying = 0, sparks = 0;
@@ -261,6 +307,7 @@ export function createEvents(scene: Scene, geometry: BufferGeometry, islandOf: (
       }
       for (const item of birds) {
         if (now < item.start) continue;
+        if (item.tail) float(item.tail, lifts);
         bird(item, eventProgress(item.start, now, TRAVEL_MS));
         flying++;
       }
@@ -268,13 +315,18 @@ export function createEvents(scene: Scene, geometry: BufferGeometry, islandOf: (
         if (eventProgress(bursts[i].start, now, SPARKLE_MS) >= 1) bursts.splice(i, 1);
       }
       for (const item of bursts) sparks += sparkle(item, now);
+      let dots = 0;
+      for (const item of lines) {
+        float(item.ends, lifts);
+        dots += dotted(item, now);
+      }
       solid.count = solidCount;
       glow.count = glowCount;
       for (const mesh of [solid, glow]) {
         mesh.instanceMatrix.needsUpdate = true;
         if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
       }
-      counts = { dust: dustCount, messengers: flying, sparkles: sparks, active: rises.size + birds.length + bursts.length };
+      counts = { dust: dustCount, messengers: flying, sparkles: sparks, dots, active: rises.size + birds.length + bursts.length + lines.length };
       return counts.active;
     },
     /** Jumps every event to its end (reduced motion, ambient off): nothing left to draw. */
@@ -282,12 +334,13 @@ export function createEvents(scene: Scene, geometry: BufferGeometry, islandOf: (
       rises.clear();
       birds.length = 0;
       bursts.length = 0;
+      lines.length = 0;
       solid.count = glow.count = 0;
-      counts = { dust: 0, messengers: 0, sparkles: 0, active: 0 };
+      counts = { dust: 0, messengers: 0, sparkles: 0, dots: 0, active: 0 };
       birdStats = [];
     },
     stats() {
-      return { ...counts, total: { ...total }, birds: birdStats, rising: [...rises.keys()] };
+      return { ...counts, total: { ...total }, birds: birdStats, lines: lines.map(({ from, to, points }) => ({ from, to, ends: [points[0].toArray(), points.at(-1)!.toArray()] })), rising: [...rises.keys()] };
     },
     dispose() {
       for (const mesh of [solid, glow]) {

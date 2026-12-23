@@ -80,6 +80,13 @@ function tops(recipe: Ground, heights: Float32Array): Map<string, Top> {
 
 /** `ground`: every cell one can walk on; `sight`: the cells that show from the front. */
 interface Layout { places: Place[]; ground: Map<string, Cell>; sight: Set<string> }
+const heightCache = new WeakMap<object, Float32Array>();
+/** The highest block of a column of an island (recipe-local), or -Infinity off it. */
+export function topAt(recipe: Ground, x: number, z: number): number {
+  const heights = heightCache.get(recipe) ?? heightCache.set(recipe, columns(recipe)).get(recipe)!;
+  return Math.abs(x) < SIDE / 2 - 1 && Math.abs(z) < SIDE / 2 - 1 ? heights[slot(Math.round(x), Math.round(z))] : -Infinity;
+}
+
 const placeCache = new WeakMap<object, Layout>();
 
 /**
