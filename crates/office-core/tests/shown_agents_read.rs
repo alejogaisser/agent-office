@@ -409,7 +409,7 @@ fn the_bytes_go_first_to_the_ones_that_are_shown() {
     let size = 60 * KIB;
     // with one place free, one old one is shown; with none, no one; and what is left over goes to the archived ones
     let counted = |recent: i64, keep: u32| {
-        for i in 0..3 {
+        for i in 0..8 {
             let end = real - 5 * MIN - i * MIN;
             let path = env.sub_path(&format!("recent{i}"));
             if i < recent {
@@ -429,10 +429,10 @@ fn the_bytes_go_first_to_the_ones_that_are_shown() {
     let (alone, _) = counted(0, 1);
     let (shared, _) = counted(0, 8);
     assert!(shared.unwrap() < alone.unwrap(), "eight places share the bytes");
-    let (first, all) = counted(3, 4);
+    let (first, all) = counted(7, 8);
     assert_eq!(first, alone, "the only one shown is read up to its limit");
     assert!(all > first.unwrap(), "and the rest of the bytes is used");
-    assert_eq!(counted(3, 3).0, None);
+    assert_eq!(counted(8, 8).0, None);
 }
 
 /// A finished subagent with 10 tokens in each line, so its tokens tell how much of it was read.
