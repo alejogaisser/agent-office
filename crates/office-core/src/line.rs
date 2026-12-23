@@ -38,6 +38,8 @@ pub struct SpawnInfo {
     pub subagent_type: String,
     pub description: String,
     pub background: bool,
+    /// The model the call names, if it names a valid one.
+    pub model: Option<String>,
 }
 
 /// Read-only detail of a tool call, emitted right after its `ToolUse`.
@@ -406,6 +408,8 @@ struct Input {
     subagent_type: Option<Value>,
     description: Option<Value>,
     run_in_background: Option<Value>,
+    // a launch: the model it asks for
+    model: Option<Value>,
     questions: Option<Value>,
     message: Option<FirstLine>,
     // step lists and task tools
@@ -790,6 +794,7 @@ pub fn parse_line(bytes: &[u8]) -> Result<Vec<LineEvent>, ParseError> {
                                 subagent_type: truncate(sv(&input.subagent_type).unwrap_or(""), MAX_STR),
                                 description: truncate(sv(&input.description).unwrap_or(""), MAX_STR),
                                 background: matches!(input.run_in_background, Some(Value::Bool(true))),
+                                model: sv(&input.model).and_then(crate::tool::clean_model),
                             })
                         } else {
                             None

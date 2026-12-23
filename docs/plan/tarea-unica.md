@@ -116,7 +116,7 @@ Cada tramo tiene sus archivos en [Slices](#slices). En total: `crates/office-cor
 - AC31: quién lanzó a cada agente sale de la llamada encontrada, de la profundidad 1 (Main) o del `parent_thread_id` de Codex. Sin nada de eso, `parentKnown` es `false`. Check: `cargo test -p office-core --test agents`, con tres niveles sintéticos en cada herramienta. Pass: ok.
 - AC32: `askedModel` sale solo de la llamada que lanzó al agente. El modelo de `.meta.json` y el de la definición no cuentan; si la llamada no nombra modelo, o el enlace de Codex no es único, es nulo. Check: mismo test. Pass: ok.
 - AC33: `modelDiffers` sigue la [regla](#modelo-pedido-y-usado). Check: mismo test, con la tabla de la regla. Pass: ok.
-- AC34: ni el pedido, ni la descripción, ni `task_name` aparecen en campos nuevos del JSON, en logs ni en `Debug`. Check: centinela `PRIV-` en cada uno. Pass: 0 apariciones.
+- AC34: ni el pedido, ni la descripción, ni `task_name` aparecen en campos nuevos del JSON, en logs ni en `Debug`. `AgentView.description` ya existía: trae el título que la sesión le puso al agente, y en Codex el último tramo de `agent_path` si es un nombre simple, nunca la ruta. Check: centinela `PRIV-` en cada uno. Pass: 0 apariciones.
 
 **Tramo 4 · los agentes en la interfaz**
 - AC35: el cartel de cada isla de agente dice el modelo usado; con varios distintos, «2 modelos»; sin dato, queda como hoy. El de la isla central dice herramienta y modelo. Check: `npm --prefix ui run test:world`. Pass: ok.
@@ -656,3 +656,7 @@ Los 1, 2 y 3 ya los aprobó. Los demás se aprueban con el plan.
   - Cambian AC15 (nombre de la carpeta de arriba), AC17 (una sola flecha), AC44 y AC45. Nuevos: AC46 a AC62.
   - Tramo nuevo: el 9. El 8 va antes que el 7. `README.md` pasa al 9.
   - La estética es requisito duro, con su criterio (AC62).
+- 23/12, por pedido de Alejo al ver los carteles:
+  - Los agentes se llaman como en el plugin: «Engineer» y «Test engineer», antes «Coder» y «Tester».
+  - El título que la sesión le pone a un agente se ve en el cartel, la ficha y el chat si no tiene nombre propio, y en la ficha en todos los casos. No va a flechas, avisos ni logs: lo escribe la IA y puede nombrar un proyecto. Cambian AC34 y AC36.
+  - AC36: la ficha es corta. Un renglón por agente, quién los lanzó una sola vez arriba y aparte las excepciones.
