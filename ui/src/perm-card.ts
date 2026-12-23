@@ -2,7 +2,7 @@
 // never HTML: what the hook sent is shown literally, and the characters that hide things (control,
 // bidirectional and zero-width) show as ⟨U+XXXX⟩ so what the user reads is what runs.
 import type { ControlPermHold } from "./types";
-import { UNSEEN } from "./view-models";
+import { visible } from "./view-models";
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] {
   const e = document.createElement(tag);
@@ -11,21 +11,13 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: 
   return e;
 }
 
-/** More characters than this and the card asks to scroll to the end before deciding. */
+/** More characters than this do not fit in the line of the compact card. */
 export const LONG_CHARS = 120;
 
-// what a title drops, a command spells out; a tab and a line feed are drawn as they are
-const HIDDEN = new RegExp(`(?![\\t\\n])${UNSEEN.source}`, "gu");
+/** More empty lines in a row than this are told by their number: they would push the rest out of sight. */
+const BLANKS = 3;
 
-/** `s` with the hidden characters spelled out, and how many there were. */
-export function visible(s: string): { text: string; hidden: number } {
-  let hidden = 0;
-  const text = s.replace(HIDDEN, (c) => {
-    hidden++;
-    return `⟨U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}⟩`;
-  });
-  return { text, hidden };
-}
+export { visible };
 
 type Rec = Record<string, unknown>;
 
@@ -63,27 +55,57 @@ function others(o: Rec | null, said: readonly string[]): string | null {
   return rest.length > 0 ? rest.map(([k, v]) => `${/^[\w.-]+$/.test(k) ? k : json(k)}: ${json(v)}`).join("\n") : null;
 }
 
-/** A focusable, scrollable block of text. `fid` lets a redraw keep the focus and the scroll. */
+/** `text` with every long run of empty lines told in one. */
+function folded(text: string): string {
+  const out: string[] = [];
+  let run: string[] = [];
+  const close = (): void => {
+    if (run.length > BLANKS) out.push(`⟨${run.length} líneas vacías${run.some((l) => l !== "") ? " o con solo espacios" : ""}⟩`);
+    else out.push(...run);
+    run = [];
+  };
+  for (const line of text.split("\n")) {
+    if (/^[ \t]*$/.test(line)) run.push(line);
+    else {
+      close();
+      out.push(line);
+    }
+  }
+  close();
+  return out.join("\n");
+}
+
+/** Whether `v` holds a number that may not be the one that was sent: the page has no exact ones that big. */
+function rounded(v: unknown): boolean {
+  if (typeof v === "number") return !Number.isFinite(v) || (Number.isInteger(v) && !Number.isSafeInteger(v));
+  if (!v || typeof v !== "object") return false;
+  return (Array.isArray(v) ? v : fields(v).map(([, x]) => x)).some(rounded);
+}
+
+/** Whether the names of who asks are read as they are. */
+function plainNames(h: ControlPermHold): boolean {
+  return visible(h.toolName, true).hidden + visible(h.agentType ?? "", true).hidden === 0;
+}
+
+/** A block of text, whole: only the dialog scrolls (ADR 0046). It takes the focus, to go through it by key; `fid` keeps it across redraws. */
 function block(cls: string, label: string, fid: string, raw: string, flag: { hidden: number }): HTMLPreElement {
   const v = visible(raw);
   flag.hidden += v.hidden;
-  const pre = el("pre", cls, v.text);
+  const pre = el("pre", cls, folded(v.text));
   pre.tabIndex = 0;
   pre.setAttribute("aria-label", label);
   pre.dataset.fid = fid;
   return pre;
 }
 
-function bigHint(len: number, what: string): HTMLElement | null {
-  return len > LONG_CHARS
-    ? el("p", "whint", `Ves ${what} completo (${len} caracteres). Recorrelo hasta el final antes de decidir.`)
-    : null;
-}
+const isMcp = (tool: string): boolean => tool.startsWith("mcp__");
 
-/** `mcp__<server>__<tool>` -> the server, else null. */
+/** `mcp__<server>__<tool>` -> the server; null for any other, and when the name can be cut in more than one place. */
 export function mcpServer(tool: string): string | null {
-  const m = /^mcp__(.+?)__.+$/.exec(tool);
-  return m ? m[1] : null;
+  if (!isMcp(tool)) return null;
+  const name = tool.slice(5);
+  const cuts = [...name.matchAll(/(?=__)/g)].map((m) => m.index);
+  return cuts.length === 1 && cuts[0] > 0 && cuts[0] + 2 < name.length ? name.slice(0, cuts[0]) : null;
 }
 
 /** Whether the tool carries its action as a command (Bash, PowerShell and any other with that field). */
@@ -96,7 +118,7 @@ export function isCommandTool(h: ControlPermHold): boolean {
  * nothing of what runs. To the one of a server it is a parameter like any other.
  */
 function commandNote(h: ControlPermHold, input: Rec | null): { note: string | null; said: string[] } {
-  const note = mcpServer(h.toolName) === null ? str(input?.description) : null;
+  const note = !isMcp(h.toolName) ? str(input?.description) : null;
   return note ? { note, said: ["command", "description"] } : { note: null, said: ["command"] };
 }
 
@@ -108,14 +130,18 @@ function oneLine(s: string): boolean {
 /**
  * S21: the one line a compact decision card shows for a permission. `complete` is true only when the
  * whole request is in sight: a command of one line (`oneLine`), with a description of one line or none, and
- * nothing else sent. Anything else (files, URLs, another parameter, long or invisible text) opens the full card.
+ * nothing else sent. Anything else (files, URLs, another parameter, long or invisible text, also in the names) opens
+ * the full card.
  */
 export function permSummary(h: ControlPermHold): { text: string; complete: boolean } {
   const input = rec(h.toolInput);
   const command = str(input?.command);
   if (command !== null) {
     const { note, said } = commandNote(h, input);
-    return { text: visible(command).text, complete: oneLine(command) && oneLine(note ?? "") && others(input, said) === null };
+    return {
+      text: visible(command).text,
+      complete: oneLine(command) && oneLine(note ?? "") && others(input, said) === null && plainNames(h) && !rounded(input),
+    };
   }
   const target = str(input?.file_path) ?? str(input?.path) ?? str(input?.notebook_path) ?? str(input?.url);
   return { text: target !== null ? visible(target).text : h.toolName, complete: false };
@@ -124,11 +150,11 @@ export function permSummary(h: ControlPermHold): { text: string; complete: boole
 /**
  * The detail of the permission, in full: what a card does not draw in its own way goes as it was sent, so nothing is
  * approved unseen. `id` is of this request and no other: it makes the `data-fid`s of its blocks (`cmd:`, `content:`,
- * `old:`, `new:` and `params:`), which keep the focus and the scroll.
+ * `old:`, `new:` and `params:`), which keep the focus.
  */
 export function permDetail(h: ControlPermHold, id: string): HTMLElement[] {
   const out: HTMLElement[] = [];
-  const flag = { hidden: 0 };
+  const flag = { hidden: visible(h.toolName, true).hidden + visible(h.agentType ?? "", true).hidden };
   const input = rec(h.toolInput);
   const tool = h.toolName;
   const server = mcpServer(tool);
@@ -136,22 +162,20 @@ export function permDetail(h: ControlPermHold, id: string): HTMLElement[] {
   if (input && "dangerouslyDisableSandbox" in input && input.dangerouslyDisableSandbox !== false) {
     out.push(el("p", "wdanger", "Pide correr sin sandbox, o sea, sin los límites que protegen tus archivos y la red."));
   }
-  if (server !== null) out.push(el("p", "wlabel", `servidor ${server}`));
+  if (isMcp(tool)) out.push(el("p", "wlabel", server !== null ? `servidor ${visible(server, true).text}` : "servidor sin identificar"));
 
   const command = str(input?.command);
   const pathKey = ["file_path", "path", "notebook_path"].find((k) => str(input?.[k]) !== null) ?? "";
   const filePath = pathKey ? str(input?.[pathKey]) : null;
   const path = (p: string): HTMLElement => {
-    const c = el("code", "wpath", visible(p).text);
-    flag.hidden += visible(p).hidden;
-    return c;
+    const v = visible(p, true); // no path has a line feed that is not worth a look
+    flag.hidden += v.hidden;
+    return el("code", "wpath", v.text);
   };
   const rest = (o: Rec | null, said: readonly string[], label = "Otros parámetros", fid = `params:${id}`): void => {
     const text = others(o, said);
     if (text === null) return;
     out.push(el("p", "wlabel", label), block("wparams", label, fid, text, flag));
-    const hint = bigHint(text.length, "el resto");
-    if (hint) out.push(hint);
   };
   /** Says `replace_all`, and gives back the fields of an edit that the card draws. */
   const replaces = (o: Rec): string[] => {
@@ -162,28 +186,27 @@ export function permDetail(h: ControlPermHold, id: string): HTMLElement[] {
   const edits = Array.isArray(input?.edits) ? input.edits.map(rec) : [];
   if (command !== null) {
     out.push(block("wcmd", "Comando completo", `cmd:${id}`, command, flag));
-    const hint = bigHint(command.length, "el comando");
-    if (hint) out.push(hint);
     const { note, said } = commandNote(h, input);
     if (note) {
       const v = visible(note);
       flag.hidden += v.hidden;
-      out.push(el("p", "whint", v.text));
+      const said = el("p", "wsaid");
+      // in one paragraph: one of its own would look like the app talking
+      said.append(el("span", "wsaid__who", "Según el agente:"), ` ${v.text.replace(/\s+/g, " ").trim()}`);
+      out.push(said);
     }
     rest(input, said);
   } else if (tool === "Write" && filePath !== null && typeof input?.content === "string") {
     out.push(path(filePath));
     out.push(el("p", "wlabel", "Contenido"));
-    out.push(block("wcontent", "Contenido completo", `content:${id}`, input.content as string, flag));
-    const hint = bigHint((input.content as string).length, "el contenido");
-    if (hint) out.push(hint);
+    out.push(block("wcontent", "Contenido completo", `content:${id}`, input.content, flag));
     rest(input, [pathKey, "content"]);
   } else if (tool === "Edit" && filePath !== null && typeof input?.old_string === "string" && typeof input?.new_string === "string") {
     out.push(path(filePath));
     out.push(el("p", "wlabel", "Antes"));
-    out.push(block("wold", "Texto que se reemplaza", `old:${id}:0`, input.old_string as string, flag));
+    out.push(block("wold", "Texto que se reemplaza", `old:${id}:0`, input.old_string, flag));
     out.push(el("p", "wlabel", "Después"));
-    out.push(block("wnew", "Texto nuevo", `new:${id}:0`, input.new_string as string, flag));
+    out.push(block("wnew", "Texto nuevo", `new:${id}:0`, input.new_string, flag));
     rest(input, [pathKey, ...replaces(input)]);
   } else if (tool === "MultiEdit" && filePath !== null && edits.length > 0 && edits.every((e) => typeof e?.old_string === "string" && typeof e.new_string === "string")) {
     out.push(path(filePath));
@@ -199,9 +222,8 @@ export function permDetail(h: ControlPermHold, id: string): HTMLElement[] {
   } else {
     const all = json(h.toolInput ?? null);
     out.push(block("wparams", "Parámetros completos", `params:${id}`, all, flag));
-    const hint = bigHint(all.length, "el detalle");
-    if (hint) out.push(hint);
   }
+  if (rounded(h.toolInput)) out.push(el("p", "whint", "Hay un número tan grande que acá puede verse redondeado."));
   if (flag.hidden > 0) {
     out.push(
       el(

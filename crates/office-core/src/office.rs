@@ -1,5 +1,8 @@
 //! The office: owns every tracked session, turns file changes into deltas.
-use crate::config::Config;
+mod launchers;
+
+use self::launchers::Launchers;
+use crate::config::{Config, PEOPLE_MAX};
 use crate::dismiss::{DismissResult, Dismissals};
 use crate::discovery::{
     self, created_ms, find_transcript, first_ts, list_subagents, mtime_ms, old_transcripts, project_name, read_registry,
@@ -7,11 +10,13 @@ use crate::discovery::{
 };
 use crate::launch::Launches;
 use crate::line::{parse_into, truncate, LineEvent, ParseStats, SpawnInfo, ToolDetail, MAX_STR};
+use crate::metrics::{auto_kind, AutoKind};
 use crate::model::*;
 use crate::place::{clean_branch, elsewhere, Folder, Listing, Past, Readers, Shelf, Trace, Turns};
 use crate::probe::ProcessProbe;
 use crate::reducer::{AgentTracker, ASK_TOOL};
 use crate::roles::{role_for, team_order};
+use crate::story::relay::{Author, People, Relays, Said};
 use crate::story::{milestone_at, StoryKind, StoryLog, StoryView};
 use crate::tail::{StartAt, TailReader};
 use crate::tasks::{SubStep, TaskBoard};
@@ -30,6 +35,8 @@ const RESCAN_MS: i64 = 15_000;
 const MAX_SPAWNS: usize = 2048;
 /// Quiet time after a background subagent finishes before Main's closed turn counts as a wait.
 const BG_SETTLE_MS: i64 = 15_000;
+/// How long the first line of the answer to a message can take (ADR 0042): it was up to 31 s in 95 % of the real ones.
+const ANSWER_MS: i64 = 60_000;
 /// Tolerance between Main's turn end and a subagent's last write.
 const BG_EPS_MS: i64 = 1_000;
 /// Tail read for stale sessions probed for a wait.
@@ -38,6 +45,8 @@ const STALE_PROBE_BYTES: u64 = 1 << 20;
 const DONE_PARSE_BUDGET_FACTOR: u64 = 4;
 /// Fase 1.1: head of a transcript read to find its first timestamp when the file is not parsed.
 const HEAD_TS_BYTES: usize = 16 * 1024;
+/// ADR 0041: end of a transcript that is not parsed, read for the model that answered last.
+const GLANCE_BYTES: u64 = 64 * 1024;
 /// Head of a big transcript read once, to find the folder where the session started.
 const HEAD_CWD_BYTES: u64 = 1 << 20;
 /// Model of the messages Claude Code writes by itself: nobody answered.
@@ -84,6 +93,23 @@ struct Sub {
     skipped: bool,
     /// What it did before this hour was not read (0 when it was read from its start): it is not counted as its time.
     since: i64,
+    /// ADR 0042: how many times it was written to and went back to work.
+    round: u32,
+    /// The time it worked before `round_started_at`, without the gaps and only what was read.
+    worked_ms: i64,
+    /// Whether its first round and the one in course were seen from their start and without a gap.
+    first_whole: bool,
+    round_whole: bool,
+    /// The last message it got since it finished. Nobody knows yet if it will answer.
+    asked: Option<i64>,
+    /// Finished only because its file is old: nobody saw its end.
+    aged: bool,
+    /// Its last sign before a message that found it quiet for `sleep_after`, and the tools it had open then: until it
+    /// does something, nobody knows if its round was over.
+    quiet: Option<i64>,
+    open: Vec<String>,
+    /// The user stopped it: the hour of the file that says so.
+    stopped_at: Option<i64>,
     /// When its file was created, read at its first launch.
     born: OnceCell<Option<i64>>,
 }
@@ -99,8 +125,8 @@ enum SubRead {
     Skip,
 }
 
-/// Order in which finished subagents are read at startup and shown: what was read goes before what was not, then the
-/// newest file, then the id. The file time is the only one known before reading.
+/// Order in which finished subagents are read at startup, and stay when there are more than `PEOPLE_MAX`: what was read
+/// goes before what was not, then the newest file, then the id. The file time is the only one known before reading.
 fn finished_order(a: &Sub, b: &Sub) -> Ordering {
     let read_first = a.skipped.cmp(&b.skipped);
     read_first.then_with(|| b.mtime.cmp(&a.mtime)).then_with(|| a.tracker.id.cmp(&b.tracker.id))
@@ -119,13 +145,138 @@ fn split_bytes(needs: &[u64], total: u64) -> Vec<u64> {
     parts
 }
 
-/// The agent does something: not the notice that it stopped, nor a summary or a result that can arrive late.
-fn shows_work(ev: &LineEvent, line: &[u8]) -> bool {
+/// The agent does something: not a summary or a result, which can arrive late, nor what Claude Code writes for it.
+fn shows_work(ev: &LineEvent) -> bool {
     match ev {
         LineEvent::ToolUse { .. } => true,
         LineEvent::AssistantMsg { model, .. } => model.as_deref() != Some(NO_MODEL),
-        LineEvent::UserPrompt { .. } => prompt_kind(line) == Prompt::User,
         _ => false,
+    }
+}
+
+impl Sub {
+    fn new(tracker: AgentTracker, tail: TailReader, mtime: i64, announced: bool) -> Sub {
+        let whole = !tail.truncated_start;
+        Sub {
+            tracker,
+            tail,
+            meta_path: None,
+            tool_use_id: None,
+            announced,
+            mtime,
+            tl_truncated: !whole,
+            bg_shape: false,
+            skipped: false,
+            since: 0,
+            round: 0,
+            worked_ms: 0,
+            first_whole: whole,
+            round_whole: true,
+            asked: None,
+            aged: false,
+            quiet: None,
+            open: Vec::new(),
+            stopped_at: None,
+            born: OnceCell::new(),
+        }
+    }
+
+    /// The only rule that begins a round (ADR 0042), whether the agent was read or not: it got a message after its end,
+    /// or after `sleep_ms` without a sign, and it answers. The hours of the lines say it and not the clock, so it is
+    /// the same live and when the app opens. If nobody saw its end and there is no message, what it does is still the
+    /// same round. The gap is never its time.
+    fn hear(&mut self, ev: &LineEvent, line: &[u8], now: i64, sleep_ms: i64) {
+        let Some(ts) = event_ts(ev).filter(|ts| *ts > 0).map(|ts| ts.min(now)) else { return };
+        let last = self.last_sign();
+        if self.tracker.activity != Activity::Done && self.quiet.is_none() {
+            if !matches!(ev, LineEvent::UserPrompt { .. }) || ts - last < sleep_ms {
+                return;
+            }
+            self.quiet = Some(last);
+            self.open = self.tracker.pending.iter().map(|tool| tool.id.clone()).collect();
+        }
+        if ts <= last || self.asked.is_some_and(|asked| ts < asked) {
+            return; // a late line
+        }
+        if matches!(ev, LineEvent::ToolResult { tool_use_id, .. } if self.open.contains(&truncate(tool_use_id, MAX_STR))) {
+            // the message came in the middle of a long tool: it was at work all the time
+            (self.quiet, self.asked) = (None, None);
+            self.open.clear();
+            return;
+        }
+        if matches!(ev, LineEvent::UserPrompt { .. }) {
+            // the last one: what passed since another that had no answer was not work
+            self.asked = (prompt_kind(line) != Prompt::Cut).then_some(ts);
+            return;
+        }
+        let ended = !self.aged && self.quiet.is_none();
+        if !shows_work(ev) || (self.asked.is_none() && ended) {
+            return;
+        }
+        self.worked_ms += self.stretch_ms();
+        // of a first round whose end nobody saw, nothing says how long it took
+        self.first_whole &= ended || self.round > 0;
+        match self.asked {
+            Some(_) => (self.round, self.round_whole) = (self.round + 1, true),
+            None => self.round_whole = false,
+        }
+        self.tracker.resume(self.asked.unwrap_or(ts));
+        (self.asked, self.aged, self.quiet, self.skipped) = (None, false, None, false);
+        self.open.clear();
+    }
+
+    /// The last thing it did: a message that found it quiet is not one.
+    fn last_sign(&self) -> i64 {
+        self.quiet.unwrap_or(self.tracker.last_activity_at)
+    }
+
+    /// The time from the last time it went to work until its last sign.
+    fn stretch_ms(&self) -> i64 {
+        // one that was not read only has the times of its file, which span any gap
+        if self.skipped {
+            return 0;
+        }
+        let from = self.tracker.round_started_at.unwrap_or(self.tracker.started_at.max(self.since));
+        (self.last_sign() - from).max(0)
+    }
+
+    /// The time it worked in the rounds that are over.
+    fn done_ms(&self) -> i64 {
+        self.worked_ms + if self.tracker.activity == Activity::Done { self.stretch_ms() } else { 0 }
+    }
+
+    /// How long the round that ends at `at` took. Nothing if only a part of it was read.
+    fn round_ms(&self, at: i64) -> Option<i64> {
+        let whole = if self.round == 0 { self.first_whole } else { self.round_whole };
+        let from = self.tracker.round_started_at.unwrap_or(self.tracker.started_at);
+        whole.then(|| (at - from).max(0))
+    }
+
+    /// Ends what it was doing at its last sign.
+    fn close(&mut self) {
+        self.aged = false;
+        if self.tracker.activity != Activity::Done {
+            self.tracker.finish_at(self.last_sign());
+        }
+    }
+
+    /// Whether it did nothing after `at`.
+    fn quiet_since(&self, at: i64) -> bool {
+        self.tracker.last_activity_at <= at + BG_EPS_MS
+    }
+}
+
+impl People for BTreeMap<String, Sub> {
+    fn has(&self, agent: &str) -> bool {
+        self.contains_key(agent)
+    }
+
+    fn of_launch(&self, call: &str) -> Option<&str> {
+        self.iter().find(|(_, sub)| sub.tool_use_id.as_deref() == Some(call)).map(|(id, _)| id.as_str())
+    }
+
+    fn is_of_main(&self, agent: &str) -> bool {
+        self.get(agent).is_some_and(|sub| sub.tracker.parent_known && sub.tracker.parent_id.as_deref() == Some("main"))
     }
 }
 
@@ -153,7 +304,8 @@ struct Session {
     newest_mtime: i64,
     closed_at: Option<i64>,
     spawns: HashMap<String, SpawnRec>,
-    results: HashSet<String>,
+    /// The launches in the foreground that gave their result, and when.
+    results: HashMap<String, i64>,
     emitted: Option<Emitted>,
     /// Last subagent return: (agent id, team, at_ms). Drives the relay rule.
     last_return: Option<(String, String, i64)>,
@@ -175,6 +327,8 @@ struct Session {
     content_at: i64,
     /// What happened, as ids and numbers (the chat turns it into template lines).
     story: StoryLog,
+    /// The messages between its agents and what is needed to tell whose report one carries.
+    relays: Relays,
     /// Main's turns, for the way of its task.
     turns: Turns,
     /// The message of the last answer of Main: it takes several lines.
@@ -185,8 +339,14 @@ struct Session {
     head_cwd: Option<String>,
     /// The agents that Main or a subagent launched through Orca.
     launches: Launches,
+    /// By agent, the other one that launched it, as another run saved it. For the ones whose call is not read.
+    recalled_parents: BTreeMap<String, String>,
+    /// A launch was proven since the last time they were saved.
+    launch_news: bool,
     /// When the file of Main was created, read at its first launch.
     born: OnceCell<Option<i64>>,
+    /// Without a sign for this long, an agent is asleep.
+    sleep_ms: i64,
 }
 
 /// First `cwd` of a transcript, within its first `max` bytes.
@@ -211,12 +371,21 @@ enum Prompt {
     Cut,
 }
 
+fn has(line: &[u8], mark: &str) -> bool {
+    line.windows(mark.len()).any(|part| part == mark.as_bytes())
+}
+
+/// The user wrote it: it is not the notice that an agent finished, which comes in the middle of the work.
+fn is_typed(line: &[u8]) -> bool {
+    let notice = has(line, "<task-notification>") && auto_kind(line) == AutoKind::TaskNotification;
+    !notice && prompt_kind(line) == Prompt::User
+}
+
 /// The text is only compared with the mark of an interruption, and not kept.
 fn prompt_kind(line: &[u8]) -> Prompt {
     use serde_json::Value;
     // most lines have none of these, and a prompt can bring whole images
-    let has = |mark: &str| line.windows(mark.len()).any(|part| part == mark.as_bytes());
-    if !["\"isMeta\"", "\"isCompactSummary\"", INTERRUPTED].into_iter().any(has) {
+    if !["\"isMeta\"", "\"isCompactSummary\"", INTERRUPTED].into_iter().any(|mark| has(line, mark)) {
         return Prompt::User;
     }
     #[derive(Deserialize)]
@@ -249,6 +418,8 @@ struct Meta {
     spawn_depth: Option<u64>,
     #[serde(rename = "requestShape")]
     request_shape: Option<String>,
+    #[serde(rename = "stoppedByUser", default)]
+    stopped_by_user: serde_json::Value,
 }
 
 #[derive(Deserialize)]
@@ -278,6 +449,7 @@ fn apply_meta(sub: &mut Sub, path: &Path) {
     if m.request_shape.as_deref() == Some("background") {
         sub.bg_shape = true;
     }
+    sub.stopped_at = if m.stopped_by_user == true { mtime_ms(path) } else { None };
     sub.meta_path = Some(path.to_path_buf());
 }
 
@@ -300,11 +472,14 @@ impl Session {
         let any = !lines.is_empty();
         for l in lines {
             let mut timed = false;
+            let mut said = Said::new(&l);
             for ev in parse_into(&l, &mut self.stats) {
                 if event_ts(&ev).map_or(false, |t| t > 0) {
                     timed = true;
                 }
-                self.resume_unread(agent, &ev, &l, now);
+                if let Some(s) = self.subs.get_mut(agent) {
+                    s.hear(&ev, &l, now, self.sleep_ms);
+                }
                 if let Some(ts) = event_ts(&ev).filter(|t| *t > 0 && *t <= now) {
                     self.first_ts = Some(self.first_ts.map_or(ts, |f| f.min(ts)));
                     newest_ev = newest_ev.max(ts);
@@ -314,7 +489,10 @@ impl Session {
                         if s.tl_truncated && s.since == 0 {
                             s.since = ts;
                         }
-                        s.tracker.started_at = s.tracker.started_at.min(ts.max(s.since));
+                        // it goes back only while its first lines are read
+                        if s.tracker.round_started_at.is_none() && !s.skipped {
+                            s.tracker.started_at = s.tracker.started_at.min(ts.max(s.since));
+                        }
                     }
                 }
                 let before_tokens = self.counted_tokens(agent);
@@ -334,6 +512,7 @@ impl Session {
                     }
                 }
                 self.on_event(agent, &ev, now);
+                self.note_message(agent, &ev, &l, &mut said, now);
                 self.note_turn(agent, &ev, &l, now);
             }
             last_timed = timed;
@@ -373,18 +552,35 @@ impl Session {
         self.resolve(now);
     }
 
-    /// A finished subagent that was not read works again: from here on it is followed like a live one. What it did
-    /// before stays unread, so its tokens stay partial.
-    fn resume_unread(&mut self, agent: &str, ev: &LineEvent, line: &[u8], now: i64) {
-        let Some(ts) = event_ts(ev).map(|ts| ts.min(now)) else { return };
-        let unread = self.subs.get_mut(agent).filter(|s| s.skipped && ts > s.tracker.last_activity_at);
-        let Some(sub) = unread.filter(|_| shows_work(ev, line)) else { return };
-        sub.skipped = false;
-        sub.since = ts;
-        sub.tracker.resume_at(ts);
-        // the result of its first launch does not finish it again
-        if let Some(tool) = &sub.tool_use_id {
-            self.results.remove(tool);
+    /// The messages between agents, and the reports they may carry. The texts are looked at here, in the line.
+    fn note_message(&mut self, agent: &str, ev: &LineEvent, line: &[u8], said: &mut Said, now: i64) {
+        let clamp = |ts: i64| if ts <= 0 || ts > now { now } else { ts };
+        let main = agent == "main";
+        if let Some(ts) = event_ts(ev).filter(|ts| main && *ts > 0) {
+            self.relays.seen(clamp(ts));
+        }
+        match ev {
+            LineEvent::UserPrompt { ts } if main && *ts > 0 && is_typed(line) => self.relays.turn(clamp(*ts)),
+            LineEvent::MessageCall { tool_use_id, to, ts } => {
+                self.relays.call(agent, tool_use_id, to, clamp(*ts), said.message(tool_use_id));
+            }
+            LineEvent::MessageAnswer { tool_use_id, delivered, agent_id } => {
+                self.relays.answer(agent, tool_use_id, *delivered, agent_id.as_deref())
+            }
+            LineEvent::ToolResult { tool_use_id, is_error, ts } => {
+                self.relays.result(agent, tool_use_id, *is_error, clamp(*ts), said)
+            }
+            LineEvent::Handback { ts, .. } if !main => {
+                self.relays.report(Author::Agent(agent.to_string()), clamp(*ts), said.handback());
+            }
+            LineEvent::ResultText { tool_use_id, ts, .. }
+                if self.spawns.get(tool_use_id.as_str()).is_some_and(|rec| rec.owner == agent)
+                    && !self.is_background(tool_use_id) =>
+            {
+                let by = Author::Launch(truncate(tool_use_id, 200));
+                self.relays.report(by, clamp(*ts), said.result(tool_use_id));
+            }
+            _ => {}
         }
     }
 
@@ -438,13 +634,13 @@ impl Session {
         let after = self.counted_tokens(agent);
         let top = milestone_at(after);
         if top > 0 && top > milestone_at(before) {
-            let started = if agent == "main" {
-                self.main.started_at
-            } else {
-                self.subs.get(agent).map_or(at, |s| s.tracker.started_at)
+            let elapsed = match self.subs.get(agent) {
+                Some(s) => s.worked_ms + (at - s.tracker.round_started_at.unwrap_or(s.tracker.started_at)),
+                None if agent == "main" => at - self.main.started_at,
+                None => 0,
             };
             self.story.push(
-                StoryKind::Milestone { agent_id: agent.to_string(), counted_tokens: top, elapsed_ms: (at - started).max(0) },
+                StoryKind::Milestone { agent_id: agent.to_string(), counted_tokens: top, elapsed_ms: elapsed.max(0) },
                 at,
             );
         }
@@ -518,9 +714,9 @@ impl Session {
                 }
             }
             LineEvent::ResultText { tool_use_id, first_line, ts } => {
-                // Only the result of a foreground launch is a report.
+                // Only the result of a foreground launch is a report, and of the first round.
                 let Some(rec) = self.spawns.get(tool_use_id.as_str()) else { return };
-                if self.is_background(tool_use_id) || !self.timeline.mark_reported(tool_use_id) {
+                if self.is_background(tool_use_id) || !self.timeline.mark_reported(tool_use_id, 0) {
                     return;
                 }
                 let key = truncate(tool_use_id, 200);
@@ -535,20 +731,32 @@ impl Session {
                 });
                 self.timeline.push(clamp(*ts), TimelineKind::Report, &aid, &label, first_line, None);
                 let to = rec.owner.clone();
-                self.queue_report(aid, to, clamp(*ts), Some(truncate(tool_use_id, 200)));
+                let started = self.subs.get(&aid).filter(|s| s.first_whole).map(|s| s.tracker.started_at);
+                let worked = started.map(|started| (clamp(*ts) - started).max(0));
+                self.queue_report(aid, to, clamp(*ts), worked, Some(truncate(tool_use_id, 200)));
             }
             LineEvent::Handback { first_line, ts } if agent != "main" => {
-                let Some(sub) = self.subs.get(agent) else { return };
-                let key = match sub.tool_use_id.as_deref() {
-                    Some(t) => {
-                        if self.spawns.contains_key(t) && !self.is_background(t) {
-                            return; // the foreground result reports it
-                        }
-                        t.to_string()
+                let launch = self.subs.get(agent).and_then(|s| s.tool_use_id.clone());
+                let foreground = launch.as_deref().filter(|t| self.spawns.contains_key(*t) && !self.is_background(t));
+                let result = foreground.map(|t| self.results.get(t).copied());
+                let Some(sub) = self.subs.get_mut(agent) else { return };
+                if let Some(result) = result {
+                    // the result of the launch reports the round it was given in
+                    let told = result.map_or(true, |at| match sub.tracker.round_started_at {
+                        Some(began) if sub.round > 0 => began < at,
+                        _ => sub.round == 0 && (sub.first_whole || clamp(*ts) <= at + BG_EPS_MS),
+                    });
+                    if told {
+                        return;
                     }
-                    None => format!("agent:{agent}"),
-                };
-                if !self.timeline.mark_reported(&key) {
+                    if sub.round == 0 {
+                        // that round is over, so the start of this one is before the part that was read
+                        (sub.round, sub.round_whole) = (1, false);
+                    }
+                }
+                let sub = &*sub;
+                let key = launch.unwrap_or_else(|| format!("agent:{agent}"));
+                if !self.timeline.mark_reported(&key, sub.round) {
                     return;
                 }
                 let label = sub.tracker.role.label.clone();
@@ -559,8 +767,9 @@ impl Session {
                     .map(|r| r.owner.clone())
                     .or_else(|| sub.tracker.parent_id.clone())
                     .unwrap_or_else(|| "main".to_string());
+                let worked = sub.round_ms(clamp(*ts));
                 self.timeline.push(clamp(*ts), TimelineKind::Report, agent, &label, first_line, None);
-                self.queue_report(agent.to_string(), to, clamp(*ts), None);
+                self.queue_report(agent.to_string(), to, clamp(*ts), worked, None);
             }
             LineEvent::ApiError { ts } => {
                 let (aid, label) = self.agent_label(agent);
@@ -579,11 +788,9 @@ impl Session {
         }
     }
 
-    /// Remembers a delivered report until the next diff (the diff drops it for a first look).
-    fn queue_report(&mut self, from: String, to: String, at_ms: i64, tool: Option<String>) {
-        // read only in part: how long it worked is not known
-        let known = self.subs.get(&from).filter(|s| !s.tl_truncated);
-        let worked = known.map(|s| (at_ms - s.tracker.started_at).max(0));
+    /// Remembers a delivered report until the next diff (the diff drops it for a first look). `worked`: how long its
+    /// round took, when it is known.
+    fn queue_report(&mut self, from: String, to: String, at_ms: i64, worked: Option<i64>, tool: Option<String>) {
         self.story.push_tool(
             StoryKind::Handback { from_agent_id: from.clone(), to_agent_id: to.clone(), worked_ms: worked },
             at_ms,
@@ -714,21 +921,25 @@ impl Session {
             ),
             LineEvent::TaskCreated { tool_use_id, task_id } => self.tasks.created(tool_use_id, task_id, now),
             LineEvent::LaunchCall { tool_use_id, ts } => {
+                self.launches.reread(agent, tool_use_id);
                 if self.wrote(agent, *ts) {
                     self.launches.call(agent, tool_use_id, *ts);
                 }
             }
-            LineEvent::LaunchMarks { tool_use_id, marks, ts } => self.launches.answer(agent, tool_use_id, *ts, marks),
+            LineEvent::LaunchMarks { tool_use_id, marks, ts } => {
+                self.launches.answer(agent, tool_use_id, *ts, marks);
+                self.launch_news = true;
+            }
             LineEvent::ResultText { tool_use_id, first_line, .. } => {
                 self.tasks.result_text(tool_use_id, first_line, now)
             }
-            LineEvent::ToolResult { tool_use_id, is_error, .. } => {
+            LineEvent::ToolResult { tool_use_id, is_error, ts } => {
                 if *is_error {
                     self.tasks.create_failed(tool_use_id);
                 }
                 if let Some(rec) = self.spawns.get(tool_use_id.as_str()) {
                     if !rec.info.background {
-                        self.results.insert(tool_use_id.clone());
+                        self.results.insert(tool_use_id.clone(), clamp(*ts));
                     }
                 }
             }
@@ -736,10 +947,41 @@ impl Session {
         }
     }
 
+    /// ADR 0045: who launched the agents whose call is not in what was read. Both have to be here, and their
+    /// `.meta.json` has to agree that one is below the other. The call goes first when it is read (`resolve`).
+    fn recall_parents(&mut self) {
+        for (agent, by) in &self.recalled_parents {
+            let Some(depth) = self.subs.get(by).map(|sub| sub.tracker.spawn_depth) else { continue };
+            let unknown = |sub: &&mut Sub| sub.meta_path.is_some() && !sub.tracker.parent_known && sub.tracker.spawn_depth > depth;
+            if let Some(sub) = self.subs.get_mut(agent).filter(unknown) {
+                sub.tracker.parent_id = Some(by.clone());
+                sub.tracker.parent_known = true;
+            }
+        }
+    }
+
+    /// The launches that were proven: the ones of Orca, and who launched each agent that Main did not.
+    fn save_launches(&mut self, launchers: &mut Launchers, now: i64) {
+        if !std::mem::take(&mut self.launch_news) {
+            return;
+        }
+        let nested = |sub: &&Sub| sub.tracker.parent_known && sub.tracker.parent_id.as_deref().is_some_and(|by| by != "main");
+        let mut subs: Vec<&Sub> = self.subs.values().filter(nested).collect();
+        subs.sort_by_key(|sub| std::cmp::Reverse(sub.tracker.started_at));
+        let pair = |sub: &Sub| Some((sub.tracker.id.clone(), sub.tracker.parent_id.clone()?));
+        let parents = subs.into_iter().take(launchers::MAX_PARENTS).filter_map(pair).collect();
+        launchers.note(&self.id, &self.launches.claims(), parents, now);
+    }
+
     /// Parents, descriptions and foreground completion from the spawn table.
     fn resolve(&mut self, now: i64) {
-        let Session { subs, spawns, results, story, .. } = self;
+        self.recall_parents();
+        let Session { subs, spawns, results, story, launch_news, .. } = self;
         for (id, sub) in subs.iter_mut() {
+            // a mark of before does not stop what it did afterwards
+            if sub.stopped_at.is_some_and(|at| sub.quiet_since(at)) {
+                sub.close();
+            }
             let Some(t) = sub.tool_use_id.as_ref() else { continue };
             story.resolve_target(t, id);
             let Some(rec) = spawns.get(t) else { continue };
@@ -750,6 +992,7 @@ impl Session {
             } else if rec.owner != *id {
                 if sub.tracker.parent_id.as_deref() != Some(rec.owner.as_str()) {
                     sub.tracker.parent_id = Some(rec.owner.clone());
+                    *launch_news = true;
                 }
                 sub.tracker.parent_known = true;
                 sub.tracker.asked_model.clone_from(&rec.info.model);
@@ -757,7 +1000,13 @@ impl Session {
             if sub.tracker.description.is_none() && !rec.info.description.is_empty() {
                 sub.tracker.description = Some(rec.info.description.clone());
             }
-            if results.contains(t) && !sub.bg_shape {
+            // it ends the round it was given in and no later one, also when the start of the one in course was not read
+            let ended = results.get(t).is_some_and(|at| match sub.tracker.round_started_at {
+                Some(began) if sub.round > 0 => began < *at && sub.quiet_since(*at),
+                _ => sub.round == 0 && (sub.first_whole || sub.quiet_since(*at)),
+            });
+            if ended && !sub.bg_shape {
+                sub.aged = false;
                 sub.tracker.mark_done(now);
             }
         }
@@ -784,23 +1033,12 @@ impl Session {
             tracker.last_activity_at = sf.mtime_ms;
             tracker.activity_since = sf.mtime_ms;
         }
-        let mut sub = Sub {
-            tracker,
-            tail,
-            meta_path: None,
-            tool_use_id: None,
-            announced,
-            mtime: sf.mtime_ms,
-            tl_truncated,
-            bg_shape: false,
-            skipped: mode == SubRead::Skip,
-            since: 0,
-            born: OnceCell::new(),
-        };
+        let mut sub = Sub::new(tracker, tail, sf.mtime_ms, announced);
         if let Some(mp) = &sf.meta_path {
             apply_meta(&mut sub, mp);
         }
         if mode == SubRead::Skip {
+            (sub.skipped, sub.first_whole) = (true, false);
             sub.tracker.finish_at(sf.mtime_ms);
         }
         self.subs.insert(id.clone(), sub);
@@ -819,8 +1057,8 @@ impl Session {
                     // bytes without a complete line (one longer than its part): as if it had not been read
                     s.skipped = !any && s.tail.offset > 0;
                     s.tracker.tokens.partial |= s.skipped;
-                    let at = s.tracker.last_activity_at;
-                    s.tracker.finish_at(at);
+                    s.aged = s.tracker.activity != Activity::Done;
+                    s.tracker.finish_at(s.last_sign());
                 }
             }
         } else {
@@ -844,8 +1082,27 @@ impl Session {
         s.tracker.started_at = start;
     }
 
-    /// Parses the newest finished subagents that were skipped (as many as are shown), splitting a byte budget among
-    /// them, and gives the rest a cheap start. Called only once the session is kept.
+    /// ADR 0041: what a finished subagent that is not parsed can say for little: its start, its model, and whether it
+    /// ended or has a message to answer. Its tokens stay unknown.
+    fn glance(&mut self, id: &str) {
+        self.cheap_start(id);
+        let Some(s) = self.subs.get_mut(id) else { return };
+        let mut tail = TailReader::new(&s.tail.path, StartAt::LastBytes(GLANCE_BYTES));
+        let lines = tail.read_new().unwrap_or_default();
+        let mut end = Sub::new(AgentTracker::new(id, false, s.mtime), tail, s.mtime, true);
+        for line in lines {
+            for ev in parse_into(&line, &mut ParseStats::default()) {
+                end.hear(&ev, &line, s.mtime, self.sleep_ms);
+                end.tracker.apply(&ev, s.mtime);
+            }
+        }
+        s.asked = end.asked;
+        s.aged = end.tracker.activity != Activity::Done;
+        s.tracker.model = end.tracker.model;
+    }
+
+    /// Parses the newest finished subagents that were skipped (up to `keep`), splitting a byte budget among them, and
+    /// takes a glance at the rest of the ones that are shown. Called only once the session is kept.
     fn hydrate_finished(&mut self, keep: usize, max_initial: u64, now: i64) {
         let mut skipped: Vec<&Sub> = self.subs.values().filter(|s| s.skipped).collect();
         skipped.sort_by(|a, b| finished_order(a, b));
@@ -858,7 +1115,7 @@ impl Session {
             })
             .take(keep)
             .unzip();
-        // the ones that will be shown go first: recent ones, already read, take places too
+        // the newest ones go first: recent ones, already read, take places too
         let read = self.subs.values().filter(|s| s.tracker.activity == Activity::Done && !s.skipped).count();
         let (seen, archived) = needs.split_at(keep.saturating_sub(read).min(needs.len()));
         let total = max_initial.saturating_mul(DONE_PARSE_BUDGET_FACTOR);
@@ -872,10 +1129,17 @@ impl Session {
             let sf = SubFiles { agent_id: id, path: sub.tail.path, meta_path: sub.meta_path, mtime_ms: sub.mtime };
             self.add_sub(sf, SubRead::Finished, now, part, sub.announced);
         }
-        let rest: Vec<String> = self.subs.iter().filter(|(_, s)| s.skipped).map(|(id, _)| id.clone()).collect();
-        for id in rest {
-            self.cheap_start(&id);
+        let mut rest: Vec<&Sub> = self.subs.values().filter(|s| s.skipped).collect();
+        rest.sort_by(|a, b| finished_order(a, b));
+        let rest: Vec<String> = rest.into_iter().map(|s| s.tracker.id.clone()).collect();
+        for (n, id) in rest.iter().enumerate() {
+            if n < PEOPLE_MAX {
+                self.glance(id);
+            } else {
+                self.cheap_start(id);
+            }
         }
+        self.resolve(now);
     }
 
     fn read_agent(&mut self, agent: &str, now: i64) -> bool {
@@ -986,6 +1250,11 @@ impl Session {
             .any(|s| s.tracker.activity.is_working() || s.tracker.activity == Activity::Error)
     }
 
+    /// A message to a finished subagent holds Main's closed turn for a moment: until then its answer may be on its way.
+    fn unanswered_until(&self) -> Option<i64> {
+        self.subs.values().filter_map(|s| s.asked).max().map(|asked| asked + ANSWER_MS)
+    }
+
     /// What the session is waiting on the user for, in precedence order.
     fn wait(&self, now: i64, finished_max_ms: i64) -> Option<WaitInfo> {
         if self.closed_at.is_some() {
@@ -1002,7 +1271,7 @@ impl Session {
             return Some(WaitInfo { reason: WaitReason::Question, since });
         }
         if let Some(te) = self.main.turn_ended_at {
-            if self.subs_blocking() {
+            if self.subs_blocking() || self.unanswered_until().is_some_and(|until| now < until) {
                 return None;
             }
             let since = match self.last_bg_done() {
@@ -1114,7 +1383,7 @@ impl Session {
         if self.closed_at.is_some() || self.main.turn_ended_at.is_none() || self.subs_blocking() {
             return None;
         }
-        self.last_bg_done().map(|m| m + BG_SETTLE_MS)
+        self.last_bg_done().map(|m| m + BG_SETTLE_MS).max(self.unanswered_until())
     }
 
     fn status(&self, wait: &Option<WaitInfo>) -> SessionStatus {
@@ -1178,6 +1447,7 @@ impl Session {
     }
 
     /// Header (agents empty) plus the agents shown on the floor.
+    /// Every agent goes, and past `PEOPLE_MAX` the finished ones that matter least stay (ADR 0041).
     fn views(&self, cfg: &Config, now: i64, registry_ok: bool) -> (SessionView, Vec<AgentView>) {
         let mut agents = vec![self.main.view()];
         let mut active: Vec<AgentView> = Vec::new();
@@ -1190,7 +1460,7 @@ impl Session {
             }
         }
         done.sort_by(|a, b| finished_order(a, b));
-        let keep = cfg.max_done_shown as usize;
+        let keep = PEOPLE_MAX.saturating_sub(active.len());
         let archived = done.len().saturating_sub(keep) as u32;
         done.truncate(keep);
         active.extend(done.into_iter().map(|s| s.tracker.view()));
@@ -1267,11 +1537,8 @@ impl Session {
             skill_sets.entry(t.key.clone()).or_default().extend(s.tracker.skills.iter().cloned());
             t.counted_tenths = t.counted_tenths.saturating_add(s.tracker.tokens.counted_tenths());
             t.tokens_partial |= s.tracker.tokens.partial;
-            // An unread (archived) instance only has file times, which span any idle gap
-            // (a resumed agent can show hours): it counts as a call but adds no time. One read in part adds that part.
-            if s.tracker.activity == Activity::Done && !s.skipped {
-                t.done_worked_ms += (s.tracker.last_activity_at - s.tracker.started_at.max(s.since)).max(0);
-            }
+            // the rounds that are over, also of one that works again: only what was read, and never a gap
+            t.done_worked_ms += s.done_ms();
         }
         for (key, set) in skill_sets {
             if let Some(t) = totals.get_mut(&key) {
@@ -1318,11 +1585,14 @@ impl Session {
 
     /// Turns the events staged while reading into numbered story entries.
     fn commit_story(&mut self) {
-        let Session { story, subs, .. } = self;
+        let Session { story, subs, relays, .. } = self;
+        for (message, at) in relays.settle(subs) {
+            story.push(message, at);
+        }
         story.commit(&|tool| {
             subs.iter()
                 .find(|(_, s)| s.tool_use_id.as_deref() == Some(tool))
-                .map(|(id, s)| (id.clone(), (!s.tl_truncated).then_some(s.tracker.started_at)))
+                .map(|(id, s)| (id.clone(), (!s.tl_truncated && (s.first_whole || s.skipped)).then_some(s.tracker.started_at)))
         });
     }
 
@@ -1367,7 +1637,9 @@ impl Session {
                         visible.iter().find(|v| v.id == id).and_then(|v| v.role.team.clone())
                     };
                     if let Some(k) = known {
-                        if a.id != "main" && k.activity != Activity::Done && a.activity == Activity::Done {
+                        // a round can begin and end between two looks
+                        let ended = k.activity != Activity::Done || k.round_started_at != a.round_started_at;
+                        if a.id != "main" && ended && a.activity == Activity::Done {
                             let to = a.parent_id.clone().unwrap_or_else(|| "main".into());
                             let team = a.role.team.clone();
                             delta.handoffs.push(Handoff {
@@ -1486,6 +1758,8 @@ pub struct Office {
     registry_ok: bool,
     /// Sessions the user dismissed by hand (Fase 1).
     dismissals: Dismissals,
+    /// Who launched each agent, saved beside them.
+    launchers: Launchers,
 }
 
 impl Office {
@@ -1502,11 +1776,15 @@ impl Office {
             rejected: HashMap::new(),
             registry_ok: false,
             dismissals: Dismissals::default(),
+            launchers: Launchers::default(),
         }
     }
 
-    /// Installs the list of dismissed sessions (load it before `initial_scan`).
+    /// Installs the list of dismissed sessions (load it before `initial_scan`). The launches are saved beside it, if
+    /// that folder is written.
     pub fn set_dismissals(&mut self, d: Dismissals) {
+        let beside = |(file, writable): (&Path, bool)| Launchers::load(file.with_file_name(launchers::FILE_NAME), writable);
+        self.launchers = d.file().map(beside).unwrap_or_default();
         self.dismissals = d;
     }
 
@@ -1596,6 +1874,8 @@ impl Office {
         self.removed.clear();
         self.last_scan_ms = now_ms;
         self.error = None;
+        self.launchers.expire(now_ms);
+        self.launchers.save(now_ms);
         if !self.cfg.claude_dir.is_dir() {
             self.error = Some(format!("claude dir not found: {}", self.cfg.claude_dir.display()));
             return self.snapshot_at(now_ms);
@@ -1607,8 +1887,10 @@ impl Office {
             if let Some(s) = self.sessions.get_mut(&id) {
                 let hidden = self.dismissals.get(&id).map_or(false, |d| s.last_seen() <= d.mark);
                 s.diff(&self.cfg, now_ms, self.registry_ok, hidden, &mut sink);
+                s.save_launches(&mut self.launchers, now_ms);
             }
         }
+        self.launchers.save(now_ms);
         self.snapshot_at(now_ms)
     }
 
@@ -1740,7 +2022,7 @@ impl Office {
             newest_mtime: files.mtime_ms,
             closed_at: None,
             spawns: HashMap::new(),
-            results: HashSet::new(),
+            results: HashMap::new(),
             emitted: None,
             last_return: None,
             stats: ParseStats::default(),
@@ -1752,13 +2034,24 @@ impl Office {
             tasks: TaskBoard::new(),
             content_at: 0,
             story: StoryLog::new(&files.session_id),
+            relays: Relays::default(),
             turns: Turns::default(),
             answered: None,
             blocked: false,
             head_cwd: None,
             launches: Launches::default(),
+            recalled_parents: BTreeMap::new(),
+            launch_news: false,
             born: OnceCell::new(),
+            sleep_ms: self.cfg.sleep_after_seconds as i64 * 1000,
         };
+        if let Some(known) = self.launchers.recall(&files.session_id) {
+            let is_here = |agent: &str| agent == "main" || files.subagents.iter().any(|sub| sub.agent_id == agent);
+            for (mark, agent, call) in known.orca.iter().filter(|(_, agent, _)| is_here(agent)) {
+                s.launches.recall(*mark, agent, call);
+            }
+            s.recalled_parents.clone_from(&known.parents);
+        }
         if s.tl_truncated {
             s.turns.set_partial();
             s.tasks.set_partial();
@@ -2074,7 +2367,8 @@ impl Office {
                         let mode = if skip { SubRead::Skip } else { SubRead::Live };
                         s.add_sub(sf, mode, now_ms, max_initial, false);
                         if skip {
-                            s.cheap_start(&id);
+                            s.glance(&id);
+                            s.resolve(now_ms);
                         }
                     }
                 }
@@ -2151,8 +2445,10 @@ impl Office {
             if touched.map_or(true, |t| t.contains(id)) {
                 let hidden = self.dismissals.get(id).map_or(false, |d| s.last_seen() <= d.mark);
                 s.diff(&self.cfg, now, self.registry_ok, hidden, &mut delta);
+                s.save_launches(&mut self.launchers, now);
             }
         }
+        self.launchers.save(now);
         if delta.is_empty() {
             None
         } else {

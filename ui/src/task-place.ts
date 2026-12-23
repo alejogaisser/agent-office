@@ -16,12 +16,10 @@ import {
 import type { RelayEvent } from "./world-api";
 
 /**
- * The hub of the sessions that took the task on. The scene places a hub by its team, and a team it does not know goes to
- * the front left, under the corner block: the island that a relay has to show was never seen. This is the direction at
- * the back right, where no panel is and no bridge crosses. No sign says the team; if the middle session also has agents
- * of it, they share the hub.
+ * The hub of the sessions that took the task on (ADR 0047). It is the name of no team, so no agent hangs from it; the
+ * scene gives it a direction of its own (voxel-layout.ts). No sign says it.
  */
-export const RELAY_TEAM = "game";
+export const RELAY_TEAM = "relevo";
 /** What the scene draws as the generic shelter with its generic figure. */
 const SESSION_ROLE = "session";
 const NO_DATA = "sin dato";
@@ -186,11 +184,15 @@ export function sameAsked(a: Asked, b: Asked): boolean {
   return a.since === b.since;
 }
 
-/** Whether nobody was told of this request yet; `seen` keeps it, with every name it ever had: a solved hold is still that one. */
+/** `asked` with the names that the same request had `before`: a solved hold is still that one. */
+export const alsoNamed = (asked: Asked, before: Asked): Asked =>
+  ({ ...asked, holdId: asked.holdId ?? before.holdId, toolUseId: asked.toolUseId ?? before.toolUseId });
+
+/** Whether nobody was told of this request yet; `seen` keeps it, with every name it ever had. */
 export function isNews(seen: Asked[], asked: Asked): boolean {
   const at = seen.findIndex((x) => sameAsked(x, asked));
   if (at < 0) seen.push(asked);
-  else seen[at] = { ...asked, holdId: asked.holdId ?? seen[at].holdId, toolUseId: asked.toolUseId ?? seen[at].toolUseId };
+  else seen[at] = alsoNamed(asked, seen[at]);
   return at < 0;
 }
 
@@ -236,7 +238,9 @@ export function taskDialog(t: Task, s: SessionView, control: ControlUi, now: num
   if (!d) return null;
   const speakerAgentId = speakerRef(s.id, d.speakerAgentId);
   if (t.sessions.length === 1) return { ...d, speakerAgentId };
-  const agent = d.speakerAgentId !== "main" && agentCalled(s, d.speakerAgentId) !== null ? ` · ${d.speaker}` : "";
+  // which session it is already says Main, unless it was opened with another agent
+  const main = agentCalled(s, "main", t.toolNames) ?? toolLabel(s);
+  const agent = d.speakerAgentId !== "main" || d.speaker !== main ? ` · ${d.speaker}` : "";
   return { ...d, speaker: `${whichSession(t, member(t, s.id) ?? s, now)}${agent}`, speakerAgentId, several: true };
 }
 
@@ -328,7 +332,8 @@ export function taskCard(t: Task | null, id: string, now: number): IslandCardMod
   const card = islandCard(spot.session, spot.local, clockOf(t, spot.session, now), t.toolNames);
   if (!card) return null;
   const place = spot.local === "main" ? cardPlace(t, spot.session, now) : undefined;
-  return { ...dimmed(t, spot.session, card), islandId: id, ...(place && { place }) };
+  const agents = card.agents.map((a) => ({ ...a, id: islandId(t, spot.session.id, a.id) }));
+  return { ...dimmed(t, spot.session, card), islandId: id, agents, ...(place && { place }) };
 }
 
 /** The part of a session in the task, for its card: the whole way in the middle, its own legs on the others. */
@@ -339,11 +344,17 @@ function cardPlace(t: Task, s: SessionView, now: number): CardPlace | undefined 
   return s === t.center ? { legs: trailRows(t, now), moreLegs: t.place.moreLegs, launched: null } : { legs: trailRows(t, now, s.id), moreLegs: 0, launched: null };
 }
 
-/** A relay between agents of one session of the task, as a relay between islands of its world. */
+/** A relay between agents of one session of the task, as a relay between islands of its world, and between their persons. */
 export function taskRelay(t: Task, sessionId: string, ev: RelayEvent): RelayEvent | null {
   const s = member(t, sessionId);
   const r = s && islandRelay(s, ev);
-  return r ? { ...r, fromAgentId: islandId(t, sessionId, r.fromAgentId), toAgentId: islandId(t, sessionId, r.toAgentId) } : null;
+  if (!r) return null;
+  const here = (id: string): string => islandId(t, sessionId, id);
+  return {
+    ...r, fromAgentId: here(r.fromAgentId), toAgentId: here(r.toAgentId),
+    ...(r.fromPersonId !== undefined && { fromPersonId: here(r.fromPersonId) }),
+    ...(r.toPersonId !== undefined && { toPersonId: here(r.toPersonId) }),
+  };
 }
 
 /** The sessions that just joined the world on screen, as the launch of an agent: their islands build themselves. */

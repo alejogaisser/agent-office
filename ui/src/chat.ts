@@ -28,6 +28,13 @@ function historyLine(line: ChatLine): HTMLElement {
   return item;
 }
 
+/** The top on screen of the first row of buttons of `box`; null when it has none or it is out of the scroll. */
+function inSight(box: HTMLElement): number | null {
+  const row = box.querySelector(".wrow")?.getBoundingClientRect();
+  const frame = box.getBoundingClientRect();
+  return row && row.bottom > frame.top && row.top < frame.bottom ? row.top : null;
+}
+
 function historyButton(): HTMLElement | null {
   return document.getElementById("voxel-history-toggle");
 }
@@ -178,7 +185,7 @@ export const createChat: CreateChat = (root) => {
       if (!history.hidden) drawHistory();
     },
     toggleHistory,
-    setWait(dialog: WaitDialog | null, choices, request) {
+    setWait(dialog: WaitDialog | null, choices, request, news) {
       if (!dialog) {
         waiting?.remove();
         waiting = waitingChoices = null;
@@ -191,7 +198,9 @@ export const createChat: CreateChat = (root) => {
       const key = JSON.stringify([request, { ...dialog, speaker: null }]);
       // read before anything leaves the page: the focus and the scroll are only for the same request drawn again
       const same = waiting !== null && request === waitingRequest;
-      const another = waiting !== null && !same;
+      const another = news && waiting !== null && !same;
+      // where the buttons are, if they are in sight: what grows above them must not move them under the pointer
+      const row = same ? inSight(waiting!) : null;
       const active = document.activeElement;
       const inside = active instanceof HTMLElement && waiting?.contains(active) === true;
       const fid = same && inside ? active.dataset.fid : undefined;
@@ -204,15 +213,21 @@ export const createChat: CreateChat = (root) => {
         const { box, body, name } = speech(dialog.roleKey, dialog.speaker);
         name.id = "voxel-wait-speaker";
         name.classList.toggle("voxel-dialog__name--session", dialog.several === true);
+        if (dialog.notice) {
+          const notice = el("p", "voxel-dialog__notice", dialog.notice);
+          notice.id = "voxel-wait-notice";
+          body.replaceChildren(notice, name);
+        }
         const question = el("p", "voxel-dialog__question", dialog.text);
         question.id = "voxel-wait-question";
         waitingChoices = el("div", "voxel-dialog__choices");
         body.append(question, waitingChoices);
         box.classList.add("voxel-dialog--wait");
+        box.dataset.kind = dialog.kind;
         box.setAttribute("role", "dialog");
         box.tabIndex = -1;
         box.setAttribute("aria-labelledby", name.id);
-        box.setAttribute("aria-describedby", question.id);
+        box.setAttribute("aria-describedby", dialog.notice ? `voxel-wait-notice ${question.id}` : question.id);
         waiting = box;
         root.append(box);
         speakerChanged?.(dialog.speakerAgentId);
@@ -236,8 +251,10 @@ export const createChat: CreateChat = (root) => {
           // on the box no key presses anything, Tab goes on to its first control, and a screen reader reads who asks and what
           if (inside && !waiting.contains(document.activeElement)) waiting.focus({ preventScroll: true });
           waiting.scrollTop = scroll;
+          const now = row === null ? undefined : waiting.querySelector(".wrow")?.getBoundingClientRect().top;
+          if (row !== null && now !== undefined) waiting.scrollTop += now - row;
         }
-        if (another && !inside) status.textContent = `Otro pedido. ${dialog.speaker}: ${dialog.text}`;
+        if (another && !inside) status.textContent = `${dialog.notice ?? "Otro pedido."} ${dialog.speaker}: ${dialog.text}`;
       }
     },
     onSpeaker(callback) {

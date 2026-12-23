@@ -59,6 +59,11 @@ impl Dismissals {
         d
     }
 
+    /// Its file, and whether the app writes in that folder.
+    pub(crate) fn file(&self) -> Option<(&Path, bool)> {
+        Some((self.path.as_deref()?, self.writable))
+    }
+
     pub fn get(&self, id: &str) -> Option<Dismissal> {
         self.map.get(id).copied()
     }

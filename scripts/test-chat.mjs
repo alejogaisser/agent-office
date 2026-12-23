@@ -159,17 +159,19 @@ try {
 
   await check("unread-handback", () => {
     const ev = { sessionId: "sess-A", seq: 1, atMs: T0, kind: "handback", fromAgentId: "SUBJ-123-lab", toAgentId: "main", workedMs: 0 };
-    const as = (change) => {
+    const as = (change, workedMs = 0) => {
       const s = session("sess-A");
       s.agents = s.agents.map((a) => (a.id === "SUBJ-123-lab" ? { ...a, ...change } : a));
-      return chatLine(ev, s).text;
+      return chatLine({ ...ev, workedMs }, s).text;
     };
     const never = { activity: "done", countedTenths: 0, tokens: { partial: true } };
     ok(/menos de un minuto/.test(as({ activity: "done" })), `read: ${as({ activity: "done" })}`);
+    // what the core knows is said, also of one read in part; what it does not know comes as null
     const half = { ...never, countedTenths: 100 };
-    ok(!/menos de un minuto/.test(as(half)), `read in part: the span has its pauses: ${as(half)}`);
-    ok(!/menos de un minuto/.test(as(never)), `never read: ${as(never)}`);
-    ok(as({ activity: "done" }).startsWith(as(never)), "the same line without its time");
+    ok(/menos de un minuto/.test(as(half)), `read in part: ${as(half)}`);
+    const lost = as(never, null);
+    ok(!/menos de un minuto/.test(lost), `never read: ${lost}`);
+    ok(as({ activity: "done" }).startsWith(lost), "the same line without its time");
   });
 
   await check("partial-milestone", () => {

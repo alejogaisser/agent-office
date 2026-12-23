@@ -77,7 +77,7 @@ code, pre { font: inherit; }
 .whdr { color: var(--muted); }
 .wmulti, .wtag { padding: 0 var(--space-3); border: 1px solid var(--line-strong); border-radius: var(--radius-chip); color: var(--text-2); font-size: var(--fs-label); text-transform: uppercase; letter-spacing: .06em; }
 .wopts { margin: 0; padding-left: 22px; color: var(--text-2); }
-.wcmd { margin: 0; max-height: 160px; overflow: auto; padding: var(--space-3); background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); font: inherit; font-size: 12px; line-height: 1.35; white-space: pre-wrap; word-break: break-all; }
+.wcmd { margin: 0; padding: var(--space-3); background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); font: inherit; font-size: 12px; line-height: 1.35; white-space: pre-wrap; word-break: break-all; }
 .wreason, .whint { margin: 0; color: var(--muted); font-size: 12px; }
 .whint strong { color: var(--text); font-weight: 400; }
 .wrow { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; }
@@ -91,10 +91,14 @@ form.wform legend { padding: 0 var(--space-2); color: var(--text); }
 label.wopt { display: flex; align-items: flex-start; gap: var(--space-3); min-height: 28px; padding: var(--space-2) 0; cursor: pointer; }
 label.wopt input { margin-top: 3px; accent-color: var(--accent); }
 .wbtn:disabled, .obtn:disabled { opacity: .5; cursor: default; }
-div.wperm pre { max-height: 16em; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; margin: var(--space-2) 0; padding: var(--space-3); background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); font: inherit; font-size: 12px; }
+/* click-guard.ts drops every press in the dialog while it is new: what would take one does not look ready */
+#chat[data-waits] .voxel-dialog--wait :is(button, label.wopt) { opacity: .5; cursor: default; }
+div.wperm pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: var(--space-2) 0; padding: var(--space-3); background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); font: inherit; font-size: 12px; }
 div.wperm p.wlabel { margin: var(--space-3) 0 var(--space-1); color: var(--muted); font-size: var(--fs-label); text-transform: uppercase; letter-spacing: .06em; }
 div.wperm p.wdanger { margin: var(--space-2) 0; padding-left: var(--space-3); border-left: 3px solid var(--ctx-warn); color: var(--ctx-warn); font-size: 12px; }
-div.wperm code.wpath { display: block; margin: var(--space-2) 0; overflow-wrap: anywhere; }
+div.wperm p.wsaid { margin: var(--space-2) 0; padding-left: var(--space-3); border-left: 3px solid var(--line-strong); color: var(--text-2); font-size: 12px; overflow-wrap: anywhere; }
+div.wperm .wsaid__who { color: var(--text); }
+div.wperm code.wpath { display: block; margin: var(--space-2) 0; overflow-wrap: anywhere; white-space: pre-wrap; }
 .wagent { color: var(--text-2); }
 .wcountdown time { color: var(--accent-strong); }
 .wneed { color: var(--text-2); }
@@ -754,6 +758,12 @@ body:has(.voxel-canvas) dialog.odialog .oactions::before {
 
 /* The agents of a role: its title over time, state and model and, when it is not the common one, who launched it (ADR 0040). */
 .voxel-card__agents { display: grid; gap: var(--space-1); margin: 0; padding: 0; list-style: none; }
+/* All the agents of the role: past a few of them the list scrolls by itself, so what follows stays at hand; in the lowest window it is shorter, to be whole inside of the card. */
+.voxel-card__persons { position: relative; max-height: min(40vh, 100vh - 410px); overflow-y: auto; padding: 3px; }
+.voxel-card__persons:focus-visible { outline-offset: -2px; }
+.voxel-card__persons > .voxel-card__agent { padding: 2px 6px 2px 9px; }
+.voxel-card__persons > .voxel-card__agent:hover { background: var(--surface-2); }
+.voxel-card__persons > .voxel-card__agent[aria-selected="true"] { background: var(--surface-2); box-shadow: inset 0 0 0 1px var(--text), inset 4px 0 0 var(--text); }
 .voxel-card__agent { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 6px; font-size: var(--fs-label); }
 .voxel-card__agent-title,
 .voxel-card__launcher { display: block; }

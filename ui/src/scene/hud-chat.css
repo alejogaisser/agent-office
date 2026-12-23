@@ -285,6 +285,12 @@
   margin: 0;
 }
 
+.voxel-dialog__notice {
+  margin: 0 0 4px;
+  color: var(--text);
+  font-size: 12px;
+}
+
 .voxel-dialog__choices {
   margin-top: 8px;
 }
@@ -295,6 +301,49 @@
 
 .voxel-dialog__choices button {
   border-radius: 0;
+}
+
+/* ADR 0046: a permission scrolls as a whole, with its buttons always at the foot. What is not of the request (the countdown,
+   «Ver detalle») comes after them for the keyboard and scrolls over them, so that they never move. */
+.voxel-dialog[data-kind="permission"] {
+  padding-bottom: 0;
+}
+
+.voxel-dialog[data-kind="permission"] :is(.wbody, .wperm) {
+  display: flex;
+  flex-direction: column;
+}
+
+.voxel-dialog[data-kind="permission"] .wbody {
+  padding-inline: 0;
+  padding-bottom: 0;
+}
+
+.voxel-dialog[data-kind="permission"] :is(.wcountdown, .wdetail) {
+  margin-top: 6px;
+}
+
+.voxel-dialog[data-kind="permission"] .wfoot {
+  position: sticky;
+  bottom: 0;
+  order: 1;
+  border-top: 1px solid var(--line);
+  padding: 8px 0 12px;
+  background: var(--surface);
+}
+
+/* over the text that goes on: it takes no room, so nothing moves when it leaves */
+.voxel-dialog .wread {
+  position: absolute;
+  right: 0;
+  bottom: 100%;
+  left: 0;
+  margin: 0;
+  padding-top: 4px;
+  border-top: 1px solid var(--line-strong);
+  background: var(--surface);
+  font-size: 12px;
+  pointer-events: none;
 }
 
 .voxel-chat__status {
@@ -367,6 +416,19 @@
 @media (max-height: 650px) {
   .voxel-dialog--wait {
     max-height: 28vh;
+  }
+
+  .voxel-dialog--wait[data-kind="permission"] {
+    display: block;
+    max-height: 32vh;
+  }
+
+  .voxel-dialog--wait[data-kind="permission"] .wfoot {
+    padding: 6px 0 8px;
+  }
+
+  .voxel-dialog--wait[data-kind="permission"] > .voxel-portrait {
+    display: none;
   }
 }
 

@@ -1,6 +1,8 @@
 //! Story events (Fase 1): what happened in a session, as small records the voxel world and the chat turn into
 //! relays and template lines. No text is ever stored here: ids, roles and numbers only (ADR 0025).
 //! The log is fed from `Office`'s event handler, so after a restart it is rebuilt from the transcripts.
+pub(crate) mod relay;
+
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 

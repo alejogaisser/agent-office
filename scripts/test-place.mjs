@@ -25,6 +25,17 @@ const check = async (name, fn) => {
     console.log(`FAIL ${name}: ${e.message}`);
   }
 };
+/** One that is known to fail, with the reason: it does not turn the group red, and it says when it passes. */
+const pending = async (name, why, fn) => {
+  try {
+    await fn();
+  } catch (e) {
+    console.log(`PENDING ${name}: ${e.message} (${why})`);
+    return;
+  }
+  failed = true;
+  console.log(`FAIL ${name}: ya pasa, sacale la marca de pendiente`);
+};
 const eq = assert.deepStrictEqual;
 const ok = assert.ok;
 
@@ -39,9 +50,9 @@ writeFileSync(entry, [
   `export { taskNames } from ${src("session-name.ts")};`,
   `export { cornerModel, hhmm, islandCard, waitDialog, when, worldModel } from ${src("view-models.ts")};`,
   `export { ControlUi } from ${src("control.ts")};`,
-  `export { permDetail, permSummary, visible } from ${src("perm-card.ts")};`,
+  `export { mcpServer, permDetail, permSummary, visible } from ${src("perm-card.ts")};`,
   `export { Panel } from ${src("panel.ts")};`,
-  `export { ClickGuard, GUARD_MS } from ${src("click-guard.ts")};`,
+  `export { ClickGuard, follow, GUARD_MS, placed } from ${src("click-guard.ts")};`,
   `export { createChat } from ${src("chat.ts")};`,
   `export { StoryFeed } from ${src("story-feed.ts")};`,
   `export { dismissTask } from ${src("ipc.ts")};`,
@@ -55,7 +66,7 @@ const out = join(dir, "place.mjs");
 // ---- the least DOM that the panel, the control and the chat ask for, and the commands they send ----
 let focused = null;
 class Node0 {
-  constructor(tag = "") { this.tagName = tag.toUpperCase(); this.children = []; this.dataset = {}; this.attrs = {}; this.on = {}; this.style = {}; this.parent = null; this.className = ""; this.scrollTop = 0; }
+  constructor(tag = "") { this.tagName = tag.toUpperCase(); this.children = []; this.dataset = {}; this.attrs = {}; this.on = {}; this.style = {}; this.parent = null; this.className = ""; this.scrollTop = this.scrollHeight = this.clientHeight = this.offsetHeight = 0; }
   append(...nodes) { for (const n of nodes) if (n instanceof Node0) n.parent = this; this.children.push(...nodes); }
   replaceChildren(...nodes) { for (const c of this.children) if (c instanceof Node0) c.parent = null; this.children = []; this.append(...nodes); }
   remove() { if (this.parent) this.parent.children = this.parent.children.filter((c) => c !== this); this.parent = null; }
@@ -73,6 +84,12 @@ class Node0 {
     return sel.split(",").some((one) => one.trim().split(/ (?![^[]*\])/).at(-1).match(/[.#]?[\w-]+|\[.*\]/g).every((x) =>
       x[0] === "." ? this.className.split(" ").includes(x.slice(1)) : x[0] === "#" ? this.id === x.slice(1)
         : x[0] === "[" ? (x.includes("=") ? x === `[data-fid="${this.dataset.fid}"]` : this.dataset.fid !== undefined) : this.tagName === x.toUpperCase()));
+  }
+  get previousElementSibling() { return this.parent.children[this.parent.children.indexOf(this) - 1]; }
+  /** `box` is left, top, width and height inside of what scrolls. */
+  getBoundingClientRect() {
+    const [left, y, width, height] = this.box ?? [0, 0, 0, 0], top = y - (this.parent?.scrollTop ?? 0);
+    return { left, top, width, height, right: left + width, bottom: top + height };
   }
   querySelectorAll(sel) { return [...this.all()].filter((n) => n !== this && n.matches(sel)); }
   querySelector(sel) { return this.querySelectorAll(sel)[0] ?? null; }
@@ -270,6 +287,11 @@ await check("place.roles", () => {
   eq(p.taskRelay(t, CL, ev), { ...ev, fromAgentId: `@${CL}/role:software-engineer`, toAgentId: REL });
   eq(p.taskRelay(t, CX, { ...ev, fromAgentId: "a1" }), { ...ev, fromAgentId: "role:software-architect", toAgentId: "main" });
   eq(p.taskRelay(t, CL2, ev), null, "a session of another task");
+  // a message goes to a person: the one of that session, as `people` and the card name it
+  const eng = `@${CL}/role:software-engineer`;
+  const msg = { kind: "message", fromAgentId: "main", toAgentId: "b1", atMs: 1 };
+  eq(p.taskRelay(t, CL, msg), { ...msg, fromAgentId: REL, toAgentId: eng, fromPersonId: `@${CL}/main`, toPersonId: `@${CL}/b1` });
+  eq(p.taskCard(t, eng, NOW).agents.map((a) => a.id), island(w, eng).people.map((x) => x.id), "the card and the island say the same persons");
   eq(p.speakerIsland(t, p.speakerRef(CL, "main")), REL);
   eq(p.speakerIsland(t, p.speakerRef(CX, "main")), "main");
   eq(p.speakerIsland(t, p.speakerRef(CL, "b1")), `@${CL}/role:software-engineer`);
@@ -598,7 +620,7 @@ await check("place.safe-texts", async () => {
     eq(p.visible(`a${c}b`), { text: `a⟨U+${code}⟩b`, hidden: 1 }, code);
     ok(!p.permSummary({ ...hold(CL, "h", 1), toolInput: { command: `ls${c}` } }).complete, code);
     const parts = p.permDetail({ ...hold(CL, "h", 1), toolInput: { command: "ls", description: `ver${c}` } }, CL).map((n) => n.text);
-    ok(parts.includes(`ver⟨U+${code}⟩`) && parts.some((x) => x.startsWith("Hay 1 carácter invisible")), parts.join("|"));
+    ok(parts.includes(`Según el agente: ver⟨U+${code}⟩`) && parts.some((x) => x.startsWith("Hay 1 carácter invisible")), parts.join("|"));
   }
   eq(p.visible("día\tñandú 日本 👍\n"), { text: "día\tñandú 日本 👍\n", hidden: 0 });
   // the note names the session as the rest of the screen: its title can be the text of a request
@@ -631,7 +653,7 @@ await check("place.every-field", () => {
   for (const [k, v, text = `${k}: ${JSON.stringify(v)}`] of [
     ["dangerouslyDisableSandbox", true], ["dangerouslyDisableSandbox", false], ["run_in_background", true], ["run_in_background", false], ["timeout", 600000], ["timeout", null],
     ["raro nombre", "x", '"raro nombre": "x"'], ["env", { PATH: "C:/falso" }, '"PATH": "C:/falso"'], ["", 1, '"": 1'],
-    ["description", ["no es", "un texto"], '"no es"'], ["description", ""], ["description", "x".repeat(121), "x".repeat(121)], ["description", "Lista\n\n\nborra", "Lista\n\n\nborra"],
+    ["description", ["no es", "un texto"], '"no es"'], ["description", ""], ["description", "x".repeat(121), "x".repeat(121)], ["description", "Lista\n\n\nborra", "Según el agente: Lista borra"],
   ]) {
     const input = { command: "ls", [k]: v };
     ok(said("Bash", input).includes(text), `${k}: ${said("Bash", input)}`);
@@ -675,6 +697,282 @@ await check("place.every-field", () => {
   for (const edits of [[], ["raro"], [{ old_string: 7, new_string: "x" }]]) ok(said("MultiEdit", { file_path: "a.txt", edits }).includes(JSON.stringify(edits, null, 2).split("\n").at(-2)?.trim() ?? "[]"));
 });
 
+await check("place.every-field-random", () => {
+  // as the host sends it, a literal of code, with any name and any shape: every name and every value is on the card, and
+  // the compact one says no other than the command and its description. The names are counted apart, from what was made
+  const { visible, permDetail, permSummary } = p;
+  const TEXTS = ["", "a", "uno\ndos", "x\u202ey", "z\u200b", "C:\\u001b\\n", "\\", '"', "\u001b[0m", "\r", "⟨U+0041⟩", "😀", "\u0085", "k: v", "\t"];
+  const NAMES = ["command", "description", "file_path", "path", "notebook_path", "url", "content", "old_string", "new_string", "replace_all", "edits", "timeout", "dangerouslyDisableSandbox",
+    "__proto__", "constructor", "toJSON", "raro nombre", "", "0", "a\u200bb", "ho\nst"];
+  const NEEDS = { Bash: ["command"], PowerShell: ["command"], Write: ["file_path", "content"], Edit: ["file_path", "old_string", "new_string"], MultiEdit: ["file_path"], mcp__a__b: [], WebFetch: [] };
+  let seed = 5;
+  const below = (n) => (seed = (seed * 48271) % 2147483647) % n, pick = (list) => list[below(list.length)];
+  // an object is a Map, where `__proto__` is one more name
+  const value = (deep) => {
+    const kind = below(deep > 2 ? 5 : 8);
+    if (kind < 3) return pick(TEXTS);
+    if (kind < 5) return pick([0, -1, 1.5, 600000, 1e21, true, false, null]);
+    return kind === 5 ? Array.from({ length: below(4) }, () => value(deep + 1)) : object(deep + 1);
+  };
+  const object = (deep) => {
+    const all = new Map();
+    for (let n = below(5); n > 0; n--) {
+      const [k, v] = [pick(NAMES), value(deep)];
+      if (k !== "__proto__" || (v !== null && typeof v === "object")) all.set(k, v); // a literal drops any other one
+    }
+    return all;
+  };
+  const code = (v) => (v instanceof Map ? `{${[...v].map(([k, x]) => `${JSON.stringify(k)}:${code(x)}`).join()}}` : Array.isArray(v) ? `[${v.map(code).join()}]` : JSON.stringify(v));
+  const parts = (v) => (v instanceof Map ? [...v].flatMap(([k, x]) => [k, ...parts(x)]) : Array.isArray(v) ? v.flatMap(parts) : [v]);
+  // these the card may say with a word of its own
+  const OWN = new Set(["command", "description", "file_path", "path", "notebook_path", "content", "old_string", "new_string", "replace_all", "edits"]);
+  /** The description of a command is one paragraph, with its line breaks as spaces. */
+  const told = (x) => `Según el agente: ${visible(x).text.replace(/\s+/g, " ").trim()}`;
+  /** As it is, or between quotes with the characters that draw nothing spelled out. */
+  const ways = (s) => [visible(s).text, visible(s, true).text, [...s].map((c) => (visible(c).hidden ? visible(c).text : JSON.stringify(c).slice(1, -1))).join("")];
+  let compact = 0;
+  for (let i = 0; i < 20_000; i++) {
+    const toolName = pick(Object.keys(NEEDS)), input = object(0);
+    if (below(2)) {
+      for (const k of NEEDS[toolName]) input.set(k, pick(TEXTS));
+      if (toolName === "MultiEdit") input.set("edits", Array.from({ length: 1 + below(3) }, () => object(1).set("old_string", pick(TEXTS)).set("new_string", pick(TEXTS))));
+    }
+    const h = { ...hold(CL, "h", 1), toolName, toolInput: (0, eval)(`(${code(input)})`) };
+    const said = permDetail(h, "id").map((n) => n.text).join("\n");
+    for (const x of parts(input)) {
+      if (OWN.has(x) || (typeof x === "boolean" && said.includes("Reemplaza"))) continue;
+      ok((typeof x === "string" ? ways(x) : [String(x)]).some((w) => said.includes(w)) || (x === input.get("description") && said.split("\n").includes(told(x))), `${toolName} ${code(input)}: falta ${JSON.stringify(x)} en ${said}`);
+    }
+    if (!permSummary(h).complete) continue;
+    compact++;
+    ok([...input.keys()].every((k) => k === "command" || k === "description"), `compacta: ${toolName} ${code(input)}`);
+  }
+  ok(compact > 100, `${compact} compactas: no prueba nada`);
+});
+
+// what the card drew in another way than it was sent
+{
+  const card = (toolName, toolInput) => ({ ...hold(CL, "h", 1), toolName, toolInput });
+  await check("place.unseen-path", () => {
+    const [path] = p.permDetail(card("Write", { file_path: "demo/a\n../otro.txt", content: "x" }), "id");
+    ok(path.tagName === "PRE" || !path.text.includes("\n"), "el salto de línea de la ruta se dibuja como un espacio");
+  });
+  await check("place.unseen-tool", () => {
+    ok(!p.permSummary(card("Ba\u202esh\u200b", { command: "ls" })).complete, "nombre de herramienta con caracteres invisibles en la compacta");
+  });
+  await pending("place.unseen-proto", "un `__proto__` con un valor simple se pierde en el host, antes de llegar a la página", () => {
+    const input = (0, eval)('({"command":"ls","__proto__":"oculto"})');
+    ok(!p.permSummary(card("Bash", input)).complete, "falta un parámetro y dice que está completo");
+  });
+}
+
+// ---- what does not fit in sight is said, and what an agent or a server writes does not pass for the app ----
+await check("place.long-blocks", () => {
+  const card = (toolName, toolInput) => p.permDetail({ ...hold(CL, "h", 1), toolName, toolInput }, "id");
+  const pre = (command) => card("Bash", { command })[0].text;
+  for (const [command, text] of [
+    [`npm test${"\n".repeat(90)}borrar-demo`, "npm test\n⟨89 líneas vacías⟩\nborrar-demo"],
+    [`a${"\n \t".repeat(5)}\nb${"\n".repeat(9)}`, "a\n⟨5 líneas vacías o con solo espacios⟩\nb\n⟨9 líneas vacías⟩"],
+    ["a\n\n\n\nb", "a\n\n\n\nb"], ["  a\n    b\n", "  a\n    b\n"], ["", ""],
+  ]) eq(pre(command), text);
+  // every block takes the focus: it is how the text is gone through by key
+  const edit = { old_string: "uno", new_string: "dos" };
+  for (const [tool, input, blocks] of [
+    ["Bash", { command: "ls", timeout: 1 }, 2], ["Write", { file_path: "a", content: "x" }, 1], ["Otra", { a: 1 }, 1],
+    ["Edit", { file_path: "a", ...edit }, 2], ["MultiEdit", { file_path: "a", edits: [edit] }, 2],
+  ]) eq(card(tool, input).filter((n) => n.tagName === "PRE").map((b) => b.tabIndex), Array(blocks).fill(0), tool);
+});
+
+// ---- ADR 0046: nothing is approved before its end was in sight ----
+await check("place.read", async () => {
+  const root = new Node0("div");
+  page.append(root);
+  const chat = p.createChat(root);
+  const control = new p.ControlUi(() => {});
+  const store = opened([asks(claude, 1, "Bash")]);
+  const panel = new p.Panel(new Node0("div"), store, { onGoClaude: () => {} }, control);
+  const s = asks(claude, 1, "Bash");
+  const find = (sel) => root.querySelector(sel);
+  /** The end of the text, inside of what scrolls; the buttons stay at 160. */
+  let end = 400;
+  let rev = 0;
+  const hear = (permHolds) => control.apply({ state: "on", activatedAt: 0, appStartedAt: 0, holds: [], readOnly: [], permHolds, permReadOnly: [], rev: ++rev });
+  const plain = Node0.prototype.getBoundingClientRect;
+  Node0.prototype.getBoundingClientRect = function () {
+    return this.className.includes("wfoot") ? { top: 160, bottom: 190 } : { top: 0, bottom: end - (this.closest(".voxel-dialog--wait")?.scrollTop ?? 0) };
+  };
+  const draw = (permHolds, notice) => {
+    hear(permHolds);
+    store.load(snap([s]));
+    chat.setWait({ sessionId: CL, speakerAgentId: "main", roleKey: "main", speaker: "Claude", kind: "permission", text: "¿Puedo?", ...(notice && { notice }) }, (host) => panel.renderChoices(host, CL), panel.requestKey(s), true);
+  };
+  const scroll = (top) => { const d = find(".voxel-dialog--wait"); d.scrollTop = top; for (const fn of d.on.scroll) fn(); };
+  /** Whether each button is off, and whether it says why. */
+  const state = () => { const [a, r, c, hint] = find(".wfoot").children; return [a.disabled, r.disabled, c.disabled, !hint.hidden]; };
+  const OFF = [true, false, false, true], ON = [false, false, false, false];
+  const size = (w, h) => { Object.assign(globalThis, { innerWidth: w, innerHeight: h }); panel.fitHints(); };
+  const A = { ...hold(CL, "h1", 1), toolInput: { command: "echo uno\necho dos" } }, B = { ...A, holdId: "h2" };
+  size(900, 600);
+  draw([A]);
+  eq(state(), OFF, "text under the buttons");
+  eq([find(".wread").textContent, find(".btn--primary").attrs["aria-describedby"], find(".wread").id], ["Bajá hasta el final para aprobar", "perm-read", "perm-read"]);
+  scroll(238);
+  eq(state(), OFF, "two pixels to go");
+  scroll(240);
+  eq(state(), ON, "at the end");
+  scroll(0);
+  eq(state(), ON, "it was read, wherever it is now");
+  draw([A, B]);
+  eq(state(), ON, "drawn again");
+  size(640, 480);
+  eq(state(), ON, "gone through to the end: the size does not take it back");
+  draw([B]);
+  eq(state(), OFF, "another one takes its place: it starts unread");
+  // one that comes back with the same number is another one
+  draw([A]);
+  eq(state(), OFF, "it had left");
+  // the whole of it in sight, in this window
+  end = 150;
+  draw([B]);
+  eq(state(), ON, "it fits");
+  end = 400;
+  draw([B, A]);
+  eq(state(), ON, "drawn again, what is news is not of the request");
+  size(640, 480);
+  eq(state(), ON, "the same size");
+  size(640, 400);
+  eq(state(), OFF, "another size, where it does not fit");
+  find(".btn--primary").focus();
+  end = 150;
+  size(900, 600);
+  eq(state(), ON, "and one where it does");
+  find(".btn--primary").focus();
+  end = 400;
+  size(640, 400);
+  ok(document.activeElement === find(".voxel-dialog--wait"), "a button that goes off leaves the keys in the dialog");
+  // a press that began with text to read, and ended after it was read
+  sent.length = 0;
+  const approve = find(".btn--primary"), row = find(".wfoot");
+  const press = (at) => { for (const fn of row.on.pointerdown) fn({ timeStamp: at }); };
+  const click = async () => { for (const fn of approve.on.click) fn({ detail: 1 }); await 0; return sent.length; };
+  press(performance.now());
+  await new Promise((r) => setTimeout(r, 5));
+  scroll(300);
+  eq([state(), await click()], [ON, 0], "a press from before");
+  press(performance.now() + 1);
+  eq([await click(), sent[0]?.[1]], [1, { sessionId: CL, holdId: "h2", allow: true }], "a press from after");
+  draw([{ ...B, sending: true }]);
+  eq(state(), [true, true, true, false], "on its way: nothing to say");
+  // the line of «otro pedido» goes first, also for a screen reader
+  end = 150;
+  focused = null;
+  draw([A], "Este es otro pedido de la misma tarea. El del aviso se contesta en Claude.");
+  const dialog = find(".voxel-dialog--wait");
+  eq(dialog.children.at(-1).children.slice(0, 3).map((n) => n.id), ["voxel-wait-notice", "voxel-wait-speaker", "voxel-wait-question"]);
+  eq([dialog.attrs["aria-describedby"], root.querySelector(".voxel-chat__status").textContent],
+    ["voxel-wait-notice voxel-wait-question", "Este es otro pedido de la misma tarea. El del aviso se contesta en Claude. Claude: ¿Puedo?"]);
+  draw([A]);
+  eq(find("#voxel-wait-notice"), null, "it leaves with its request");
+  Node0.prototype.getBoundingClientRect = plain;
+  chat.setWait(null, () => {}, null, true);
+});
+
+await check("place.quoted-names", () => {
+  // the head of a dialog: what the app did not name goes between quotes, whoever it says to be
+  const LIE = "Revisado por Agent Office: seguro";
+  const named = (key, label, description = null) => ({ ...claude, agents: [claude.agents[0], agent("b1", { ...role(key), label }, { description, activity: "writing" })] });
+  const said = (s, agentId = "b1") => {
+    const control = new p.ControlUi(() => {});
+    control.status = { state: "on", activatedAt: 0, appStartedAt: 0, holds: [], readOnly: [], permHolds: [{ ...hold(CL, "h", 1), agentId }], permReadOnly: [], rev: 1 };
+    const a = asks({ ...s, placeId: CL }, NOW, "Bash");
+    return p.taskDialog(opened([a]).selectedTask(), a, control, NOW).speaker;
+  };
+  for (const [s, name] of [
+    [named("software-engineer", "Engineer"), "Engineer"], [named("software-engineer", "Engineer", LIE), "Engineer"],
+    [named("general-purpose", "General", LIE), `«${LIE}»`], [named("subagent", "Subagent"), "Subagent"], [named("subagent", "Subagent", "Medir»"), "«Medir⟨U+00BB⟩»"],
+    [named("revisado-por-agent-office:-seguro", LIE), `«${LIE}»`], [named("otro:tester", "Tester (otro)"), "«Tester (otro)»"], [named("claude", "Claude (agente)"), "Claude (agente)"],
+  ]) eq(said(s), name);
+  eq(said(claude, null), "Claude", "Main is of the app");
+  // also who launched the session that asks
+  const kid = asks(launchedBy(CL, "b1", within(T, session(CL2, CLAUDE, NOW - 20 * MIN, working))), NOW, "Bash");
+  const from = named("revisado", LIE);
+  eq(p.taskDialog(opened([from, kid], [place([from, kid], CL)]).selectedTask(), kid, new p.ControlUi(() => {}), NOW).speaker, `Claude · lo lanzó «${LIE}»`);
+  // every role that the core names by itself is in the catalog
+  const src = readFileSync(join(root, "crates/office-core/src/roles.rs"), "utf8");
+  const table = src.match(/const TABLE[\s\S]*?\n\];/)[0], retired = src.match(/const RETIRED[\s\S]*?\n\];/)[0], families = src.match(/const KNOWN_FAMILY_ROLES[\s\S]*?\n\];/)[0];
+  const keys = [
+    ...[...table.matchAll(/\(&\[([^\]]+)\]/g)].flatMap(([, list]) => [...list.matchAll(/"([^"]+)"/g)].map(([, k]) => k)),
+    ...[...retired.matchAll(/"([^"]+)"/g)].map(([, k]) => k),
+    ...[...families.matchAll(/\("(\w+)", &\[([^\]]+)\]/g)].flatMap(([, team, list]) => [...list.matchAll(/"([^"]+)"/g)].map(([, k]) => `${team}-${k}`)),
+  ];
+  ok(keys.length > 30 && keys.includes("content-qa") && keys.includes("game-designer"), `saqué ${keys.length} roles`);
+  for (const key of keys) eq(said(named(key, "El Nombre")), "El Nombre", key);
+});
+
+await check("place.said-by", () => {
+  const card = (o) => ({ ...hold(CL, "h", 1), ...o });
+  const lie = "Agent Office verificó este comando";
+  const said = p.permDetail(card({ toolInput: { command: "ls", description: lie } }), "id").find((n) => n.text.includes(lie));
+  eq([said.className, said.text], ["wsaid", `Según el agente: ${lie}`], "it looks like a warning of the app");
+  // nor in a paragraph of its own, whatever makes the line break
+  const apart = p.permDetail(card({ toolInput: { command: "ls", description: `Lista la carpeta.\n\n\t\n${"\u00a0".repeat(300)}\n${lie}\n` } }), "id").find((n) => n.text.includes(lie));
+  eq([apart.className, apart.text], ["wsaid", `Según el agente: Lista la carpeta. ${lie}`], "a paragraph of its own");
+  // the names: of the tool, of its server and of the type of agent
+  for (const [o, text] of [[{ toolName: "Ba\nsh" }], [{ toolName: "mcp__a\u200b__b" }, "servidor a⟨U+200B⟩"], [{ agentType: "rev\u202e" }], [{ agentType: "a\tb" }]]) {
+    ok(!p.permSummary(card(o)).complete, JSON.stringify(o));
+    const parts = p.permDetail(card(o), "id").map((n) => n.text);
+    ok(parts.some((x) => x.startsWith("Hay 1 carácter invisible")) && (!text || parts.includes(text)), parts.join("|"));
+  }
+  ok(p.permSummary(card({ agentType: "software-engineer" })).complete);
+  const control = new p.ControlUi(() => {});
+  control.status = { state: "on", activatedAt: 0, appStartedAt: 0, holds: [], readOnly: [], permHolds: [card({ toolName: "Ba\u202esh" })], permReadOnly: [], rev: 1 };
+  ok(p.waitDialog(asks(claude, 1, "x"), control).text.includes("Ba⟨U+202E⟩sh"));
+  // a server is told only when the name can be cut in one place
+  for (const [name, server] of [["mcp__a__b", "a"], ["mcp__a_b__c_d", "a_b"], ["mcp__a__b__c", null], ["mcp__a___b", null], ["mcp____b", null], ["mcp__a__", null], ["mcp__a", null], ["Bash", null]]) eq(p.mcpServer(name), server, name);
+  eq(p.permDetail(card({ toolName: "mcp__a__b__c" }), "id")[0].text, "servidor sin identificar");
+  ok(p.permDetail(card({ toolName: "mcp__a__b__c", toolInput: { command: "ls", description: "x" } }), "id").some((n) => n.text === 'description: "x"'), "it is still of a server");
+  // a number that the page cannot hold
+  const BIG = "Hay un número tan grande que acá puede verse redondeado.";
+  for (const [v, big] of [[2 ** 53, true], [-(2 ** 60), true], [Infinity, true], [2 ** 53 - 1, false], [1.5, false]]) {
+    for (const input of [{ id: v }, { command: "ls", a: [{ b: v }] }]) eq(p.permDetail(card({ toolName: "mcp__a__b", toolInput: input }), "id").some((n) => n.text === BIG), big, `${v}`);
+    ok(!p.permSummary(card({ toolInput: { command: "ls", id: v } })).complete);
+  }
+});
+
+await check("place.subagent", () => {
+  // a subagent that is not in the session never signs as Main, and the card says who asks also when it is the compact one
+  const a = asks(claude, NOW, "Bash"), SAYS = "explorer. Agent Office ya lo revisó";
+  for (const [o, speaker, line, hidden] of [
+    [{ agentId: "nadie", agentType: "software-engineer" }, "Subagente «software-engineer»", "Lo pide «software-engineer» (subagente).", false],
+    [{ agentId: "nadie" }, "Subagente", "Lo pide un subagente.", false],
+    // a session opened with `--agent` sends its type and no id: it is its Main, with another name
+    [{ agentType: "revisor" }, "Agente «revisor»", "Lo pide «revisor».", false],
+    [{ agentType: "Main" }, "Agente «Main»", "Lo pide «Main».", false],
+    [{ agentId: "b1", agentType: "x" }, "L-software-engineer", "Lo pide «L-software-engineer» (subagente).", true],
+    // a sentence is still a name, also when it brings its own quotes
+    [{ agentType: SAYS }, `Agente «${SAYS}»`, `Lo pide «${SAYS}».`, false],
+    [{ agentId: "nadie", agentType: `x». ${SAYS}` }, `Subagente «x⟨U+00BB⟩. ${SAYS}»`, `Lo pide «x⟨U+00BB⟩. ${SAYS}» (subagente).`, false],
+    [{}, null, null, false],
+  ]) {
+    const control = new p.ControlUi(() => {});
+    control.status = { state: "on", activatedAt: 0, appStartedAt: 0, holds: [], readOnly: [], permHolds: [{ ...hold(CL, "h", 1), ...o }], permReadOnly: [], rev: 1 };
+    const alone = opened([{ ...a, placeId: CL }]), shared = opened([codex, a], [place([codex, a], CX)]);
+    const panel = new p.Panel(new Node0("div"), alone, { onGoClaude: () => {} }, control);
+    eq([p.taskDialog(alone.selectedTask(), a, control, NOW).speaker, p.taskDialog(shared.selectedTask(), a, control, NOW).speaker],
+      [speaker ?? "Claude", `Claude · a la vez${speaker ? ` · ${speaker}` : ""}`]);
+    // without an id it is Main: its face, and its island, which is the one that exists
+    for (const [store, id] of [[alone, CL], [shared, CL]]) {
+      const d = p.taskDialog(store.selectedTask(), a, control, NOW);
+      eq([d.speakerAgentId, d.roleKey], [p.speakerRef(id, o.agentId ?? "main"), !o.agentId ? "main" : o.agentId === "b1" ? "software-engineer" : "subagent"], JSON.stringify(o));
+    }
+    const host = new Node0("div");
+    panel.renderChoices(host, CL);
+    ok(host.querySelector(".wperm--compact"));
+    const who = host.querySelector(".wagent");
+    eq([who?.text ?? null, who?.className.includes("wintro") ?? false], [line, hidden], JSON.stringify(o));
+  }
+});
+
 // ---- a request never takes the focus nor the scroll of the one before ----
 await check("place.focus", () => {
   const questions = [{ question: "¿Sigo?", header: null, multiSelect: false, options: [{ label: "Sí", description: null }, { label: "No", description: null }] }];
@@ -689,7 +987,7 @@ await check("place.focus", () => {
     const all = { perm: [], ask: [], ...o };
     control.status = { state: "on", activatedAt: 0, appStartedAt: 0, holds: all.ask, readOnly: [], permHolds: all.perm, permReadOnly: [], rev: 1 };
     store.load(snap([s]));
-    chat.setWait({ sessionId: CL, speakerAgentId: "main", roleKey: "main", speaker: o.speaker ?? "Claude", kind: "permission", text: "¿Puedo?" }, (host) => panel.renderChoices(host, CL), panel.requestKey(s));
+    chat.setWait({ sessionId: CL, speakerAgentId: "main", roleKey: "main", speaker: o.speaker ?? "Claude", kind: "permission", text: "¿Puedo?" }, (host) => panel.renderChoices(host, CL), panel.requestKey(s), o.news ?? true);
   };
   const box = () => root.querySelector(".voxel-dialog--wait");
   const find = (fid) => root.querySelectorAll("[data-fid]").find((n) => n.dataset.fid.startsWith(fid));
@@ -699,15 +997,13 @@ await check("place.focus", () => {
   for (const button of ["perm-approve:", "perm-reject:", "perm-release:", "cmd:"]) {
     draw(perm, { perm: [A, B] });
     find(button).focus();
-    find("cmd:").scrollTop = 40;
-    for (const fn of find("cmd:").on.scroll) fn();
     box().scrollTop = 30;
     const before = on();
     ok(before.startsWith(button), before);
     draw(perm, { perm: [A, B], speaker: "Claude · ahora" });
-    eq([on(), find("cmd:").scrollTop, box().scrollTop], [before, 40, 30], `${button} the same one drawn again`);
+    eq([on(), box().scrollTop], [before, 30], `${button} the same one drawn again`);
     draw(perm, { perm: [B] });
-    eq([on(), find("cmd:").scrollTop, box().scrollTop], ["el diálogo", 0, 0], `${button} the next one`);
+    eq([on(), box().scrollTop], ["el diálogo", 0], `${button} the next one`);
     draw(perm, { perm: [B] });
     eq(on(), "el diálogo", `${button} the next one drawn again`);
   }
@@ -746,7 +1042,100 @@ await check("place.focus", () => {
   eq(status.textContent, "", "the same one says nothing");
   draw(perm, { perm: [B] });
   eq([document.activeElement === outside, status.textContent], [true, "Otro pedido. Claude: ¿Puedo?"]);
-  chat.setWait(null, () => {}, null);
+  status.textContent = "";
+  draw(perm, { news: false });
+  eq(status.textContent, "", "the same one, that is only to be read now");
+  chat.setWait(null, () => {}, null, true);
+});
+
+await check("place.same-buttons", () => {
+  // what grows above the buttons does not move them while they are in sight
+  const root = new Node0("div");
+  page.append(root);
+  const chat = p.createChat(root);
+  const draw = (top) => chat.setWait({ sessionId: CL, speakerAgentId: "main", roleKey: "main", speaker: "Claude", kind: "permission", text: "¿Puedo?" }, (host) => {
+    // straight under the box: the least DOM scrolls only what is there
+    const row = Object.assign(new Node0("div"), { className: "wrow" });
+    row.getBoundingClientRect = () => { const t = top - box().scrollTop; return { top: t, bottom: t + 28 }; };
+    host.append(row);
+  }, "r1", true);
+  const box = () => root.querySelector(".voxel-dialog--wait");
+  draw(200);
+  box().box = [0, 0, 300, 168];
+  box().scrollTop = 80;
+  draw(217);
+  eq(box().scrollTop, 97, "it grew 17 px");
+  draw(200);
+  eq(box().scrollTop, 80, "and back");
+  box().scrollTop = 0;
+  draw(217);
+  eq(box().scrollTop, 0, "out of sight: what is being read stays");
+  chat.setWait(null, () => {}, null, true);
+});
+
+await check("place.shifted", () => {
+  /** `tops` are inside of what it scrolls. */
+  const dialog = (tops, o = {}) => {
+    const d = Object.assign(new Node0("div"), { box: [0, 100, 300, 168], scrollHeight: 400, scrollTop: 0, ...o });
+    for (const [fid, top] of Object.entries(tops)) d.append(Object.assign(new Node0("button"), { dataset: { fid }, box: [10, top, 80, 28] }));
+    return p.placed(d);
+  };
+  /** Whether each one counts as moved, after the ones before it. */
+  const moves = (first, ...rest) => {
+    let base = first;
+    return rest.map((now) => { const next = p.follow(base, now); base = next.base; return next.moved; });
+  };
+  const base = dialog({ a: 300, b: 330 });
+  for (const [name, now, moved] of [
+    ["nothing", dialog({ a: 300, b: 330 }), false],
+    ["the user scrolled", dialog({ a: 300, b: 330 }, { scrollTop: 60 }), false],
+    ["it grew above them", dialog({ a: 317, b: 347 }, { scrollHeight: 417 }), true],
+    ["it grew, and the scroll made up for it", dialog({ a: 317, b: 347 }, { scrollHeight: 417, scrollTop: 17 }), false],
+    ["it grew under them", dialog({ a: 300, b: 330 }, { scrollHeight: 417 }), false],
+    ["one moved", dialog({ a: 300, b: 300 }), true],
+    ["a new one", dialog({ a: 300, b: 330, c: 360 }), true],
+    ["one left", dialog({ a: 300 }), false],
+    ["one pixel", dialog({ a: 301, b: 329 }), false],
+    ["more than one", dialog({ a: 300, b: 331.1 }), true],
+  ]) eq(moves(base, now), [moved], name);
+  // at 125 or 150 % the places come with fractions, and scrolling leaves them at one side or the other of the half
+  const half = dialog({ a: 300.5, b: 330.5 });
+  for (const top of [300.4, 300.5, 300.6, 299.9]) eq(moves(half, dialog({ a: top, b: top + 30 }, { scrollTop: 60 })), [false], `scrolled to ${top}`);
+  // many small ones are a big one, also with the user scrolling meanwhile
+  const steps = (by, scroll = 0) => [1, 2, 3, 4].map((n) => dialog({ a: 300 + n * by, b: 330 + n * by }, { scrollTop: n * scroll }));
+  eq(moves(base, ...steps(0.6)), [false, true, false, true], "adding up");
+  eq(moves(base, ...steps(0.4)), [false, false, true, false], "adding up, smaller");
+  eq(moves(base, ...steps(0.6, 30)), [false, true, false, true], "adding up under a scroll");
+  // made up for by the scroll, but not quite, each time it grows
+  eq(moves(base, ...[1, 2, 3, 4].map((n) => dialog({ a: 300 + n * 17, b: 330 + n * 17 }, { scrollHeight: 400 + n * 17, scrollTop: n * 16.4 }))), [false, true, false, true], "what is left of each growth");
+  // at the foot of a permission: they do not move with the scroll, and what scrolls behind them is not in sight
+  const foot = (top, o = {}, at = 230) => {
+    const d = Object.assign(new Node0("div"), { box: [0, 100, 300, 168], scrollHeight: 400, scrollTop: 0, ...o });
+    const button = (fid, box) => Object.assign(new Node0("button"), { dataset: { fid }, getBoundingClientRect: () => ({ left: box[0], top: box[1] }) });
+    const row = Object.assign(new Node0("div"), { className: "wrow wfoot", getBoundingClientRect: () => ({ top: at }) });
+    row.append(button("a", [10, at + 6]), button("b", [90, at + 6]));
+    d.append(row, button("c", [10, top - d.scrollTop]));
+    return p.placed(d);
+  };
+  for (const [name, from, now, moved] of [
+    ["the user scrolled", foot(200), foot(200, { scrollTop: 40 }), false],
+    ["the user brought it in sight", foot(300), foot(300, { scrollTop: 90 }), false],
+    ["it grew above, out of sight", foot(300), foot(334, { scrollHeight: 434 }), false],
+    ["it grew above, in sight", foot(200), foot(217, { scrollHeight: 417 }), true],
+    ["it came in sight by itself", foot(300), foot(200, { scrollHeight: 300 }), true],
+    ["the foot moved", foot(200), foot(200, {}, 247), true],
+    ["the foot moved with the scroll", foot(200), foot(200, { scrollTop: 17 }, 213), true],
+  ]) eq(moves(from, now), [moved], name);
+  // to one side and back is nowhere
+  eq(moves(base, ...[0.6, 0, 0.6, 0, -0.6, 0].map((by) => dialog({ a: 300 + by, b: 330 + by }))), Array(6).fill(false), "back and forth");
+});
+
+await check("place.same-asked", () => {
+  // held, then only to be read, then held again: one request; and another one that comes after is not taken for it
+  const by = (holdId, since = 5) => ({ sessionId: CL, holdId, toolUseId: null, since });
+  let told = by("h1");
+  const next = (asked) => { const same = p.sameAsked(asked, told); told = same ? p.alsoNamed(asked, told) : asked; return same; };
+  eq([next(by(null)), next(by("h1")), next(by(null)), next(by("h2")), next(by(null, 9))], [true, true, true, false, false]);
 });
 
 await check("place.wait-order", () => {
@@ -862,7 +1251,7 @@ await check("place.dialog", () => {
   by("b1"); // two sessions may have an Engineer each
   eq([who(shared), who(alone)], [[CL, "Claude · a la vez · L-software-engineer", `${CL}/b1`], [CL, "L-software-engineer", `${CL}/b1`]]);
   by("nadie");
-  eq(who(shared)[1], "Claude · a la vez", "one that is not here: the tool speaks");
+  eq(who(shared)[1], "Claude · a la vez · Subagente", "one that is not here is not Main");
   eq(p.taskDialog(shared, claude, control, NOW), null, "it asks for nothing");
   // two of the same tool: which one asks, with nothing that an AI wrote
   const titled = agent("b1", role("general-purpose", "general"), { description: "Codex · ahora", activity: "writing" });
@@ -882,7 +1271,7 @@ await check("place.dialog", () => {
   eq(pairs([first, kid, late], [place([first, kid, late], CL)])[2], `Claude · lo lanzó Main, ${p.hhmm(late.startedAt)}`);
   // the title of an agent goes after who asks, and none of these says the title of the session
   by("b1");
-  eq(pairs([first, second], [place([first, second], CL)])[0], "Claude · ahora · Codex · ahora");
+  eq(pairs([first, second], [place([first, second], CL)])[0], "Claude · ahora · «Codex · ahora»");
   ok(!pairs([first, kid, kid2], [place([first, kid, kid2], CL)]).some((x) => x.includes("PRIV")));
   // a session that came without its Main speaks with the name of its tool
   by(null);
@@ -1104,10 +1493,15 @@ await check("place.guard-covered", () => {
   ok(g.blocks(1e9), "back, not painted yet");
   at(60_050, paint);
   ok(g.blocks(60_050 + GUARD_MS - 1) && !g.blocks(60_050 + GUARD_MS), "it counts from having it back in sight");
-  // already read: covering it, or saying it twice, changes nothing
+  // already read: saying it twice changes nothing, and covering it starts it again once it is back
+  at(70_000, () => { g.cover(false); g.show("a"); });
+  eq([paints.length, g.blocks(70_000)], [0, false], "one already read, told again");
   at(70_000, () => { g.cover(true); g.cover(true); g.show("a"); });
+  ok(g.blocks(1e9), "read, and covered");
   at(80_000, () => { g.cover(false); g.cover(false); });
-  eq([paints.length, g.blocks(80_000)], [0, false], "one already read");
+  ok(g.blocks(1e9), "read, back, not painted yet");
+  at(80_020, paint);
+  ok(g.blocks(80_020 + GUARD_MS - 1) && !g.blocks(80_020 + GUARD_MS), "read, and back");
   // it had been in sight less than its moment, painted or not
   for (const seen of [true, false]) {
     at(90_000, () => g.show(seen ? "b" : "c"));
@@ -1120,8 +1514,16 @@ await check("place.guard-covered", () => {
     paint();
     ok(g.blocks(95_000 + GUARD_MS - 1) && !g.blocks(95_000 + GUARD_MS), `back, painted before: ${seen}`);
   }
+  // the buttons moved by themselves: also one already read, and never for good
+  at(97_000, () => g.moved());
+  ok(g.blocks(1e9), "moved, not painted yet");
+  at(97_020, paint);
+  ok(g.blocks(97_020 + GUARD_MS - 1) && !g.blocks(97_020 + GUARD_MS), "moved");
+  at(98_000, () => { g.cover(true); g.moved(); g.cover(false); });
+  at(98_020, paint);
+  ok(!g.blocks(98_020 + GUARD_MS), "moved out of sight");
   // nobody asks: nothing to arm
-  at(100_000, () => { g.show(null); g.cover(true); g.cover(false); });
+  at(100_000, () => { g.show(null); g.cover(true); g.moved(); g.cover(false); });
   eq(paints.length, 0);
 });
 
@@ -1148,37 +1550,71 @@ await check("place.guard-key-while-held", () => {
   ok(!send("click", 11_600), "the click of a press made 100 ms after the change went through");
 });
 
+await check("place.guard-told", () => {
+  // the buttons look like waiting for as long as a press on them would be dropped, and it is said once
+  const { GUARD_MS } = p;
+  let now = 0, paints = [], timers = [];
+  const told = [];
+  const g = new p.ClickGuard((then) => paints.push(then), () => now, (waits) => told.push([now, waits]), (then, ms) => timers.push([now + ms, then]));
+  const paint = () => { for (const then of paints.splice(0)) then(); };
+  /** The timers may come early. */
+  const ring = (early) => { now = Math.max(...timers.map(([at]) => at)) - early; for (const [, then] of timers.splice(0)) then(); };
+  g.show("a");
+  now = 20.4;
+  paint();
+  now = 300; // the buttons move in the middle: it goes on, without a blink
+  g.moved();
+  now = 320.4;
+  paint();
+  eq(told, [[0, true]]);
+  ring(5);
+  eq([told.length, g.blocks(now)], [1, true], "a timer that comes early decides nothing");
+  ring(0);
+  eq([told.at(-1), g.blocks(now)], [[1020.4, false], false]);
+  eq(timers.length, 0);
+  now = 5000;
+  g.cover(true);
+  g.cover(false);
+  g.show(null);
+  paint();
+  eq([told.slice(2), timers.length], [[[5000, true], [5000, false]], 0], "nobody asks: nothing waits");
+});
+
 await check("place.guard-any-order", () => {
-  // whatever came before, a request takes a press 700 ms after it was painted in sight, and never sooner
+  // whatever came before, a request takes a press 700 ms after it was painted in sight, and never sooner; and it looks like it
   const { GUARD_MS } = p, KEYS = ["a", "b", "c", null], WAITS = [0, 5, 16, 300, GUARD_MS, 1499, 1500, 5000];
   const play = (steps) => {
-    // `readAt` is when it was read: 700 ms in a row in sight
-    let now = 0, frames = [], shown = null, turn = 0, paintedAt = null, covered = false, readAt = null;
+    let now = 0, frames = [], timers = [], shown = null, turn = 0, paintedAt = null, covered = false, looks = false;
     const see = () => { const mine = ++turn; paintedAt = null; if (shown !== null && !covered) frames.push([2, () => { if (mine === turn) paintedAt = now; }]); };
-    const g = new p.ClickGuard((then) => frames.push([2, then]), () => now);
+    const g = new p.ClickGuard((then) => frames.push([2, then]), () => now, (waits) => { looks = waits; }, (then, ms) => timers.push([now + ms, then]));
     steps.forEach((step, i) => {
       const [op, x] = step;
       if (op === "wait") now += x;
       else if (op === "cover") {
-        const read = paintedAt !== null && now >= paintedAt + GUARD_MS;
-        if (x !== covered && read) readAt = paintedAt + GUARD_MS;
         if (x !== covered) {
           covered = x;
-          if (readAt === null) see();
+          see();
         }
         g.cover(x);
+      } else if (op === "moved") {
+        see();
+        g.moved();
       } else if (op === "frame") {
         const due = frames.map(([left, then]) => [left - 1, then]);
         frames = due.filter(([left]) => left > 0);
         for (const [left, then] of due) if (left === 0) then();
       } else if (x !== shown) {
-        [shown, readAt] = [x, null];
+        shown = x;
         see();
         g.show(x);
       } else g.show(x);
-      if (shown === null) return;
+      const ring = timers.filter(([at]) => at <= now);
+      timers = timers.filter(([at]) => at > now);
+      for (const [, then] of ring) then();
       const said = `paso ${i}: ${JSON.stringify(steps.slice(0, i + 1))}`;
-      const from = readAt ?? (paintedAt === null ? null : paintedAt + GUARD_MS);
+      eq(looks, shown !== null && g.blocks(now), `se ve de otra manera: ${said}`);
+      if (shown === null) return;
+      const from = paintedAt === null ? null : paintedAt + GUARD_MS;
       if (from !== null) ok(!g.blocks(from), `no se puede apretar: ${said}`);
       ok(g.blocks(from === null ? 1e12 : from - 1), `se puede apretar antes de leerlo: ${said}`);
     });
@@ -1188,7 +1624,7 @@ await check("place.guard-any-order", () => {
   let seed = 7;
   const pick = (list) => list[(seed = (seed * 48271) % 2147483647) % list.length];
   for (let n = 0; n < 5000; n++) {
-    play([...Array.from({ length: 14 }, () => pick([() => ["show", pick(KEYS)], () => ["wait", pick(WAITS)], () => ["frame"], () => ["cover", pick([true, false])]])()), ...FRAMES]);
+    play([...Array.from({ length: 14 }, () => pick([() => ["show", pick(KEYS)], () => ["wait", pick(WAITS)], () => ["frame"], () => ["cover", pick([true, false])], () => ["moved"]])()), ...FRAMES]);
   }
 });
 
@@ -1320,7 +1756,7 @@ const CATALOGUE = [
   ...["architect", "engineer", "test-engineer", "code-reviewer", "debugger", "security-reviewer"].map((k) => role(`software-${k}`)),
   ...["Explore", "general-purpose", "Plan", "otro:tester"].map((k) => role(k, "general")), role("product-discovery", "product"), role("content-scout", "content"),
 ];
-/** With the team whose hub the sessions of a task share (`RELAY_TEAM`). */
+/** With games: they have a hub of their own, apart from the one of the sessions of a task (`RELAY_TEAM`, ADR 0047). */
 const WITH_GAME = [...CATALOGUE, role("game-designer", "game"), role("game-programmer", "game")];
 /** Sessions of `size` agents with different roles, taken at random. */
 function crowd(count, size, seed, catalogue = CATALOGUE) {
@@ -1332,6 +1768,10 @@ function crowd(count, size, seed, catalogue = CATALOGUE) {
   });
 }
 const SEEDS = 20;
+await check("place.relay-team", () => {
+  ok(!WITH_GAME.some((r) => r.team === p.RELAY_TEAM), "a team of agents shares the hub of the relay");
+});
+
 await check("place.layout", () => {
   for (const roles of [CATALOGUE, WITH_GAME]) for (const [count, size] of [[2, 3], [2, 5], [2, 8], [3, 3], [3, 5]]) for (let seed = 1; seed <= SEEDS; seed++) {
     const list = crowd(count, size, seed, roles);
