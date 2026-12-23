@@ -783,6 +783,15 @@ body:has(.voxel-canvas) dialog.odialog .oactions::before {
 .voxel-card__skill { padding: 0 6px; border: 1px solid var(--line); color: var(--text); font-size: var(--fs-label); }
 .voxel-card__none { color: var(--text-2); }
 
+/* The agents of a role: one block each, with who launched it and on which model (ADR 0040). */
+.voxel-card__agents { display: grid; gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
+.voxel-card__agent { display: grid; font-size: var(--fs-label); }
+.voxel-card__agent + .voxel-card__agent { border-top: var(--hair) solid var(--line); padding-top: var(--space-2); }
+.voxel-card__agent-head { color: var(--text-2); }
+.voxel-card__agent-head[data-mark="work"] .voxel-card__mark { color: var(--accent-strong); }
+.voxel-card__agent-head[data-mark="done"] .voxel-card__mark { color: var(--text); }
+.voxel-card__warn { color: var(--ctx-warn); }
+
 .voxel-card__summary { color: var(--text); cursor: pointer; }
 .voxel-card__prompt {
   margin: var(--space-2) 0 0;

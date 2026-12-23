@@ -17,6 +17,7 @@ import {
   type GroupUsage,
   type QuotaSnapshot,
   type ResourceUsage,
+  type RoleInfo,
   type RoleTotal,
   type SessionView,
   type StoryEvent,
@@ -194,6 +195,39 @@ function agentName(a: AgentView | undefined, tool: string): string {
   return a.id === "main" ? tool : a.role.label;
 }
 
+// ADR 0040: agents of any origin. Signs and the corner block are small plates over the world, so what comes from
+// outside is cut to a fixed length there; the card has room and shows it whole.
+/** The plugins whose agents are ours (`OWN_PLUGINS` in the core's roles): any other prefix is somebody else's. */
+const OWN_PLUGINS = ["gaisser-agents", "dev-team"];
+const NAME_MAX = 40;
+const MODEL_MAX = 24;
+
+/** Cut in the middle: the start (the name) and the end (the plugin, the version) are what tell two apart. */
+function clip(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const tail = Math.floor((max - 1) / 2);
+  return `${text.slice(0, max - 1 - tail)}…${text.slice(-tail)}`;
+}
+
+/** The agent's own name: a foreign key is `<plugin>:<name>` (or `<plugin>:<folder>:<name>`). */
+function bareKey(role: RoleInfo): string {
+  return role.plugin && role.key.startsWith(`${role.plugin}:`) ? role.key.slice(role.key.lastIndexOf(":") + 1) : role.key;
+}
+
+/** The model as a sign says it: no date and no `claude-` (`claude-sonnet-5-5-20261201` -> `sonnet-5-5`). */
+function shortModel(id: string | null | undefined): string | null {
+  return modelLabel(id)?.replace(/^claude-/, "") ?? null;
+}
+
+/** What a role's sign adds: its model, «2 modelos», and a mark when one of them is not the one that was asked. */
+function signModel(group: AgentView[]): string | null {
+  const used = new Set(group.map((a) => shortModel(a.model)).filter((m): m is string => m !== null));
+  const [first] = used;
+  if (first === undefined) return null;
+  const text = used.size > 1 ? `${used.size} modelos` : clip(first, MODEL_MAX);
+  return group.some((a) => a.modelDiffers) ? `${text} ≠ pedido` : text;
+}
+
 /** Mark and status of an island; a tool that does not inform its state is never shown working, nor done. */
 function stateOf(s: SessionView, mark: Mark, activity: Activity): Pick<IslandModel, "mark" | "statusText"> {
   if (!informs(s, "status")) return { mark: "wait", statusText: "Sin dato de estado" };
@@ -264,11 +298,16 @@ function representative(group: AgentView[]): AgentView {
   return [...group].sort((a, b) => b.startedAt - a.startedAt || byId(a, b))[0];
 }
 
-/** One island per role: the state of its representative, a «x4» counter, and the time and tokens of every call. */
+/** How many times a role was called: the total also counts the instances that left the snapshot. */
+function callsOf(group: AgentView[], rt: RoleTotal | undefined): number {
+  return rt ? Math.max(rt.calls, group.length) : group.length;
+}
+
+const counted = (name: string, calls: number): string => (calls > 1 ? `${name} x${calls}` : name);
+
+/** One island per role: the state of its representative, a «x4» counter, and the time, tokens and model of its calls. */
 function roleIsland(s: SessionView, key: string, group: AgentView[], rt: RoleTotal | undefined, now: number): IslandModel {
   const rep = representative(group);
-  const n = group.length;
-  const calls = rt ? Math.max(rt.calls, n) : n;
   const visibleTenths = group.reduce((acc, a) => acc + (a.countedTenths ?? 0), 0);
   const tenths = rt ? Math.max(rt.countedTenths, visibleTenths) : visibleTenths;
   const open = group.filter((a) => a.activity !== "done").reduce((acc, a) => acc + Math.max(0, now - a.startedAt), 0);
@@ -276,14 +315,16 @@ function roleIsland(s: SessionView, key: string, group: AgentView[], rt: RoleTot
     ? rt.doneWorkedMs
     : group.filter((a) => a.activity === "done").reduce((acc, a) => acc + Math.max(0, a.lastActivityAt - a.startedAt), 0);
   const mark: Mark = group.some((a) => WORKING.has(a.activity)) ? "work" : group.some((a) => a.activity !== "done") ? "wait" : "done";
+  const model = signModel(group);
   return {
     agentId: `role:${key}`,
     parentId: islandIdOf(s, rep.parentId ?? "main"),
-    roleKey: key,
-    name: calls > 1 ? `${agentName(rep, toolLabel(s))} x${calls}` : agentName(rep, toolLabel(s)),
+    // the scene picks the island's shape from words in this key: the plugin's name must not be one of them
+    roleKey: bareKey(rep.role),
+    name: counted(clip(agentName(rep, toolLabel(s)), NAME_MAX), callsOf(group, rt)),
     ...stateOf(s, mark, rep.activity),
     timeText: clock(doneWorked + open),
-    tokensText: tokensOf(s, tenths),
+    tokensText: model ? `${tokensOf(s, tenths)} · ${model}` : tokensOf(s, tenths),
     startedAt: Math.min(...group.map((a) => a.startedAt)),
     team: rep.role.team ?? "general",
   };
@@ -324,10 +365,12 @@ export function worldModel(s: SessionView, now: number): WorldModel {
     }
   }
   const active = activeAgent(s);
+  const mainModel = shortModel(mainAgent?.model);
   return {
     sessionId: s.id,
     title: sessionName(s).title,
-    elapsedText: clock(now - s.startedAt),
+    // the central sign draws the session, not `main`: its tool and Main's model go in this line
+    elapsedText: [toolLabel(s), mainModel && clip(mainModel, MODEL_MAX), clock(now - s.startedAt)].filter(Boolean).join(" · "),
     stage: stageText(s.tasks),
     main,
     islands,
@@ -337,9 +380,26 @@ export function worldModel(s: SessionView, now: number): WorldModel {
 }
 
 // ---------------------------------------------------------------------------------------------
-// N2: the island card. The texts of the island sign, the model in use and the skill names; never the
-// description Main wrote, the target, the tool or the title of the session.
+// N2: the island card. The texts of the island sign, the model in use, the skill names and, for a role, its agents
+// with who launched each one (ADR 0040); never the description Main wrote, the target, the tool or the title of
+// the session.
 // ---------------------------------------------------------------------------------------------
+
+/** One agent of a role island. Texts only: no id reaches the screen. */
+export interface CardAgent {
+  mark: Mark;
+  /** «14:32 · En ejecución». */
+  head: string;
+  /** «Lo lanzó Main», or that it is not known. */
+  launcher: string;
+  /** «Claude · sonnet-5-5»: the tool and the model it used. */
+  run: string;
+  /** «Pidió opus», or «Pidió opus, usó sonnet-5-5» when `warn`; null when the call named no model. */
+  asked: string | null;
+  warn: boolean;
+}
+
+export const CARD_AGENTS_MAX = 8;
 
 export interface IslandCardModel {
   islandId: string;
@@ -361,6 +421,9 @@ export interface IslandCardModel {
   usedModel: string | null;
   skills: string[];
   skillsPartial: boolean;
+  /** The agents of a role island, newest first, at most `CARD_AGENTS_MAX`; empty on Main. */
+  agents: CardAgent[];
+  moreAgents: number;
 }
 
 /**
@@ -404,6 +467,33 @@ function skillNames(...lists: (readonly string[] | undefined)[]): string[] {
   return [...out].sort();
 }
 
+/**
+ * Who launched an agent, as far as the data says: its parent may have left the snapshot, and it is never turned into
+ * Main. Only one step up is read, so a loop in bad data cannot hang it.
+ */
+function launcherText(s: SessionView, a: AgentView): string {
+  const unknown = "No sé quién lo lanzó";
+  if (a.parentKnown === false || !a.parentId || a.parentId === a.id) return unknown;
+  if (a.parentId === "main") return "Lo lanzó Main";
+  const parent = agentOf(s, a.parentId);
+  return parent ? `Lo lanzó ${parent.role.label}` : "Lo lanzó un agente que ya no está";
+}
+
+function cardAgent(s: SessionView, a: AgentView): CardAgent {
+  const { mark, statusText } = stateOf(s, markOf(a.activity), a.activity);
+  const used = shortModel(a.model);
+  const asked = shortModel(a.askedModel);
+  const warn = a.modelDiffers === true && asked !== null && used !== null;
+  return {
+    mark,
+    head: `${hhmm(a.startedAt)} · ${statusText}`,
+    launcher: launcherText(s, a),
+    run: `${toolLabel(s)} · ${used ?? "sin dato de modelo"}`,
+    asked: asked === null ? null : warn ? `Pidió ${asked}, usó ${used}` : `Pidió ${asked}`,
+    warn,
+  };
+}
+
 /** What the card of an island shows, or null when the island is not in the session (Main always is). Hubs have no card. */
 export function islandCard(s: SessionView | null, islandId: string, now: number): IslandCardModel | null {
   if (!s) return null;
@@ -417,7 +507,7 @@ export function islandCard(s: SessionView | null, islandId: string, now: number)
     return {
       islandId, title: m.name, mark: m.mark, statusText: m.statusText, timeText: m.timeText, tokensText: m.tokensText,
       kind: defs ? "main" : "nodef", plugin: null, agentName: null, retired: null, usedModel: modelLabel(a?.model), skills: skillNames(a?.skills),
-      skillsPartial: skillsInformed && (a?.tokens.partial ?? false), ...tool,
+      skillsPartial: skillsInformed && (a?.tokens.partial ?? false), agents: [], moreAgents: 0, ...tool,
     };
   }
   const m = w.islands.find((i) => i.agentId === islandId);
@@ -428,11 +518,17 @@ export function islandCard(s: SessionView | null, islandId: string, now: number)
   const rep = representative(group);
   const rt = s.roleTotals?.find((r) => r.key === key);
   const plugin = defs ? (rep.role.plugin ?? null) : null;
+  // the plugin goes apart: the core takes no name with a `:`
+  const name = bareKey(rep.role);
+  const newest = [...group].sort((a, b) => b.startedAt - a.startedAt || a.id.localeCompare(b.id)).slice(0, CARD_AGENTS_MAX);
+  const calls = callsOf(group, rt);
   return {
-    islandId, title: m.name, mark: m.mark, statusText: m.statusText, timeText: m.timeText, tokensText: m.tokensText,
-    kind: !defs ? "nodef" : plugin ? "plugin" : "builtin", plugin, agentName: key, usedModel: modelLabel(rep.model),
-    retired: plugin === "gaisser-agents" ? (RETIRED.get(key) ?? null) : null,
-    skills: skillNames(rt?.skills, ...group.map((a) => a.skills)), skillsPartial: skillsInformed && (rt?.tokensPartial ?? false), ...tool,
+    islandId, title: counted(agentName(rep, toolLabel(s)), calls), mark: m.mark, statusText: m.statusText,
+    timeText: m.timeText, tokensText: m.tokensText,
+    kind: !defs ? "nodef" : plugin ? "plugin" : "builtin", plugin, agentName: name, usedModel: modelLabel(rep.model),
+    retired: plugin === "gaisser-agents" ? (RETIRED.get(name) ?? null) : null,
+    skills: skillNames(rt?.skills, ...group.map((a) => a.skills)), skillsPartial: skillsInformed && (rt?.tokensPartial ?? false),
+    agents: newest.map((a) => cardAgent(s, a)), moreAgents: calls - newest.length, ...tool,
   };
 }
 
@@ -515,11 +611,17 @@ const VOICE_KEYS: Record<string, VoiceKey> = {
 };
 
 /** The voice of a role key: lowercase, without the `software-` prefix; anything unknown is `general`. */
-/** A readable name from a raw role key, for a destination not yet resolved to an agent: `software-test-engineer` → `Test Engineer`. */
+/**
+ * A readable name from a raw role key, for a destination not yet resolved to an agent: `software-test-engineer` →
+ * `Test Engineer`. Another plugin's one says whose it is, as the core labels it: `otro:tester` → `Tester (otro)`.
+ */
 export function roleKeyLabel(roleKey: string): string {
-  const k = (roleKey.split(":").pop() ?? roleKey).replace(/^software-/, "");
-  const label = k.split(/[-_\s]+/).filter(Boolean).map((w) => w[0]!.toUpperCase() + w.slice(1)).join(" ");
-  return label || "Agente";
+  const parts = roleKey.split(":");
+  const plugin = parts.length > 1 && !OWN_PLUGINS.includes(parts[0]!) ? parts[0] : null;
+  const last = parts[parts.length - 1]!;
+  const k = plugin ? last : last.replace(/^software-/, "");
+  const label = k.split(/[-_\s]+/).filter(Boolean).map((w) => w[0]!.toUpperCase() + w.slice(1)).join(" ") || "Agente";
+  return plugin ? `${label} (${plugin})` : label;
 }
 
 export function voiceOf(roleKey: string): VoiceKey {
@@ -790,7 +892,7 @@ export function cornerModel(s: SessionView | null, quota: QuotaSnapshot | null, 
   const age = now - s.startedAt < 60_000 ? "Sesión recién iniciada" : `Sesión ${clock(now - s.startedAt)}`;
   return {
     sessionText: `${tool} · ${age}`,
-    activeText: active ? `${agentName(active, tool)} ${clock(now - active.startedAt)}` : null,
+    activeText: active ? `${clip(agentName(active, tool), NAME_MAX)} ${clock(now - active.startedAt)}` : null,
     tokensText: informs(s, "tokens") ? `${tokensShort((s.countedTenths ?? 0) / 10)} tokens` : null,
     windowText,
     codexLines: codexLines(codex, now),

@@ -45,6 +45,14 @@ export interface AgentView {
   lastActivityAt: number;
   tokens: Tokens;
   model: string | null;
+  /** ADR 0039: who serves the model (`openai`, `ollama`), if the source says it. */
+  modelVia?: string;
+  /** ADR 0040: the model named by the call that launched the agent; absent if it named none. */
+  askedModel?: string;
+  /** ADR 0040: present (true) only if `askedModel` and `model` really differ. */
+  modelDiffers?: boolean;
+  /** ADR 0040: present (false) only if nothing says who launched it; `parentId` is «main» all the same. */
+  parentKnown?: boolean;
   spawnDepth: number;
   /** Counted tokens in tenths (5-hour formula): (input + cacheWrite + output) * 10 + cacheRead. */
   countedTenths?: number;

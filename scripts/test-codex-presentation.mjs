@@ -33,6 +33,10 @@ assert.deepEqual(Object.keys(presentation).sort(), ["informs", "isWorking", "too
 
 // ---- AC6: nobody compares against the name or the id of a tool ----
 const NAME = String.raw`["'\x60](?:claude|codex):?["'\x60]`;
+const WORD = String.raw`(?:claude|codex)`;
+const PATH = String.raw`[\w$.?!]*`; // `s.`, `s?.`, `sel!.`
+const TOOL_FIELD = String.raw`\btool[?!]*\.(?:id|label)\b`; // `s.tool.id`, `tool?.label`
+const REGEX_WITH_NAME = String.raw`\/(?:\\.|[^/\\\n])*${WORD}(?:\\.|[^/\\\n])*\/[dgimsuvy]*`;
 const DECIDES = new RegExp(
   [
     String.raw`[=!]==?\s*${NAME}`, // x === "codex"
@@ -40,13 +44,41 @@ const DECIDES = new RegExp(
     String.raw`\bcase\s+${NAME}`,
     String.raw`\.(?:startsWith|endsWith|includes|indexOf|has)\(\s*${NAME}`,
     String.raw`\.provider\b`, // the field the core sends until tramo 5: the UI reads `tool`
+    // the name kept aside: a constant, a list or a set of tools, a table keyed by tool
+    String.raw`\b(?:const|let|var)\s+[\w$]+[^=;]*=\s*${NAME}`,
+    String.raw`\[[^\[\]]*${NAME}[^\[\]]*\]\s*(?:as\s+const\s*)?\)?\.(?:includes|indexOf|some|find|findIndex)\b`,
+    String.raw`\bnew\s+(?:Set|Map)\b[^(]*\([^;]*${NAME}`,
+    String.raw`\{[^{}]*\b${WORD}["']?\s*:[^{}]*\}\s*\)?\s*\[`,
+    // a regular expression with the name in it
+    String.raw`${REGEX_WITH_NAME}\s*\.(?:test|exec)\(`,
+    String.raw`\.(?:match|matchAll|search|split)\(\s*${REGEX_WITH_NAME}`,
+    String.raw`\bRegExp\(\s*["'\x60/][^)]*${WORD}`,
+    // the id or the label of the tool used to decide, whatever it is compared with
+    String.raw`${TOOL_FIELD}\s*[=!]==?`,
+    String.raw`[=!]==?\s*${PATH}${TOOL_FIELD}`,
+    String.raw`(?:\.(?:includes|indexOf|has|get|test)|\bswitch)\s*\(\s*${PATH}${TOOL_FIELD}`,
+    String.raw`${TOOL_FIELD}[?!]*\.(?:startsWith|endsWith|includes|indexOf|match|localeCompare)\(`,
+    String.raw`\[\s*${PATH}${TOOL_FIELD}\s*\]`,
+    String.raw`(?<![=!<>])=\s*${PATH}\btool[?!]*\.id\b`,
+    String.raw`\btoolLabel\([^)]*\)\s*[=!]==?`,
+    String.raw`[=!]==?\s*toolLabel\(`,
   ].join("|"),
   "i",
 );
-for (const planted of ['if (p === "codex") x', "s.id.startsWith('codex:')", 'case "claude":', 'return "Claude" !== t', "s.provider"]) {
+for (const planted of [
+  'if (p === "codex") x', "s.id.startsWith('codex:')", 'case "claude":', 'return "Claude" !== t', "s.provider",
+  '["codex"].includes(s.tool.id)', "({codex:false})[s.tool.id]", "/^codex/.test(s.id)", "s.tool.id === CODEX_ID",
+  "CODEX_ID !== s.tool?.id", 'const CODEX_ID = "codex";', 'new Set(["claude", "gemini"]).has(x)', '["claude", "x"].indexOf(id)',
+  "s.id.match(/^codex:/)", 'new RegExp("^codex").test(s.id)', "switch (s.tool?.id) {", "TABLE[s.tool.id]",
+  "OTHERS.includes(s.tool!.id)", "s.tool.id.startsWith(prefix)", "const kind = s.tool?.id;", "if (toolLabel(s) === other) x",
+]) {
   assert.ok(DECIDES.test(planted), `the scan misses: ${planted}`);
 }
-for (const fine of ['"goto-claude": "Ir a Claude"', "r.codex.processes", "`Codex ${name}: sin dato`", 'focusClaude("focus_claude")']) {
+for (const fine of [
+  '"goto-claude": "Ir a Claude"', "r.codex.processes", "`Codex ${name}: sin dato`", 'focusClaude("focus_claude")',
+  'source: s.tool?.id ?? ""', "claude: GroupUsage;", "codex?: CodexLimits | null;", 'id.replace(/^claude-/, "")',
+  "s.tool?.label.trim() || UNKNOWN_TOOL", "s.tool ? s.tool.informs.includes(what) : true", 'out.push(line("Codex", r.codex));',
+]) {
   assert.ok(!DECIDES.test(fine), `the scan flags: ${fine}`);
 }
 

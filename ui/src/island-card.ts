@@ -1,11 +1,11 @@
-// N2: the island card. A plate (same look as the corner block and the island signs) with what an agent does,
-// its model, the skills it used and its prompt, folded. The description, the model and the prompt come from
+// N2: the island card. A plate (same look as the corner block and the island signs) with the agents of a role and
+// who launched them (ADR 0040), what an agent does, its model, the skills it used and its prompt, folded. The description, the model and the prompt come from
 // the agent's definition in the installed plugin (`get_agent_card`, read once per opening, never per delta);
 // the state, the used model and the skill names come from the session model. Only `textContent`: nothing here
 // is ever parsed as markup, and no path reaches the screen.
 import type { AgentCard } from "./types";
 import { el } from "./ui-kit";
-import type { IslandCardModel, RetiredInto } from "./view-models";
+import type { CardAgent, IslandCardModel, RetiredInto } from "./view-models";
 
 const MARKS = { work: "●", wait: "○", done: "✓" } as const;
 
@@ -42,6 +42,18 @@ export interface CardTimings {
 type Fetcher = (plugin: string | null, name: string) => Promise<AgentCard>;
 type Def = AgentCard | "loading";
 
+function agentRow(a: CardAgent): HTMLElement {
+  const mark = el("span", "voxel-card__mark", MARKS[a.mark]);
+  mark.setAttribute("aria-hidden", "true");
+  const head = el("span", "voxel-card__agent-head");
+  head.dataset.mark = a.mark;
+  head.append(mark, ` ${a.head}`);
+  const row = el("li", "voxel-card__agent");
+  row.append(head, el("span", "", a.launcher), el("span", "", a.run));
+  if (a.asked !== null) row.append(el("span", a.warn ? "voxel-card__warn" : "voxel-card__none", a.asked));
+  return row;
+}
+
 const kb = (bytes: number): string => `${(bytes / 1024).toFixed(1).replace(".", ",")} KB`;
 
 /** Writes only what changed: setting the same text again still dirties the layout of the whole card. */
@@ -63,6 +75,7 @@ export class IslandCard {
   private parts!: {
     mark: HTMLElement; title: HTMLElement; meta: HTMLElement; what: HTMLElement; model: HTMLElement;
     skills: HTMLElement; skillsNote: HTMLElement; prompt: HTMLElement; foot: HTMLElement;
+    agentsSec: HTMLElement; agents: HTMLElement; more: HTMLElement;
   };
 
   constructor(private readonly root: HTMLElement, private readonly fetchDef: Fetcher) {}
@@ -172,11 +185,15 @@ export class IslandCard {
     const skills = el("div", "voxel-card__skills");
     const skillsNote = el("p", "voxel-card__note");
     const prompt = el("div", "voxel-card__sec");
+    const agents = el("ul", "voxel-card__agents");
+    const more = el("p", "voxel-card__note");
+    const agentsSec = this.section("Agentes", agents, more);
     const foot = el("div", "voxel-card__foot");
     foot.hidden = true;
     // the head, the meta line and the footnotes stay put; only the body scrolls
     const body = el("div", "voxel-card__body");
     body.append(
+      agentsSec,
       this.section("Qué hace", what),
       this.section("Modelo", model),
       this.section("Skills usadas", skills, skillsNote),
@@ -190,7 +207,7 @@ export class IslandCard {
       head, meta, body, foot,
     );
     this.box = box;
-    this.parts = { mark, title, meta, what, model, skills, skillsNote, prompt, foot };
+    this.parts = { mark, title, meta, what, model, skills, skillsNote, prompt, foot, agentsSec, agents, more };
     this.root.replaceChildren(box);
   }
 
@@ -209,6 +226,7 @@ export class IslandCard {
     setText(p.mark, MARKS[m.mark]);
     setText(p.title, m.title);
     setText(p.meta, `${m.statusText} · ${m.timeText} · ${m.tokensText}`);
+    this.paintAgents(m);
     const def = this.def;
     const card = def && def !== "loading" ? def : null;
     const nodefWhat = m.islandId === "main" ? TEXT.nodefMain : `${m.toolLabel} no trae la definición de sus agentes.`;
@@ -224,6 +242,19 @@ export class IslandCard {
     setText(p.skillsNote, m.skillsPartial ? TEXT.partial : "");
     p.skillsNote.hidden = !m.skillsPartial;
     this.paintPrompt(card);
+  }
+
+  /** Main has no list: it is not one of the agents. Rebuilt only when a row changes. */
+  private paintAgents(m: IslandCardModel): void {
+    const p = this.parts;
+    p.agentsSec.hidden = m.agents.length === 0;
+    const sig = JSON.stringify(m.agents);
+    if (p.agents.dataset.sig !== sig) {
+      p.agents.dataset.sig = sig;
+      p.agents.replaceChildren(...m.agents.map(agentRow));
+    }
+    setText(p.more, m.moreAgents > 0 ? `y ${m.moreAgents} más` : "");
+    p.more.hidden = m.moreAgents <= 0;
   }
 
   private whatText(def: Def | null, m: IslandCardModel): string {

@@ -6,7 +6,7 @@
 // resetsAt, generatedAt) is an offset in ms from the script start (the same basis as `t`); it becomes epoch ms here.
 // Durations (workedMs, elapsedMs, sessionElapsedMs) are not shifted.
 //
-// Query: `fixture=islas`, `loop=1` (repeat), `speed=2` (play faster), `sessions=N` (N7: 2-8, extra static sessions), `codex=1` (N8B-B2: two Codex sessions), `roles=1` (Fase 1.1: after the first run, each role
+// Query: `fixture=islas`, `flujo=1|largo` (ADR 0040: models, asked models and agents of other plugins), `loop=1` (repeat), `speed=2` (play faster), `sessions=N` (N7: 2-8, extra static sessions), `codex=1` (N8B-B2: two Codex sessions), `roles=1` (Fase 1.1: after the first run, each role
 // is called a second time: `islas-roles.ndjson`, offsets from the same script start; 6 relays). The script is the one
 // `simulate.mjs --scenario islas` plays (phases 1-6; `--repeat` plays the roles tail), plus `fixtureOnly` sibling legs
 // the real data never has.
@@ -76,7 +76,59 @@ function decorate(a: AgentView): AgentView {
   if (a.role.key === "software-architect" || a.role.key === "software-engineer") a.role.plugin = "fixture-agents";
   if (a.id === "main") a.skills = ["gaisser-agents:software-team", "claude-api"];
   if (a.role.key === "software-architect") a.skills = ["fixture-agents:diseno", "adr", ...(liveSkill ? [LIVE_SKILL] : [])];
+  if (flow !== null) Object.assign(a, FLOW_MODELS[a.id]);
   return a;
+}
+
+// ADR 0040: `&flujo=1` gives the script's agents made-up models (one asked alias that resolves, one that does not) and
+// adds to fx-islas agents of other plugins: ten calls of one (one without launcher, one whose launcher left), one
+// without model and one named like a retired agent. `&flujo=largo` uses the longest names the contract allows.
+const flow = query.get("flujo");
+const LONG_MODEL = `claude-${"opus-muy-largo-".repeat(3)}version-99`.padEnd(64, "9").slice(0, 64);
+const LONG_PLUGIN = "un-plugin-con-un-nombre-larguisimo-".padEnd(64, "x");
+const LONG_NAME = "revisor-de-todo-lo-que-se-pueda-".padEnd(64, "y");
+const FLOW_MODELS: Record<string, Partial<AgentView>> = flow === "largo"
+  ? {
+    main: { model: LONG_MODEL },
+    arch1: { model: LONG_MODEL },
+    coder1: { model: LONG_MODEL, askedModel: "opus", modelDiffers: true },
+    tester1: { model: LONG_MODEL },
+  }
+  : {
+    main: { model: "claude-opus-5-5-20261201" },
+    arch1: { model: "claude-opus-5-5-20261201", askedModel: "opus" },
+    coder1: { model: "claude-sonnet-5-5-20261201", askedModel: "opus", modelDiffers: true },
+    tester1: { model: "claude-haiku-4-5" },
+  };
+function flowAgents(main: AgentView): AgentView[] {
+  if (flow === null) return [];
+  const long = flow === "largo";
+  const agent = (id: string, key: string, label: string, plugin: string | null, n: number, over: Partial<AgentView> = {}): AgentView => ({
+    ...structuredClone(main), id, parentId: "main", skills: [], activity: "done", spawnDepth: 1, model: null,
+    startedAt: main.startedAt + n * 60_000, lastActivityAt: main.startedAt + n * 60_000 + 30_000,
+    role: plugin === null
+      ? { ...main.role, key, label, team: "software", room: key }
+      : { ...main.role, key, label, team: "general", room: "general-other", plugin },
+    ...over,
+  });
+  const foreign = (id: string, plugin: string, name: string, n: number, over: Partial<AgentView> = {}): AgentView => {
+    const title = name.split(/[-_]/).filter(Boolean).map((w) => w[0].toUpperCase() + w.slice(1)).join(" ");
+    return agent(id, `${plugin}:${name}`, `${title} (${plugin})`, plugin, n, over);
+  };
+  if (long) {
+    return [foreign("fl-long", LONG_PLUGIN, LONG_NAME, 3, { model: LONG_MODEL, askedModel: "haiku", modelDiffers: true, activity: "running" })];
+  }
+  const ext = Array.from({ length: 10 }, (_, i) => foreign(`fl-ext-${i}`, "otro-plugin", "tester", i + 1, { model: "deepseek-chat" }));
+  ext[9] = { ...ext[9], model: null, askedModel: "haiku", activity: "running" };
+  ext[8] = { ...ext[8], parentKnown: false };
+  ext[7] = { ...ext[7], parentId: "fl-gone" };
+  ext[6] = { ...ext[6], parentId: "coder1", spawnDepth: 2 };
+  return [
+    agent("fl-tester-2", "software-test-engineer", "Tester", null, 2, { model: "claude-sonnet-5-5" }),
+    ...ext,
+    foreign("fl-helper", "qa-tools", "helper", 4, { parentKnown: false }),
+    foreign("fl-devops", "otro-plugin", "software-devops", 5, { model: "qwen3:8b", modelVia: "ollama" }),
+  ];
 }
 // `&retirados=1|instalados|ajeno` adds to fx-islas one idle agent per role gaisser-agents 5.0.0 retired, plus one it never
 // had (`software-nuevo`), all from the plugin `gaisser-agents` (`ajeno`: from another one). With `instalados` the stub
@@ -115,9 +167,12 @@ let cardCalls = 0;
 /** N2: the definition of an agent in a made-up plugin. Counts the calls (`__aoFixture.cardCalls`). */
 function agentCard(plugin: unknown, name: unknown): AgentCard {
   cardCalls++;
-  (window as unknown as { __aoFixture?: unknown }).__aoFixture = { cardCalls };
+  (window as unknown as { __aoFixture?: unknown }).__aoFixture = { cardCalls, lastCard: [plugin, name] };
   const empty = { description: null, model: null, prompt: null, promptBytes: 0, promptTruncated: false, plugin: null, version: null };
   if (plugin == null) return { ...empty, status: "builtin" };
+  if (plugin === "otro-plugin" && name === "tester") {
+    return { ...empty, status: "ok", description: "Definicion de prueba del tester de otro plugin.", plugin: "otro-plugin", version: "0.1.0" };
+  }
   if (retiredCase === "instalados" && RETIRED_KEYS.includes(String(name))) {
     return { ...empty, status: "ok", description: "Definicion de prueba de un agente retirado.", plugin: "gaisser-agents", version: "4.0.0" };
   }
@@ -261,7 +316,7 @@ function play(first: boolean): void {
   if (first) {
     const islas = snap.sessions.find((x) => x.id === "fx-islas");
     const main = islas?.agents.find((a) => a.id === "main");
-    if (islas && main) islas.agents.push(...retiredAgents(main));
+    if (islas && main) islas.agents.push(...retiredAgents(main), ...flowAgents(main));
     snap.sessions.push(...extraSessions(snap.sessions), ...codexSessions(snap.sessions));
     state.load(snap);
   } else emit(snapshotAsDelta(snap));
