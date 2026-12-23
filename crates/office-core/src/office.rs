@@ -810,6 +810,10 @@ impl Session {
                 self.cheap_start(&id);
             }
             let any = self.read_agent(&id, now);
+            if let Some(s) = self.subs.get_mut(&id).filter(|s| s.tl_truncated && s.since == 0) {
+                // no line of the part has a usable hour: none of its time was read
+                s.since = s.tracker.last_activity_at;
+            }
             if mode == SubRead::Finished {
                 if let Some(s) = self.subs.get_mut(&id) {
                     // bytes without a complete line (one longer than its part): as if it had not been read
