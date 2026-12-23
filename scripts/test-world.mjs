@@ -1010,6 +1010,13 @@ try {
     // read in part and waiting, its round in course is not told; what the core added up is
     const half = tester("t1", { ...again, activity: "waiting", countedTenths: 10_000, tokens: { partial: true } });
     eq(sign([half], [short(1, 10 * MIN, 10_000)]), "al menos 10 m | al menos 1k tokens");
+    // read in part and at work again: some of its rounds may be missing, so its time falls short as when it finishes
+    const back = { ...half, activity: "thinking", roundStartedAt: NOW - 3 * MIN };
+    const want = "al menos 3 m | al menos 1k tokens";
+    eq(sign([back], [short(1, 0, 10_000)]), want);
+    eq(said(islandCard(session([back], { roleTotals: [short(1, 0, 10_000)] }), `role:${ROLES.tester.key}`, NOW)), want, "the card");
+    eq(sign([{ ...back, activity: "done" }], [short(1, 3 * MIN, 10_000)]), want, "the same once it finished");
+    eq(sign([read("t2", { ...again, countedTenths: 10_000 })], [rt("software-test-engineer", 1, 10 * MIN, 10_000)]), "15 m | 1k tokens\nopus-5-5", "one read whole");
   });
 
   // AC20: a message and a deduced relay go from person to person, also inside of one island

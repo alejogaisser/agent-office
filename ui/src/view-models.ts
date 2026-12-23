@@ -542,8 +542,10 @@ function roleIsland(s: SessionView, key: string, group: AgentView[], rt: RoleTot
   const model = signModel(group);
   const calls = callsOf(group, rt);
   const part = group.filter((a) => readInPart(s, a));
+  // at work again, and its rounds before this one were read in part
+  const again = group.some((a) => countsShort(s, a) && a.activity !== "done" && a.roundStartedAt != null);
   // some of its agents were not read whole, or may not have been (the ones that left the list): the sums fall short
-  const short = lost.length > 0 || part.length > 0 || (informs(s, "tokens") && rt?.tokensPartial === true && rt.calls > group.length);
+  const short = lost.length > 0 || part.length > 0 || again || (informs(s, "tokens") && rt?.tokensPartial === true && rt.calls > group.length);
   // the spans of the ones read in part may hold pauses: they are no time of work. The core's total has only what it read
   const spans = part.filter((a) => !rt || a.activity !== "done").reduce((acc, a) => acc + Math.max(0, (a.activity === "done" ? a.lastActivityAt : now) - roundStart(a)), 0);
   const worked = Math.max(0, doneWorked + open - spans);
