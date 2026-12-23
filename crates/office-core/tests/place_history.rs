@@ -1061,7 +1061,7 @@ fn of_a_tool_only_its_newest_512_files_are_read_and_the_cache_is_never_emptied()
 // ---- the files of Claude ---------------------------------------------------------
 
 #[test]
-fn a_session_whose_end_is_one_long_line_goes_on_until_its_file_says() {
+fn a_session_whose_end_is_one_long_line_ends_at_the_last_work_read() {
     let mut app = App::new();
     let cwd = app.repo.path("wt/una");
     let long = |ts: &str, model: &str| {
@@ -1080,21 +1080,64 @@ fn a_session_whose_end_is_one_long_line_goes_on_until_its_file_says() {
     app.search();
     assert_eq!(app.ids(), [OLD, LIVE]);
     let leg = app.leg(OLD);
-    assert_eq!((leg.ended_at, leg.model.as_deref()), (Some(at("2026-12-07T15:30:00Z")), Some("claude-principio")));
+    assert_eq!((leg.ended_at, leg.model.as_deref()), (Some(at("2026-12-07T15:01:00Z")), Some("claude-principio")));
+}
+
+/// Answered at 15:01, a long paste, dismissed at 15:10, and a line written when the terminal is closed at 15:20.
+#[test]
+fn a_line_written_after_a_dismissal_revives_nothing() {
+    for whole_task in [false, true] {
+        let mut app = App::new();
+        let cwd = app.repo.path("wt/una");
+        let closing = json!({"type": "system", "timestamp": "2026-12-07T15:20:00Z"});
+        let rows = [
+            asked("2026-12-07T15:00:00Z", &cwd),
+            answered("2026-12-07T15:01:00Z", "m"),
+            asked("2026-12-07T15:02:00Z", &"q".repeat(100 * 1024)),
+            closing,
+        ];
+        let path = app.repo.claude(OLD, &rows);
+        touch(&path, at("2026-12-07T15:20:00Z"));
+        app.start();
+        let dismissed = if whole_task { app.task().id.clone() } else { OLD.to_owned() };
+        app.dismissals.insert(&dismissed, at("2026-12-07T15:10:00Z"), at("2026-12-07T15:02:00Z"));
+        app.search();
+        assert_eq!(app.ids(), [LIVE], "whole task: {whole_task}");
+        assert_eq!(app.task().started_at, at("2026-12-08T11:00:00Z"));
+    }
+}
+
+/// Sets when a file was created and last changed.
+#[cfg(windows)]
+fn born(path: &Path, created: &str, modified: &str) {
+    use std::os::windows::fs::FileTimesExt;
+    let time = std::time::UNIX_EPOCH + std::time::Duration::from_millis(at(created) as u64);
+    let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+    file.set_times(std::fs::FileTimes::new().set_created(time)).unwrap();
+    drop(file);
+    touch(path, at(modified));
+}
+
+/// As most files are: created just before the first line, and changed after the last one.
+#[cfg(windows)]
+#[test]
+fn a_session_of_claude_keeps_its_hours_when_its_file_is_as_old_as_it() {
+    let mut app = App::new();
+    let path = app.repo.old_claude(OLD, "2026-12-07T15:00:00Z", "2026-12-07T15:30:00Z", "claude-propia");
+    born(&path, "2026-12-07T14:59:59Z", "2026-12-07T15:30:01Z");
+    app.start();
+    app.search();
+    let leg = app.leg(OLD);
+    assert_eq!(
+        (leg.started_at, leg.ended_at, leg.model.as_deref()),
+        (at("2026-12-07T15:00:00Z"), Some(at("2026-12-07T15:30:00Z")), Some("claude-propia"))
+    );
 }
 
 /// A forked session brings the lines of the one it comes from, with their hours.
 #[cfg(windows)]
 #[test]
 fn a_copy_of_claude_begins_when_its_file_was_created() {
-    use std::os::windows::fs::FileTimesExt;
-    let born = |path: &Path, ts: &str, modified: &str| {
-        let time = std::time::UNIX_EPOCH + std::time::Duration::from_millis(at(ts) as u64);
-        let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
-        file.set_times(std::fs::FileTimes::new().set_created(time)).unwrap();
-        drop(file);
-        touch(path, at(modified));
-    };
     let mut app = App::new();
     let cwd = app.repo.path("wt/una");
     let copied = [asked("2026-12-07T10:00:00Z", &cwd), answered("2026-12-07T10:30:00Z", "original")];

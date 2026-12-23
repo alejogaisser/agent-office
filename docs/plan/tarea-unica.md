@@ -557,6 +557,7 @@ Los tramos 3 y 4 van antes que la tarea única porque sirven solos: con una sesi
 - **Leer un relevo como un lanzamiento**: el puente se parece al de un agente. Lo evitan el nudo propio y el cartel (AC41).
 - **Carteles más largos**: el modelo suma texto donde ya hay poco lugar. Lo cubre AC39.
 - **Tramo parcial**: un tramo recuperado del disco no muestra idas y vueltas internas. Dice «parcial».
+- **Límite conocido: sesión restaurada.** Una sesión restaurada de una copia que conserva solo la fecha de modificación puede no recuperarse si se vuelve a abrir.
 - **Volver atrás**: hasta el 4, revertir el PR alcanza. Después, una versión anterior ignora la entrada `task:` de `dismissed.json`.
 
 ## Para elegir aparte
@@ -665,4 +666,4 @@ Los 1, 2 y 3 ya los aprobó. Los demás se aprueban con el plan.
   - El título que la sesión le pone a un agente se ve en el cartel, la ficha y el chat si no tiene nombre propio, y en la ficha en todos los casos. No va a flechas, avisos ni logs: lo escribe la IA y puede nombrar un proyecto. Cambian AC34 y AC36.
   - AC36: la ficha es corta. Un renglón por agente, quién los lanzó una sola vez arriba y aparte las excepciones.
 - 23/12, al cerrar el tramo 7: con 64 KiB la marca de un Codex lanzado por Orca no se leía nunca (su primer mensaje termina hasta los 208 KB) y después de reiniciar se veía como un tramo, un relevo que no existió. AC27 sube a 256 KiB solo para los rollouts de un worktree buscado.
-- 23/12, tras las revisiones del tramo 7: un ciclo de la búsqueda se corta también a los 30 ms o a los 64 archivos, y el listado va por ciclos, con los 512 archivos más nuevos de cada herramienta. El principio de una sesión de Claude llega hasta su `cwd`, con tope de 256 KiB. Lo recuperado no pasa de la última modificación de su archivo ni, en Claude, empieza antes de su creación. Si el final de una sesión de Claude no deja ver trabajo y ya había respondido un modelo, el tramo termina en la última modificación del archivo.
+- 23/12, tras las revisiones del tramo 7: un ciclo de la búsqueda se corta también a los 30 ms o a los 64 archivos, y el listado va por ciclos, con los 512 archivos más nuevos de cada herramienta. El principio de una sesión de Claude llega hasta su `cwd`, con tope de 256 KiB. Lo recuperado no pasa de la última modificación de su archivo ni, en Claude, empieza antes de su creación. Si el final de una sesión de Claude no deja ver trabajo, el tramo termina en el último trabajo leído: estirarlo hasta la modificación del archivo revivía lo dado por terminado.

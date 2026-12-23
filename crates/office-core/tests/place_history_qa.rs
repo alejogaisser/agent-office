@@ -601,24 +601,6 @@ fn launched(app: &App, id: &str, mark: &str) {
     app.repo.codex(id, &[meta(id, LAUNCH, &cwd, json!({})), message(LAUNCH, mark), context(LAUNCH, "m"), used("2026-12-07T10:05:00Z", 5)]);
 }
 
-// ---- forks of Claude -----------------------------------------------------------
-
-#[test]
-fn qa_a_claude_fork_that_copies_history() {
-    let mut app = App::new();
-    let cwd = app.repo.path("wt/una");
-    let copied = [asked("2026-12-07T10:00:00Z", &cwd), answered("2026-12-07T10:30:00Z", "original")];
-    app.repo.claude(OLD, &copied);
-    let mut fork = copied.to_vec();
-    fork.extend([asked("2026-12-07T16:00:00Z", &cwd), answered("2026-12-07T16:10:00Z", "bifurcada")]);
-    app.repo.claude(&id_c(1), &fork);
-    app.start();
-    app.search();
-    for leg in &app.task().legs {
-        println!("FORK {} {:?} {} .. {:?}", leg.session_id, leg.model, leg.started_at - at("2026-12-07T10:00:00Z"), leg.ended_at.map(|e| e - at("2026-12-07T10:00:00Z")));
-    }
-}
-
 // ---- hostile files -------------------------------------------------------------
 
 #[test]
@@ -702,18 +684,6 @@ fn qa_files_that_change_or_vanish_during_the_search() {
     app.search();
     assert!(app.task().legs.len() > 1);
     assert!(app.cycles.iter().all(|&b| b <= CYCLE_BYTES));
-}
-
-#[test]
-fn qa_a_claude_session_whose_end_is_one_huge_line() {
-    let mut app = App::new();
-    let cwd = app.repo.path("wt/una");
-    let mut last = answered("2026-12-07T15:30:00Z", "final");
-    last["message"]["content"][0]["text"] = json!("z".repeat(100 * 1024));
-    app.repo.claude(OLD, &[asked("2026-12-07T15:00:00Z", &cwd), answered("2026-12-07T15:01:00Z", "first"), asked("2026-12-07T15:02:00Z", &"q".repeat(20 * 1024)), last]);
-    app.start();
-    app.search();
-    println!("HUGE-END model={:?} ended_min={:?}", app.leg(OLD).model, app.leg(OLD).ended_at.map(|e| (e - at("2026-12-07T15:00:00Z")) / 60_000));
 }
 
 #[cfg(windows)]

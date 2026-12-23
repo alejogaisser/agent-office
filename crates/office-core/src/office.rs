@@ -2250,14 +2250,14 @@ fn since_epoch_ms(time: std::io::Result<SystemTime>) -> Option<i64> {
     i64::try_from(time.ok()?.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_millis()).ok()
 }
 
-/// What the lines of a part of a transcript add to what is known of its session, and whether a model worked in them.
-fn note_past<'a>(past: &mut Past, meta: &Metadata, lines: impl Iterator<Item = &'a [u8]>) -> bool {
+/// What the lines of a part of a transcript add to what is known of its session.
+fn note_past<'a>(past: &mut Past, meta: &Metadata, lines: impl Iterator<Item = &'a [u8]>) {
     let created = since_epoch_ms(meta.created());
     // a file created after its last change was copied there as it is: its creation says nothing of its lines
     let born = created.filter(|born| since_epoch_ms(meta.modified()).is_some_and(|modified| *born <= modified));
     // a copy brings the lines of the original with their hours: they are not its own
     let own = |ts: i64| born.into_iter().all(|born| ts >= born);
-    let (mut launches, mut any) = (Launches::default(), false);
+    let mut launches = Launches::default();
     let mut stats = ParseStats::default();
     for line in lines {
         for ev in parse_into(line, &mut stats) {
@@ -2289,13 +2289,11 @@ fn note_past<'a>(past: &mut Past, meta: &Metadata, lines: impl Iterator<Item = &
                 _ => 0,
             };
             if worked > 0 && own(worked) {
-                any = true;
                 past.worked_at = past.worked_at.max(Some(worked));
             }
         }
     }
     past.launched.extend(launches.claims().iter().map(|claim| claim.mark));
-    any
 }
 
 impl Shelf for ClaudeShelf {
@@ -2366,13 +2364,8 @@ impl Shelf for ClaudeShelf {
             return 0;
         }
         // after a gap the first line is a piece of one
-        let gap = start > past.offset;
-        let lines = bytes.split(|b| *b == b'\n').skip(usize::from(gap)).filter(|line| !line.is_empty());
-        // the end can be one line longer than what is read: a session that was answered goes on until its file says,
-        // with the model that was read
-        if !note_past(past, &meta, lines) && gap {
-            past.worked_at = past.worked_at.map(|at| at.max(since_epoch_ms(meta.modified()).unwrap_or(at)));
-        }
+        let cut = usize::from(start > past.offset);
+        note_past(past, &meta, bytes.split(|b| *b == b'\n').skip(cut).filter(|line| !line.is_empty()));
         bytes.len()
     }
 }
