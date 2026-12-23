@@ -236,10 +236,20 @@ function bareKey(role: RoleInfo): string {
 /** Role keys that name nobody: an agent of one of them is called by its title. */
 const UNNAMED_KEYS = ["subagent", "general-purpose", "claude", "default", "worker"];
 /**
- * A whole path (`C:\x`, `\\server`, `~/x`, `/home/x`): it can name a person or a project, so a title with one is not
- * shown. «and/or», `src/ui` and a lone `/compact` are not paths of this kind.
+ * A whole path (`C:\x`, `\\server\x`, `$HOME/x`, `~/x`, `/home/x`, `/c/x`): it can name a person or a project, so a title with one is
+ * not shown. A Unix one counts by its first folder: `/api/users`, `src/ui` and `/compact` are part of ordinary titles.
  */
-const FULL_PATH = /(?<![\p{L}\p{N}])[a-z]:[\\/]|\\\\[^\s\\]|(?<![\p{L}\p{N}])~[\\/]|(?<![\p{L}\p{N}\p{M}/:.)\]}*_-])\/{1,2}[^\s/]+\/[^\s/]/iu;
+const FULL_PATH = new RegExp(
+  [
+    String.raw`(?<![\p{L}\p{N}])[a-z]:[\\/]+[^\s\\/]`,
+    String.raw`\\\\[^\s\\]+\\[^\s\\]`,
+    String.raw`(?:\$\{?\w+\}?|%\w+%)[\\/][^\s\\/]`,
+    String.raw`(?<![\p{L}\p{N}:/])//[^\s/]+/[^\s/]`,
+    String.raw`(?<![\p{L}\p{N}])~[\\/]`,
+    String.raw`(?<![\p{L}\p{N}.@])[\\/](?:home|users|root|mnt|media|volumes|srv|opt|var|tmp|private|[a-z])[\\/]+[^\s\\/]`,
+  ].join("|"),
+  "iu",
+);
 /** Characters that draw nothing or reorder what is around them: controls, bidi, fillers, variation selectors. */
 const UNSEEN = /[\p{C}\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\ufe00-\ufe0f\uffa0\u{e0000}-\u{e0fff}]/gu;
 const bare = (text: string): string => text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
@@ -260,12 +270,26 @@ function titleOf(a: AgentView): string | null {
 
 /** What one agent is called: the title when its role names nobody, else the role's name. */
 function calledName(a: AgentView | undefined, tool: string): string {
-  return (a && UNNAMED_KEYS.includes(a.role.key) ? titleOf(a) : null) ?? agentName(a, tool);
+  const title = a && UNNAMED_KEYS.includes(a.role.key) ? titleOf(a) : null;
+  return title !== null && !isTaken(title, tool) ? title : agentName(a, tool);
+}
+
+/** Whether a title is how the screen calls Main, the tool or a role of ours: as a name it would pass for one of them. */
+function isTaken(title: string, tool: string): boolean {
+  const said = bare(title);
+  return [tool, ...Object.keys(VOICE_KEYS), ...Object.values(CORE_LABELS)].some((name) => bare(name) === said);
 }
 
 /** The model as a sign says it: no date and no `claude-` (`claude-sonnet-5-5-20261201` -> `sonnet-5-5`). */
 export function shortModel(id: string | null | undefined): string | null {
   return modelLabel(id)?.replace(/^claude-/, "") ?? null;
+}
+
+/** Whether the card can say «Pidió X, usó Y» of an agent: they differ, both are known and they do not read the same. */
+function differs(a: AgentView): boolean {
+  const asked = shortModel(a.askedModel);
+  const used = shortModel(a.model);
+  return a.modelDiffers === true && asked !== null && used !== null && asked !== used;
 }
 
 /** What a role's sign adds: its model, «2 modelos», and a mark when one of them is not the one that was asked. */
@@ -274,7 +298,7 @@ function signModel(group: AgentView[]): string | null {
   const [first] = used;
   if (first === undefined) return null;
   const text = used.size > 1 ? `${used.size} modelos` : clip(first, MODEL_MAX);
-  return group.some((a) => a.modelDiffers) ? `${text} ≠ pedido` : text;
+  return group.some(differs) ? `${text} ≠ pedido` : text;
 }
 
 /** Mark and status of an island; a tool that does not inform its state is never shown working, nor done. */
@@ -580,7 +604,7 @@ function cardAgents(s: SessionView, listed: AgentView[], more: number, header: s
     const { mark, statusText } = stateOf(s, markOf(a.activity), a.activity);
     const used = shortModel(a.model);
     const asked = shortModel(a.askedModel);
-    const warnModel = a.modelDiffers === true && asked !== null && used !== null;
+    const warnModel = differs(a);
     const unused = asked === null ? "sin dato de modelo" : `sin dato de modelo (pidió ${asked})`;
     const { by, text } = launchers[i]!;
     const title = titleOf(a);
@@ -623,7 +647,11 @@ export function islandCard(s: SessionView | null, islandId: string, now: number)
   const plugin = defs ? (rep.role.plugin ?? null) : null;
   // the plugin goes apart: the core takes no name with a `:`
   const name = bareKey(rep.role);
-  const newest = [...group].sort((a, b) => b.startedAt - a.startedAt || a.id.localeCompare(b.id)).slice(0, CARD_AGENTS_MAX);
+  const byAge = [...group].sort((a, b) => b.startedAt - a.startedAt || a.id.localeCompare(b.id));
+  const newest = byAge.slice(0, CARD_AGENTS_MAX);
+  // the sign's «≠ pedido» is always explained: if no listed agent does it, the newest one that does takes the last line
+  const why = newest.some(differs) ? undefined : byAge.find(differs);
+  if (why) newest.splice(-1, 1, why);
   const calls = callsOf(group, rt);
   const header = roleName(s, rep, calls);
   // one of each model as the sign tells them apart, so the card never says other than its own header
@@ -897,8 +925,8 @@ export function chatLine(ev: StoryEvent, s: SessionView): ChatLine {
       const dest = named ?? spawned[0];
       const ask = VOICES[voiceOf(dest?.role.key ?? ev.toRole)].ask;
       // not there yet: an earlier agent of the same role already carries the core's label for it
-      // a title belongs to one agent: it is said only when it is sure which one was launched
-      const called = dest && (named || spawned.length === 1) ? calledName : agentName;
+      // a title belongs to one agent: it is said only when the event names it (a lone candidate can be a later one)
+      const called = dest && named ? calledName : agentName;
       const label = dest ? called(dest, toolLabel(s)) : s.agents.find((a) => a.id !== "main" && a.role.key === ev.toRole)?.role.label;
       body = fill(pick(DELEGATED, ev), { To: label ?? roleKeyLabel(ev.toRole), ask });
       break;

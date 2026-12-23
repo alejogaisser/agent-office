@@ -24,19 +24,31 @@ const saying = (ev: StoryEvent): string =>
 
 export class StoryFeed {
   private events = new Map<string, Map<number, StoryEvent>>();
+  /** Launches completed so far: `load` tells by it that the history reads differently. */
+  private completed = 0;
   private local = new Map<string, Local[]>();
   /** `storyRev` of each session when its history was last fetched; a bigger one means a refetch. */
   private fetched = new Map<string, number>();
 
   constructor(private fetch: (sessionId: string) => Promise<StoryView | null> = getStory) {}
 
-  /** Live events from a delta; returns the ones not seen before, oldest first. */
+  /**
+   * Live events from a delta; returns the ones not seen before, oldest first. A launch already seen without its agent
+   * is completed in place when it comes again naming it: the history then calls it by its title.
+   */
   push(events: StoryEvent[] | undefined): StoryEvent[] {
     const fresh: StoryEvent[] = [];
     for (const ev of events ?? []) {
       let bySeq = this.events.get(ev.sessionId);
       if (!bySeq) this.events.set(ev.sessionId, (bySeq = new Map()));
-      if (bySeq.has(ev.seq)) continue;
+      const seen = bySeq.get(ev.seq);
+      if (seen) {
+        if (seen.kind === "delegated" && !seen.toAgentId && ev.kind === "delegated" && ev.toAgentId) {
+          bySeq.set(ev.seq, ev);
+          this.completed++;
+        }
+        continue;
+      }
       bySeq.set(ev.seq, ev);
       fresh.push(ev);
     }
@@ -61,8 +73,9 @@ export class StoryFeed {
     this.fetched.set(s.id, rev);
     if (!view) return false;
     const before = this.events.get(s.id)?.size ?? 0;
+    const completed = this.completed;
     this.push(view.entries);
-    return (this.events.get(s.id)?.size ?? 0) !== before;
+    return (this.events.get(s.id)?.size ?? 0) !== before || this.completed !== completed;
   }
 
   /** Forget what was fetched (the window came back after being hidden: deltas were dropped meanwhile). */

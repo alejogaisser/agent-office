@@ -872,6 +872,24 @@ try {
   await esbuild.build({ entryPoints: [join(root, "ui/src/scene/voxel-recipes.ts")], bundle: true, format: "esm", platform: "node", outfile: outRecipes, logLevel: "silent" });
   const { recipeId } = await import(pathToFileURL(outRecipes).href);
 
+  check("t4-differs-listed", () => {
+    // the only one that differs is the oldest of 9 or more: the sign warns, so the card has to say of whom
+    for (const n of [8, 9, 12]) {
+      const s = session(Array.from({ length: n }, (_, i) => tester(`t${i}`, {
+        startedAt: NOW - (i + 1) * MIN, model: "claude-sonnet-5-5", ...(i === n - 1 ? { askedModel: "opus", modelDiffers: true } : {}),
+      })));
+      ok(worldModel(s, NOW).islands[0].tokensText.endsWith("≠ pedido"), `sign with ${n}`);
+      const card = testerCard(s);
+      eq(card.agents.length, 8);
+      eq(card.agents.map((a) => a.model).join("|"), [...Array(7).fill("sonnet-5-5"), "Pidió opus, usó sonnet-5-5"].join("|"), `card with ${n}`);
+      eq(card.moreAgents, n - 8);
+    }
+    // two names that read the same are no warning anywhere
+    const same = session([tester("a", { model: "claude-sonnet-5-5", askedModel: "sonnet-5-5", modelDiffers: true })]);
+    ok(!JSON.stringify([worldModel(same, NOW), testerCard(same)]).includes("≠"), "sign");
+    eq(testerCard(same).agents[0].warnModel, false);
+  });
+
   check("t4-foreign", () => {
     const at = (id, role, o = {}) => ({ ...agent(id, "tester", o), role });
     // the plugin's name never picks the island's shape, and two plugins keep two islands
@@ -961,7 +979,11 @@ try {
     const s = session([untyped("u1", "Revisar el login", { activity: "running", startedAt: NOW - MIN })], { status: "waiting", wait: { reason: "question", since: NOW } });
     const ev = { sessionId: "s1", seq: 1, atMs: NOW - MIN, kind: "delegated", fromAgentId: "main", toAgentId: "u1", toRole: "subagent" };
     ok(chatLine(ev, s).text.includes("Revisar el login"), chatLine(ev, s).text);
-    ok(chatLine({ ...ev, toAgentId: null }, s).text.includes("Revisar el login"), "the only one spawned");
+    // the event does not say which: a lone candidate can be a later one (the launched one left the view)
+    for (const toAgentId of [null, "gone"]) {
+      const line = chatLine({ ...ev, toAgentId }, s).text;
+      ok(line.includes("Subagent") && !line.includes("Revisar el login"), line);
+    }
     const back = chatLine({ sessionId: "s1", seq: 2, atMs: NOW, kind: "handback", fromAgentId: "u1", workedMs: MIN }, s);
     eq(back.speaker, "Revisar el login");
     ok(back.text.startsWith("Revisar el login: "), back.text);
@@ -1016,11 +1038,23 @@ try {
     ok(!JSON.stringify([worldModel(m, NOW), islandCard(m, "main", NOW)]).includes("SECRET"), "Main's description");
   });
 
+  check("t4-title-taken", () => {
+    // as a name it would pass for Main, the tool or a role of ours; in its own line of the card it stays
+    for (const title of ["Main", "claude", "Test engineer", "test-engineer", "Architect", "Code reviewer"]) {
+      const s = session([untyped("u1", title), tester("t1", { parentId: "u1" })]);
+      eq(worldModel(s, NOW).islands.find((i) => i.agentId === "role:subagent").name, "Subagent", title);
+      eq(cardOf(s).title, "Subagent", title);
+      eq(cardOf(s).agents[0].task, title, title);
+      eq(testerCard(s).agentsNote, "Claude · Lo lanzó Subagent", title);
+    }
+  });
+
   check("t4-title-path", () => {
     const named = (d) => only(session([untyped("u1", d)])).name;
     const paths = [
       String.raw`C:\Users\PRIV-x`, String.raw`Revisar (c:\dev\PRIV-x)`, "Revisar D:/PRIV-x/a.ts", String.raw`Leer \\PRIV-srv\c`, "Leer //PRIV-srv/c",
       "Revisar /home/PRIV-x/app", "Revisar `/Users/PRIV-x`", "ruta=/c/dev/PRIV-x", "Revisar ~/PRIV-x", "C:\u200b\\PRIV-x",
+      "file:///home/PRIV-x/app", "Revisar:/home/PRIV-x/x", "**/home/PRIV-x/x**", "_/home/PRIV-x/x_", String.raw`\Users\PRIV-x\app`, "cwd:/c/dev/PRIV-x", "Leer $HOME/PRIV-x", String.raw`Leer %USERPROFILE%\PRIV-x`, "/home//PRIV-x",
       `${"Revisar uno por uno ".repeat(4)}/home/PRIV-x/app`, // the cut must not hide that there was one
     ];
     for (const d of paths) {
@@ -1029,7 +1063,7 @@ try {
       eq(testerCard(s).agents[0].task, null, d);
       ok(!JSON.stringify([worldModel(s, NOW), testerCard(s)]).includes("PRIV"), d);
     }
-    for (const d of ["Leer y/o escribir", "Revisar src/ui/main.ts", "Probar /compact", "Tramo 2: carteles", "Ver ./a/b", "Medir 3/4/5"]) eq(named(d), d);
+    for (const d of ["Leer y/o escribir", "Revisar src/ui/main.ts", "Probar /compact", "Tramo 2: carteles", "Ver ./a/b", "Medir 3/4/5", "Probar GET /api/users", "Endpoint /api/v1/login", "Migrar rutas /admin/x", "Usar @/components/x", "Unidad C:/ llena", String.raw`Regex \\d+ en el parser`, "Subir un 5%/mes"]) eq(named(d), d);
   });
 
   check("t4-title-unsafe", () => {

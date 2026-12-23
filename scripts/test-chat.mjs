@@ -296,6 +296,25 @@ try {
     const s = { ...sess("codex:a", "codex", 0), agents: [] };
     ok(chatLine(told("codex:a", 1, 5), s).text.startsWith("Codex: "), "a session without its Main speaks with its tool");
   });
+
+  // a launch that came without its agent is completed when the history names it, and it is not said twice
+  const spawn = (toAgentId, o = {}) => ({ sessionId: "s", seq: 1, atMs: T0, kind: "delegated", fromAgentId: "main", toAgentId, toRole: "general-purpose", ...o });
+  let entries = [spawn("a1")];
+  const feed = new StoryFeed(async () => ({ entries }));
+  const live = feed.push([spawn(null)]).length;
+  const again = feed.push([spawn(null)]).length;
+  const changed = await feed.load({ id: "s", storyRev: 1 });
+  const same = await feed.load({ id: "s", storyRev: 2 });
+  entries = [spawn(null)];
+  const back = await feed.load({ id: "s", storyRev: 3 });
+  await check("feed-completed", () => {
+    eq(live, 1, "said once");
+    eq(again, 0, "not said again");
+    eq(changed, true, "the history changed");
+    eq(same, false, "nothing new");
+    eq(back, false, "a known agent is not lost");
+    eq(feed.push([spawn("a1")]).length, 0, "naming it later is not a new event");
+  });
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }
