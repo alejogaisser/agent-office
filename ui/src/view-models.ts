@@ -59,6 +59,9 @@ export function elapsed(ms: number): string {
   return `${hours} h ${String(minutes % 60).padStart(2, "0")} min`;
 }
 
+/** What an agent with a held permission says instead of «En ejecución»: the core does not know that it is stopped. */
+export const ASKING_TEXT = "Pide permiso";
+
 /** Red dot = working, grey ring = waiting or idle, white check = done. */
 export function markOf(a: Activity): Mark {
   if (WORKING.has(a)) return "work";
@@ -684,7 +687,7 @@ export interface IslandCardModel {
   usedModel: string | null;
   skills: string[];
   skillsPartial: boolean;
-  /** All the agents of a role island: the ones at work, the ones that wait and the finished ones, each newest first; empty on Main. */
+  /** All the agents of a role island: the ones that ask, the ones at work, the ones that wait and the finished ones, each newest first; empty on Main. */
   agents: CardAgent[];
   /** Said once above them: the tool and, when most of the listed ones share it, who launched them. */
   agentsNote: string;
@@ -782,7 +785,7 @@ const signed = (a: AgentView, name: string): string => (a.id === "main" || (CATA
  * The lines of a role's agents and the note above them. Who launched most of the listed ones is said once, and only
  * of them: the others say their own, and the ones left out of the list are not spoken for.
  */
-function cardAgents(s: SessionView, listed: AgentView[], more: number, header: string, now: number, others: readonly string[]): { agentsNote: string; agents: CardAgent[] } {
+function cardAgents(s: SessionView, listed: AgentView[], more: number, header: string, now: number, others: readonly string[], asks: ReadonlySet<string>): { agentsNote: string; agents: CardAgent[] } {
   const launchers = listed.map((a) => launcherOf(s, a, others));
   const count = (by: string): number => launchers.filter((l) => l.by === by).length;
   const common = launchers.find((l) => l.by !== null && count(l.by) * 2 > listed.length)?.by ?? null;
@@ -805,7 +808,7 @@ function cardAgents(s: SessionView, listed: AgentView[], more: number, header: s
       mark,
       task: title === header ? null : title,
       // without having read it, its start may be the date of its file
-      head: `${unread(s, a) ? UNREAD_TIME : when(a.startedAt, now)} · ${statusText}`,
+      head: `${unread(s, a) ? UNREAD_TIME : when(a.startedAt, now)} · ${asks.has(a.id) ? ASKING_TEXT : statusText}`,
       model: warnModel ? `Pidió ${asked}, usó ${used}` : (used ?? unused),
       warnModel,
       launcher: common !== null && by === common ? null : text,
@@ -819,14 +822,16 @@ const CARD_ORDER: readonly Mark[] = ["work", "wait", "done"];
 
 /**
  * ADR 0041: how many agents and what they do, in words: «12 agentes: 2 trabajan, 10 terminaron». The ones that left the
- * list had finished. Null with one, whose state is said as on the sign.
+ * list had finished. The ones that ask are counted apart. Null with one, whose state is said as on the sign.
  */
-function countText(s: SessionView, group: AgentView[], calls: number): string | null {
+function countText(s: SessionView, group: AgentView[], calls: number, asks: ReadonlySet<string>): string | null {
   if (calls < 2) return null;
-  if (!informs(s, "status")) return `${calls} agentes: sin dato de estado`;
-  const [work, wait] = CARD_ORDER.map((m) => group.filter((a) => markOf(a.activity) === m).length) as [number, number];
-  const done = calls - work - wait;
+  const ask = group.filter((a) => asks.has(a.id)).length;
+  if (!informs(s, "status") && ask === 0) return `${calls} agentes: sin dato de estado`;
+  const [work, wait] = CARD_ORDER.map((m) => group.filter((a) => !asks.has(a.id) && markOf(a.activity) === m).length) as [number, number];
+  const done = calls - ask - work - wait;
   const parts = [
+    ask > 0 && `${ask} ${ask === 1 ? "pide" : "piden"} permiso`,
     work > 0 && `${work} ${work === 1 ? "trabaja" : "trabajan"}`,
     wait > 0 && `${wait} en espera`,
     done > 0 && `${done} ${done === 1 ? "terminó" : "terminaron"}`,
@@ -834,8 +839,11 @@ function countText(s: SessionView, group: AgentView[], calls: number): string | 
   return `${calls} agentes: ${parts.filter(Boolean).join(", ")}`;
 }
 
-/** What the card of an island shows, or null when the island is not in the session (Main always is). Hubs have no card. */
-export function islandCard(s: SessionView | null, islandId: string, now: number, others: readonly string[] = []): IslandCardModel | null {
+/**
+ * What the card of an island shows, or null when the island is not in the session (Main always is). Hubs have no card.
+ * `asks`: the agents with a held permission (`askers` in task-place.ts).
+ */
+export function islandCard(s: SessionView | null, islandId: string, now: number, others: readonly string[] = [], asks: ReadonlySet<string> = new Set()): IslandCardModel | null {
   if (!s) return null;
   const w = worldModel(s, now, others);
   const defs = informs(s, "agentDefs");
@@ -845,7 +853,7 @@ export function islandCard(s: SessionView | null, islandId: string, now: number,
     const a = agentOf(s, "main");
     const m = w.main;
     return {
-      islandId, title: m.name, mark: m.mark, statusText: m.statusText, timeText: m.timeText, tokensText: m.tokensText,
+      islandId, title: m.name, mark: m.mark, statusText: asks.has("main") ? ASKING_TEXT : m.statusText, timeText: m.timeText, tokensText: m.tokensText,
       kind: defs ? "main" : "nodef", plugin: null, agentName: null, retired: null, usedModel: modelLabel(a?.model), skills: skillNames(a?.skills),
       skillsPartial: skillsInformed && (a?.tokens.partial ?? false), agents: [], agentsNote: "", moreAgents: 0, ...tool,
     };
@@ -860,19 +868,19 @@ export function islandCard(s: SessionView | null, islandId: string, now: number,
   const plugin = defs ? (rep.role.plugin ?? null) : null;
   // the plugin goes apart: the core takes no name with a `:`
   const name = bareKey(rep.role);
-  const rank = (a: AgentView): number => CARD_ORDER.indexOf(stateOf(s, markOf(a.activity), a.activity).mark);
+  const rank = (a: AgentView): number => asks.has(a.id) ? -1 : CARD_ORDER.indexOf(stateOf(s, markOf(a.activity), a.activity).mark);
   const listed = [...group].sort((a, b) => rank(a) - rank(b) || b.startedAt - a.startedAt || a.id.localeCompare(b.id));
   const calls = callsOf(group, rt);
   const header = roleName(s, rep, calls, others);
   // one of each model as the sign tells them apart, so the card never says other than its own header
   const models = [...new Map(group.flatMap((a) => (a.model && modelLabel(a.model) ? [[shortModel(a.model), modelLabel(a.model)!] as const] : []))).values()];
   return {
-    islandId, title: header, mark: m.mark, statusText: countText(s, group, calls) ?? m.statusText,
+    islandId, title: header, mark: m.mark, statusText: countText(s, group, calls, asks) ?? (group.some((a) => asks.has(a.id)) ? ASKING_TEXT : m.statusText),
     timeText: m.timeText, tokensText: m.tokensText,
     kind: !defs ? "nodef" : plugin ? "plugin" : "builtin", plugin, agentName: name, usedModel: models.length > 1 ? `${models.length} modelos` : (models[0] ?? null),
     retired: plugin === "gaisser-agents" ? (RETIRED.get(name) ?? null) : null,
     skills: skillNames(rt?.skills, ...group.map((a) => a.skills)), skillsPartial: skillsInformed && (rt?.tokensPartial ?? false),
-    ...cardAgents(s, listed, calls - listed.length, header, now, others), moreAgents: calls - listed.length, ...tool,
+    ...cardAgents(s, listed, calls - listed.length, header, now, others, asks), moreAgents: calls - listed.length, ...tool,
   };
 }
 

@@ -87,7 +87,7 @@ card.onClose(() => {
 });
 /** `personId`: the one that was clicked, marked in the list (ADR 0041). */
 function openCard(id: string, personId: string | null = null): void {
-  const m = taskCard(store.selectedTask(), id, Date.now());
+  const m = taskCard(store.selectedTask(), id, Date.now(), control.status);
   if (!m) return;
   card.open(m, personId);
   world.requestRender();
@@ -108,7 +108,7 @@ let lastCorner: CornerModel | null = null;
 
 const control = new ControlUi(() => {
   panel.invalidate();
-  if (!isHidden()) syncWorld(); // ADR 0044: the island of who asks
+  if (!isHidden()) { syncWorld(); syncCard(); } // ADR 0044: the island of who asks, and its card
   syncWaitClock(panel.cards().length > 0 && !isHidden()); // S14: a hold arrives without a core delta
   syncDialog();
   renderHud();
@@ -337,7 +337,7 @@ function updateEmpty(): void {
 /** N2: the open card follows the data (it closes when its island or the session goes away). */
 function syncCard(): void {
   const id = card.openId;
-  if (id !== null) card.update(taskCard(store.selectedTask(), id, Date.now()));
+  if (id !== null) card.update(taskCard(store.selectedTask(), id, Date.now(), control.status));
 }
 
 let chatFor: string | null = null;
