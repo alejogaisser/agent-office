@@ -67,10 +67,11 @@ const canvas = mount<HTMLCanvasElement>("scene", "canvas");
 const world = createWorld(canvas, mount("overlay"));
 const hudRoot = mount("hud");
 const hud = createHud(hudRoot);
-// «Tareas» and «Pausa» open without new data: the signs dodge the list in the next frame
+// «Tareas» and «Pausa» open without new data: the signs dodge the list in the next frame. Heard before the button, which
+// may leave the page («+N»)
 hudRoot.addEventListener("click", (e) => {
   if (e.target instanceof Element && e.target.closest(".voxel-sessions")) world.requestRender();
-});
+}, true);
 const chat = createChat(mount("chat"));
 const viewEl = mount("view", "main");
 // N2: the island card lives next to the canvas (inside #stage) so the signs can dodge it
@@ -511,7 +512,9 @@ function onDeltaMsg(d: Delta): void {
     store.pendingHandoffs = [];
     return;
   }
+  const shown = store.selectedTaskId;
   store.apply(d);
+  if (store.selectedTaskId !== shown) guard.screenChanged(); // another one opened by itself
   store.pendingHandoffs = [];
   feed.forget(d.sessionsRemoved);
   feed.meet(d.sessionsUpserted);
@@ -538,7 +541,10 @@ function onDeltaMsg(d: Delta): void {
 }
 
 async function reloadSnapshot(): Promise<void> {
-  store.load(await getSnapshot());
+  const snap = await getSnapshot();
+  const shown = store.selectedTaskId;
+  store.load(snap);
+  if (store.selectedTaskId !== shown) guard.screenChanged(); // also when the app opens
   feed.invalidate();
   feed.meet(store.sessions.values());
   for (const s of store.sessions.values()) sayPermission(null, s); // what already waits is not news

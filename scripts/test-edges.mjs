@@ -9,7 +9,7 @@
 // n7.drag, n7.layout, n7.rest, n7.ambient, n7.sheets.
 // QA (union A+B, edge cases): n7.qa-repeat, n7.qa-gone, n7.qa-counts, n7.qa-codex-privacy, n7.qa-card, n7.qa-pan,
 // n7.qa-hidden, n7.qa-notify, n7.qa-dblclick. Output: `CHECK <name> ok` or `FAIL <name>: <why>`; exit 1 if any fails.
-// `n7.sheets` writes the PNG sheets to target/qa-n7a/ (or TEST_EDGES_OUT). Port: TEST_EDGES_PORT (default 5173); it
+// `n7.sheets` writes the PNG sheets to target/qa-n7a/ (or TEST_EDGES_OUT). Port: TEST_EDGES_PORT (default 5173), GPU: TEST_EDGES_GPU=1; it
 // reuses a vite that answers there or starts one and stops it on exit. Playwright comes from ui/ or from NODE_PATH.
 import path from "node:path";
 import fs from "node:fs";
@@ -946,7 +946,7 @@ try {
     if (only && !only.split(",").includes(name)) continue;
     // one browser per case: a long run of WebGL contexts can crash the renderer of the shared one
     for (let attempt = 1; ; attempt++) {
-      const browser = await playwright.chromium.launch();
+      const browser = await playwright.chromium.launch(process.env.TEST_EDGES_GPU === "1" ? { args: ["--use-angle=d3d11", "--enable-gpu", "--ignore-gpu-blocklist"] } : undefined); // much faster
       try {
         const note = await run(browser);
         console.log(`CHECK ${name} ok${note ? ` (${note})` : ""}`);

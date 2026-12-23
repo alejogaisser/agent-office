@@ -709,14 +709,22 @@ await check("place.guard", () => {
   show(g, null, 20_000);
   show(g, "d", 20_000 + GONE_MS);
   ok(!g.blocks(20_000 + GONE_MS), "long after, nobody was about to click");
+  // the screen changed by itself: what it asks next replaces what was under the pointer
+  show(g, null, 40_000);
+  now = 50_000;
+  g.screenChanged();
+  show(g, "g", 50_000);
+  ok(g.blocks(1e9), "the first one of a world that opened by itself");
+  paint();
+  ok(!g.blocks(50_000 + GUARD_MS));
   // one after the other: the paint of the first does not count for the second
-  show(g, "e", 30_000);
+  show(g, "e", 70_000);
   const [first] = paints.splice(0);
-  show(g, "f", 30_010);
+  show(g, "f", 70_010);
   first();
   ok(g.blocks(1e9), "the paint of one that is gone");
   paint();
-  ok(!g.blocks(30_010 + GUARD_MS));
+  ok(!g.blocks(70_010 + GUARD_MS));
 
   // the events, as the page gives them: a press, and the click it ends in, each with its own hour
   class Element0 { constructor(inside = true) { this.inside = inside; } closest(sel) { return sel === "button" || this.inside ? this : null; } }
@@ -780,7 +788,10 @@ await check("place.guard-any-order", () => {
     steps.forEach((step, i) => {
       const [op, x] = step;
       if (op === "wait") now += x;
-      else if (op === "frame") {
+      else if (op === "moved") {
+        goneAt = now; // the screen changed by itself: as if one had just left
+        g.screenChanged();
+      } else if (op === "frame") {
         const due = frames.map(([left, then]) => [left - 1, then]);
         frames = due.filter(([left]) => left > 0);
         for (const [left, then] of due) if (left === 0) then();
@@ -803,7 +814,7 @@ await check("place.guard-any-order", () => {
   let seed = 7;
   const pick = (list) => list[(seed = (seed * 48271) % 2147483647) % list.length];
   for (let n = 0; n < 5000; n++) {
-    play([...Array.from({ length: 14 }, () => pick([() => ["show", pick(KEYS)], () => ["wait", pick(WAITS)], () => ["frame"]])()), ...FRAMES]);
+    play([...Array.from({ length: 14 }, () => pick([() => ["show", pick(KEYS)], () => ["wait", pick(WAITS)], () => ["frame"], () => ["moved"]])()), ...FRAMES]);
   }
 });
 

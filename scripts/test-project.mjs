@@ -107,7 +107,7 @@ const listOf = (store) => p.taskList(store.projects().find((x) => x.id === key(s
 const rows = (store) => listOf(store).rows.map((r) => `${r.mark}${r.name}${r.suffix ? ` · ${r.suffix}` : ""}`);
 /** Everything the arrows and the list say, without the ids that only the code uses. */
 const texts = (v) => (Array.isArray(v) ? v.flatMap(texts) : v && typeof v === "object"
-  ? Object.entries(v).flatMap(([k, x]) => (["sessionId", "taskId", "id", "source", "order", "moreLeftId", "moreRightId"].includes(k) ? [] : texts(x)))
+  ? Object.entries(v).flatMap(([k, x]) => (["sessionId", "taskId", "projectId", "id", "source", "order", "moreLeftId", "moreRightId"].includes(k) ? [] : texts(x)))
   : typeof v === "string" ? [v] : []);
 
 // a repository with three tasks, another one with one, and a session without git
@@ -163,6 +163,13 @@ await check("project.order", () => {
   // and after the window reloads
   store.load(snap([busy, third, solo, bare]));
   eq(store.projects().map((x) => x.id), before);
+  // the core finds later an older session of the last project: nothing moves, in the arrows nor in the list
+  const found = task("s0", { from: 200, name: "vieja", project: C, o: working });
+  store.apply(delta(arrive(found)));
+  eq(store.projects().map((x) => x.id), before, "an older session found later");
+  store.apply(delta({ placesUpserted: [{ ...solo.place, startedAt: NOW - 300 * MIN }] }));
+  eq(store.projects().map((x) => x.id), before, "an older start of the same task");
+  store.apply(delta(leave(found)));
   // inside the list neither
   store.select("task:m2");
   const listed = listOf(store).rows.map((r) => r.taskId);
@@ -200,6 +207,35 @@ await check("project.enter", () => {
   store.apply(delta(arrive({ ...busyOld, session: { ...busyOld.session, status: "idle" } })));
   eq(store.openIn(A.id), main.place.id);
   eq(store.openIn("proj:nada"), null);
+  // the project on screen empties: over all of them, the one looked at before it, while it works
+  const a = task("a1", { from: 50, project: A, o: { ...working, lastActivityAt: NOW - 9 * MIN } });
+  const b = task("b1", { from: 40, project: B, o: working });
+  const c = task("c1", { from: 30, project: C, o: working });
+  for (const [why, last, wanted] of [["it works", a, a], ["it stopped", { ...a, session: { ...a.session, status: "idle" } }, c]]) {
+    const all3 = opened([a, b, { ...c, session: { ...c.session, lastActivityAt: NOW - MIN } }]);
+    all3.select(a.place.id);
+    all3.select(b.place.id);
+    all3.apply(delta(arrive(last)));
+    all3.apply(delta(leave(b)));
+    eq(all3.selectedTaskId, wanted.place.id, why);
+  }
+  // a delta before the first snapshot: the first load picks again, unless the person picked
+  const waits = task("w9", { from: 5, project: C, o: asking() });
+  const early = new Store();
+  early.apply(delta(arrive(main)));
+  eq(early.selectedTaskId, main.place.id);
+  early.load(snap([main, waits]));
+  eq(early.selectedTaskId, waits.place.id, "the first snapshot picks by the rule");
+  const chosen = new Store();
+  chosen.apply(delta(arrive(main, orca)));
+  chosen.select(orca.place.id);
+  chosen.load(snap([main, orca, waits]));
+  eq(chosen.selectedTaskId, orca.place.id, "what the person picked stays");
+  // a later load does not pick again
+  early.apply(delta(arrive(main)));
+  early.select(main.place.id);
+  early.load(snap([main, waits]));
+  eq(early.selectedTaskId, main.place.id);
   // a held permission that the core has not dated counts too
   store.waits = () => [{ ...busyOld.session, ...asking() }];
   eq(store.openIn(A.id), busyOld.place.id);
@@ -262,25 +298,20 @@ await check("project.list", () => {
   const none = { ...plain, place: { ...plain.place, legs: [] } };
   const two = opened([main, none]);
   eq([listOf(two).rows[1].name, listOf(two).rows[1].meta], ["sin-rama", "Claude \u00b7 opus-5-5"]);
-  // four rows and «+N»: the one on screen is always one of them, and «+N» reaches the rest
+  // four rows and «+N»: the one on screen is always one of them, and «+N» has every row, also while another one waits
   const seven = Array.from({ length: 7 }, (_, i) => task(`r${i}`, { from: 70 - i }));
   const big = opened(seven);
   big.select("task:r0");
-  eq([listOf(big).count, rows(big), listOf(big).more], [7, ["r0", "r1", "r2", "r3"], { count: 3, taskId: "task:r4", blink: false }]);
-  const reached = new Set();
-  for (let i = 0; i < 7; i++) {
-    const id = listOf(big).more.taskId;
-    reached.add(id);
-    big.select(id);
-    ok(listOf(big).rows.some((r) => r.selected), "the one on screen is in sight");
-    eq(listOf(big).rows.length, 4);
-  }
-  for (const id of ["task:r4", "task:r5", "task:r6"]) ok(reached.has(id), `«+N» never reaches ${id}`);
-  // a hidden one asks: «+N» blinks and goes to it
+  const every = () => listOf(big).more.all.map((r) => r.name);
+  eq([listOf(big).count, rows(big), listOf(big).more.count, listOf(big).more.blink], [7, ["r0", "r1", "r2", "r3"], 3, false]);
+  eq(every(), ["r0", "r1", "r2", "r3", "r4", "r5", "r6"]);
+  big.select("task:r5");
+  eq([rows(big), listOf(big).more.count], [["r0", "r1", "r2", "r5"], 3], "the one on screen is in sight");
+  // a hidden one asks: «+N» blinks, and the others are still within reach
   big.select("task:r0");
   big.apply(delta(arrive({ ...seven[6], session: { ...seven[6].session, ...asking() } })));
-  eq(listOf(big).more, { count: 3, taskId: "task:r6", blink: true });
-  eq(listOf(big).blink, true);
+  eq([listOf(big).more.blink, listOf(big).blink, listOf(big).more.all[6].blink], [true, true, true]);
+  eq(every().slice(4), ["r4", "r5", "r6"]);
 });
 
 await check("project.dismiss", () => {

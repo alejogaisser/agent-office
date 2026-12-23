@@ -144,11 +144,13 @@ export interface TaskRowModel {
 }
 
 export interface TaskListModel {
+  /** Whose tasks they are: «+N» opens the list of that project only. */
+  projectId: string;
   /** All the tasks of the project, also the ones behind «+N». */
   count: number;
   rows: TaskRowModel[];
-  /** The ones that do not fit: `taskId` is where «+N» goes. */
-  more: { count: number; taskId: string; blink: boolean } | null;
+  /** The ones that do not fit: `all` are every row, in order, for when «+N» is pressed. */
+  more: { count: number; blink: boolean; all: TaskRowModel[] } | null;
   /** Another task of the project asks for a permission: «Tareas» blinks while the list is closed. */
   blink: boolean;
 }

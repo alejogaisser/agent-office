@@ -38,6 +38,11 @@ export class ClickGuard {
     }
   }
 
+  /** What is on screen changed by itself: what it asks next takes the place of what was under the pointer. */
+  screenChanged(): void {
+    this.goneAt = this.clock();
+  }
+
   /** Whether a press that began at `at` is dropped. */
   blocks(at: number): boolean {
     return at < this.until;

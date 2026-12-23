@@ -23,10 +23,13 @@ export class Store {
   private grouped: Map<string, Task> | null = null;
   /** The session in the middle of the world on screen: it stays there while that world is open. */
   private middle: { taskId: string; sessionId: string } | null = null;
-  /** The oldest start seen of each project and task, so the arrows keep their order when a session leaves. */
+  /** The start seen first of each project and task: the order of the arrows and of the list stays while the app is open. */
   private readonly firstSeen = new Map<string, number>();
-  /** The last task looked at of each project. */
-  private readonly viewed = new Map<string, string>();
+  /** The tasks looked at, the last one at the end. */
+  private readonly viewed: string[] = [];
+  private loaded = false;
+  /** The person picked a task. Until then, the first snapshot picks again: a delta may arrive before it. */
+  private picked = false;
   /** Who waits for the user, oldest first. main.ts puts the panel's, which also has what the hook holds. */
   waits: () => SessionView[] = () => this.waitingForUser();
   /** Handoffs of the delta being processed; cleared when the window is hidden. */
@@ -39,6 +42,19 @@ export class Store {
     for (const s of snap.sessions) this.sessions.set(s.id, s);
     this.places = new Map((snap.places ?? []).map((p) => [p.id, p]));
     this.error = snap.error;
+    if (!this.loaded) {
+      this.loaded = true;
+      // what a delta showed before was only a part of the sessions
+      this.firstSeen.clear();
+      if (!this.picked) {
+        this.viewed.length = 0;
+        this.selectedTaskId = null;
+        this.middle = null;
+        this.grouped = null;
+        this.regroup(null);
+        return;
+      }
+    }
     this.regroup(was);
   }
 
@@ -61,7 +77,7 @@ export class Store {
     const list = groupProjects(this.tasks().values(), this.firstSeen);
     for (const p of list) {
       this.firstSeen.set(p.id, p.startedAt);
-      for (const t of p.tasks) this.firstSeen.set(t.id, Math.min(this.firstSeen.get(t.id) ?? Infinity, t.place.startedAt));
+      for (const t of p.tasks) if (!this.firstSeen.has(t.id)) this.firstSeen.set(t.id, t.place.startedAt);
     }
     return list;
   }
@@ -70,11 +86,19 @@ export class Store {
   openIn(projectId: string | null = null): string | null {
     const projects = this.projects();
     const tasks = projectId === null ? projects.flatMap((p) => p.tasks) : (projects.find((p) => p.id === projectId)?.tasks ?? []);
-    return pickTask(tasks, this.waits(), projectId === null ? undefined : this.viewed.get(projectId))?.id ?? null;
+    return pickTask(tasks, this.waits(), this.lastViewed(tasks))?.id ?? null;
+  }
+
+  /** Of `among`, the one looked at last. */
+  private lastViewed(among: readonly Task[]): string | undefined {
+    for (let i = this.viewed.length - 1; i >= 0; i--) if (among.some((t) => t.id === this.viewed[i])) return this.viewed[i];
+    return undefined;
   }
 
   select(taskId: string): void {
-    if (taskId === this.selectedTaskId || !this.tasks().has(taskId)) return;
+    if (!this.tasks().has(taskId)) return;
+    this.picked = true;
+    if (taskId === this.selectedTaskId) return;
     this.selectedTaskId = taskId;
     this.keepMiddle();
   }
@@ -82,7 +106,10 @@ export class Store {
   private keepMiddle(): void {
     const t = this.selectedTask();
     this.middle = t && { taskId: t.id, sessionId: t.center.id };
-    if (t) this.viewed.set(projectKey(t), t.id);
+    if (!t || this.viewed.at(-1) === t.id) return;
+    const at = this.viewed.indexOf(t.id);
+    if (at >= 0) this.viewed.splice(at, 1);
+    this.viewed.push(t.id);
   }
 
   /**

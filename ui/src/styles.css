@@ -943,11 +943,14 @@ body:has(.voxel-history:not([hidden])) .voxel-edges--right { right: calc(16px + 
 
 /* ---- ADR 0038: one arrow per project and the tasks of the one on screen --------------------------------------- */
 /* The list is an entry list like «Pausa» and the button a slot of the bar; the blink is the one of the arrows. */
-.voxel-edge__title:has(> .voxel-edge__suffix) { display: flex; gap: var(--space-2); }
+/* The folder that tells two projects apart goes to a line of its own when it does not fit beside the name. */
+.voxel-edge__title:has(> .voxel-edge__suffix) { display: flex; flex-wrap: wrap; column-gap: var(--space-2); }
 .voxel-edges--right .voxel-edge__title:has(> .voxel-edge__suffix) { justify-content: flex-end; }
-.voxel-edge__name, .voxel-edge__suffix { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-.voxel-edge__suffix { flex: 0 0 auto; max-width: 70%; }
-.voxel-paused.voxel-tasks { width: 260px; max-width: 100%; max-height: min(224px, 40vh); }
+.voxel-edge__name, .voxel-edge__suffix { overflow: hidden; text-overflow: ellipsis; min-width: 0; max-width: 100%; }
+/* The column never grows past the bar's max-width: without this a list would leave the window on the right. */
+.voxel-hud .voxel-sessions { grid-template-columns: minmax(0, 1fr); }
+.voxel-paused.voxel-tasks { width: 320px; max-width: 100%; max-height: min(280px, 42vh); }
+.voxel-tasks .voxel-paused__entry { padding-block: 1px; } /* four rows and «+N» fit, also with two lines of data */
 .voxel-tasks .voxel-paused__select[aria-current="true"] { border-color: var(--text); background: var(--surface-2); }
 .voxel-tasks .voxel-tasks__head { display: flex; gap: var(--space-2); }
 .voxel-tasks .voxel-tasks__mark { flex: none; min-width: 1ch; color: var(--text-2); }
@@ -955,7 +958,13 @@ body:has(.voxel-history:not([hidden])) .voxel-edges--right { right: calc(16px + 
 .voxel-tasks [data-state="permission"] .voxel-tasks__mark { color: var(--text); }
 .voxel-tasks .voxel-tasks__name { min-width: 0; }
 .voxel-tasks .voxel-tasks__suffix { flex: 0 0 auto; max-width: 60%; }
-.voxel-tasks small { color: var(--text-2); }
+/* The way, the model and the agents are all read: in a narrow window they take a second line. */
+.voxel-tasks .voxel-paused__select small { color: var(--text-2); white-space: normal; }
+/* «Pausa»: in a narrow column «Dar por terminada» goes under the name instead of cutting it. */
+.voxel-hud .voxel-paused:not(.voxel-tasks) { max-height: min(224px, 40vh); }
+.voxel-hud .voxel-paused:not(.voxel-tasks) .voxel-paused__entry { display: flex; flex-wrap: wrap; }
+.voxel-hud .voxel-paused:not(.voxel-tasks) .voxel-paused__select { flex: 1 1 200px; }
+.voxel-hud .voxel-paused:not(.voxel-tasks) .voxel-paused__dismiss { flex: 1 0 auto; }
 .voxel-slot--tasks[data-blink="true"], .voxel-tasks .voxel-paused__select[data-blink="true"] { animation: voxel-edge-blink 1s steps(1, end) 999999999; }
 .voxel-slot--tasks[data-blink="true"] .voxel-slot__time,
 .voxel-tasks [data-blink="true"] .voxel-tasks__mark,
@@ -964,7 +973,16 @@ body:has(.voxel-history:not([hidden])) .voxel-edges--right { right: calc(16px + 
 @media (min-width: 1101px) {
   .voxel-hud .voxel-sessions { max-width: min(380px, calc(50vw - 284px)); }
 }
-/* With the list open the right arrows end above it: the list, the bar and the tools take 354 px at most. */
-@media (max-height: 879px) {
-  body:has(.voxel-tasks:not([hidden])) .voxel-edges--right { top: 16px; height: calc(100vh - 370px); transform: none; justify-content: safe flex-end; }
+/* With a list open the right arrows end above it: the tools and the bar take 132 px under it. */
+@media (max-height: 1079px) {
+  body:not(:has(.voxel-history:not([hidden]))):has(.voxel-sessions .voxel-paused:not([hidden])) .voxel-edges--right {
+    top: 16px; height: calc(100vh - 148px - min(280px, 42vh)); transform: none; justify-content: safe flex-end;
+  }
 }
+/* The Historial takes this corner and would hide who asks. Beside it is the box of the chat (a wait, or a line of the
+   story), so the bar and the lists go above it: it is 420 px or 58vh tall at most, 61 px from the bottom. */
+body:has(.voxel-history:not([hidden])) .voxel-hud .voxel-sessions { bottom: calc(61px + min(420px, 58vh) + var(--space-3)); }
+body:has(.voxel-history:not([hidden])) .voxel-hud .voxel-paused { max-height: min(224px, 40vh, calc(100vh - min(420px, 58vh) - 148px)); }
+/* The row that asks may be out of the short list: «Tareas» says it too. */
+body:has(.voxel-history:not([hidden])) .voxel-slot--tasks[data-alert="true"] { animation: voxel-edge-blink 1s steps(1, end) 999999999; }
+body:has(.voxel-history:not([hidden])) .voxel-slot--tasks[data-alert="true"] .voxel-slot__time { animation: voxel-edge-blink-mark 1s steps(1, end) 999999999; }

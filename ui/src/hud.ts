@@ -51,13 +51,14 @@ function taskRow(row: TaskRowModel): HTMLButtonElement {
   return button;
 }
 
-/** «+N»: the tasks that do not fit; it goes to one of them. */
+/** «+N»: the tasks that do not fit; it shows them all in the same list. */
 function moreRow(more: NonNullable<TaskListModel["more"]>): HTMLButtonElement {
   const button = control("voxel-paused__select voxel-tasks__more", "voxel-task-more");
   button.dataset.blink = String(more.blink);
   const label = `${more.count} ${more.count === 1 ? "tarea" : "tareas"} m\u00E1s${more.blink ? ", una pide permiso" : ""}`;
   button.title = label;
-  button.setAttribute("aria-label", `Ir a la siguiente: ${label}`);
+  button.setAttribute("aria-expanded", "false");
+  button.setAttribute("aria-label", `Mostrar ${label}`);
   button.append(el("span", undefined, `+${more.count}`));
   return button;
 }
@@ -116,6 +117,8 @@ export const createHud: CreateHud = (root) => {
   let pauseOpen = false;
   /** Whether the user left the list of tasks open or closed; null: open, unless the window is low. */
   let tasksChoice: boolean | null = null;
+  /** The project whose list shows every task, after «+N»; closing the list ends it. */
+  let expanded: string | null = null;
   let sessionsSignature = "";
   const corner = control("voxel-corner", "voxel-consumo");
   corner.title = "Ver Consumo";
@@ -275,7 +278,7 @@ export const createHud: CreateHud = (root) => {
       }
       const toggleable = bar.paused.length > 0;
       pauseOpen = toggleable && pauseOpen;
-      for (const child of [rail, tasks, paused]) child.replaceChildren();
+      for (const child of [rail, paused]) child.replaceChildren();
       const list = bar.tasks ?? null;
       let pause: HTMLButtonElement | null = null;
       let tasksButton: HTMLButtonElement | null = null;
@@ -286,6 +289,34 @@ export const createHud: CreateHud = (root) => {
         tasks.hidden = !list || pauseOpen || !(tasksChoice ?? !window.matchMedia(LOW_WINDOW).matches);
         tasksButton?.setAttribute("aria-expanded", String(!tasks.hidden));
         if (tasksButton) tasksButton.dataset.blink = String(list!.blink && tasks.hidden);
+        // also with the list open: under the Historial the row may be out of its scroll, and styles.css blinks this one
+        if (tasksButton) tasksButton.dataset.alert = String(list!.blink);
+      };
+      const fillTasks = (): void => {
+        tasks.replaceChildren();
+        if (!list) return;
+        const all = expanded === list.projectId ? list.more?.all : undefined;
+        for (const row of all ?? list.rows) {
+          const select = taskRow(row);
+          select.addEventListener("click", () => handlers.onSelect(row.taskId));
+          tasks.append(entryOf(select));
+        }
+        const more = list.more;
+        if (!more || all) return;
+        const next = moreRow(more);
+        next.addEventListener("click", () => {
+          expanded = list.projectId;
+          fillTasks();
+          // the focus goes to the first one that appeared
+          const first = more.all.find((row) => !list.rows.includes(row));
+          tasks.querySelector<HTMLElement>(`[data-fid="${CSS.escape(`voxel-task:${first?.taskId}`)}"]`)?.focus();
+        });
+        tasks.append(entryOf(next));
+      };
+      /** A closed list starts again with its four rows. */
+      const collapse = (): void => {
+        expanded = null;
+        fillTasks();
       };
       let selected: HTMLButtonElement | undefined;
       for (const slot of bar.active) {
@@ -302,24 +333,16 @@ export const createHud: CreateHud = (root) => {
         button.addEventListener("click", () => {
           tasksChoice = tasks.hidden;
           if (tasksChoice) pauseOpen = false;
+          else collapse();
           reveal();
           if (tasksChoice) (tasks.querySelector<HTMLButtonElement>('[aria-current="true"]') ?? tasks.querySelector("button"))?.focus();
           else button.focus();
         });
         tasksButton = button;
         rail.append(button);
-        for (const row of list.rows) {
-          const select = taskRow(row);
-          select.addEventListener("click", () => handlers.onSelect(row.taskId));
-          tasks.append(entryOf(select));
-        }
-        const more = list.more;
-        if (more) {
-          const next = moreRow(more);
-          next.addEventListener("click", () => handlers.onSelect(more.taskId));
-          tasks.append(entryOf(next));
-        }
       }
+      if (expanded !== list?.projectId) expanded = null;
+      fillTasks();
       if (toggleable) {
         const button = control("voxel-slot voxel-slot--pause", "voxel-pause");
         button.setAttribute("aria-label", `Sesiones en pausa (${bar.paused.length})`);
@@ -327,6 +350,7 @@ export const createHud: CreateHud = (root) => {
         button.append(el("span", "voxel-slot__title", "Pausa"), el("span", "voxel-slot__time", String(bar.paused.length)));
         button.addEventListener("click", () => {
           pauseOpen = !pauseOpen;
+          if (pauseOpen) collapse();
           reveal();
           if (pauseOpen) paused.querySelector<HTMLButtonElement>("button")?.focus();
           else button.focus();

@@ -23,15 +23,16 @@ export interface Project {
 
 export const projectKey = (t: Task): string => t.place.project?.id ?? t.id;
 
-/** The projects of the tasks, oldest first. `seen` has the oldest start the app saw of each project and task. */
+/** The projects of the tasks, oldest first. `seen` has the start the app saw first of each project and task: it stays,
+ * also when the core finds an older session later. */
 export function groupProjects(tasks: Iterable<Task>, seen: ReadonlyMap<string, number> = new Map()): Project[] {
-  const startOf = (t: Task): number => Math.min(seen.get(t.id) ?? Infinity, t.place.startedAt);
+  const startOf = (t: Task): number => seen.get(t.id) ?? t.place.startedAt;
   const found = new Map<string, Project>();
   for (const t of [...tasks].sort((a, b) => startOf(a) - startOf(b) || a.id.localeCompare(b.id))) {
     const id = projectKey(t);
     const p = found.get(id);
     if (p) p.tasks.push(t);
-    else found.set(id, { id, info: t.place.project, tasks: [t], startedAt: Math.min(seen.get(id) ?? Infinity, startOf(t)) });
+    else found.set(id, { id, info: t.place.project, tasks: [t], startedAt: seen.get(id) ?? startOf(t) });
   }
   return [...found.values()].sort((a, b) => a.startedAt - b.startedAt || a.id.localeCompare(b.id));
 }
@@ -112,7 +113,7 @@ export function projectInputs(projects: readonly Project[], waits: readonly Sess
 
 // ---- the list of tasks ----
 
-/** How many rows the list shows; the rest go behind «+N». */
+/** How many rows the list shows before «+N» is pressed. */
 export const TASK_ROWS = 4;
 
 interface RowName {
@@ -177,14 +178,8 @@ export function taskList(p: Project | undefined, selectedTaskId: string | null, 
   const at = rows.findIndex((r) => r.selected);
   const shown = at < TASK_ROWS ? rows.slice(0, TASK_ROWS) : [...rows.slice(0, TASK_ROWS - 1), rows[at]!];
   const hidden = rows.filter((r) => !shown.includes(r));
-  let more: TaskListModel["more"] = null;
-  if (hidden.length > 0) {
-    const waiting = waits.flatMap((w) => hidden.filter((r) => p.tasks[rows.indexOf(r)]!.sessions.some((s) => s.id === w.id)));
-    // the one that asks; without one, the next after the one on screen, so «+N» reaches all of them
-    const next = waiting.find((r) => r.blink) ?? hidden.find((r) => r.blink) ?? waiting[0] ?? hidden.find((r) => rows.indexOf(r) > at) ?? hidden[0]!;
-    more = { count: hidden.length, taskId: next.taskId, blink: hidden.some((r) => r.blink) };
-  }
-  return { count: rows.length, rows: shown, more, blink: rows.some((r) => r.blink) };
+  const more = hidden.length > 0 ? { count: hidden.length, blink: hidden.some((r) => r.blink), all: rows } : null;
+  return { projectId: p.id, count: rows.length, rows: shown, more, blink: rows.some((r) => r.blink) };
 }
 
 // ---- journeys ----

@@ -219,7 +219,7 @@ La rama sale de lo que informan los transcripts (`gitBranch` en Claude, `git.bra
 | Tema | Decisión |
 | --- | --- |
 | Flecha | Una por proyecto. Nombre, estado más urgente y «N tareas» |
-| Orden de flechas | Por el inicio más viejo que la app vio en ese proyecto. No se recalcula cuando una sesión se va, así no saltan |
+| Orden de flechas | Por el primer inicio que la app vio de ese proyecto (de cada tarea, en la lista). Queda fijo mientras la app está abierta: no cambia cuando una sesión se va ni cuando el core encuentra después una más vieja, así no saltan |
 | Qué se abre al entrar | 1) La tarea que espera hace más tiempo un permiso o una respuesta. 2) La última que miraste, si trabaja. 3) La que trabaja con actividad más reciente. 4) La de actividad más reciente. Vale también al abrir la app |
 | Viaje | El de hoy, entre dos mundos cualesquiera. Entre proyectos va hacia el lado de la flecha; entre tareas, según el orden de la lista |
 | Ctrl+izquierda y Ctrl+derecha | Cambian de proyecto |
@@ -667,3 +667,4 @@ Los 1, 2 y 3 ya los aprobó. Los demás se aprueban con el plan.
   - AC36: la ficha es corta. Un renglón por agente, quién los lanzó una sola vez arriba y aparte las excepciones.
 - 23/12, al cerrar el tramo 7: con 64 KiB la marca de un Codex lanzado por Orca no se leía nunca (su primer mensaje termina hasta los 208 KB) y después de reiniciar se veía como un tramo, un relevo que no existió. AC27 sube a 256 KiB solo para los rollouts de un worktree buscado.
 - 23/12, tras las revisiones del tramo 7: un ciclo de la búsqueda se corta también a los 30 ms o a los 64 archivos, y el listado va por ciclos, con los 512 archivos más nuevos de cada herramienta. El principio de una sesión de Claude llega hasta su `cwd`, con tope de 256 KiB. Lo recuperado no pasa de la última modificación de su archivo ni, en Claude, empieza antes de su creación. Si el final de una sesión de Claude no deja ver trabajo, el tramo termina en el último trabajo leído: estirarlo hasta la modificación del archivo revivía lo dado por terminado.
+- 23/12, tras la revisión del tramo 9: el orden de las flechas y de la lista se fija con el primer inicio visto y no cambia aunque el core encuentre después una sesión más vieja («Orden de flechas», AC55). «+N» despliega todas las filas en la misma lista y vuelve a 4 al cerrarla.

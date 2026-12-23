@@ -46,6 +46,8 @@ const query = new URLSearchParams(location.search);
 const withRoles = query.get("roles") === "1";
 const taskCase = query.get("tarea");
 const projectCase = query.get("proyecto");
+// `&esperas=ya`: the waits are there when the app opens; in `&proyecto=lista`, fx-flechas asks for a permission
+const openWaiting = query.get("esperas") === "ya";
 /** Whether the sessions come with their places, as the core sends them. */
 const placed = taskCase !== null || projectCase !== null;
 
@@ -536,6 +538,10 @@ function projectScene(snap: Snapshot): void {
   put(fix, "task:00000000000000c2", "arreglo-flechas", "alejo/arreglo-flechas", REPO, [leg(fix, opus, { endedAt: base - 5 * MIN })]);
   const twin = session("fx-gemela", CLAUDE_TOOL, "agent-office", 1);
   put(twin, "task:00000000000000d0", null, "main", REPO_TWIN, [leg(twin, opus)]);
+  if (openWaiting) {
+    Object.assign(fix, { status: "waiting", wait: { reason: "permission", since: base - MIN }, waitDetail: { kind: "tool", tool: "Bash", command: "npm run deploy", target: null, truncated: false } });
+    permHolds = [permHold(fix.id, "perm-ya", null, "npm run deploy", MIN)];
+  }
   if (projectCase === "llena") {
     const long = (k: number): string => `${k}-una-rama-con-un-nombre-larguisimo-para-probar-el-recorte-de-la-lista`;
     const four: [ToolInfo, Partial<SessionView>][] = [
@@ -556,7 +562,7 @@ function projectScene(snap: Snapshot): void {
 }
 
 // The app opens on whatever waits for the user. So the waits of the added sessions arrive right after it opened, and it
-// stays on fx-islas, as these scenes expect.
+// stays on fx-islas, as these scenes expect (not with `&esperas=ya`).
 function laterWaits(snap: Snapshot): () => void {
   const added = snap.sessions.filter((s) => s.id !== TASK_CLAUDE && (s.wait?.reason === "permission" || s.wait?.reason === "question") && (/^fx-extra-/.test(s.id) || projectPlaces.has(s.id)));
   const asked = structuredClone(added);
@@ -583,7 +589,7 @@ function play(first: boolean): void {
     snap.sessions.push(...extraSessions(snap.sessions), ...codexSessions(snap.sessions));
     if (taskCase !== null) shareTask(snap);
     if (projectCase !== null) projectScene(snap);
-    const waits = laterWaits(snap);
+    const waits = openWaiting ? () => {} : laterWaits(snap);
     state.load(snap);
     timers.push(window.setTimeout(waits, 0));
   } else emit(snapshotAsDelta(snap));
