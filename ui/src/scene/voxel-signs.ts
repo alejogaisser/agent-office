@@ -2,7 +2,7 @@
 // and drawing them where voxel-labels.ts says. Every text comes from outside and goes in by `textContent`.
 import type { Mark } from "../view-models";
 import {
-  expandBox, overlaps, placeSigns, placeTags, type Line, type Placement, type Rect, type Sign, type SignGroup, type SignsInput, type Size,
+  expandBox, overlaps, placeSigns, placeTags, type Line, type Placement, type Rect, type Sign, type SignsInput, type Size,
   type TagPlacement, type TagsInput,
 } from "./voxel-labels";
 
@@ -27,7 +27,7 @@ interface Entry {
 }
 
 /** An island in the order in which the signs choose their place. */
-export interface SignOrder { id: string; group: SignGroup; x: number }
+export type SignOrder = Pick<Sign, "id" | "group" | "x" | "asks">;
 
 const span = (className: string): HTMLElement => {
   const el = document.createElement("span");
@@ -177,7 +177,7 @@ export function createSigns(overlay: HTMLElement) {
     place(input: Omit<SignsInput, "signs" | "previous"> & { order: readonly SignOrder[]; opened: string | null }): void {
       const known = input.order.filter(({ id }) => entries.has(id));
       this.measure(known.map(({ id }) => id));
-      const signs: Sign[] = known.map(({ id, group, x }) => ({ id, group, x, sizes: entries.get(id)!.sizes! }));
+      const signs: Sign[] = known.map((sign) => ({ ...sign, sizes: entries.get(sign.id)!.sizes! }));
       const result = placeSigns({ ...input, signs, previous: { signs: placed, hidden: noRoom } });
       placed = result.signs;
       noRoom = result.hidden;

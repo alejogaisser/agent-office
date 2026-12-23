@@ -592,12 +592,12 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       const shape = shapes.get(id);
       // N1: a hub has no sign (the others dodge it as an island)
       if (island.hub !== null || !shape || (island.building !== null && now - island.building < BUILD * 0.6)) continue;
-      const { mark } = island.model;
-      const turn = id === model?.main.agentId ? 0 : chosen.has(id) ? 1 : asks(island.model) ? 2 : id === model?.activeAgentId && mark === "work" ? 3
+      const { mark } = island.model, asking = asks(island.model);
+      const turn = asking ? 0 : id === model?.main.agentId ? 1 : chosen.has(id) ? 2 : id === model?.activeAgentId && mark === "work" ? 3
         : mark === "work" ? 4 : mark === "wait" ? 5 : 6;
       const group = turn < 3 ? SIGN_KEEP : mark === "work" ? SIGN_WORK : mark === "wait" ? SIGN_IDLE : SIGN_DONE;
       project.set(island.center.x, island.recipe.top + liftOf(id), island.center.z).project(camera);
-      out.push({ id, group, turn, x: (project.x + 1) * width / 2 });
+      out.push({ id, group, asks: asking, turn, x: (project.x + 1) * width / 2 });
     }
     return out.sort((a, b) => a.turn - b.turn);
   }

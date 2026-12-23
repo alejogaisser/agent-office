@@ -229,6 +229,36 @@ const cases = {
       return `${ids.length} islas; ${grew}`;
     } finally { await context.close(); }
   },
+  // ADR 0044: the dialog of the permission opens over the island that asks, and it has its sign all the same (900×600).
+  async "people.dialog"(browser) {
+    const out = [];
+    for (const long of [false, true]) {
+      const { context, page } = await open(browser, "fixture=islas&proyecto=lista&qa-ambient=0", { size: [900, 600], at: 76000 });
+      try {
+        const role = (i, activity) => ({ id: `rol-${i}`, key: `rol-${i}`, label: long ? `Rol de prueba con un nombre largo ${i}` : `Rol ${i}`, team: ["general", "software", "content", "product"][i % 4], activity, activitySince: 1000 + i });
+        await change(page, "fx-islas", Array.from({ length: 9 }, (_, i) => role(i, "writing")));
+        await page.clock.runFor(6000);
+        // the one in front of Main, at the foot of the screen: the dialog opens right there
+        const n = 6, asking = `role:rol-${n}`;
+        await change(page, "fx-islas", [role(n, "waiting")]);
+        await page.evaluate((agentId) => window.__aoHold("fx-islas", "perm-d", "npm test", { agentId }), `rol-${n}`);
+        await page.clock.runFor(3000);
+        const s = await stats(page), sign = s.signs.find(({ id }) => id === asking);
+        if (process.env.SHOTS) await page.screenshot({ path: path.join(process.env.SHOTS, `permiso${long ? "-largo" : ""}-900.png`) });
+        const dialog = await page.evaluate(() => { const r = document.querySelector(".voxel-dialog--wait")?.getBoundingClientRect(); return r && { left: r.left, top: r.top, right: r.right, bottom: r.bottom }; });
+        expect(dialog, "no se abrió el diálogo del permiso");
+        const [left, top, right, bottom] = s.screens.find(({ id }) => id === asking).box;
+        const under = (Math.min(bottom * 600, dialog.bottom) - Math.max(top * 600, dialog.top)) / ((bottom - top) * 600);
+        expect(left * 900 > dialog.left && right * 900 < dialog.right && under > 0.5, `el diálogo no tapa la isla de quien pide: ${s.screens.map(({ id, box }) => `${id} ${box}`).join("; ")}`);
+        out.push(`${long ? "largo" : "corto"}: ${asking.slice(5)} con ${Math.round(under * 100)} % bajo el diálogo, cartel ${sign?.level ?? "oculto"}`);
+        expect(sign && ["short", "full"].includes(sign.level), out.at(-1));
+        const meets = (b) => b.left < sign.box.right && b.right > sign.box.left && b.top < sign.box.bottom && b.bottom > sign.box.top;
+        expect(!meets(dialog), "tapa el diálogo");
+        expect(!s.signs.some(({ id, box }) => id !== asking && meets(box)), "pisa otro cartel");
+      } finally { await context.close(); }
+    }
+    return out.join("; ");
+  },
   // More agents than places: the sign says how many, and the figures and the places go first to who works or asks.
   async "people.full"(browser) {
     const { context, page } = await open(browser, "fixture=islas&codex=1", { at: 76000 });
