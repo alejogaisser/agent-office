@@ -120,12 +120,19 @@ check("crew.places", () => {
       })).length;
       ok(shown >= 8, `${recipe.id}: de costado se ven ${shown} de 12`);
     }
+    // nobody up on a building while there is ground left, and there is for 30 on every island
+    const up = places.findIndex((p) => p.roof), ground = up < 0 ? places.length : up;
+    ok(ground >= 30, `${recipe.id}: en el suelo entran ${ground}`);
+    ok(places.slice(ground).every((p) => p.roof), `${recipe.id}: hay suelo después de un techo`);
+    // the hill of the radar is ground: one walks up to it
+    const high = places.slice(0, 30).find((p) => p.y > 3 && !(recipe.id === "radar" && P.walkableCells(recipe).has(`${p.x},${p.z}`)));
+    ok(!high, `${recipe.id}: uno de los primeros 30 está a ${high?.y} de alto`);
     // in depth, not in a row along the edge of the front
     const spread = (n, of) => { const all = places.slice(0, n).map(of); return Math.max(...all) - Math.min(...all); };
     const depth = spread(5, (p) => p.x * 0.615 + p.z * 0.788);
     ok(depth >= 9, `${recipe.id}: los primeros 5 ocupan ${depth.toFixed(1)} bloques de profundidad`);
     ok(spread(12, (p) => p.x * 0.615 + p.z * 0.788) >= 18, `${recipe.id}: los primeros 12 están en fila`);
-    notes.push(`${recipe.id} ${places.length}`);
+    notes.push(`${recipe.id} ${places.length}, ${ground} en el suelo`);
   }
   return notes.join(", ");
 });

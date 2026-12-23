@@ -327,21 +327,28 @@ const cases = {
           const now = s.tags.find((t) => t.id === id)?.box;
           return now && Math.abs(now.left - box.left) <= 2 && Math.abs(now.top - box.top) <= 6;
         });
+        // a panel that opens over a tag does push it (the chat of the story does)
+        const underPanel = (s) => page.evaluate((boxes) => [...document.querySelectorAll(".voxel-dialog, .voxel-card, .voxel-corner, .voxel-label")]
+          .filter((e) => e.offsetWidth > 0 && getComputedStyle(e).visibility !== "hidden").map((e) => e.getBoundingClientRect())
+          .some((r) => boxes.some((b) => b.left < r.right && b.right > r.left && b.top < r.bottom && b.bottom > r.top)), s.tags.map((t) => t.box));
         const place = (s) => JSON.stringify(s.tags.map(({ id, box }) => [id, Math.round(box.left), Math.round(box.top)]).sort());
-        const first = await stats(page);
+        let first = await stats(page);
+        const start = first;
         const marks = new Map(await page.evaluate((i) => window.__ao.world().islands.find((x) => x.agentId === i).people.map((p) => [p.id, p.mark]), ENGINEER));
         expect(first.tags.length >= 1 && first.tags.length <= most, `${n} personas: ${first.tags.length} etiquetas`);
-        let moved = 0;
+        let moved = 0, moves = 0;
         for (let i = 0; i < 40; i++) {
           const s = await stats(page);
           expect(covering(s).length === 0, `${n} personas: ${covering(s)}`);
+          if (!steady(s) && await underPanel(first)) { first = s; moves++; }
           expect(steady(s), `${n} personas: a los ${i / 2} s las etiquetas cambiaron, ${place(first)} -> ${place(s)}`);
           moved = Math.max(moved, ...at(s.agents, ENGINEER).map((a) => {
-            const [x, , y] = a.screen, [x0, , y0] = first.agents.find((b) => b.person === a.person).screen;
+            const [x, , y] = a.screen, [x0, , y0] = start.agents.find((b) => b.person === a.person).screen;
             return Math.hypot((x - x0) * size[0], (y - y0) * size[1]);
           }));
           await page.clock.runFor(500);
         }
+        expect(moves <= 2, `${moves} veces se corrieron por un panel`);
         expect(moved >= 10, `nadie caminó (${moved.toFixed(1)} px)`);
         expect(first.tags.every(({ id }) => marks.get(id) !== "done"), "una terminada tiene etiqueta sin que la pidan");
         // one that finished, under the pointer
@@ -353,13 +360,16 @@ const cases = {
           await page.clock.runFor(300);
           const s = await stats(page);
           tried++;
-          if (s.tags.some(({ id }) => id === a.person)) shown++;
+          // it shows its own, or the one of who stands right in front; the ones behind a house or a tree show none
+          const own = s.tags.some(({ id }) => id === a.person);
+          const inFront = !own && at(s.agents, ENGINEER).some((b) => b.person !== a.person && s.tags.some(({ id }) => id === b.person)
+            && Math.abs(b.screen[0] * size[0] - x) < 15 && b.screen[1] * size[1] < y && b.screen[2] * size[1] > y - 5);
+          if (own || inFront) shown++;
           expect(covering(s).length === 0, `bajo el puntero: ${covering(s)}`);
-          if (tried === 8) break;
         }
         await page.mouse.move(2, size[1] - 2);
         await page.clock.runFor(300);
-        expect(shown >= Math.min(1, tried), `de ${tried} terminadas bajo el puntero, ninguna mostró la suya`);
+        expect(tried >= 2 && shown >= tried * (n > 12 ? 0.7 : 1), `bajo el puntero, ${shown} de ${tried} terminadas mostraron su etiqueta`);
         expect(steady(await stats(page)), `al sacar el puntero las etiquetas no volvieron: ${place(first)} -> ${place(await stats(page))}`);
         notes.push(`${n}: ${first.tags.length} etiquetas quietas 20 s, ${shown}/${tried} terminadas al señalarlas`);
       } finally { await context.close(); }
