@@ -382,7 +382,7 @@ impl IncrementalReader {
                 continue;
             };
             let id = thread.identity.id.as_str();
-            if threads.get(id).map_or(true, |old| thread.last > old.last) {
+            if threads.get(id).map_or(true, |old| stands_over(thread, old)) {
                 threads.insert(id, thread);
             }
         }
@@ -393,7 +393,8 @@ impl IncrementalReader {
     fn thread(&self, session: &str) -> Option<&Thread> {
         let id = session.strip_prefix("codex:")?;
         let threads = self.files.values().filter_map(|tracked| tracked.rollout()?.thread());
-        threads.filter(|thread| thread.identity.id == id).max_by_key(|thread| thread.last)
+        let same = threads.filter(|thread| thread.identity.id == id);
+        same.reduce(|old, thread| if stands_over(thread, old) { thread } else { old })
     }
 
     /// Serve the reduced state without filesystem I/O.
@@ -518,6 +519,12 @@ impl Readers for IncrementalReader {
         }
         Trace { turns: Some(turns), branch: thread.identity.branch.clone(), blocked: false, seen: None }
     }
+}
+
+/// Which of two rollouts of one thread counts, `next` being the one with the later path: the one with the latest sign
+/// and, if they tie, the later path, which begins with its date.
+fn stands_over(next: &Thread, old: &Thread) -> bool {
+    next.last >= old.last
 }
 
 fn retention_ms(cfg: &Config) -> i64 {

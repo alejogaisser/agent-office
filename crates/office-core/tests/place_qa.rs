@@ -591,3 +591,105 @@ fn qa_more_than_six_copies_and_one_of_the_trimmed_returns() {
     assert!(out.sessions_upserted.iter().any(|s| s.id == ids[1]));
     assert_eq!((b.task().session_ids.len(), b.task().legs.len()), (8, 10));
 }
+
+/// Claude Code with its process, that can end.
+struct Process(std::sync::Arc<std::sync::atomic::AtomicBool>);
+impl ProcessProbe for Process {
+    fn is_alive(&self, _: u32, _: Option<u64>) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+/// The process of Claude ends in the middle of a command while Codex goes on, and comes back within the grace.
+#[test]
+fn qa_a_closed_session_does_not_look_busy_during_its_grace() {
+    use office_core::{Activity, SessionStatus};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let now = office_core::line::parse_ts(T0) + 30_000;
+    let d = Disk::new();
+    let call = json!([{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "PRIV-COMANDO"}}]);
+    claude(&d, &[user(0, json!("x")), said(2, "tool_use", call)], now);
+    let registry = json!({"pid": 7, "sessionId": A, "cwd": d.path("wt/una"), "startedAt": now - 30_000, "updatedAt": now - 1_000,
+        "status": "busy", "kind": "interactive"});
+    d.dir("claude/sessions");
+    std::fs::write(d.path("claude/sessions/7.json"), registry.to_string()).unwrap();
+    let alive = std::sync::Arc::new(AtomicBool::new(true));
+    let cfg = Config { claude_dir: d.path("claude").into(), ..Config::default() };
+    let grace = i64::from(cfg.closed_grace_seconds) * 1000;
+    let mut office = Office::new(cfg, Box::new(Process(alive.clone())));
+    office.initial_scan(now);
+    let mut b = Bench::new();
+    b.reads.folders.insert(B.into(), d.path("wt/una"));
+    let t = b.reads.traces.entry(B.into()).or_default().turns.get_or_insert_with(Turns::default);
+    t.ask(now - 10_000);
+    t.answer(now - 9_000, Some("gpt"));
+    let mut all = office.snapshot();
+    all.sessions.push(session(B, now - 10_000, now, "working"));
+    b.book.snapshot(&mut all, &Pair(&office, &b.reads), &b.dismissals, now);
+    assert_eq!((all.places.len(), all.sessions.len()), (1, 2));
+    let mut main = all.sessions.iter().find(|s| s.id == A).unwrap().agents[0].clone();
+    let busy = main.clone();
+    assert!(busy.activity == Activity::Running && busy.tool_name.is_some());
+    let mut status = SessionStatus::Working;
+    let mut step = |up: bool, at: i64| {
+        alive.store(up, Ordering::Relaxed);
+        office.request_rescan();
+        if let Some(out) = office.poll(at).and_then(|d| b.book.apply(d, &Pair(&office, &b.reads), &b.dismissals, at)) {
+            assert!(out.sessions_removed.is_empty());
+            for s in out.sessions_upserted.iter().filter(|s| s.id == A) {
+                status = s.status;
+            }
+            for (_, agent) in out.agents_upserted.iter().filter(|(id, agent)| id == A && agent.id == "main") {
+                main = agent.clone();
+            }
+        }
+        (status, main.clone())
+    };
+    let (status, main) = step(false, now + 5_000);
+    assert_eq!((status, main.activity, main.tool_name, main.target), (SessionStatus::Closed, Activity::Sleeping, None, None));
+    assert_eq!(step(true, now + 6_000), (SessionStatus::Working, busy));
+    step(false, now + 7_000);
+    let (status, main) = step(false, now + 8_000 + grace);
+    assert_eq!((status, main.activity), (SessionStatus::Closed, Activity::Sleeping), "as a copy it is the same");
+}
+
+/// A Claude request that nobody answered, or a late line of the tool, does not stretch the turn that ended.
+#[test]
+fn qa_signs_at_rest_do_not_stretch_an_ended_turn() {
+    let now = office_core::line::parse_ts(T0) + 50_000;
+    let d = Disk::new();
+    let done = vec![user(0, json!("x")), said(2, "end_turn", json!([]))];
+    let hook = |s: i64| json!({"type": "system", "subtype": "stop_hook_summary", "timestamp": ts(s)});
+    let result = user(20, json!([{"type": "tool_result", "tool_use_id": "viejo", "content": "ok"}]));
+    for late in [vec![user(20, json!("/model")), hook(21), hook(22)], vec![hook(20)], vec![result]] {
+        // Codex began at 11:00:10; Claude answers again at 11:00:40
+        let again = [user(40, json!("x")), said(42, "end_turn", json!([]))];
+        let rows: Vec<Value> = done.iter().cloned().chain(late.clone()).chain(again).collect();
+        let (office, _) = claude(&d, &rows, now);
+        let mut b = Bench::new();
+        b.reads.folders.insert(B.into(), d.path("wt/una"));
+        let t0 = now - 50_000;
+        turn(b.reads.traces.entry(B.into()).or_default().turns.get_or_insert_with(Turns::default), t0 + 10_000, t0 + 15_000, "gpt");
+        let mut all = office.snapshot();
+        all.sessions.push(session(B, t0 + 10_000, t0 + 15_000, "idle"));
+        b.book.snapshot(&mut all, &Pair(&office, &b.reads), &b.dismissals, now);
+        let legs: Vec<_> = all.places[0].legs.iter().map(|leg| (leg.session_id.as_str(), leg.ended_at.unwrap() - t0)).collect();
+        assert_eq!(legs, [(A, 2_000), (B, 15_000), (A, 42_000)], "{late:?}");
+    }
+}
+
+/// `SessionView.gitBranch` of Claude follows the same rule as the one of the task.
+#[test]
+fn qa_a_branch_that_is_a_path_is_not_shown() {
+    let now = office_core::line::parse_ts(T0) + 30_000;
+    let d = Disk::new();
+    let shown = |branch: &str| {
+        let mut rows = vec![user(0, json!("x")), said(2, "end_turn", json!([]))];
+        rows[0]["gitBranch"] = json!(branch);
+        claude(&d, &rows, now).0.snapshot().sessions[0].git_branch.clone()
+    };
+    assert_eq!(shown("alejogaisser/Conexión-con-Orca").as_deref(), Some("alejogaisser/Conexión-con-Orca"));
+    for path in [r"C:\Users\PRIV-x\proyecto", "/home/PRIV-x/proyecto", "C:/Users/PRIV-x", "HEAD"] {
+        assert_eq!(shown(path), None, "{path}");
+    }
+}

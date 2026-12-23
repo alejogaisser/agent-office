@@ -677,6 +677,7 @@ impl Thread {
                 if *answered {
                     self.answered(at);
                 }
+                self.turns.touch(at);
                 self.turns.end();
                 let activity = if self.identity.parent.is_some() {
                     Activity::Done

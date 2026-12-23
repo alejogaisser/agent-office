@@ -929,6 +929,55 @@ fn ac13_coming_back_leaves_no_agent_over_nor_twice() {
     assert_eq!(ids, ["main", "c"]);
 }
 
+/// Its process ended and it is still in the app for a while.
+#[test]
+fn ac13_a_session_that_says_it_is_closed_has_its_agents_closed() {
+    let mut bench = relayed();
+    let raw = bench.seen.sessions[CODEX].clone();
+    let shut = |bench: &Bench| {
+        let seen = &bench.seen.sessions[CODEX];
+        assert_eq!((seen.status, seen.wait, &seen.wait_detail), (SessionStatus::Closed, None, &None));
+        let agents: Vec<_> = seen.agents.iter().map(|a| (a.activity, a.target.is_none() && a.tool_name.is_none())).collect();
+        agents == [(Activity::Sleeping, true), (Activity::Done, true), (Activity::Sleeping, true)]
+    };
+    let header = |status: SessionStatus| SessionView { status, wait: None, wait_detail: None, agents: vec![], ..raw.clone() };
+    bench.show(vec![header(SessionStatus::Closed)], NOW + 4 * MIN);
+    assert!(shut(&bench));
+    // news of an agent meanwhile, and a snapshot, say the same
+    let late = Delta { agents_upserted: vec![(CODEX.into(), raw.agents[2].clone())], ..Delta::default() };
+    bench.send(late, NOW + 4 * MIN + 1);
+    assert!(shut(&bench));
+    let closed = SessionView { agents: raw.agents.clone(), ..header(SessionStatus::Closed) };
+    let claude = bench.seen.sessions[CLAUDE].clone();
+    let mut all = Snapshot { sessions: vec![closed, claude], ..Snapshot::default() };
+    bench.book.snapshot(&mut all, &bench.reads, &bench.dismissals, NOW + 4 * MIN + 2);
+    assert_eq!(Seen::of(&all).sessions[CODEX], bench.seen.sessions[CODEX]);
+
+    // it comes back: every agent as its reader has it, even if none of them is news
+    bench.show(vec![header(SessionStatus::Working)], NOW + 4 * MIN + 3);
+    assert_eq!(bench.seen.sessions[CODEX].agents, raw.agents);
+    assert_eq!(bench.seen.sessions[CODEX].status, SessionStatus::Working);
+
+    // closed again, it stays so when the other one closes too, and when it leaves
+    bench.show(vec![header(SessionStatus::Closed)], NOW + 5 * MIN);
+    let other = SessionView { status: SessionStatus::Closed, agents: vec![], ..bench.seen.sessions[CLAUDE].clone() };
+    bench.show(vec![other.clone()], NOW + 5 * MIN);
+    assert!(shut(&bench));
+    bench.show(vec![SessionView { status: SessionStatus::Working, ..other }], NOW + 5 * MIN);
+    bench.gone(CODEX, NOW + 6 * MIN);
+    assert!(shut(&bench));
+    assert!(bench.book.copy_left_at(CODEX).is_some());
+}
+
+#[test]
+fn a_closed_session_on_its_own_is_shown_as_its_reader_says() {
+    let mut bench = Bench::new();
+    let first = working(&mut bench, CLAUDE, NOW, NOW);
+    let agents = first.agents.clone();
+    bench.show(vec![SessionView { status: SessionStatus::Closed, ..first }], NOW + MIN);
+    assert_eq!(bench.seen.sessions[CLAUDE].agents, agents);
+}
+
 #[test]
 fn the_task_goes_with_its_last_live_session_and_frees_everything() {
     let mut bench = relayed();
@@ -1022,7 +1071,7 @@ fn following_the_deltas_is_the_same_as_asking_for_everything() {
             }
             _ => {
                 turn(bench.relay(id), now, now, ["m", "n"][roll(2) as usize], roll(2) == 0);
-                let mut view = session(id, NOW, now, ["idle", "working"][roll(2) as usize]);
+                let mut view = session(id, NOW, now, ["idle", "working", "closed"][roll(3) as usize]);
                 for n in 0..3 {
                     if roll(2) == 0 {
                         view = with_agents(view, &[(["a", "b", "c"][n], ["done", "running"][roll(2) as usize])]);
@@ -1098,10 +1147,11 @@ fn ac14_what_starts_later_begins_a_clean_way_also_after_a_restart() {
 fn ac14_a_dismissed_task_that_works_again_by_itself_has_a_way_from_there() {
     let cut = NOW + 10 * MIN;
     type Works = fn(&mut Turns, i64);
-    let cases: [(&str, Works, i64, i64); 3] = [
+    let cases: [(&str, Works, i64, i64); 4] = [
         ("an answer nobody asked for", |turns, at| turns.answer(at, Some("m")), cut + MIN, cut + MIN),
         // the work of a subagent says nothing of when it began
-        ("another sign", |turns, at| turns.touch(at), cut + MIN, cut),
+        ("work of a subagent", |turns, at| turns.work(at), cut + MIN, cut),
+        ("another sign", |turns, at| turns.touch(at), cut + MIN, cut + MIN),
         // it worked before the dismissal, and that was read after it
         ("a late reading", |turns, at| turns.answer(at, Some("m")), cut - MIN, cut - MIN),
     ];
@@ -1176,6 +1226,29 @@ fn ac50_the_branch_is_the_one_of_whoever_has_the_task() {
         ("a\u{202e}b", false),
         ("a\u{200b}b", false),
         ("a\u{7}b", false),
+        ("alejogaisser/Conexión-con-Orca", true),
+        ("alejogaisser/Conexio\u{301}n-con-Orca", true),
+        ("dependabot/npm_and_yarn/@types/node-24.1.0", true),
+        ("a@b.c+d=e,f#1", true),
+        (r"C:\Users\PRIV-x\proyecto", false),
+        ("C:/Users/PRIV-x/proyecto", false),
+        (r"\\servidor\PRIV-x", false),
+        ("/home/PRIV-x/proyecto", false),
+        ("../PRIV-x", false),
+        ("~/PRIV-x", false),
+        ("file://PRIV-x", false),
+        ("a/", false),
+        ("a//b", false),
+        ("a/.b", false),
+        ("a.lock/b", false),
+        ("a.", false),
+        ("-a", false),
+        ("@", false),
+        ("a@{1}", false),
+        ("a?b", false),
+        ("a*", false),
+        ("a[b", false),
+        ("a^", false),
     ] {
         bench.reads.traces.get_mut(CLAUDE).unwrap().branch = Some(raw.into());
         bench.show(vec![second.clone()], NOW + MIN);
@@ -1367,12 +1440,75 @@ fn a_codex_turn_without_an_answer_is_no_leg() {
     }
 }
 
+/// Codex, Claude, an empty turn of Codex and then a real one with the same model.
+#[test]
+fn an_empty_codex_turn_does_not_stretch_the_one_before() {
+    let repos = Repos::new();
+    let ts = office_core::line::parse_ts;
+    let now = ts("2026-12-01T11:01:00Z");
+    let claude = [answer("2026-12-01T11:00:30Z", "claude-opus-5-5", "end_turn")];
+    let start = |at: &str, turn: &str| codex_event(at, turn, json!({"type": "task_started"}));
+    let end = |at: &str, turn: &str, said: Option<&str>| {
+        codex_event(at, turn, json!({"type": "task_complete", "last_agent_message": said}))
+    };
+    let rows = [
+        start("2026-12-01T11:00:40Z", "t2"),
+        end("2026-12-01T11:00:41Z", "t2", None),
+        start("2026-12-01T11:00:50Z", "t3"),
+        end("2026-12-01T11:00:52Z", "t3", Some("x")),
+    ];
+    let place = &joined(&repos, now, relay_with(&repos, now, "alejo/una", &rows, &claude)).places[0];
+    let legs: Vec<_> = place.legs.iter().map(|leg| (leg.tool.id.as_str(), leg.started_at, leg.ended_at)).collect();
+    let at = |time: &str| ts(&format!("2026-12-01T{time}Z"));
+    assert_eq!(
+        legs,
+        [
+            ("codex", at("11:00:01"), Some(at("11:00:17"))),
+            ("claude", at("11:00:24"), Some(at("11:00:30"))),
+            ("codex", at("11:00:50"), Some(at("11:00:52"))),
+        ]
+    );
+}
+
+/// Two copies of one rollout with the same last hour: what the session shows and its folder and branch come from the
+/// same one.
+#[test]
+fn two_rollouts_of_one_thread_that_tie_are_read_from_the_same_file() {
+    let id = CODEX.strip_prefix("codex:").unwrap();
+    for order in [["una", "dos"], ["dos", "una"]] {
+        let repos = Repos::new();
+        let now = office_core::line::parse_ts("2026-12-01T11:01:00Z");
+        for (day, name) in [("01", order[0]), ("02", order[1])] {
+            let rows = [
+                json!({"timestamp": "2026-12-01T11:00:00Z", "type": "session_meta", "payload": {
+                    "id": id, "cwd": repos.path(&format!("wt/{name}")), "git": {"branch": format!("rama/{name}")}}}),
+                codex_event("2026-12-01T11:00:01Z", "t1", json!({"type": "task_started"})),
+                codex_event("2026-12-01T11:00:17Z", "t1", json!({"type": "task_complete", "last_agent_message": "x"})),
+            ];
+            let file = format!("codex/2026/12/{day}/rollout-2026-12-{day}T11-00-00-{id}.jsonl");
+            lines(&repos.root.join(file), &rows, now);
+        }
+        let cfg = Config { claude_dir: repos.root.join("claude"), use_session_registry: false, ..Config::default() };
+        let mut reader = IncrementalReader::new(repos.root.join("codex"));
+        reader.rescan(now, &cfg).unwrap();
+        while reader.has_pending() {
+            reader.update(now, UPDATE_BYTES, &cfg);
+        }
+        let mut all = reader.snapshot(now, &cfg);
+        assert_eq!(all.sessions.len(), 1);
+        Book::new(Box::new(LocalDisk), None).snapshot(&mut all, &reader, &Dismissals::default(), now);
+        assert_eq!(all.sessions[0].project, order[1], "the later path");
+        assert_eq!(all.places[0].name.as_deref(), Some(order[1]));
+        assert_eq!(all.places[0].branch, Some(format!("rama/{}", order[1])));
+    }
+}
+
 #[test]
 fn the_branch_of_codex_is_checked_when_it_is_read() {
     let repos = Repos::new();
     let now = office_core::line::parse_ts("2026-12-01T11:01:00Z");
     let (long, fits) = ("a".repeat(5_000), "a".repeat(100));
-    for (raw, kept) in [("alejo/una", true), (&*fits, true), (&*long, false), ("a\u{202e}b", false), ("a\nb", false), ("HEAD", false)] {
+    for (raw, kept) in [("alejo/una", true), (&*fits, true), (&*long, false), ("a\u{202e}b", false), ("a\nb", false), ("HEAD", false), (r"C:\Users\PRIV-x", false)] {
         let (_, reader, _) = relay_with(&repos, now, raw, &[], &[]);
         assert_eq!(reader.trace(CODEX).branch.as_deref(), kept.then_some(raw));
     }

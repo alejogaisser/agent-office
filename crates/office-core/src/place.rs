@@ -224,12 +224,18 @@ fn folder_name(raw: &str) -> Option<String> {
     (!name.is_empty()).then(|| name.to_owned())
 }
 
-/// Up to 100 characters that can be seen. `HEAD` is no branch.
+/// Up to 100 characters that can be seen, with the rules of git for a branch (`git check-ref-format --branch`), so
+/// the path of a disk is none. `HEAD` is no branch.
 pub(crate) fn clean_branch(raw: &str) -> Option<String> {
-    let ok = !raw.is_empty()
-        && raw != "HEAD"
+    let ok = !matches!(raw, "HEAD" | "@")
         && raw.chars().count() <= MAX_BRANCH
-        && !raw.chars().any(|c| c.is_whitespace() || hidden(c));
+        && !raw.chars().any(|c| c.is_whitespace() || hidden(c) || "\\:~^?*[".contains(c))
+        && !raw.starts_with('-')
+        && !raw.ends_with('.')
+        && !raw.contains("..")
+        && !raw.contains("@{")
+        // no empty part: nor `/` at the start, at the end or twice
+        && raw.split('/').all(|part| !part.is_empty() && !part.starts_with('.') && !part.ends_with(".lock"));
     ok.then(|| raw.to_owned())
 }
 
@@ -482,8 +488,16 @@ impl Turns {
         }
     }
 
-    /// Any other sign of the session.
+    /// Any other sign of the session. At rest it says nothing of the turn that already ended.
     pub fn touch(&mut self, at: i64) {
+        if self.open {
+            self.work(at);
+        }
+        self.seen = self.seen.max(at);
+    }
+
+    /// Work that belongs to the last turn even after its end: the one of the subagents it left behind.
+    pub fn work(&mut self, at: i64) {
         self.seen = self.seen.max(at);
         if let (false, None, Some(turn)) = (self.unanswered, self.asked, self.list.last_mut()) {
             turn.last = turn.last.max(at);
@@ -617,6 +631,9 @@ struct Member {
     trace: Trace,
     /// When it left each time it came back: its reader cannot tell a turn cut like that from one that goes on.
     breaks: Vec<i64>,
+    /// Its process ended while its task goes on: until it leaves the app, it is shown as the copy it will be. `view`
+    /// stays as its reader sent it, in case it comes back.
+    shut: bool,
 }
 
 impl Member {
@@ -666,6 +683,15 @@ impl Member {
         let model = main.and_then(|agent| agent.model.as_deref()).map(Arc::from);
         let turn = Turn { started: self.view.started_at.max(cut), last, model, joined: false };
         Turns { list: if last >= cut { vec![turn] } else { Vec::new() }, ..Turns::default() }
+    }
+
+    /// The view as the window has it.
+    fn shown(&self) -> SessionView {
+        let mut view = self.view.clone();
+        if self.shut {
+            close(&mut view);
+        }
+        view
     }
 
     /// The view as a delta carries it, without agents.
@@ -804,6 +830,7 @@ impl Book {
                         spot: None,
                         trace: Trace::default(),
                         breaks: Vec::new(),
+                        shut: false,
                     };
                     self.members.insert(id, member);
                 }
@@ -857,7 +884,7 @@ impl Book {
         }
         self.apply(delta, readers, dismissals, now);
         for view in &mut snapshot.sessions {
-            view.clone_from(&self.members[&view.id].view);
+            *view = self.members[&view.id].shown();
         }
         let copies = self.members.values().filter(|member| member.here == Here::Copy);
         snapshot.sessions.extend(copies.map(|member| member.view.clone()));
@@ -977,13 +1004,15 @@ impl Book {
         }
         for id in ids.iter().filter(|id| leaving.contains(*id)) {
             let Some(member) = self.members.get_mut(id) else { continue };
-            let agents = member.view.agents.clone();
+            let agents = member.shown().agents;
             close(&mut member.view);
             member.here = Here::Copy;
+            member.shut = false;
             delta.sessions_upserted.push(member.header());
             let changed = member.view.agents.iter().zip(&agents).filter(|(now, before)| now != before);
             delta.agents_upserted.extend(changed.map(|(agent, _)| (id.clone(), agent.clone())));
         }
+        self.shut(place, &ids, delta);
         // The task's own dismissal says where its way starts. A session that is its own task has none: its entry goes
         // away as soon as it works again.
         let cut = if is_task_id(place) { dismissals.get(place).map_or(0, |entry| entry.at) } else { 0 };
@@ -995,8 +1024,8 @@ impl Book {
         if cut > 0 && turns.iter().all(|turns| turns.list.is_empty()) {
             // it worked just before the dismissal and that was read after it: only its last sign counts
             for (member, turns) in members.iter().zip(&mut turns).filter(|(m, t)| m.here == Here::Live && !t.unanswered) {
-                let last = member.turns(i64::MIN).list.pop();
-                turns.list.extend(last.map(|turn| Turn { started: turn.last, joined: false, ..turn }));
+                let (last, at) = (member.turns(i64::MIN).list.pop(), member.view.last_activity_at);
+                turns.list.extend(last.map(|turn| Turn { started: at, last: at, joined: false, ..turn }));
             }
         }
 
@@ -1042,6 +1071,29 @@ impl Book {
         if task.shown.as_ref() != Some(&view) {
             delta.places_upserted.push(view.clone());
             task.shown = Some(view);
+        }
+    }
+
+    /// Closes the agents of a session as soon as it says it is closed, if its task goes on without it. Its reader
+    /// only does it when the session leaves the app. If it comes back before that, they return as they were.
+    fn shut(&mut self, place: &str, ids: &[String], delta: &mut Delta) {
+        let closed = |member: &Member| member.view.status == SessionStatus::Closed;
+        let goes_on = is_task_id(place) && ids.iter().any(|id| self.members[id].here == Here::Live && !closed(&self.members[id]));
+        for id in ids {
+            let Some(member) = self.members.get_mut(id).filter(|member| member.here == Here::Live) else { continue };
+            let before = member.shut;
+            member.shut = closed(member) && (before || goes_on);
+            let news = delta.sessions_upserted.iter().any(|view| view.id == *id)
+                || delta.agents_upserted.iter().any(|(session, _)| session == id);
+            if before == member.shut && !(news && member.shut) {
+                continue;
+            }
+            delta.sessions_upserted.retain(|view| view.id != *id);
+            delta.agents_upserted.retain(|(session, _)| session != id);
+            let mut view = member.shown();
+            let agents = std::mem::take(&mut view.agents);
+            delta.sessions_upserted.push(view);
+            delta.agents_upserted.extend(agents.into_iter().map(|agent| (id.clone(), agent)));
         }
     }
 

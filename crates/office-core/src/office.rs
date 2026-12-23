@@ -7,7 +7,7 @@ use crate::discovery::{
 };
 use crate::line::{parse_into, truncate, LineEvent, ParseStats, SpawnInfo, ToolDetail, MAX_STR};
 use crate::model::*;
-use crate::place::{Folder, Readers, Trace, Turns};
+use crate::place::{clean_branch, Folder, Readers, Trace, Turns};
 use crate::probe::ProcessProbe;
 use crate::reducer::{AgentTracker, ASK_TOOL};
 use crate::roles::{role_for, team_order};
@@ -342,14 +342,15 @@ impl Session {
             LineEvent::AssistantMsg { model, .. } if main && model.as_deref() == Some(NO_MODEL) => self.turns.cut(),
             LineEvent::AssistantMsg { model, msg_id, .. } if main => {
                 if msg_id.is_some() && self.answered == *msg_id {
-                    self.turns.touch(at);
+                    self.turns.work(at);
                 } else {
                     self.answered.clone_from(msg_id);
                     self.turns.answer(at, model.as_deref().and_then(clean_model).as_deref());
                 }
                 self.blocked = false;
             }
-            _ => self.turns.touch(at),
+            _ if main => self.turns.touch(at),
+            _ => self.turns.work(at),
         }
         if main && self.main.turn_ended_at.is_some() {
             self.turns.end();
@@ -574,7 +575,7 @@ impl Session {
                 }
                 if main {
                     if let Some(b) = git_branch {
-                        self.git_branch = Some(truncate(b, 200));
+                        self.git_branch = clean_branch(b);
                     }
                 }
             }
