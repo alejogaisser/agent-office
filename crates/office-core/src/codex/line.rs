@@ -5,6 +5,7 @@ use crate::model::{Activity, Tokens};
 use crate::tool::{clean_model, clean_model_via};
 use serde::de::{value::MapAccessDeserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
+use std::marker::PhantomData;
 
 #[derive(Deserialize)]
 struct Header<'a> {
@@ -27,18 +28,48 @@ struct Source {
     subagent: Option<Subagent>,
 }
 
-fn source<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Source>, D::Error> {
-    struct SourceVisitor;
+/// A value read only when it has the expected shape. Any other one is skipped without building it.
+trait Loose: Sized {
+    fn text(_: &str) -> Option<Self> {
+        None
+    }
 
-    impl<'de> Visitor<'de> for SourceVisitor {
-        type Value = Option<Source>;
+    fn object<'de, M: MapAccess<'de>>(mut map: M) -> Result<Option<Self>, M::Error> {
+        while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+        Ok(None)
+    }
+}
+
+impl Loose for String {
+    fn text(value: &str) -> Option<Self> {
+        Some(value.to_owned())
+    }
+}
+
+impl Loose for Source {
+    fn object<'de, M: MapAccess<'de>>(map: M) -> Result<Option<Self>, M::Error> {
+        Self::deserialize(MapAccessDeserializer::new(map)).map(Some)
+    }
+}
+
+impl Loose for RawLimits {
+    fn object<'de, M: MapAccess<'de>>(map: M) -> Result<Option<Self>, M::Error> {
+        Self::deserialize(MapAccessDeserializer::new(map)).map(Some)
+    }
+}
+
+fn loose<'de, D: Deserializer<'de>, T: Loose>(d: D) -> Result<Option<T>, D::Error> {
+    struct LooseVisitor<T>(PhantomData<T>);
+
+    impl<'de, T: Loose> Visitor<'de> for LooseVisitor<T> {
+        type Value = Option<T>;
 
         fn expecting(&self, fmt: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            fmt.write_str("a session origin")
+            fmt.write_str("any value")
         }
 
-        fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<Self::Value, E> {
-            Ok(None)
+        fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
+            Ok(T::text(value))
         }
 
         fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
@@ -67,11 +98,11 @@ fn source<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Source>, D::Error> {
         }
 
         fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<Self::Value, M::Error> {
-            Source::deserialize(MapAccessDeserializer::new(map)).map(Some)
+            T::object(map)
         }
     }
 
-    d.deserialize_any(SourceVisitor)
+    d.deserialize_any(LooseVisitor(PhantomData))
 }
 
 #[derive(Deserialize)]
@@ -92,7 +123,7 @@ struct Meta {
     parent_thread_id: Option<String>,
     forked_from_id: Option<String>,
     agent_role: Option<String>,
-    #[serde(default, deserialize_with = "source")]
+    #[serde(default, deserialize_with = "loose")]
     source: Option<Source>,
     subagent_history_start_ordinal: Option<u64>,
 }
@@ -101,8 +132,10 @@ struct Meta {
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct Extras {
-    cwd: serde_json::Value,
-    model_provider: serde_json::Value,
+    #[serde(deserialize_with = "loose")]
+    cwd: Option<String>,
+    #[serde(deserialize_with = "loose")]
+    model_provider: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -300,7 +333,8 @@ struct UsageEvent {
 
 #[derive(Deserialize)]
 struct LimitsEvent {
-    rate_limits: Option<serde_json::Value>,
+    #[serde(default, deserialize_with = "loose")]
+    rate_limits: Option<RawLimits>,
 }
 
 #[derive(Deserialize)]
@@ -541,8 +575,8 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Option<Record>, ()> {
                 inconsistent,
                 history_start: meta.subagent_history_start_ordinal,
                 role,
-                project: extras.cwd.as_str().and_then(super::project::project_leaf),
-                model_via: extras.model_provider.as_str().and_then(clean_model_via),
+                project: extras.cwd.as_deref().and_then(super::project::project_leaf),
+                model_via: extras.model_provider.as_deref().and_then(clean_model_via),
             }))
         }
         "turn_context" => {
@@ -657,8 +691,7 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Option<Record>, ()> {
 /// A second, separate read: an unexpected shape is no sample, never a malformed line.
 fn rate_limits(bytes: &[u8], at: i64) -> Option<CodexLimits> {
     let event: LimitsEvent = payload(bytes).ok()?;
-    let raw = event.rate_limits.filter(serde_json::Value::is_object)?;
-    let sample = limits::sample(&RawLimits::deserialize(raw).ok()?, at);
+    let sample = limits::sample(&event.rate_limits?, at);
     (sample != CodexLimits::default()).then_some(sample)
 }
 

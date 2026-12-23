@@ -379,6 +379,23 @@ mod limits_tests {
     }
 
     #[test]
+    fn the_list_of_sources_hands_over_the_limits_of_codex_once() {
+        let now = parse_ts("2026-12-01T11:00:10Z");
+        let reset = parse_ts("2026-12-01T11:00:15Z");
+        let rollout = Rollout::new("list", &sample("11:00:05", 41.0, reset));
+        let mut sources = super::super::host::Sources::default();
+        sources.add(CodexSource::new(rollout.dir.clone(), now, |_| {}), now);
+        sources.advance(now, &Config::default(), &mut Dismissals::default());
+        let limits: Vec<_> = sources.take_limits(now).collect();
+        assert_eq!(limits.len(), 1);
+        assert_eq!(limits[0].five_hour.map(|w| w.used_tenths), Some(410));
+        assert_eq!(sources.take_limits(now).count(), 0);
+        // The reset of the window reaches the deadline of the list and publishes no data.
+        assert_eq!(sources.deadline(), Some(reset));
+        assert_eq!(sources.take_limits(reset).collect::<Vec<_>>(), [CodexLimits::default()]);
+    }
+
+    #[test]
     fn a_repeated_sample_is_not_published() {
         let now = parse_ts("2026-12-01T11:00:10Z");
         let reset = parse_ts("2026-12-01T13:00:00Z");

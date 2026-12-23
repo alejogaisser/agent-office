@@ -43,15 +43,21 @@ fn claude(models: &[&str]) -> Value {
 
 /// The same for a Codex rollout, with the header fields and the models of its turns.
 fn codex(header: Value, models: &[Value]) -> Value {
+    let turns: Vec<_> = models
+        .iter()
+        .map(|model| json!({"timestamp":AT,"type":"turn_context","payload":{"model":model}}))
+        .collect();
+    codex_lines(header, &turns)
+}
+
+fn codex_lines(header: Value, events: &[Value]) -> Value {
     let dir = tempfile::tempdir().unwrap();
     let day = dir.path().join("2026/12/01");
     fs::create_dir_all(&day).unwrap();
     let mut meta = json!({"id": UUID, "source": "cli"});
     meta.as_object_mut().unwrap().extend(header.as_object().unwrap().clone());
     let mut lines = vec![json!({"timestamp":AT,"type":"session_meta","payload":meta})];
-    for model in models {
-        lines.push(json!({"timestamp":AT,"type":"turn_context","payload":{"model":model}}));
-    }
+    lines.extend_from_slice(events);
     write(&day.join(format!("rollout-2026-12-01T11-00-00-{UUID}.jsonl")), &lines);
     let now = parse_ts(AT) + 1_000;
     let (snapshot, stats) = read_sessions(dir.path(), now, &Config::default()).unwrap();
@@ -115,18 +121,28 @@ fn one_rule_cleans_the_model_of_every_tool() {
 #[test]
 fn the_edges_of_the_model_rule() {
     let limit = "a".repeat(64);
-    for ok in [limit.as_str(), "a", "org/modelo:free", "claude-opus@20261201", "a+b_c"] {
+    for ok in [limit.as_str(), "a", "org/modelo:free", "claude-x@20260101", "a+b_c", "qwen3:8b",
+        "qwen/qwen3-coder", "deepseek/deepseek-chat", "x.gguf", "Users/nombre"] {
         assert_eq!(clean_model(ok).as_deref(), Some(ok));
     }
     let over = "a".repeat(65);
     for bad in [
         "", "/", "/x", "x/", "a/b/c", "C:/x.gguf", "c:m/x.gguf", "./x.gguf", "../x.gguf", "~/x.gguf",
+        "C:x.gguf", "c:x", "x/.", "x/..", "..", ".", "http:/x", "file:/x", "carpeta/x.gguf", "carpeta/X.GGUF",
+        "carpeta/x.safetensors",
         "modelo\n", "ñandú", "a\u{200b}b", "claude-opus-5-5[1m]", over.as_str(),
     ] {
         assert_eq!(clean_model(bad), None, "{bad:?}");
     }
-    assert_eq!(clean_model_via("ollama").as_deref(), Some("ollama"));
-    for bad in ["", "a/b", "con espacios", "http://127.0.0.1"] {
+    let limit = "a".repeat(32);
+    for ok in ["ollama", "openai", "mi_proveedor-2.x", limit.as_str()] {
+        assert_eq!(clean_model_via(ok).as_deref(), Some(ok));
+    }
+    let over = "a".repeat(33);
+    for bad in [
+        "", ".", "a/b", "a:b", "a@b", "a+b", "con espacios", "http://127.0.0.1", "127.0.0.1", "10.1", "::1",
+        "localhost:11434", over.as_str(),
+    ] {
         assert_eq!(clean_model_via(bad), None, "{bad:?}");
     }
 }
@@ -140,6 +156,17 @@ fn a_model_that_cannot_be_shown_does_not_leave_the_previous_one() {
     let view = codex(json!({}), &[json!("gpt-6.2-sol"), json!(path)]);
     assert_eq!(view["agents"][0]["model"], Value::Null);
     assert!(!view.to_string().contains("PRIV-"));
+
+    // The same in the usage record of an answer, which may also name no model.
+    let usage = |model: Value| {
+        json!({"timestamp":AT,"type":"token_usage_record","payload":{"thread_id":UUID,"model":model,
+            "thread_token_usage":{"input_tokens":10,"cached_input_tokens":0,"output_tokens":1},
+            "usage":{"input_tokens":10,"cached_input_tokens":0,"output_tokens":1}}})
+    };
+    let model = |lines: &[Value]| codex_lines(json!({}), lines)["agents"][0]["model"].clone();
+    assert_eq!(model(&[usage(json!("gpt-6.2-sol"))]), "gpt-6.2-sol");
+    assert_eq!(model(&[usage(json!("gpt-6.2-sol")), usage(json!(path))]), Value::Null);
+    assert_eq!(model(&[usage(json!("gpt-6.2-sol")), usage(Value::Null)]), "gpt-6.2-sol");
 
     // No answer of the model, or no name, is not a change of model.
     assert_eq!(claude(&["qwen3:8b", "<synthetic>"])["agents"][0]["model"], "qwen3:8b");

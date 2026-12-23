@@ -8,6 +8,8 @@ pub const CLAUDE_ID: &str = "claude";
 const MAX_TOOL_ID: usize = 32;
 const MAX_NATIVE_ID: usize = 96;
 const MAX_MODEL: usize = 64;
+const MAX_MODEL_VIA: usize = 32;
+const MODEL_FILES: [&str; 2] = [".gguf", ".safetensors"];
 
 /// What a tool can report about its sessions. The UI asks for these, never for the name of the tool.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,24 +62,30 @@ pub fn valid_session_id(id: &str) -> bool {
 }
 
 /// The only rule for a model name: up to 64 of `[A-Za-z0-9._:@+-]`, with one `/` allowed in the middle.
-/// Anything else is no data, and so is a short path that would fit (`C:/x.gguf`, `../x.gguf`).
+/// Anything else is no data, and so is what has the shape of a path or a URL and would fit: a drive, a scheme,
+/// a `.` or `..` segment, a model file inside a folder. A relative path of two plain names (`Users/nombre`)
+/// looks the same as `org/modelo` and passes.
 pub fn clean_model(raw: &str) -> Option<String> {
     let chars_ok = raw
         .bytes()
         .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'@' | b'+' | b'-' | b'/'));
-    let ok = (1..=MAX_MODEL).contains(&raw.len())
+    let drive = matches!(raw.as_bytes(), [letter, b':', ..] if letter.is_ascii_alphabetic());
+    let segments_ok = raw.split('/').all(|segment| !matches!(segment, "" | "." | ".."));
+    let ok = raw.len() <= MAX_MODEL
         && chars_ok
-        && match raw.split_once('/') {
-            None => true,
-            Some((owner, name)) => {
-                let drive = matches!(owner.as_bytes(), [letter, b':', ..] if letter.is_ascii_alphabetic());
-                !drive && !owner.is_empty() && !name.is_empty() && !name.contains('/') && !matches!(owner, "." | "..")
-            }
-        };
+        && !drive
+        && segments_ok
+        && raw.split_once('/').map_or(true, |(owner, name)| {
+            let file = name.to_ascii_lowercase();
+            !name.contains('/') && !owner.contains(':') && !MODEL_FILES.iter().any(|ext| file.ends_with(ext))
+        });
     ok.then(|| raw.to_owned())
 }
 
-/// Who serves the model (`openai`, `ollama`): the rule of the model, without the `/`.
+/// Who serves the model (`openai`, `ollama`): up to 32 of `[A-Za-z0-9._-]` with some letter, so a bare IP is no data.
 pub fn clean_model_via(raw: &str) -> Option<String> {
-    clean_model(raw).filter(|via| !via.contains('/'))
+    let ok = raw.len() <= MAX_MODEL_VIA
+        && raw.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        && raw.bytes().any(|b| b.is_ascii_alphabetic());
+    ok.then(|| raw.to_owned())
 }
