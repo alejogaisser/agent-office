@@ -894,7 +894,7 @@ impl Thread {
                 .as_deref()
                 .map(|parent| if parent == root { "main" } else { parent }.to_owned()),
             role,
-            description: None,
+            description: self.identity.task.as_deref().filter(|_| !main).and_then(task_title),
             activity: self.activity,
             tool_name: self.tool_name.map(str::to_owned),
             target: None,
@@ -913,6 +913,18 @@ impl Thread {
             skills: Vec::new(),
         }
     }
+}
+
+/// The name the session gave to the work of a subagent, to be read: `fix_tests` is «Fix tests». The model wrote it, so
+/// only a plain name counts.
+fn task_title(task: &str) -> Option<String> {
+    let plain = task.len() <= 64
+        && task.bytes().any(|b| b.is_ascii_alphabetic())
+        && task.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'));
+    let text = task.replace(['_', '-'], " ");
+    let text = text.trim();
+    let first = text.chars().next().filter(|_| plain)?;
+    Some(first.to_ascii_uppercase().to_string() + &text[1..])
 }
 
 /// The role a subagent reports: one of ours when the catalog knows it, and otherwise its own name if it is a plain
@@ -1234,6 +1246,18 @@ mod tests {
         let asked = |limit| read(parent, limit, &lines).asked_model(&one, &named);
         assert_eq!(asked(usize::MAX).as_deref(), Some("gpt-6.2-sol"));
         assert_eq!(asked(3), None);
+    }
+
+    #[test]
+    fn a_subagent_says_the_name_of_its_work_only_if_it_is_a_plain_one() {
+        let shown = [("arreglar_tests", "Arreglar tests"), ("fase-2b", "Fase 2b"), ("_x_", "X")];
+        for (task, title) in shown {
+            assert_eq!(task_title(task).as_deref(), Some(title), "{task}");
+        }
+        let long = "a".repeat(65);
+        for task in ["", "___", "123", "con espacio", "C:\\Users", "a.b", "ñandú", "a\nb", long.as_str()] {
+            assert_eq!(task_title(task), None, "{task}");
+        }
     }
 
     #[test]

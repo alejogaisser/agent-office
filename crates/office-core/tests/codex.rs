@@ -650,10 +650,11 @@ fn privacy_discards_transcript_values_and_preserves_input_bytes() {
     assert!(s.wait_detail.is_none());
     // the last model reported cannot be shown, and the one before is no longer true
     assert!(s.agents[0].model.is_none());
-    assert!(s
-        .agents
-        .iter()
-        .all(|agent| agent.description.is_none() && agent.target.is_none()));
+    assert!(s.agents.iter().all(|agent| agent.target.is_none()));
+    // the plain name of the work of a subagent, and never its path (`/PRIV-PATH-S`)
+    let named = |agent: &office_core::model::AgentView| agent.description.clone();
+    let names: Vec<_> = s.agents.iter().filter_map(named).collect();
+    assert_eq!(names, ["PRIV PATH S"]);
     assert_eq!(before, (fs::read(root).unwrap(), fs::read(child).unwrap()));
 }
 
@@ -1117,7 +1118,7 @@ fn a_role_outside_the_catalog_keeps_its_name() {
         (longest.as_str(), longest.as_str(), ""),
         ("otro-plugin:tester", "otro-plugin:tester", "Tester (otro-plugin)"),
         ("otro-plugin:software_engineer", "otro-plugin:software_engineer", "Software Engineer (otro-plugin)"),
-        ("dev-team:tester", "tester", "Tester"),
+        ("dev-team:tester", "tester", "Test engineer"),
         (too_long.as_str(), "subagent", "Subagent"),
         ("con espacios", "subagent", "Subagent"),
         ("../x", "subagent", "Subagent"),
@@ -1128,7 +1129,7 @@ fn a_role_outside_the_catalog_keeps_its_name() {
         ("", "subagent", "Subagent"),
         ("_", "subagent", "Subagent"),
         ("---", "subagent", "Subagent"),
-        ("Tester", "Tester", "Tester (rol externo)"),
+        ("Test-Engineer", "Test-Engineer", "Test Engineer (rol externo)"),
         ("explorer", "explorer", "Explorer"),
         ("main", "main/externo", "Main (rol externo)"),
     ];
