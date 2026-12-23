@@ -404,7 +404,7 @@ export function createCrews() {
 
   function step(id: string, crew: Crew, fresh: boolean, t: number, live: boolean): void {
     const members = [...crew.members.values()].filter(({ place }) => place < Infinity);
-    const works = (member: Member) => member.person.mark === "work";
+    const works = (member: Member) => agentState(member.person).state === "walk";
     if (!live) {
       for (const member of members) member.round = member.back = null;
       return;

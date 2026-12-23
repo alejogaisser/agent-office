@@ -33,8 +33,9 @@ export const WAITING_TEXT = "En espera";
 
 export type AgentState = "walk" | "sit";
 
-/** What a character does: work → walk; «En espera» → sit with «!»; any other wait, and done → sit. */
-export function agentState(model: Pick<PersonModel, "mark" | "statusText">): { state: AgentState; bang: boolean } {
+/** What a character does: a held permission → sit with «!», also at work; work → walk; «En espera» → sit with «!»; any other wait, and done → sit. */
+export function agentState(model: Pick<PersonModel, "mark" | "statusText" | "asks">): { state: AgentState; bang: boolean } {
+  if (model.asks) return { state: "sit", bang: true };
   if (model.mark === "work") return { state: "walk", bang: false };
   return { state: "sit", bang: model.mark === "wait" && model.statusText === WAITING_TEXT };
 }
@@ -563,7 +564,7 @@ export function createAgents(scene: Scene, geometry: BufferGeometry) {
         const island = islands.get(one.islandId), detail = level(one.islandId);
         if (!island || detail === undefined) continue;
         const { sample, state, bang, seed } = one, { center, recipe } = island;
-        const { parts, bangY } = agentPose(AGENT_STYLES[recipe.id], { state, bang, sample, t, live, seed, roams: one.busy, still: one.person.mark === "done" });
+        const { parts, bangY } = agentPose(AGENT_STYLES[recipe.id], { state, bang, sample, t, live, seed, roams: one.busy, still: one.person.mark === "done" && !bang });
         const raise = (cell: Cell) => coarseRaise(recipe, detail, cell);
         const ground = sample.step ? raise(sample.step.from) + (raise(sample.step.to) - raise(sample.step.from)) * sample.step.part : raise(sample);
         const x = center.x + sample.x, z = center.z + sample.z, y = center.y + (lifts.get(one.islandId) ?? 0) + sample.y + ground;

@@ -94,6 +94,8 @@ export interface PersonModel {
   /** Null: «sin dato de modelo». */
   model: string | null;
   startedAt: number;
+  /** The hook holds a permission of this agent (`withHolds` in task-place.ts); its `mark` stays the one of the core. */
+  asks?: true;
 }
 
 export interface IslandModel {

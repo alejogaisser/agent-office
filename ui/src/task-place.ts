@@ -8,7 +8,7 @@ import type { ControlUi } from "./control";
 import type { EdgeState } from "./session-edges";
 import { taskNames } from "./session-name";
 import { informs, isWorking, toolLabel } from "./session-presentation";
-import type { LaunchedBy, LegView, PlaceView, SessionView, StoryEvent } from "./types";
+import type { ControlStatus, LaunchedBy, LegView, PlaceView, SessionView, StoryEvent } from "./types";
 import {
   agentCalled, agentRole, clock, islandCard, islandIdOf, islandRelay, shortModel, waitDialog, when, worldModel,
   type CardPlace, type HotbarModel, type IslandCardModel, type IslandModel, type Mark, type WaitDialog, type WorldModel,
@@ -323,6 +323,30 @@ export function taskWorld(t: Task, now: number): WorldModel {
     archived: [...worlds.values()].reduce((n, w) => n + w.archived, 0),
     activeAgentId: working ? islandId(t, working.id, worlds.get(working.id)!.activeAgentId!) : null,
   };
+}
+
+/** What an agent with a held permission says instead of «En ejecución»: the core does not know that it is stopped. */
+const ASKING_TEXT = "Pide permiso";
+
+/**
+ * The world with the agents whose permission the hook holds now marked as asking (ADR 0044). The core has them at work,
+ * and so do their marks. A hold of an agent that its session does not have marks nobody.
+ */
+export function withHolds(w: WorldModel, t: Task, st: ControlStatus | null): WorldModel {
+  if (!st || st.state === "off") return w;
+  const asking = new Set<string>();
+  for (const { sessionId, agentId } of st.permHolds) {
+    const s = member(t, sessionId);
+    if (!s || s.status === "closed" || (agentId !== null && !s.agents.some((a) => a.id === agentId))) continue;
+    asking.add(islandId(t, s.id, agentId ?? "main"));
+  }
+  if (asking.size === 0) return w;
+  const marked = (island: IslandModel): IslandModel => {
+    if (!island.people.some((p) => asking.has(p.id))) return island;
+    const people = island.people.map((p) => (asking.has(p.id) ? { ...p, asks: true as const, statusText: ASKING_TEXT } : p));
+    return { ...island, people, ...(people.length === 1 && { statusText: ASKING_TEXT }) };
+  };
+  return { ...w, main: marked(w.main), islands: w.islands.map(marked) };
 }
 
 /** The card of any island of the task, or null when the island is not there. */
