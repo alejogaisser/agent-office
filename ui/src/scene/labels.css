@@ -15,17 +15,14 @@
   overflow-wrap: anywhere;
 }
 
-.voxel-label-name {
-  grid-column: 2;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 2px 8px;
-  align-items: end;
-}
+.voxel-label-name { grid-column: 2; }
 
-/* ADR 0041: one figure per agent: standing works, sitting finished, an outline waits, and «!» asks for something. */
+/* ADR 0041: one figure per agent: standing works, sitting finished, an outline waits, and «!» asks for something.
+   They go after the last word of the name, also when it takes two lines, and to a line of their own only without room. */
 .voxel-label-people {
-  display: flex;
+  display: inline-flex;
+  max-width: 100%;
+  vertical-align: bottom;
   flex-wrap: wrap;
   gap: 2px;
   align-items: end;

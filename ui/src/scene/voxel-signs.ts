@@ -101,7 +101,7 @@ export function createSigns(overlay: HTMLElement) {
         const people = span("voxel-label-people");
         mark.setAttribute("aria-hidden", "true");
         people.setAttribute("aria-hidden", "true");
-        name.append(title, people);
+        name.append(title, " ", people);
         root.append(mark, name, meta);
         overlay.append(root);
         entry = { root, title, meta, mark, people, figures: "-", line: null, sizes: null };
