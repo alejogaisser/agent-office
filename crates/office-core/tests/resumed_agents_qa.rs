@@ -122,17 +122,8 @@ fn session(office: &Office) -> SessionView {
     office.snapshot().sessions.into_iter().find(|s| s.id == "s1").expect("session s1")
 }
 
-/// The ids of the subagents shown, in order of id.
-fn shown(s: &SessionView) -> Vec<&str> {
-    let mut ids: Vec<&str> = s.agents.iter().map(|a| a.id.as_str()).filter(|id| *id != "main").collect();
-    ids.sort_unstable();
-    ids
-}
-
-/// The subagents shown without model or tokens: the ones nobody read.
-fn unread(s: &SessionView) -> Vec<&str> {
-    let subs = s.agents.iter().filter(|a| a.id != "main");
-    subs.filter(|a| a.model.is_none() || a.counted_tenths == 0).map(|a| a.id.as_str()).collect()
+fn activity(s: &SessionView, id: &str) -> Activity {
+    s.agents.iter().find(|a| a.id == id).unwrap().activity
 }
 
 /// Adds lines to a transcript, as Claude Code does at the hour `at`, and tells the office.
@@ -147,8 +138,8 @@ fn write_live(env: &Env, office: &mut Office, id: &str, lines: &[String], at: i6
     session(office)
 }
 
-/// One finished subagent is shown and an older one («old», nine hours ago) is archived without being read.
-fn one_archived(real: i64) -> (Env, Office) {
+/// One finished subagent is read and an older one («old», nine hours ago) is not.
+fn one_unread(real: i64) -> (Env, Office) {
     let env = Env::new(real);
     env.sub("recent", CODER, 2 * KIB, &[(real - 6 * HOUR, real - 5 * HOUR)]);
     env.sub("old", REVIEWER, 2 * KIB, &[(real - 10 * HOUR, real - 9 * HOUR)]);
@@ -164,7 +155,7 @@ fn worked(s: &SessionView) -> i64 {
 #[test]
 fn an_old_line_after_the_resume_does_not_count_the_gap() {
     let real = now_ms();
-    let (env, mut office) = one_archived(real);
+    let (env, mut office) = one_unread(real);
     write_live(&env, &mut office, "old", &[prompt(real + MIN)], real + MIN);
     write_live(&env, &mut office, "old", &[prompt(real - 8 * HOUR)], real + 2 * MIN);
     let s = write_live(&env, &mut office, "old", &[answer(real + 3 * MIN, "m_new")], real + 3 * MIN);
@@ -176,7 +167,7 @@ fn an_old_line_after_the_resume_does_not_count_the_gap() {
 #[ignore = "etapa 2, ADR 0042"]
 fn a_sub_resumed_twice_works_twice() {
     let real = now_ms();
-    let (env, mut office) = one_archived(real);
+    let (env, mut office) = one_unread(real);
     write_live(&env, &mut office, "old", &[prompt(real + MIN)], real + MIN);
     write_live(&env, &mut office, "old", &[answer(real + 3 * MIN, "m_1")], real + 3 * MIN);
     let s = write_live(&env, &mut office, "old", &[prompt(real + 10 * MIN)], real + 10 * MIN);
@@ -185,31 +176,31 @@ fn a_sub_resumed_twice_works_twice() {
     assert_eq!((activity, worked(&s)), (Activity::Thinking, 12));
 }
 
-/// The same for one that was read at startup: it must not be told apart from an archived one.
+/// The same for one that was read at startup: it must not be told apart from an unread one.
 #[test]
 #[ignore = "etapa 2, ADR 0042"]
 fn a_shown_sub_resumed_live_is_shown_working() {
     let real = now_ms();
-    let (env, mut office) = one_archived(real);
+    let (env, mut office) = one_unread(real);
     let s = write_live(&env, &mut office, "recent", &[prompt(real + MIN)], real + MIN);
     assert_eq!(s.agents.iter().find(|a| a.id == "recent").unwrap().activity, Activity::Thinking);
 }
 
-/// The summary of a hook that arrives late is not work: it must not take the place of one that was read.
+/// The summary of a hook that arrives late is not work.
 #[test]
-fn a_late_hook_summary_does_not_displace_a_read_one() {
+fn a_late_hook_summary_does_not_resume_it() {
     let real = now_ms();
-    let (env, mut office) = one_archived(real);
+    let (env, mut office) = one_unread(real);
     let hook = json!({"type":"system","subtype":"stop_hook_summary","timestamp":iso(real + MIN)}).to_string();
     let s = write_live(&env, &mut office, "old", &[hook], real + MIN);
-    assert_eq!((shown(&s), unread(&s)), (vec!["recent"], vec![]));
+    assert_eq!(activity(&s, "old"), Activity::Done);
 }
 
 /// Nor is the notice that it was interrupted, an answer that Claude Code writes by itself or a late result.
 #[test]
 fn what_is_not_work_does_not_resume_it() {
     let real = now_ms();
-    let (env, mut office) = one_archived(real);
+    let (env, mut office) = one_unread(real);
     let ts = iso(real + MIN);
     let user = |content: serde_json::Value| json!({"type":"user","timestamp":ts,"message":{"role":"user","content":content}});
     let lines = [
@@ -220,7 +211,7 @@ fn what_is_not_work_does_not_resume_it() {
     ];
     for line in lines {
         let s = write_live(&env, &mut office, "old", &[line.to_string()], real + MIN);
-        assert_eq!(shown(&s), ["recent"], "{line}");
+        assert_eq!(activity(&s, "old"), Activity::Done, "{line}");
     }
 }
 
@@ -242,10 +233,10 @@ fn a_real_resume_is_seen() {
         (user(json!("go on"), true), false),
         (work.clone(), true),
     ] {
-        let (env, mut office) = one_archived(real);
+        let (env, mut office) = one_unread(real);
         let s = write_live(&env, &mut office, "old", &[line.clone()], at);
-        assert_eq!(shown(&s).contains(&"old"), seen, "{line}");
+        assert_eq!(activity(&s, "old") != Activity::Done, seen, "{line}");
         let s = write_live(&env, &mut office, "old", &[work.clone()], at);
-        assert!(shown(&s).contains(&"old"), "{line}, and then it works");
+        assert_ne!(activity(&s, "old"), Activity::Done, "{line}, and then it works");
     }
 }

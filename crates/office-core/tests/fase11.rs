@@ -244,13 +244,13 @@ fn finished_subs_parse_capped_by_max_done_shown() {
     }
     let (o, _) = scan(&env, |_| {});
     let s = session(&o);
-    assert_eq!(s.archived_done, 2);
-    let shown: Vec<&AgentView> = s.agents.iter().filter(|a| a.id != "main").collect();
-    assert_eq!(shown.len(), 8);
-    assert!(shown.iter().all(|a| a.counted_tenths > 0 && !a.tokens.partial), "the 8 newest are parsed");
+    assert_eq!((s.agents.len(), s.archived_done), (11, 0), "all are shown (ADR 0041)");
+    let parsed: Vec<&str> =
+        s.agents[1..].iter().filter(|a| a.counted_tenths > 0 && !a.tokens.partial).map(|a| a.id.as_str()).collect();
+    assert_eq!(parsed, ["a02", "a03", "a04", "a05", "a06", "a07", "a08", "a09"], "the 8 newest are parsed");
     let rt = s.role_totals.iter().find(|r| r.key == ARCH).expect("role total");
     assert_eq!(rt.calls, 10);
-    assert!(rt.tokens_partial, "the 2 archived ones were not read");
+    assert!(rt.tokens_partial, "the 2 oldest ones were not read");
 }
 
 #[test]
@@ -265,9 +265,11 @@ fn unparsed_start_is_first_timestamp() {
     let s = session(&o);
     let rt = s.role_totals.iter().find(|r| r.key == ARCH).expect("role total");
     assert_eq!(rt.calls, 3);
-    // Only the parsed one adds its 3 minutes: unread archived instances count as calls, not time (plan rev. 14)
+    // Only the parsed one adds its 3 minutes: unread instances count as calls, not time (plan rev. 14)
     assert_eq!(rt.done_worked_ms, 3 * MIN);
-    assert_eq!(s.archived_done, 2);
+    for i in 0..3i64 {
+        assert_eq!(agent(&s, &format!("a{i}")).started_at, real - 3 * HOUR + i * 10 * MIN);
+    }
 }
 
 #[test]
@@ -277,7 +279,7 @@ fn unparsed_start_ignores_stale_head_timestamp() {
     live_main(&env, real);
     env.registry(4242, "busy", real - HOUR);
     // three just-created subagents whose first line carries a timestamp hours old; with a zero window
-    // all are outside it, and only the newest is parsed (the other two are archived, unparsed)
+    // all are outside it, and only the newest is parsed
     for i in 0..3i64 {
         let old = real - 5 * HOUR;
         env.sub(
@@ -297,7 +299,9 @@ fn unparsed_start_ignores_stale_head_timestamp() {
     let s = session(&o);
     let rt = s.role_totals.iter().find(|r| r.key == ARCH).expect("role total");
     assert_eq!(rt.calls, 3);
-    assert_eq!(s.archived_done, 2);
+    let unparsed: Vec<&AgentView> = s.agents[1..].iter().filter(|a| a.counted_tenths == 0).collect();
+    assert_eq!(unparsed.len(), 2);
+    assert!(unparsed.iter().all(|a| a.started_at > real - MIN), "never the hours-old head timestamp");
     // the parsed one counts its 3 minutes; each unparsed one starts at its file birth (about now, <= mtime),
     // not at the hours-old head timestamp: a few ms, not 5 hours
     assert!(rt.done_worked_ms >= 3 * MIN && rt.done_worked_ms < 4 * MIN, "done_worked_ms = {}", rt.done_worked_ms);
@@ -395,7 +399,7 @@ fn unparsed_start_falls_back_never_now() {
     let rt = s.role_totals.iter().find(|r| r.key == ARCH).expect("role total");
     assert_eq!(rt.done_worked_ms, MIN, "the unread ones add no time");
 
-    // when not all fit, what was read is shown before what could not be read
+    // one that could not be read takes no place of another
     std::fs::remove_file(env.sub_path("headless")).unwrap();
     old_sub(&env, "recent", ARCH, real - 10 * MIN, (1_000, 500));
     let (o, _) = scan(&env, |c| {
@@ -403,7 +407,7 @@ fn unparsed_start_falls_back_never_now() {
         c.max_done_shown = 2;
     });
     let s = session(&o);
-    assert_eq!(s.archived_done, 1);
+    assert_eq!(s.archived_done, 0);
     assert_eq!(agent(&s, "recent").counted_tenths, 15_000);
     assert_eq!(agent(&s, "read").counted_tenths, 15_000, "older than «headed», but read");
 }

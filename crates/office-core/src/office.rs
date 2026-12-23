@@ -1,5 +1,5 @@
 //! The office: owns every tracked session, turns file changes into deltas.
-use crate::config::Config;
+use crate::config::{Config, PEOPLE_MAX};
 use crate::dismiss::{DismissResult, Dismissals};
 use crate::discovery::{
     self, created_ms, find_transcript, first_ts, list_subagents, mtime_ms, old_transcripts, project_name, read_registry,
@@ -38,6 +38,8 @@ const STALE_PROBE_BYTES: u64 = 1 << 20;
 const DONE_PARSE_BUDGET_FACTOR: u64 = 4;
 /// Fase 1.1: head of a transcript read to find its first timestamp when the file is not parsed.
 const HEAD_TS_BYTES: usize = 16 * 1024;
+/// ADR 0041: end of a transcript that is not parsed, read for the model that answered last.
+const GLANCE_BYTES: u64 = 64 * 1024;
 /// Head of a big transcript read once, to find the folder where the session started.
 const HEAD_CWD_BYTES: u64 = 1 << 20;
 /// Model of the messages Claude Code writes by itself: nobody answered.
@@ -99,8 +101,8 @@ enum SubRead {
     Skip,
 }
 
-/// Order in which finished subagents are read at startup and shown: what was read goes before what was not, then the
-/// newest file, then the id. The file time is the only one known before reading.
+/// Order in which finished subagents are read at startup, and stay when there are more than `PEOPLE_MAX`: what was read
+/// goes before what was not, then the newest file, then the id. The file time is the only one known before reading.
 fn finished_order(a: &Sub, b: &Sub) -> Ordering {
     let read_first = a.skipped.cmp(&b.skipped);
     read_first.then_with(|| b.mtime.cmp(&a.mtime)).then_with(|| a.tracker.id.cmp(&b.tracker.id))
@@ -844,8 +846,23 @@ impl Session {
         s.tracker.started_at = start;
     }
 
-    /// Parses the newest finished subagents that were skipped (as many as are shown), splitting a byte budget among
-    /// them, and gives the rest a cheap start. Called only once the session is kept.
+    /// ADR 0041: what a finished subagent that is not parsed can say for little: its start and its model. Its tokens
+    /// stay unknown.
+    fn glance(&mut self, id: &str) {
+        self.cheap_start(id);
+        let Some(s) = self.subs.get_mut(id) else { return };
+        let mut tail = TailReader::new(&s.tail.path, StartAt::LastBytes(GLANCE_BYTES));
+        let mut end = AgentTracker::new(id, false, s.mtime);
+        for line in tail.read_new().unwrap_or_default() {
+            for ev in parse_into(&line, &mut ParseStats::default()) {
+                end.apply(&ev, s.mtime);
+            }
+        }
+        s.tracker.model = end.model;
+    }
+
+    /// Parses the newest finished subagents that were skipped (up to `keep`), splitting a byte budget among them, and
+    /// takes a glance at the rest of the ones that are shown. Called only once the session is kept.
     fn hydrate_finished(&mut self, keep: usize, max_initial: u64, now: i64) {
         let mut skipped: Vec<&Sub> = self.subs.values().filter(|s| s.skipped).collect();
         skipped.sort_by(|a, b| finished_order(a, b));
@@ -858,7 +875,7 @@ impl Session {
             })
             .take(keep)
             .unzip();
-        // the ones that will be shown go first: recent ones, already read, take places too
+        // the newest ones go first: recent ones, already read, take places too
         let read = self.subs.values().filter(|s| s.tracker.activity == Activity::Done && !s.skipped).count();
         let (seen, archived) = needs.split_at(keep.saturating_sub(read).min(needs.len()));
         let total = max_initial.saturating_mul(DONE_PARSE_BUDGET_FACTOR);
@@ -872,9 +889,15 @@ impl Session {
             let sf = SubFiles { agent_id: id, path: sub.tail.path, meta_path: sub.meta_path, mtime_ms: sub.mtime };
             self.add_sub(sf, SubRead::Finished, now, part, sub.announced);
         }
-        let rest: Vec<String> = self.subs.iter().filter(|(_, s)| s.skipped).map(|(id, _)| id.clone()).collect();
-        for id in rest {
-            self.cheap_start(&id);
+        let mut rest: Vec<&Sub> = self.subs.values().filter(|s| s.skipped).collect();
+        rest.sort_by(|a, b| finished_order(a, b));
+        let rest: Vec<String> = rest.into_iter().map(|s| s.tracker.id.clone()).collect();
+        for (n, id) in rest.iter().enumerate() {
+            if n < PEOPLE_MAX {
+                self.glance(id);
+            } else {
+                self.cheap_start(id);
+            }
         }
     }
 
@@ -1178,6 +1201,7 @@ impl Session {
     }
 
     /// Header (agents empty) plus the agents shown on the floor.
+    /// Every agent goes, and past `PEOPLE_MAX` the finished ones that matter least stay (ADR 0041).
     fn views(&self, cfg: &Config, now: i64, registry_ok: bool) -> (SessionView, Vec<AgentView>) {
         let mut agents = vec![self.main.view()];
         let mut active: Vec<AgentView> = Vec::new();
@@ -1190,7 +1214,7 @@ impl Session {
             }
         }
         done.sort_by(|a, b| finished_order(a, b));
-        let keep = cfg.max_done_shown as usize;
+        let keep = PEOPLE_MAX.saturating_sub(active.len());
         let archived = done.len().saturating_sub(keep) as u32;
         done.truncate(keep);
         active.extend(done.into_iter().map(|s| s.tracker.view()));
@@ -2074,7 +2098,7 @@ impl Office {
                         let mode = if skip { SubRead::Skip } else { SubRead::Live };
                         s.add_sub(sf, mode, now_ms, max_initial, false);
                         if skip {
-                            s.cheap_start(&id);
+                            s.glance(&id);
                         }
                     }
                 }
