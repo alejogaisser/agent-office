@@ -534,7 +534,7 @@ Los tramos 3 y 4 van antes que la tarea única porque sirven solos: con una sesi
 
 **Tramo 7**: `crates/office-core/src/{place.rs, discovery.rs, office.rs, codex/incremental.rs}`, `crates/office-core/tests/place_history.rs` (nuevo), `src-tauri/src/{worker.rs, commands.rs, lib.rs}`.
 - Claude: la carpeta de `projects/` que corresponde a la raíz (`slug_for`), con el principio hasta la primera línea con `cwd` (hasta 256 KiB) y 64 KiB del final. Codex: la primera línea de cada rollout de 7 días, una vez; si su carpeta es de un worktree buscado, hasta 256 KiB: sigue hasta el primer mensaje, que trae la marca, y lee los últimos 32 KiB.
-- Borra `dismiss_session`, que la interfaz deja de usar en el 6.
+- `dismiss_session` se conserva: la interfaz lo usa si una sesión llega sin tarea.
 
 **Tramo 8**: `crates/office-core/src/{launch.rs (nuevo), line.rs, office.rs, model.rs, lib.rs, place.rs, codex.rs, codex/line.rs, codex/incremental.rs}`, `crates/office-core/tests/{launched.rs, fixtures/launched/} (nuevos)`, `src-tauri/src/worker.rs`.
 - `launch.rs` es puro: recibe comando, resultado y horas, y devuelve ids. Mira hasta 256 KiB del resultado y hasta 16 lanzamientos por llamada. Hoy del resultado se guarda solo la primera línea; esto lee la salida entera y la descarta.
@@ -670,3 +670,4 @@ Los 1, 2 y 3 ya los aprobó. Los demás se aprueban con el plan.
 - 23/12, tras la revisión del tramo 9: el orden de las flechas y de la lista se fija con el primer inicio visto y no cambia aunque el core encuentre después una sesión más vieja («Orden de flechas», AC55). «+N» despliega todas las filas en la misma lista y vuelve a 4 al cerrarla.
 - 23/12, tras probar el tramo 9: «Tareas» parpadea siempre que otra tarea del proyecto pida permiso o pregunte, también con la lista abierta, porque su fila puede quedar fuera de la vista; cambia AC57. Las filas que se llamarían igual dicen primero lo que cambia entre ellas (la hora de inicio, con fecha si no es de hoy), y el tooltip también. La lista arranca según el alto de la ventana, y eso se vuelve a decidir al cambiar el tamaño, nunca con un dato nuevo ni con el foco adentro.
 - 23/12, tras las pruebas del tramo 6: un pedido de solo lectura tapaba los que sí se podían contestar de otras sesiones de la tarea. Cambia AC20: primero lo que se puede contestar desde la app. Vale también al entrar desde un aviso.
+- 23/12, al cerrar el tramo 9: `dismiss_session` no se borra. La interfaz lo usa si una sesión llega sin tarea.
