@@ -66,7 +66,7 @@ const out = join(dir, "place.mjs");
 // ---- the least DOM that the panel, the control and the chat ask for, and the commands they send ----
 let focused = null;
 class Node0 {
-  constructor(tag = "") { this.tagName = tag.toUpperCase(); this.children = []; this.dataset = {}; this.attrs = {}; this.on = {}; this.style = {}; this.parent = null; this.className = ""; this.scrollTop = this.scrollHeight = this.clientHeight = this.offsetHeight = 0; }
+  constructor(tag = "") { this.tagName = tag.toUpperCase(); this.children = []; this.dataset = {}; this.attrs = {}; this.on = {}; const vars = {}; this.style = { getPropertyValue: (k) => vars[k] ?? "", setProperty: (k, v) => { vars[k] = v; } }; this.parent = null; this.className = ""; this.scrollTop = this.scrollHeight = this.offsetHeight = 0; this.clientHeight = 150; }
   append(...nodes) { for (const n of nodes) if (n instanceof Node0) n.parent = this; this.children.push(...nodes); }
   replaceChildren(...nodes) { for (const c of this.children) if (c instanceof Node0) c.parent = null; this.children = []; this.append(...nodes); }
   remove() { if (this.parent) this.parent.children = this.parent.children.filter((c) => c !== this); this.parent = null; }
@@ -584,6 +584,7 @@ async function answer(store, permHolds, button, keep = null) {
   const waiting = p.waitOf(store.selectedTask(), panel.cards(), keep);
   const dialog = p.taskDialog(store.selectedTask(), waiting, control, NOW);
   const host = new Node0("div");
+  Object.assign(new Node0("div"), { className: "voxel-dialog--wait" }).append(host); // out of it nothing is in sight, and nothing is approved
   panel.renderChoices(host, dialog.sessionId);
   sent.length = 0;
   [...host.all()].find((n) => n.dataset.fid?.startsWith(`perm-${button}:`)).click();
@@ -856,6 +857,14 @@ await check("place.read", async () => {
   end = 400;
   size(640, 400);
   ok(document.activeElement === find(".voxel-dialog--wait"), "a button that goes off leaves the keys in the dialog");
+  // a window with no room for three lines: the end of the text comes in sight and nobody could read it
+  const box = find(".voxel-dialog--wait"), hint = () => find(".wread").textContent;
+  box.clientHeight = 53;
+  scroll(300);
+  eq([state(), hint()], [OFF, "Agrandá la ventana para leerlo y aprobar"], "at the end, with no room to read");
+  box.clientHeight = 54;
+  size(640, 410);
+  eq([state(), hint()], [OFF, "Bajá hasta el final para aprobar"], "with room, it is still to be read");
   // a press that began with text to read, and ended after it was read
   sent.length = 0;
   const approve = find(".btn--primary"), row = find(".wfoot");

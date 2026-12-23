@@ -14,7 +14,7 @@
 // project.names, project.hidden, project.resize, project.tall, project.full (ADR 0038, `&proyecto=`), perm.first, perm.params,
 // perm.focus (what is approved was in sight; the last two leave PNGs in TEST_CARD_OUT, if it is given), perm.touch, perm.random (
 // the same by finger, and with random orders of events: TEST_CARD_SEEDS=1,2,3 picks them), perm.shift, perm.resize, perm.blur, perm.same,
-// perm.lines, perm.moves, perm.waits, perm.pick, perm.fit, perm.read, perm.foot (buttons that move by themselves, another window on top, one request that changes its state, and what does not fit in sight;
+// perm.lines, perm.moves, perm.waits, perm.pick, perm.fit, perm.read, perm.pages, perm.tiny, perm.notice, perm.foot (buttons that move by themselves, another window on top, one request that changes its state, and what does not fit in sight;
 // `project.full` uses the GPU and writes its PNGs to target/qa-t9/, or TEST_CARD_OUT). TEST_CARD_GPU=1: GPU in every case.
 // Output: `CHECK <name> ok` or `FAIL <name>: <why>`; exit 1 if any fails.
 // Port: TEST_CARD_PORT (default 5173); it reuses a vite that answers there or starts one and stops it on exit. Playwright is resolved with
@@ -2376,6 +2376,126 @@ Object.assign(cases, {
       } finally { await context.close(); }
     }
   },
+  async "perm.pages"(browser) {
+    // ADR 0046: a page of any kind (a key, the bar) skips no line, so «Aprobar» never turns on over text that nobody saw
+    const command = Array.from({ length: 60 }, (_, i) => `echo paso-${i + 1}`).join("\n");
+    const notes = [];
+    for (const size of [[900, 600], [1280, 800]]) for (const way of ["PageDown", "Space", "foot", "bar"]) {
+      const { context, page, errors } = await taskPage(browser, "permisos", { at: 1000, size });
+      const where = `${size.join("x")} ${way}`;
+      const look = () => page.evaluate(() => {
+        const d = document.querySelector(".voxel-dialog--wait"), text = d.querySelector("pre").firstChild, hint = d.querySelector(".wread"), frame = d.getBoundingClientRect();
+        const end = (hint.hidden ? d.querySelector(".wfoot") : hint).getBoundingClientRect().top, lines = [];
+        let at = 0;
+        for (const [n, line] of text.data.split("\n").entries()) {
+          const range = document.createRange();
+          range.setStart(text, at);
+          range.setEnd(text, (at += line.length + 1) - 1);
+          const r = range.getBoundingClientRect();
+          if (r.top >= frame.top && r.bottom <= end + 1) lines.push(n);
+        }
+        const foot = d.querySelector(".wfoot").getBoundingClientRect();
+        return { apart: Math.max(...["left", "right", "bottom"].map((k) => Math.abs(foot[k] - frame[k]))), lines, on: !d.querySelector(".btn--primary").disabled, top: d.scrollTop, bar: d.offsetWidth - d.clientWidth, x: frame.right - 7, y: frame.top + d.clientHeight - 8 };
+      });
+      try {
+        await page.evaluate((c) => { window.__aoHolds([]); window.__aoHold("fx-islas", "pages", "", { toolInput: { command: c } }); }, command);
+        await sleep(100);
+        await page.clock.runFor(1000);
+        const seen = new Set();
+        const next = async () => { const o = await look(); o.lines.forEach((n) => seen.add(n)); return o; };
+        for (const width of [640, 1000, size[0]]) {
+          await page.setViewportSize({ width, height: size[1] });
+          await sleep(100);
+          const { apart } = await look();
+          expect(apart < 1, `${where}, ancho ${width}: el pie se corre ${apart} px del cuadro`);
+        }
+        await page.clock.runFor(1000);
+        let o = await next(), steps = 0;
+        expect(!o.on && !o.top && seen.size > 1 && seen.size < 60, `${where}, al llegar: ${JSON.stringify(o)}`);
+        expect(way !== "bar" || o.bar >= 8, `${where}: el navegador no dibuja la barra`);
+        await page.locator(way === "foot" ? "[data-fid^='perm-reject:']" : ".voxel-dialog--wait").focus();
+        for (; steps < 30 && !o.on; steps++) {
+          const was = o.top;
+          if (way === "bar") await page.mouse.click(o.x, o.y); else await page.keyboard.press(way === "foot" ? "PageDown" : way);
+          await sleep(300); // it scrolls little by little
+          await page.clock.runFor(20);
+          o = await next();
+          const last = Math.max(...seen);
+          expect(seen.size === last + 1, `${where}: saltó ${Array.from({ length: last }, (_, i) => i + 1).filter((n) => !seen.has(n - 1)).slice(0, 8)}`);
+          if (way === "bar" && o.top === was) break; // the thumb is under the pointer: there is no more bar to click
+        }
+        expect(steps >= 3 && (way === "bar" ? seen.size > 40 : o.on), `${where}: ${steps} pasos, ${seen.size} líneas, ${o.on}`);
+        expect(!o.on || seen.size === 60, `${where}: se puede aprobar con ${seen.size} líneas vistas`);
+        // the wheel over the buttons scrolls the text too
+        const button = await page.locator("[data-fid^='perm-reject:']").boundingBox();
+        await page.mouse.move(button.x + 5, button.y + 5);
+        await page.mouse.wheel(0, -200);
+        await sleep(300);
+        expect((await look()).top < o.top, `${where}: la rueda sobre los botones no hace nada`);
+        expect(!errors.length, errors.join("; "));
+        notes.push(`${where}: ${steps} pasos`);
+      } finally { await context.close(); }
+    }
+    return notes.join(", ");
+  },
+  async "perm.tiny"(browser) {
+    // ADR 0046: with no room for three lines nothing counts as read, and it says so; the other two buttons go on
+    const { context, page, errors } = await taskPage(browser, "permisos", { at: 1000, size: [900, 600] });
+    const look = () => page.evaluate(() => {
+      const d = document.querySelector(".voxel-dialog--wait"), hint = d.querySelector(".wread"), [a, r, c] = d.querySelectorAll(".wfoot button"), box = hint.getBoundingClientRect();
+      const top = (e) => { const b = e.getBoundingClientRect(); return e.contains(document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2)); };
+      return { on: !a.disabled, others: !r.disabled && !c.disabled && top(r) && top(c), why: hint.hidden || box.top < 0 || box.bottom > innerHeight ? null : hint.textContent, room: d.clientHeight };
+    });
+    const resize = async (width, height) => { await page.setViewportSize({ width, height }); await sleep(200); await page.clock.runFor(1000); };
+    const end = async () => { await page.evaluate(() => { document.querySelector(".voxel-dialog--wait").scrollTop = 99999; }); await sleep(150); await page.clock.runFor(50); };
+    const TINY = "Agrandá la ventana para leerlo y aprobar", READ = "Bajá hasta el final para aprobar";
+    try {
+      await page.evaluate((c) => { window.__aoHolds([]); window.__aoHold("fx-islas", "tiny", "", { toolInput: { command: c } }); }, Array.from({ length: 30 }, (_, i) => `echo paso-${i + 1}`).join("\n"));
+      await resize(900, 200);
+      let o = await look();
+      expect(o.room < 54 && !o.on && o.others && o.why === TINY, `al llegar: ${JSON.stringify(o)}`);
+      await end();
+      o = await look();
+      expect(!o.on && o.others && o.why === TINY, `al final: ${JSON.stringify(o)}`);
+      await resize(900, 600); // what went by with no room is still to be read
+      o = await look();
+      expect(!o.on && o.others && o.why === READ, `más grande: ${JSON.stringify(o)}`);
+      await end();
+      o = await look();
+      expect(o.on && o.why === null, `leído: ${JSON.stringify(o)}`);
+      await page.evaluate(() => { window.__aoHolds([]); window.__aoHold("fx-islas", "tiny-2", "rm -rf demo"); });
+      await resize(900, 200);
+      await page.click("[data-fid^='perm-reject:']");
+      await page.clock.runFor(50);
+      const sent = (await sentOf(page, "control_decide")).map((a) => `${a.holdId}:${a.allow}`).join();
+      expect(sent === "tiny-2:false", `no se pudo rechazar: ${sent}`);
+      expect(!errors.length, errors.join("; "));
+    } finally { await context.close(); }
+  },
+  async "perm.notice"(browser) {
+    // ADR 0046: opened from a notice, the focus goes to the request without scrolling: that is not reading it
+    for (const size of [[900, 600], [1280, 800]]) {
+      const { context, page, errors } = await taskPage(browser, "permisos", { at: 1000, size });
+      try {
+        for (const [name, over] of Object.entries({
+          comando: { toolInput: { command: Array.from({ length: 60 }, (_, i) => `echo paso-${i + 1}`).join("\n") } },
+          descripción: { toolInput: { command: "npm test", description: "Texto inventado para la prueba. ".repeat(60) } },
+        })) {
+          await page.evaluate(([i, o]) => { window.__aoHolds([]); window.__aoHold("fx-islas", i, "", o); }, [name, over]);
+          await page.clock.runFor(1000);
+          await page.evaluate(() => window.__aoNotify("fx-islas"));
+          await sleep(300);
+          await page.clock.runFor(1000);
+          const o = await page.evaluate(() => {
+            const d = document.querySelector(".voxel-dialog--wait");
+            return { top: d.scrollTop, more: d.scrollHeight - d.clientHeight, on: !d.querySelector(".btn--primary").disabled, focus: d.contains(document.activeElement) ? document.activeElement.dataset.fid?.split(":")[0] ?? "dialog" : null };
+          });
+          expect(!o.top && !o.on && o.focus && o.more > 40, `${size.join("x")} ${name}: ${JSON.stringify(o)}`);
+        }
+        expect(!errors.length, errors.join("; "));
+      } finally { await context.close(); }
+    }
+  },
   async "perm.foot"(browser) {
     // the buttons stay at the foot whatever is scrolled: when that foot itself moves they wait their 700 ms, read or not
     const { context, page, errors } = await projectPage(browser, "lista", { size: [900, 600] });
@@ -2725,7 +2845,10 @@ try {
     if (only && !only.split(",").includes(name)) continue;
     // one browser per case: a long run of WebGL contexts can crash the renderer of the shared one
     for (let attempt = 1; ; attempt++) {
-      const browser = await playwright.chromium.launch(GPU_CASES.has(name) || process.env.TEST_CARD_GPU === "1" ? GPU : undefined);
+      const browser = await playwright.chromium.launch({
+        ...((GPU_CASES.has(name) || process.env.TEST_CARD_GPU === "1") && GPU),
+        ...(name === "perm.pages" && { ignoreDefaultArgs: ["--hide-scrollbars"] }), // the bar takes room, as in the app
+      });
       try {
         const note = await run(browser);
         console.log(`CHECK ${name} ok${note ? ` (${note})` : ""}`);

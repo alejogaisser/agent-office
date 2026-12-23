@@ -51,6 +51,16 @@ const SENT_KEEP_MS = 10_000;
 
 /** ADR 0046: why «Aprobar» is off while some of the request was not in sight. */
 const READ_HINT = "Bajá hasta el final para aprobar";
+/** The same in a window with no room for the text: going to the end there shows nothing. */
+const TINY_HINT = "Agrandá la ventana para leerlo y aprobar";
+/** Three lines of a command, in px: with less of the request in sight at once, nothing counts as read. */
+const READ_MIN = 54;
+
+/** The border that the foot of `dialog` lies on gets its height, with the reason over it: what scrolls ends where they begin. */
+function fitFoot(dialog: HTMLElement, foot: HTMLElement): void {
+  const tall = foot.offsetHeight + (foot.querySelector<HTMLElement>(".wread:not([hidden])")?.offsetHeight ?? 0);
+  if (dialog.style.getPropertyValue("--foot") !== `${tall}px`) dialog.style.setProperty("--foot", `${tall}px`);
+}
 
 /** The one sentence a read-only card shows. The first four of the second block come from the host. */
 export const RO_TEXT: Record<RoReason, string> = {
@@ -334,24 +344,34 @@ export class ControlUi {
    * and says why. What goes after its text (the countdown and «Ver detalle») does not count.
    */
   syncRead(root: ParentNode): void {
-    const card = root.querySelector<HTMLElement>("div.wperm");
-    const foot = card?.querySelector<HTMLElement>(".wfoot");
-    if (!card || !foot) return;
+    const foot = root.querySelector<HTMLElement>(".wfoot");
+    const dialog = foot?.closest<HTMLElement>(".voxel-dialog--wait");
+    if (!foot || !dialog) return;
+    const card = foot.closest<HTMLElement>("div.wperm");
+    if (!card) return fitFoot(dialog, foot); // one that can only be read here
     const approve = foot.querySelector<HTMLButtonElement>(".btn--primary")!;
-    const dialog = card.closest<HTMLElement>(".voxel-dialog--wait");
+    const hint = foot.querySelector<HTMLElement>(".wread")!;
+    const sending = card.dataset.sending === "true";
     const key = card.dataset.read!;
     const size = `${window.innerWidth}x${window.innerHeight}`;
     const was = this.read.get(key);
     if (was === undefined || (was !== null && was !== size)) {
+      hint.hidden = sending;
+      fitFoot(dialog, foot);
+      const tiny = dialog.clientHeight < READ_MIN;
+      if (!tiny && hint.textContent === TINY_HINT) dialog.scrollTop = 0; // what went by with no room is still to be read
       const end = foot.previousElementSibling!.getBoundingClientRect().bottom;
-      if (end > foot.getBoundingClientRect().top + 1) this.read.delete(key);
-      else this.read.set(key, (dialog?.scrollTop ?? 0) > 0 ? null : size);
+      if (tiny || end > foot.getBoundingClientRect().top + 1) this.read.delete(key);
+      else this.read.set(key, dialog.scrollTop > 0 ? null : size);
+      const why = tiny ? TINY_HINT : READ_HINT;
+      if (hint.textContent !== why) hint.textContent = why;
     }
-    const read = this.read.has(key), sending = card.dataset.sending === "true";
-    foot.querySelector<HTMLElement>(".wread")!.hidden = read || sending;
+    const read = this.read.has(key);
+    hint.hidden = read || sending;
+    fitFoot(dialog, foot);
     const off = !read || sending;
     // a button that is off drops the focus: in the dialog, the keys go on with the text
-    if (off && !approve.disabled && document.activeElement === approve) dialog?.focus({ preventScroll: true });
+    if (off && !approve.disabled && document.activeElement === approve) dialog.focus({ preventScroll: true });
     approve.disabled = off;
   }
 

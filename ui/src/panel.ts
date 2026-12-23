@@ -19,6 +19,21 @@ export interface PanelHandlers {
 
 const CMD_HINT_CHARS = 120;
 
+/** The foot of a permission is out of what scrolls: the wheel over it and the keys on its buttons go on to `dialog`. */
+function scrollFrom(foot: HTMLElement, dialog: HTMLElement): void {
+  foot.addEventListener("wheel", (e) => {
+    if (!e.ctrlKey) dialog.scrollTop += e.deltaY;
+  }, { passive: true });
+  foot.addEventListener("keydown", (e) => {
+    if (e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
+    const page = dialog.clientHeight * 0.875; // as the browser does
+    const by = { ArrowDown: 40, ArrowUp: -40, PageDown: page, PageUp: -page, Home: -dialog.scrollHeight, End: dialog.scrollHeight }[e.key];
+    if (by === undefined) return;
+    e.preventDefault();
+    dialog.scrollTop += by;
+  });
+}
+
 interface Banner {
   id: string;
   result: Exclude<FocusResult, "focused">;
@@ -126,7 +141,7 @@ export class Panel {
   /** Puts focus on the first control of the dialog's options (a notification was clicked). */
   focusChoices(): void {
     const first = this.choicesHost?.querySelector<HTMLElement>("button, [data-fid], input, select, textarea");
-    first?.focus();
+    first?.focus({ preventScroll: true }); // going to a control further down is not reading what comes before it
   }
 
   render(): void {
@@ -180,6 +195,8 @@ export class Panel {
       this.dialog = dialog;
       dialog?.addEventListener("scroll", () => this.fitHints(), { passive: true });
     }
+    const foot = host.querySelector<HTMLElement>(".wfoot");
+    if (dialog && foot) scrollFrom(foot, dialog);
     this.fitHints();
     if (focusId) host.querySelector<HTMLElement>(`[data-fid="${CSS.escape(focusId)}"]`)?.focus();
   }

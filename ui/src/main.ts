@@ -310,7 +310,7 @@ function syncDialog(force = false): void {
   // a tool that does not answer from the app gets the question, without buttons
   chat.setWait(dialog, dialog && waiting && informs(waiting, "answers") ? (host) => panel.renderChoices(host, dialog.sessionId) : () => {}, request, news);
   sizes.disconnect();
-  for (const e of document.querySelectorAll(".voxel-dialog--wait, .voxel-dialog--wait > .voxel-dialog__body, .voxel-dialog--wait .wfoot")) sizes.observe(e);
+  for (const e of document.querySelectorAll(".voxel-dialog--wait, .voxel-dialog--wait > .voxel-dialog__body, .voxel-dialog--wait .wfoot, .voxel-dialog--wait .wfoot > button")) sizes.observe(e);
   syncButtons();
 }
 
