@@ -8,6 +8,7 @@ import {
   FIELD_OF_VIEW, fitPerspective, hitIsland, islandBounds, islandBox, keepCameraClear, MAX_DISTANCE, MAX_ELEVATION,
   MIN_DISTANCE, MIN_ELEVATION, OVERVIEW_DIRECTION, type CameraPose,
 } from "./voxel-camera";
+import "./labels.css";
 import type { IslandModel, WorldModel } from "../view-models";
 import type { CreateWorld, RelayEvent, TravelDir, WorldApi } from "../world-api";
 import { createVoxelBeam, type VoxelBeamStrip } from "./voxel-beam";
@@ -650,7 +651,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
 
   // N2: a click without drag on an island or on its sign reports the island (the island card opens). Left button only,
   // no modifiers, at most PICK_SLOP px from the press: the right button and Shift+drag belong to the pan, a drag to the orbit.
-  const pickListeners: Array<(islandId: string) => void> = [];
+  const pickListeners: Array<(islandId: string, personId: string | null) => void> = [];
   const pickRay = new Raycaster();
   let pressed: { x: number; y: number } | null = null;
 
@@ -691,7 +692,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     if (!down || trip || pickListeners.length === 0 || event.button !== 0 || event.shiftKey || event.ctrlKey || event.metaKey) return;
     if (Math.hypot(event.clientX - down.x, event.clientY - down.y) > PICK_SLOP) return;
     const id = pickIslandAt(event.clientX, event.clientY);
-    if (id !== null) for (const cb of pickListeners) cb(id);
+    if (id !== null) for (const cb of pickListeners) cb(id, null);
   });
 
   function cancelFollow(): void {

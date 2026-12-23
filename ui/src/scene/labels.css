@@ -1,0 +1,36 @@
+/* The signs of the islands (scene/index.ts draws them). */
+
+.voxel-label {
+  position: absolute;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 0 6px;
+  width: max-content;
+  max-width: min(240px, 33vw);
+  padding: 5px 8px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--text);
+  font: 400 12px/16px var(--mono);
+  overflow-wrap: anywhere;
+}
+
+.voxel-label-meta {
+  grid-column: 2;
+  color: var(--text-2);
+  font-size: 11px;
+  white-space: pre-line; /* the model goes on a line of its own (view-models.ts), so it is never split */
+}
+
+.voxel-label-mark {
+  grid-row: 1;
+  grid-column: 1;
+  color: var(--voxel-wait);
+}
+
+.voxel-label[data-mark="work"] .voxel-label-mark { color: var(--accent-strong); }
+.voxel-label[data-mark="done"] .voxel-label-mark { color: var(--text); }
+.voxel-label[data-main="true"] {
+  max-width: min(336px, 43vw);
+  font-size: 14px;
+}

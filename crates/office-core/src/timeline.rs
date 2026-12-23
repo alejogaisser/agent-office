@@ -26,7 +26,7 @@ pub struct Timeline {
     /// Bumps with every entry pushed.
     pub rev: u64,
     dropped: bool,
-    reported: HashSet<String>,
+    reported: HashSet<(String, u32)>,
 }
 
 impl Timeline {
@@ -68,16 +68,16 @@ impl Timeline {
         }
     }
 
-    /// False when this key already produced a report.
-    pub fn mark_reported(&mut self, key: &str) -> bool {
-        if self.reported.contains(key) {
+    /// False when this round of this launch already produced a report.
+    pub fn mark_reported(&mut self, key: &str, round: u32) -> bool {
+        let key = (truncate(key, MAX_STR), round);
+        if self.reported.contains(&key) {
             return false;
         }
         if self.reported.len() >= REPORTED_CAP {
             self.reported.clear();
         }
-        self.reported.insert(truncate(key, MAX_STR));
-        true
+        self.reported.insert(key)
     }
 
     /// Builds the view: newest first, file paths relative to `cwd`, labels resolved

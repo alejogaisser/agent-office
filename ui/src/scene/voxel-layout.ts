@@ -391,7 +391,7 @@ export function hubModels(main: IslandModel, islands: IslandModel[]): IslandMode
   return [...teams].map(([team, children]): IslandModel => ({
     agentId: hubId(team), parentId: main.agentId, roleKey: "", name: "",
     mark: children.every((child) => child.mark === "done") ? "done" : "wait",
-    statusText: "", timeText: "", tokensText: "", startedAt: Math.min(...children.map((child) => child.startedAt)), team,
+    statusText: "", timeText: "", tokensText: "", startedAt: Math.min(...children.map((child) => child.startedAt)), team, people: [],
   })).sort((a, b) => a.startedAt - b.startedAt || (a.team! < b.team! ? -1 : a.team! > b.team! ? 1 : 0));
 }
 

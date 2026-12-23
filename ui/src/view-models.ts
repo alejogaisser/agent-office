@@ -81,6 +81,21 @@ function agentStatus(a: Activity): string {
 // Every text here is a template filled with real numbers; nothing is copied from a transcript.
 // ---------------------------------------------------------------------------------------------
 
+/** ADR 0041: one agent of an island. */
+export interface PersonModel {
+  /** The agent's id, with the session prefix of task-place.ts; never shown. */
+  id: string;
+  mark: Mark;
+  statusText: string;
+  /** What the agent is called (`calledName`), ready to be drawn. */
+  name: string;
+  /** What tells it from the others of its role: the title its session gave it. Null without one, or when `name` says it. */
+  title: string | null;
+  /** Null: «sin dato de modelo». */
+  model: string | null;
+  startedAt: number;
+}
+
 export interface IslandModel {
   agentId: string;
   parentId: string | null;
@@ -93,6 +108,8 @@ export interface IslandModel {
   startedAt: number;
   /** N1: team from the core (`role.team`); null on Main. */
   team: string | null;
+  /** One per agent, by (startedAt, id). Main's island has one and a team hub none. */
+  people: PersonModel[];
 }
 
 export interface WorldModel {
@@ -201,6 +218,8 @@ export interface WaitDialog {
   text: string;
   /** Several sessions share the task: `speaker` starts by which one asks, and stays on one line so the buttons do not move. */
   several?: boolean;
+  /** ADR 0046: the first line of the dialog, before who asks; main.ts sets it. */
+  notice?: string;
 }
 
 /** `17 m`, `1 h 12 m`, `2 d 3 h`; `recién` under a minute. Compact form for the corner, the island signs and the hotbar. */
@@ -379,6 +398,20 @@ function agentOf(s: SessionView, id: string | null | undefined): AgentView | und
   return id ? s.agents.find((a) => a.id === id) : undefined;
 }
 
+function personOf(s: SessionView, a: AgentView, others: readonly string[]): PersonModel {
+  const model = shortModel(a.model);
+  const called = calledName(a, toolLabel(s), others);
+  const title = titleOf(a);
+  return {
+    id: a.id,
+    ...stateOf(s, markOf(a.activity), a.activity),
+    name: clipLabel(called, NAME_MAX),
+    title: title !== null && title !== called && !isTaken(title, [toolLabel(s), ...others]) ? title : null,
+    model: model && clip(model, MODEL_MAX),
+    startedAt: a.startedAt,
+  };
+}
+
 /** What a sign says instead of the time and the tokens of an agent that the core never read. */
 const UNREAD_TIME = "sin leer";
 const UNREAD_TOKENS = "sin datos";
@@ -419,6 +452,7 @@ function islandOf(s: SessionView, a: AgentView, now: number): IslandModel {
     tokensText: lost ? UNREAD_TOKENS : countsShort(s, a) ? atLeast(tokens) : tokens,
     startedAt: a.startedAt,
     team: a.id === "main" ? null : (a.role.team ?? "general"),
+    people: [personOf(s, a, [])],
   };
 }
 
@@ -514,6 +548,7 @@ function roleIsland(s: SessionView, key: string, group: AgentView[], rt: RoleTot
     tokensText: model ? `${tokensText}\n${model}` : tokensText,
     startedAt: Math.min(...group.map((a) => a.startedAt)),
     team: rep.role.team ?? "general",
+    people: group.map((a) => personOf(s, a, others)).sort((a, b) => a.startedAt - b.startedAt || a.id.localeCompare(b.id)),
   };
 }
 
@@ -525,6 +560,7 @@ export function worldModel(s: SessionView, now: number, others: readonly string[
     : {
         agentId: "main", parentId: null, roleKey: "main", name: toolLabel(s), ...stateOf(s, "wait", "sleeping"),
         timeText: clock(now - s.startedAt), tokensText: tokensOf(s, 0), startedAt: s.startedAt, team: null,
+        people: [{ id: "main", ...stateOf(s, "wait", "sleeping"), name: toolLabel(s), title: null, model: null, startedAt: s.startedAt }],
       };
   const groups = new Map<string, AgentView[]>();
   for (const a of s.agents) {
@@ -845,7 +881,7 @@ const CORE_LABELS: Readonly<Record<string, string>> = {
   tester: "Test engineer",
   "software-test-engineer": "Test engineer",
   "software-code-reviewer": "Code reviewer",
-  "software-security-reviewer": "Security",
+  "software-security-reviewer": "Security reviewer",
   "software-performance-reviewer": "Performance",
   "software-db-engineer": "DB engineer",
   "software-devops": "DevOps",
@@ -1029,6 +1065,8 @@ export function chatLine(ev: StoryEvent, s: SessionView, others: readonly string
   const voiceFor = (id: string): VoiceKey => voiceOf(agentOf(s, id)?.role.key ?? (id === "main" ? "main" : "subagent"));
   let speakerAgentId: string;
   let body: string;
+  /** The line already names who did it: the speaker is not put before it. */
+  let whole = false;
   switch (ev.kind) {
     case "delegated": {
       speakerAgentId = ev.fromAgentId;
@@ -1053,6 +1091,24 @@ export function chatLine(ev: StoryEvent, s: SessionView, others: readonly string
       // not read whole: the span since its start is not its time of work, or is not known at all
       const whole = !(informs(s, "tokens") && agentOf(s, ev.fromAgentId)?.tokens.partial);
       body = ev.workedMs != null && whole ? `${head} ${fill(tail, { d: humanDur(ev.workedMs) })}` : head;
+      break;
+    }
+    case "messaged": {
+      speakerAgentId = ev.fromAgentId;
+      // ADR 0042: the event has ids only. What is said are the names of the screen, never anything that was written.
+      const called = (id: string): string => (id === "main" ? "Main" : name(id, "un agente que ya no está"));
+      const to = agentOf(s, ev.toAgentId);
+      const title = to ? titleOf(to) : null;
+      const whom = called(ev.toAgentId) + (title !== null && title !== called(ev.toAgentId) ? ` (${title})` : "");
+      const from = called(ev.fromAgentId);
+      body = `${from[0]!.toUpperCase()}${from.slice(1)} ${ev.fromAgentId === "main" ? "le volvió a escribir a" : "le escribió a"} ${whom}.`;
+      // ADR 0043: a guess, and it says so
+      if (ev.afterAgentIds.length > 0) {
+        const sources = [...new Set(ev.afterAgentIds.map(called))];
+        const list = sources.length > 1 ? `${sources.slice(0, -1).join(", ")} y ${sources.at(-1)}` : sources[0];
+        body += ` ${ev.afterAgentIds.length > 1 ? "Le llegaron los reportes de" : "Le llegó el reporte de"} ${list} (deducido).`;
+      }
+      whole = true;
       break;
     }
     case "milestone": {
@@ -1093,7 +1149,7 @@ export function chatLine(ev: StoryEvent, s: SessionView, others: readonly string
     speakerAgentId,
     roleKey: agentOf(s, speakerAgentId)?.role.key ?? (speakerAgentId === "main" ? "main" : "subagent"),
     speaker: name(speakerAgentId),
-    text: `${name(speakerAgentId)}: ${body}`,
+    text: whole ? body : `${name(speakerAgentId)}: ${body}`,
     time: hhmm(ev.atMs),
     live: true,
   };

@@ -270,6 +270,10 @@ function dimmed<T extends { mark: Mark; statusText: string }>(t: Task, s: Sessio
   return { ...x, mark: "done", statusText: "Sesión cerrada" };
 }
 
+/** An island of one session of the task: its persons take the prefix of that session, and are dimmed with it. */
+const inTask = (t: Task, s: SessionView, island: IslandModel): IslandModel =>
+  dimmed(t, s, { ...island, people: island.people.map((p) => dimmed(t, s, { ...p, id: islandId(t, s.id, p.id) })) });
+
 /** Where the island of a launched session hangs: its launcher, or the Main of that session once the agent is gone. */
 function launcherIsland(t: Task, s: SessionView, worlds: ReadonlyMap<string, WorldModel>): string {
   const by = s.launchedBy;
@@ -293,7 +297,7 @@ export function taskWorld(t: Task, now: number): WorldModel {
       const main = s.agents.find((a) => a.id === "main");
       // on the line of the model: a longer first line would wrap, and a tall sign finds no room next to the corner
       const last = [shortModel(main?.model), sessionTag(t, s, now)].filter(Boolean).join(" · ");
-      islands.push(dimmed(t, s, {
+      islands.push(inTask(t, s, {
         ...w.main,
         agentId: islandId(t, s.id, "main"),
         parentId: launched ? launcherIsland(t, s, worlds) : "main",
@@ -303,7 +307,7 @@ export function taskWorld(t: Task, now: number): WorldModel {
       }));
     }
     for (const i of w.islands) {
-      islands.push(dimmed(t, s, { ...i, agentId: islandId(t, s.id, i.agentId), parentId: islandId(t, s.id, i.parentId ?? "main") }));
+      islands.push(inTask(t, s, { ...i, agentId: islandId(t, s.id, i.agentId), parentId: islandId(t, s.id, i.parentId ?? "main") }));
     }
   }
   const [name] = taskNames([t]).values();
@@ -316,7 +320,7 @@ export function taskWorld(t: Task, now: number): WorldModel {
     title: name!.title,
     elapsedText: mark ? `${base.elapsedText} · ${mark}` : base.elapsedText,
     stage: worlds.get(t.holder.id)!.stage,
-    main: dimmed(t, t.center, base.main),
+    main: inTask(t, t.center, base.main),
     islands,
     archived: [...worlds.values()].reduce((n, w) => n + w.archived, 0),
     activeAgentId: working ? islandId(t, working.id, worlds.get(working.id)!.activeAgentId!) : null,

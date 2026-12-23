@@ -250,6 +250,7 @@ export interface PersonModel {
   id: string;            // id del agente, con el prefijo de sesión de task-place.ts; nunca se muestra
   mark: Mark; statusText: string;
   name: string;          // calledName, ya saneado
+  title: string | null;  // el título que le dio su sesión, lo que distingue a dos del mismo rol
   model: string | null;  // null: «sin dato de modelo»
   startedAt: number;
 }

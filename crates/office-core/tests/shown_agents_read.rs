@@ -1,4 +1,5 @@
-//! Every finished subagent the snapshot shows was read: it has its model, tokens and time.
+//! Which finished subagents are read whole at startup: the newest ones, up to `max_done_shown`. The rest are seen too,
+//! without their tokens (ADR 0041).
 //! Synthetic transcripts in temp dirs only.
 use office_core::{Activity, Config, Office, ProcessProbe, SessionView};
 use serde_json::json;
@@ -121,17 +122,29 @@ fn session(office: &Office) -> SessionView {
     office.snapshot().sessions.into_iter().find(|s| s.id == "s1").expect("session s1")
 }
 
-/// The ids of the subagents shown, in order of id.
-fn shown(s: &SessionView) -> Vec<&str> {
-    let mut ids: Vec<&str> = s.agents.iter().map(|a| a.id.as_str()).filter(|id| *id != "main").collect();
+/// An answer that goes on, without tokens.
+fn step(ts: i64, id: &str) -> String {
+    json!({"type":"assistant","timestamp":iso(ts),"message":{"id":id,"model":MODEL,"stop_reason":null,"content":[]}}).to_string()
+}
+
+/// The ids of the subagents with tokens, or without them, in order of id.
+fn with_tokens(s: &SessionView, some: bool) -> Vec<&str> {
+    let subs = s.agents.iter().filter(|a| a.id != "main" && (a.counted_tenths > 0) == some);
+    let mut ids: Vec<&str> = subs.map(|a| a.id.as_str()).collect();
     ids.sort_unstable();
     ids
 }
 
-/// The subagents shown without model or tokens: the ones nobody read.
+fn read(s: &SessionView) -> Vec<&str> {
+    with_tokens(s, true)
+}
+
 fn unread(s: &SessionView) -> Vec<&str> {
-    let subs = s.agents.iter().filter(|a| a.id != "main");
-    subs.filter(|a| a.model.is_none() || a.counted_tenths == 0).map(|a| a.id.as_str()).collect()
+    with_tokens(s, false)
+}
+
+fn activity(s: &SessionView, id: &str) -> Activity {
+    s.agents.iter().find(|a| a.id == id).unwrap().activity
 }
 
 /// Three long transcripts take almost all the startup budget; the short, older ones must still be read.
@@ -161,9 +174,9 @@ fn short_finished_subs_are_read_after_long_ones() {
     assert_eq!(role.counted_tenths, 30_000, "and its tokens");
 }
 
-/// The subagents read at startup are the ones shown, also when one finished, was resumed and finished again.
+/// The newest ones are read, also when one finished, was resumed and finished again.
 #[test]
-fn shown_finished_subs_are_the_ones_read_when_one_was_resumed() {
+fn the_newest_finished_subs_are_read_when_one_was_resumed() {
     let real = now_ms();
     let env = Env::new(real);
     let at = |hours: i64| (real - hours * HOUR - 5 * MIN, real - hours * HOUR);
@@ -171,13 +184,13 @@ fn shown_finished_subs_are_the_ones_read_when_one_was_resumed() {
     env.sub("middle", TESTER, 2 * KIB, &[at(2)]);
     env.sub("oldest", REVIEWER, 2 * KIB, &[at(3)]);
     let s = env.scan(real, 64 * KIB, 2);
-    assert_eq!(s.archived_done, 1);
-    assert_eq!(unread(&s), Vec::<&str>::new(), "shown, but never read");
+    assert_eq!((read(&s), unread(&s)), (vec!["middle", "resumed"], vec!["oldest"]));
+    assert_eq!(s.archived_done, 0);
 }
 
-/// Files with the same time are read and shown in the same order: by id.
+/// Files with the same time are read in order of id.
 #[test]
-fn shown_finished_subs_are_the_ones_read_when_their_times_tie() {
+fn finished_subs_are_read_by_id_when_their_times_tie() {
     let real = now_ms();
     let env = Env::new(real);
     let end = real - 2 * HOUR;
@@ -186,13 +199,12 @@ fn shown_finished_subs_are_the_ones_read_when_their_times_tie() {
         set_mtime(&env.sub_path(id), end);
     }
     let s = env.scan(real, 64 * KIB, 2);
-    assert_eq!(shown(&s), ["a", "b"]);
-    assert_eq!(unread(&s), Vec::<&str>::new(), "shown, but never read");
+    assert_eq!((read(&s), unread(&s)), (vec!["a", "b"], vec!["c", "d"]));
 }
 
 /// A transcript that cannot be opened leaves its place to the next one.
 #[test]
-fn a_transcript_that_cannot_be_opened_is_not_shown_before_the_read_ones() {
+fn a_transcript_that_cannot_be_opened_does_not_take_the_place_of_another() {
     let real = now_ms();
     let env = Env::new(real);
     let at = |hours: i64| (real - hours * HOUR - 5 * MIN, real - hours * HOUR);
@@ -207,11 +219,11 @@ fn a_transcript_that_cannot_be_opened_is_not_shown_before_the_read_ones() {
     };
     let s = env.scan(real, 64 * KIB, 2);
     #[cfg(windows)]
-    assert_eq!(shown(&s), ["middle", "oldest"]);
-    assert_eq!(unread(&s), Vec::<&str>::new(), "shown, but never read");
+    assert_eq!((read(&s), unread(&s)), (vec!["middle", "oldest"], vec!["newest"]));
+    assert_eq!(read(&s).len(), 2);
 }
 
-/// After startup, the one that finishes live is shown and the oldest one leaves.
+/// After startup, the one that finishes live is seen and nobody leaves.
 #[test]
 fn a_sub_that_finishes_live_is_shown() {
     let real = now_ms();
@@ -221,18 +233,17 @@ fn a_sub_that_finishes_live_is_shown() {
         env.sub(id, CODER, 2 * KIB, &[at(hours)]);
     }
     let mut office = env.office(real, 64 * KIB, 2);
-    assert_eq!(shown(&session(&office)), ["first", "second"]);
+    assert_eq!(read(&session(&office)), ["first", "second"]);
 
     env.sub("live", TESTER, 2 * KIB, &[(real, real + MIN)]);
     office.on_paths_changed(&[env.sub_path("live")], real + MIN);
     let s = session(&office);
-    assert_eq!(shown(&s), ["first", "live"]);
-    assert_eq!(unread(&s), Vec::<&str>::new(), "shown, but never read");
+    assert_eq!((read(&s), unread(&s)), (vec!["first", "live", "second"], vec!["archived"]));
 }
 
-/// Main writes again to one that was archived at startup: it is seen working and also when it finishes.
+/// Main writes again to one that was not read at startup: it is seen working and also when it finishes.
 #[test]
-fn an_archived_sub_resumed_live_is_shown_working_and_finished() {
+fn an_unread_sub_resumed_live_is_shown_working_and_finished() {
     let real = now_ms();
     let env = Env::new(real);
     for i in 1..=8 {
@@ -252,8 +263,7 @@ fn an_archived_sub_resumed_live_is_shown_working_and_finished() {
 
     let mut office = env.office(real, 64 * KIB, 8);
     let s = session(&office);
-    assert_eq!((shown(&s).len(), s.archived_done), (8, 1));
-    assert!(!shown(&s).contains(&"archived"));
+    assert_eq!((read(&s).len(), unread(&s)), (8, vec!["archived"]));
     let path = env.sub_path("archived");
     let mut write = |line: String, at: i64| {
         use std::io::Write;
@@ -267,22 +277,22 @@ fn an_archived_sub_resumed_live_is_shown_working_and_finished() {
 
     // a line without a time is not work
     let (s, _) = write(json!({"type":"custom-title","customTitle":"x"}).to_string(), real + 1);
-    assert!(!shown(&s).contains(&"archived"));
+    assert_eq!(activity(&s, "archived"), Activity::Done);
 
-    let (s, delta) = write(prompt(real + MIN), real + MIN);
-    let a = s.agents.iter().find(|a| a.id == "archived").expect("shown while it works");
-    assert_eq!(a.activity, Activity::Thinking);
-    assert_eq!((shown(&s).len(), s.archived_done), (9, 0), "the eight finished ones stay");
+    // ADR 0042: the message alone is not work either, its answer is
+    let (s, _) = write(prompt(real + MIN), real + MIN);
+    assert_eq!(activity(&s, "archived"), Activity::Done);
+    let (s, delta) = write(step(real + 2 * MIN, "m_step"), real + 2 * MIN);
+    assert_eq!(activity(&s, "archived"), Activity::Thinking);
     assert!(delta.story.is_empty() && delta.reports.is_empty() && delta.spawned.is_empty(), "nothing old is news");
 
     let (s, delta) = write(answer(real + 3 * MIN, "m_again"), real + 3 * MIN);
-    let a = s.agents.iter().find(|a| a.id == "archived").expect("shown when it finishes");
+    let a = s.agents.iter().find(|a| a.id == "archived").unwrap();
     assert_eq!(a.activity, Activity::Done);
-    assert_eq!(a.started_at, real + MIN, "since it was resumed");
+    assert_eq!((a.started_at, a.round_started_at), (end - 5 * MIN, Some(real + MIN)), "its start does not move");
     assert_eq!(a.counted_tenths, 15_000, "only what it spent now");
     assert!(a.tokens.partial, "what it did before was not read");
-    assert_eq!(s.archived_done, 1);
-    assert!(!shown(&s).contains(&"s8"), "the oldest one leaves");
+    assert_eq!(s.agents.len(), 10, "nobody leaves");
     assert!(delta.story.iter().all(|e| e.at_ms > real) && delta.reports.is_empty(), "nothing old is news");
     let role = s.role_totals.iter().find(|r| r.key == REVIEWER).expect("role total");
     assert_eq!((role.calls, role.done_worked_ms), (1, 2 * MIN), "its new turn, without the nine hours of the gap");
@@ -291,7 +301,6 @@ fn an_archived_sub_resumed_live_is_shown_working_and_finished() {
     // Main moving on does not finish it again nor count it twice
     office.on_paths_changed(&[main], real + 4 * MIN);
     let s = session(&office);
-    assert!(shown(&s).contains(&"archived"));
     let role = s.role_totals.iter().find(|r| r.key == REVIEWER).expect("role total");
     assert_eq!(role.done_worked_ms, 2 * MIN);
 }
@@ -308,8 +317,8 @@ fn write_live(env: &Env, office: &mut Office, id: &str, lines: &[String], at: i6
     session(office)
 }
 
-/// One finished subagent is shown and an older one («old», nine hours ago) is archived without being read.
-fn one_archived(real: i64) -> (Env, Office) {
+/// One finished subagent is read and an older one («old», nine hours ago) is not.
+fn one_unread(real: i64) -> (Env, Office) {
     let env = Env::new(real);
     env.sub("recent", CODER, 2 * KIB, &[(real - 6 * HOUR, real - 5 * HOUR)]);
     env.sub("old", REVIEWER, 2 * KIB, &[(real - 10 * HOUR, real - 9 * HOUR)]);
@@ -317,9 +326,9 @@ fn one_archived(real: i64) -> (Env, Office) {
     (env, office)
 }
 
-/// Whatever the number of long transcripts, the ones shown were read.
+/// Whatever the number of long transcripts, as many as there are places for are read, and all are seen.
 #[test]
-fn every_number_of_long_subs_is_read_when_shown() {
+fn every_number_of_long_subs_is_read_up_to_the_places() {
     for (count, keep) in [(0, 8), (1, 8), (8, 8), (30, 8), (30, 30), (8, 0)] {
         let real = now_ms();
         let env = Env::new(real);
@@ -328,9 +337,8 @@ fn every_number_of_long_subs_is_read_when_shown() {
             env.sub(&format!("a{i:02}"), CODER, 64 * KIB, &[(end - MIN, end)]);
         }
         let s = env.scan(real, 16 * KIB, keep as u32);
-        assert_eq!(shown(&s).len(), count.min(keep), "{count} of them, {keep} places");
-        assert_eq!(s.archived_done as usize, count.saturating_sub(keep));
-        assert_eq!(unread(&s), Vec::<&str>::new(), "{count} of them, {keep} places");
+        assert_eq!(read(&s).len(), count.min(keep), "{count} of them, {keep} places");
+        assert_eq!((s.agents.len(), s.archived_done), (count + 1, 0), "{count} of them, {keep} places");
     }
 }
 
@@ -357,7 +365,7 @@ fn odd_transcripts_do_not_spoil_the_others() {
     }
     let mut office = env.office(real, 64 * KIB, 8);
     let s = session(&office);
-    assert_eq!(shown(&s).len(), 7);
+    assert_eq!(s.agents.len(), 8);
     for a in s.agents.iter().filter(|a| a.id != "main") {
         assert_eq!(a.activity, Activity::Done, "{}", a.id);
         assert!(a.started_at <= a.last_activity_at && a.last_activity_at <= end, "{}: a time of its file", a.id);
@@ -371,29 +379,32 @@ fn odd_transcripts_do_not_spoil_the_others() {
     }
 }
 
-/// Lines of old hours, or without one, are not work: the archived one stays archived and the session does not work.
+/// Lines of old hours, or without one, are not work: the agent stays finished and the session does not work.
 #[test]
-fn late_lines_do_not_bring_an_archived_sub_back() {
+fn late_lines_do_not_bring_an_unread_sub_back() {
     let real = now_ms();
-    let (env, mut office) = one_archived(real);
+    let (env, mut office) = one_unread(real);
     let before = real - 9 * HOUR - MIN;
     let without_time = json!({"type":"user","message":{"role":"user","content":"x"}}).to_string();
     for (i, line) in [prompt(before), answer(before, "m_late"), without_time].into_iter().enumerate() {
         let s = write_live(&env, &mut office, "old", &[line], real + (i as i64 + 1) * MIN);
-        assert_eq!((shown(&s), s.archived_done), (vec!["recent"], 1), "line {i}");
+        assert_eq!(activity(&s, "old"), Activity::Done, "line {i}");
         assert_ne!(s.status, office_core::SessionStatus::Working, "line {i}");
         let role = s.role_totals.iter().find(|r| r.key == REVIEWER).unwrap();
         assert_eq!(role.done_worked_ms, 0, "line {i}");
     }
 }
 
-/// One that was resumed and never answers falls asleep: the session does not work for ever.
+/// One that got a message and does not answer is not working, and one that began to answer and went quiet falls asleep:
+/// the session does not work for ever.
 #[test]
 fn a_resumed_sub_that_never_answers_does_not_keep_the_session_working() {
     let real = now_ms();
-    let (env, mut office) = one_archived(real);
+    let (env, mut office) = one_unread(real);
     // an hour of the future is the present
     let s = write_live(&env, &mut office, "old", &[prompt(real + 900 * HOUR)], real + MIN);
+    assert_ne!(s.status, office_core::SessionStatus::Working);
+    let s = write_live(&env, &mut office, "old", &[step(real + 900 * HOUR, "m_s")], real + 2 * MIN);
     assert_eq!(s.status, office_core::SessionStatus::Working);
     office.tick(real + 7 * MIN);
     let s = session(&office);
@@ -401,13 +412,13 @@ fn a_resumed_sub_that_never_answers_does_not_keep_the_session_working() {
     assert_eq!(s.status, office_core::SessionStatus::Waiting);
 }
 
-/// The recent ones, already read, take places too: the bytes go first to the old ones that will be shown.
+/// The recent ones, already read, take places too: the bytes go first to the newest of the old ones.
 #[test]
-fn the_bytes_go_first_to_the_ones_that_are_shown() {
+fn the_bytes_go_first_to_the_newest_ones() {
     let real = now_ms();
     let env = Env::new(real);
     let size = 60 * KIB;
-    // with one place free, one old one is shown; with none, no one; and what is left over goes to the archived ones
+    // with one place free, one old one goes first; with none, no one; and what is left over goes to the rest
     let counted = |recent: i64, keep: u32| {
         for i in 0..8 {
             let end = real - 5 * MIN - i * MIN;
@@ -419,20 +430,19 @@ fn the_bytes_go_first_to_the_ones_that_are_shown() {
             }
         }
         let s = env.scan(real, 16 * KIB, keep);
-        assert_eq!(unread(&s), Vec::<&str>::new(), "shown, but never read");
         let old = s.agents.iter().find(|a| a.id == "old0").map(|a| a.counted_tenths);
-        (old, s.role_totals.iter().find(|r| r.key == REVIEWER).unwrap().counted_tenths)
+        (old.unwrap(), s.role_totals.iter().find(|r| r.key == REVIEWER).unwrap().counted_tenths)
     };
     for i in 0..8 {
         old_with_steps(&env, &format!("old{i}"), size, real - (2 + i) * HOUR);
     }
     let (alone, _) = counted(0, 1);
     let (shared, _) = counted(0, 8);
-    assert!(shared.unwrap() < alone.unwrap(), "eight places share the bytes");
+    assert!(shared < alone, "eight places share the bytes");
     let (first, all) = counted(7, 8);
-    assert_eq!(first, alone, "the only one shown is read up to its limit");
-    assert!(all > first.unwrap(), "and the rest of the bytes is used");
-    assert_eq!(counted(8, 8).0, None);
+    assert_eq!(first, alone, "the only one with a place is read up to its limit");
+    assert!(all > first, "and the rest of the bytes is used");
+    assert_eq!(counted(8, 8).0, shared, "without places, all share them");
 }
 
 /// A finished subagent with 10 tokens in each line, so its tokens tell how much of it was read.

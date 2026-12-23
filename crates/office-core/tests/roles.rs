@@ -12,7 +12,7 @@ fn role_mapping() {
         ("tester", "Test engineer", "#D9A441"),
         ("software-debugger", "Debugger", "#C8553D"),
         ("software-code-reviewer", "Code reviewer", "#8E6BBF"),
-        ("software-security-reviewer", "Security", "#B23A48"),
+        ("software-security-reviewer", "Security reviewer", "#B23A48"),
         ("software-performance-reviewer", "Performance", "#E07A2E"),
         ("software-db-engineer", "DB engineer", "#3A8F8F"),
         ("software-devops", "DevOps", "#6C7A89"),

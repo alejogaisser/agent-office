@@ -42,6 +42,8 @@ export interface AgentView {
   target: string | null;
   activitySince: number;
   startedAt: number;
+  /** ADR 0042: start of the round in course or of the last one; absent while it is the first. */
+  roundStartedAt?: number;
   lastActivityAt: number;
   tokens: Tokens;
   model: string | null;
@@ -304,6 +306,8 @@ export interface Handoff {
 export type StoryKind =
   | { kind: "delegated"; fromAgentId: string; toAgentId: string | null; toRole: string }
   | { kind: "handback"; fromAgentId: string; toAgentId: string; workedMs: number | null }
+  /** ADR 0042/0043: a message to an agent already launched; `afterAgentIds` (0 to 3) are deduced. */
+  | { kind: "messaged"; fromAgentId: string; toAgentId: string; afterAgentIds: string[] }
   | { kind: "milestone"; agentId: string; countedTokens: number; elapsedMs: number }
   | { kind: "turnEnded"; sessionElapsedMs: number }
   | { kind: "question"; agentId: string }

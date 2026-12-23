@@ -197,9 +197,9 @@ try {
 
   check("shape", () => {
     const w = worldModel(session([agent("t1", "tester")]), NOW);
-    eq(Object.keys(w.islands[0]).sort().join(","), "agentId,mark,name,parentId,roleKey,startedAt,statusText,team,timeText,tokensText");
+    eq(Object.keys(w.islands[0]).sort().join(","), "agentId,mark,name,parentId,people,roleKey,startedAt,statusText,team,timeText,tokensText");
     eq(Object.keys(w).sort().join(","), "activeAgentId,archived,elapsedText,islands,main,sessionId,stage,title");
-    eq(Object.keys(w.main).length, 10);
+    eq(Object.keys(w.main).length, 11);
     eq(w.activeAgentId, "main", "main works, no subagent does");
     const w2 = worldModel(session([agent("t1", "tester", { activity: "running" })]), NOW);
     eq(w2.activeAgentId, "role:software-test-engineer");
@@ -221,7 +221,7 @@ try {
     eq(w.main.team, null, "main");
     // the only change to the world model is the field: without it the keys are those of before
     const strip = (i) => Object.keys(i).filter((k) => k !== "team").sort().join(",");
-    eq(strip(w.main), "agentId,mark,name,parentId,roleKey,startedAt,statusText,timeText,tokensText");
+    eq(strip(w.main), "agentId,mark,name,parentId,people,roleKey,startedAt,statusText,timeText,tokensText");
     eq(new Set(w.islands.map(strip)).size, 1);
   });
 
@@ -599,9 +599,14 @@ try {
     };
     const role = b2Vm.islandCard(s, `role:${ROLES.coder.key}`, NOW);
     eq(role.agents[0].task, "SECRET-AGENT", "a subagent's title is in its row");
-    delete role.agents[0].task; // and only there: not on the sign of a role with a name, not in the arrows nor «Pausa»
+    const world = worldModel(s, NOW);
+    eq(world.main.people[0].title, null);
+    eq(world.islands[0].people[0].title, "SECRET-AGENT", "and on the label of its person");
+    // and only there: not on the sign of a role with a name, not in the arrows nor «Pausa»
+    delete role.agents[0].task;
+    delete world.islands[0].people[0].title;
     const shown = texts([
-      edgeModel(inputsOf([s, other]), "me"), worldModel(s, NOW), b2Vm.islandCard(s, "main", NOW),
+      edgeModel(inputsOf([s, other]), "me"), world, b2Vm.islandCard(s, "main", NOW),
       role, barOf([{ ...s, status: "waiting", wait: { reason: "finished", since: NOW } }], null, NOW),
     ]).join(" | ");
     ok(!shown.includes("SECRET"), `leaks: ${shown}`);
@@ -657,7 +662,8 @@ try {
     for (const [s, prefix] of [[a, ""], [b, "@b/"]]) {
       for (const i of worldModel(s, NOW).islands) {
         const there = w.islands.find((x) => x.agentId === `${prefix}${i.agentId}`);
-        eq(JSON.stringify({ ...there, agentId: 0, parentId: 0 }), JSON.stringify({ ...i, agentId: 0, parentId: 0 }), `${s.id} ${i.agentId}`);
+        const people = i.people.map((p) => ({ ...p, id: `${prefix}${p.id}` }));
+        eq(JSON.stringify({ ...there, agentId: 0, parentId: 0 }), JSON.stringify({ ...i, agentId: 0, parentId: 0, people }), `${s.id} ${i.agentId}`);
       }
     }
     eq(place.taskCard(task, `@b/role:${key}`, NOW).agents.length, 1, "the card lists the ones of its session");
@@ -1227,7 +1233,7 @@ try {
     for (const [key, label] of [
       ["software-engineer", "Engineer"], ["engineer", "Engineer"], ["coder", "Engineer"], ["gaisser-agents:software-engineer", "Engineer"],
       ["software-test-engineer", "Test engineer"], ["tester", "Test engineer"], ["software-code-reviewer", "Code reviewer"],
-      ["software-security-reviewer", "Security"], ["software-db-engineer", "DB engineer"], ["software-devops", "DevOps"],
+      ["software-security-reviewer", "Security reviewer"], ["software-db-engineer", "DB engineer"], ["software-devops", "DevOps"],
       ["software-docs-writer", "Docs"], ["software-architect", "Architect"], ["software-debugger", "Debugger"],
       ["general-purpose", "General"], ["Explore", "Explorer"], ["Plan", "Planner"], ["otro:coder", "Coder (otro)"],
     ]) eq(roleKeyLabel(key), label, key);
@@ -1259,6 +1265,89 @@ try {
     eq(named(foreign("otro-plugin", "tester")), "Tester (otro-plugin)");
     ok(/^Qa \(.{34,35}\)$/.test(named(foreign("q".repeat(64), "qa"))), named(foreign("q".repeat(64), "qa")));
     ok(named(foreign("qa", "q".repeat(64))).endsWith(" (qa)"), named(foreign("qa", "q".repeat(64))));
+  });
+
+  // ADR 0041: one person per agent in each island
+  check("people-order", () => {
+    const s = session([
+      agent("t2", "tester", { startedAt: NOW - 5 * MIN, activity: "running", model: "claude-sonnet-5-5-20261201" }),
+      agent("c1", "coder", { startedAt: NOW - 30 * MIN }),
+      agent("t3", "tester", { startedAt: NOW - 20 * MIN, activity: "waiting" }),
+      agent("t1", "tester", { startedAt: NOW - 20 * MIN }),
+    ]);
+    const w = worldModel(s, NOW);
+    const people = sub(w, "tester").people;
+    eq(people.map((p) => p.id).join(), "t1,t3,t2", "by start, then by id");
+    eq(people.map((p) => p.mark).join(), "done,wait,work");
+    eq(people.map((p) => p.statusText).join(), "Terminó,En espera,En ejecución");
+    eq(people.map((p) => p.model).join(), ",,sonnet-5-5");
+    eq(people[0].model, null);
+    eq(people[2].startedAt, NOW - 5 * MIN);
+    eq(sub(w, "coder").people.length, 1);
+    const unknown = worldModel(session([agent("t1", "tester", { activity: "running" })], { tool: { ...CLAUDE, informs: ["subagents"] } }), NOW);
+    eq(sub(unknown, "tester").people[0].statusText, "Sin dato de estado", "a tool without state");
+  });
+
+  check("people-name", () => {
+    const solo = { key: "subagent", label: "Subagent", color: "#000", team: "general", room: "general-other" };
+    const named = (description, role = solo) =>
+      worldModel(session([{ ...agent("x1", "tester"), role, description }]), NOW).islands[0].people[0].name;
+    eq(named("Arreglar\u202e la\u200b   flecha\n"), "Arreglar la flecha", "one clean line");
+    eq(named("Leer C:\\Users\\alguien\\notas.txt"), "Subagent", "a path is not shown");
+    ok(named("x".repeat(200)).length <= 40, "cut");
+    const long = { ...solo, key: "otro:qa", label: `${"N".repeat(64)} (${"p".repeat(64)})`, plugin: "otro" };
+    ok(named(null, long).length <= 40, "a long foreign label is cut");
+    eq(named("Arreglar la flecha", ROLES.tester), "Test engineer", "a role names its agent");
+  });
+
+  check("people-title", () => {
+    const titled = (description, key = "tester") => worldModel(session([{ ...agent("x1", key), description }]), NOW).islands[0].people[0].title;
+    eq(titled("Arreglar la flecha"), "Arreglar la flecha");
+    eq(titled(null), null);
+    eq(titled("Claude"), null, "it would pass for Main");
+    ok(!/[\u202e\u200b]/.test(titled("Arre\u202eglar\u200b la flecha") ?? ""), "ready to be drawn");
+  });
+
+  check("people-main", () => {
+    const w = worldModel(session([agent("t1", "tester")]), NOW);
+    eq(w.main.people.length, 1);
+    eq(w.main.people[0].id, "main");
+    eq(w.main.people[0].name, "Claude");
+    eq(w.main.people[0].mark, "work");
+    const bare = worldModel({ ...session([]), agents: [] }, NOW);
+    eq(bare.main.people.length, 1, "also without Main in the session");
+    eq(bare.main.people[0].id, "main");
+  });
+
+  const layoutOut = join(dir, "preload.mjs");
+  await esbuild.build({
+    stdin: { contents: 'export { worldSignature } from "./scene/voxel-preload"; export { hubModels } from "./scene/voxel-layout"; export * from "./task-place";', resolveDir: join(root, "ui/src"), loader: "ts" },
+    bundle: true, format: "esm", platform: "neutral", mainFields: ["module", "main"], nodePaths: [join(root, "ui", "node_modules")],
+    loader: { ".css": "empty" }, define: { "import.meta.env.DEV": "false" }, outfile: layoutOut, logLevel: "silent",
+  });
+  const { worldSignature, hubModels, groupTasks, taskWorld } = await import(pathToFileURL(layoutOut).href);
+
+  check("people-signature", () => {
+    const one = worldModel(session([agent("t1", "tester")]), NOW);
+    const two = worldModel(session([agent("t1", "tester"), agent("t2", "tester", { startedAt: NOW - 5 * MIN })]), NOW);
+    eq(two.islands[0].people.length, 2);
+    eq(worldSignature(two), worldSignature(one), "persons do not move islands");
+    ok(!worldSignature(two).includes("t2"), "no person in the signature");
+    for (const hub of hubModels(two.main, two.islands)) eq(hub.people.length, 0, "a team hub has nobody");
+  });
+
+  check("people-task", () => {
+    const mine = session([agent("t1", "tester", { activity: "running" })], { id: "a", placeId: "task:1", startedAt: NOW - 90 * MIN, status: "closed", lastActivityAt: NOW - 80 * MIN });
+    const next = session([agent("t1", "tester")], { id: "b", placeId: "task:1" });
+    const place = { id: "task:1", name: "relevo", branch: null, project: null, startedAt: NOW - 90 * MIN, holderId: "b", sessionIds: ["a", "b"], legs: [], moreLegs: 0 };
+    const w = taskWorld(groupTasks([mine, next], new Map([[place.id, place]])).get("task:1"), NOW);
+    const all = [w.main, ...w.islands].flatMap((i) => i.people.map((p) => ({ island: i.agentId, ...p })));
+    eq(all.map((p) => p.id).sort().join(), "@b/main,@b/t1,main,t1", "each with the prefix of its session, but the middle one");
+    const closed = all.find((p) => p.id === "t1");
+    eq(closed.island, "role:software-test-engineer");
+    eq(closed.mark, "done", "dimmed with its island");
+    eq(closed.statusText, "Sesión cerrada");
+    eq(all.find((p) => p.id === "@b/t1").statusText, "Terminó");
   });
 } finally {
   rmSync(dir, { recursive: true, force: true });

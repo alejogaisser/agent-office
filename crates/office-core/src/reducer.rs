@@ -45,6 +45,8 @@ pub struct AgentTracker {
     pub target: Option<String>,
     pub activity_since: i64,
     pub started_at: i64,
+    /// ADR 0042: when it went back to work the last time. `None` while it never stopped.
+    pub round_started_at: Option<i64>,
     pub last_activity_at: i64,
     pub tokens: Tokens,
     /// As the transcript has it (the context window is read from it). `view` cleans it.
@@ -100,6 +102,7 @@ impl AgentTracker {
             target: None,
             activity_since: now_ms,
             started_at: now_ms,
+            round_started_at: None,
             last_activity_at: now_ms,
             tokens: Tokens::default(),
             model: None,
@@ -131,6 +134,7 @@ impl AgentTracker {
             target: self.target.clone(),
             activity_since: self.activity_since,
             started_at: self.started_at,
+            round_started_at: self.round_started_at,
             last_activity_at: self.last_activity_at,
             tokens: self.tokens,
             model,
@@ -180,19 +184,23 @@ impl AgentTracker {
         self.activity_since = t;
     }
 
-    /// Works again since `t`. Nothing before counts as its time: the gap was not work.
-    pub fn resume_at(&mut self, t: i64) {
+    /// It never stopped: only its file was old.
+    pub fn go_on(&mut self, t: i64) {
+        self.set(Activity::Thinking, None, None, t);
+    }
+
+    /// Works again since `t`. Its start does not move.
+    pub fn resume(&mut self, t: i64) {
         self.pending.clear();
         self.set(Activity::Thinking, None, None, t);
         self.activity_since = t;
-        self.started_at = t;
-        self.last_activity_at = t;
+        self.round_started_at = Some(t);
     }
 
     /// Applies one event; returns true when visible state may have changed.
     pub fn apply(&mut self, ev: &LineEvent, now_ms: i64) -> bool {
         if self.activity == Activity::Done {
-            // Done is sticky; only keep counting tokens.
+            // Done is sticky until `resume`; only keep counting tokens.
             match ev {
                 LineEvent::AssistantMsg { msg_id, usage, model, .. } => {
                     // a resumed agent may answer with another model

@@ -59,6 +59,10 @@ fn d_control_timeout() -> serde_json::Value {
     serde_json::Value::from(CONTROL_TIMEOUT_DEFAULT_S)
 }
 
+/// ADR 0041: most agents of a session that reach the UI. `max_done_shown` is not this limit: it is how many finished
+/// ones have their transcript read whole.
+pub const PEOPLE_MAX: usize = 200;
+
 pub const CONTROL_TIMEOUT_DEFAULT_S: u32 = 120;
 pub const CONTROL_TIMEOUT_MIN_S: u32 = 15;
 pub const CONTROL_TIMEOUT_MAX_S: u32 = 600;

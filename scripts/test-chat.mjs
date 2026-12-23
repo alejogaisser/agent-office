@@ -250,6 +250,35 @@ try {
     eq(waitDialog({ ...q, waitDetail: null }, ctl(null)).text, "Antes de seguir necesito tu palabra.");
   });
 
+  // ADR 0042/0043: a message to an agent already launched: names of the screen only, and the relay says it is a guess
+  await check("messaged", () => {
+    const agent = (id, role, label, description = null) => ({ ...mkAgent(id, role, label), description });
+    const s = { ...session("sess-M"), agents: [
+      agent("main", "main", "Main"), agent("c1", "software-engineer", "Engineer", "Arreglar la flecha"),
+      agent("t1", "software-test-engineer", "Test engineer"), agent("t2", "software-test-engineer", "Test engineer"),
+      agent("a1", "software-architect", "Architect"), agent("g1", "general-purpose", "General", "Titulo propio"),
+    ], tool: { id: "claude", label: "Claude", informs: ["status", "story"] } };
+    const SECRET = "SECRET-MESSAGE-TEXT";
+    const msg = (toAgentId, afterAgentIds = [], o = {}) => chatLine({
+      sessionId: s.id, seq: 1, atMs: T0, kind: "messaged", fromAgentId: "main", toAgentId, afterAgentIds,
+      message: SECRET, summary: SECRET, ...o,
+    }, s);
+    const line = msg("c1");
+    eq(line.text, "Main le volvió a escribir a Engineer (Arreglar la flecha).");
+    eq(line.speaker, "Claude");
+    eq(line.speakerAgentId, "main");
+    eq(msg("a1").text, "Main le volvió a escribir a Architect.", "without a title");
+    eq(msg("g1").text, "Main le volvió a escribir a Titulo propio.", "a title that is the name is said once");
+    eq(msg("gone").text, "Main le volvió a escribir a un agente que ya no está.");
+    eq(msg("c1", ["t1"]).text, "Main le volvió a escribir a Engineer (Arreglar la flecha). Le llegó el reporte de Test engineer (deducido).");
+    eq(msg("c1", ["t1", "a1"]).text.split(". ")[1], "Le llegaron los reportes de Test engineer y Architect (deducido).");
+    eq(msg("c1", ["t1", "a1", "gone"]).text.split(". ")[1], "Le llegaron los reportes de Test engineer, Architect y un agente que ya no está (deducido).");
+    eq(msg("c1", ["t1", "t2"]).text.split(". ")[1], "Le llegaron los reportes de Test engineer (deducido).", "one name for two of a role");
+    eq(msg("main", [], { fromAgentId: "c1" }).text, "Engineer le escribió a Main.");
+    eq(msg("c1", [], { fromAgentId: "gone" }).text, "Un agente que ya no está le escribió a Engineer (Arreglar la flecha).");
+    for (const l of [line, msg("c1", ["t1"]), msg("gone")]) ok(!JSON.stringify(l).includes(SECRET), l.text);
+  });
+
   // ---- ADR 0038: several sessions in one task ----
   const outFeed = join(dir, "feed.mjs");
   await esbuild.build({

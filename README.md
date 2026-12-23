@@ -173,7 +173,7 @@ Optional file `%APPDATA%\agent-office\config.json`. Missing or invalid files fal
 | `finishedMaxMinutes` | `240` | How long a session stays in «pausa» (Main finished its turn and nothing runs) before it becomes idle and leaves the selector (1 to 10080 minutes); the active window applies from then on. Questions and permissions do not expire |
 | `sleepAfterSeconds` | `300` | An idle agent (waiting or thinking) becomes sleeping after this |
 | `closedGraceSeconds` | `30` | A closed session stays visible this long |
-| `maxDoneShown` | `8` | Finished subagents shown per floor; the rest become `+N archived` |
+| `maxDoneShown` | `8` | Finished subagents whose transcript is read whole when a session opens. The others are shown too, up to 200 per session, but without their tokens |
 | `ambientFps` | `24` | Visible ambient animation rate during recent activity and automatic orbit. After 15 seconds without input or events, the scene draws on new world-clock steps at up to 12 frames per second, with this setting as a cap. `0` and Windows reduced motion turn off periodic ambient frames |
 | `pollFallbackMs` | `3000` | Fallback file poll while any agent is working (15 s otherwise) |
 | `maxInitialReadBytes` | `8388608` | At most this many trailing bytes of a transcript are read at startup |

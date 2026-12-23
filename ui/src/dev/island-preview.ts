@@ -16,7 +16,7 @@ const preview: WorldModel = {
   stage: null,
   main: {
     agentId: "main", parentId: null, roleKey: "", name: "Isla de prueba",
-    mark: "wait", statusText: "Vista de prueba", timeText: "", tokensText: "", startedAt: 0, team: null,
+    mark: "wait", statusText: "Vista de prueba", timeText: "", tokensText: "", startedAt: 0, team: null, people: [],
   },
   islands: [],
   archived: 0,
