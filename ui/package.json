@@ -11,6 +11,7 @@
     "test:kit": "node ../scripts/test-kit.mjs",
     "test:chat": "node ../scripts/test-chat.mjs",
     "test:world": "node ../scripts/test-world.mjs",
+    "test:place": "node ../scripts/test-place.mjs",
     "test:citadel": "node ../scripts/test-citadel.mjs",
     "test:roles": "node ../scripts/test-roles.mjs",
     "test:ambient": "node ../scripts/test-ambient.mjs",

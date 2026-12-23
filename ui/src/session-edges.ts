@@ -1,8 +1,10 @@
-// N7: which sessions get an arrow at the edge of the window, where, and with what state. Pure: no DOM, no scene.
-// The name on an arrow comes from `sessionNames()` only (never `SessionView.title`, which can carry a prompt,
-// and never `waitDetail`). `EdgeInput` is the contract for N8: another source only has to build these inputs.
-import { sessionNames } from "./session-name";
-import { informs, toolLabel } from "./session-presentation";
+// N7: which tasks get an arrow at the edge of the window, where, and with what state. Pure: no DOM, no scene.
+// ADR 0038: one arrow per task; `sessionId` in these models is the id of the task, which for a session that shares
+// none is its own. The name on an arrow comes from `taskNames()` only (never `SessionView.title`, which can carry a
+// prompt, and never `waitDetail`). `EdgeInput` is the contract for N8: another source only has to build these inputs.
+import { taskNames } from "./session-name";
+import { toolLabel } from "./session-presentation";
+import { groupTasks, taskState, type Task } from "./task-place";
 import type { SessionView } from "./types";
 import type { TravelDir } from "./world-api";
 
@@ -15,7 +17,7 @@ export interface EdgeInput {
   detail: string;
   startedAt: number;
   state: EdgeState;
-  /** N8B-B2: the id of the tool the session comes from (`""` without one); the order and the sides do not depend on it. */
+  /** N8B-B2: the id of the tool the task is in (`""` without one); the order and the sides do not depend on it. */
   source: string;
   /** The name of that tool, as the arrow shows it. */
   toolLabel: string;
@@ -63,26 +65,21 @@ const STATE_TEXT: Record<EdgeState, string> = {
   idle: "inactiva",
 };
 
-function stateOf(s: SessionView): EdgeState {
-  if (s.stale || s.status === "closed") return "idle";
-  if (s.wait?.reason === "finished") return "paused";
-  if (s.wait?.reason === "permission") return "permission";
-  if (s.wait?.reason === "question") return "question";
-  if (s.wait) return "question";
-  if (!informs(s, "status")) return "unknown"; // whatever `status` says: it is not this tool's to say
-  if (s.status === "working") return "working";
-  return "idle";
-}
-
-/** One input per session: the ones the hotbar listed (working, waiting, paused) have a state; the rest are `idle`. */
-export function edgeInputs(sessions: Iterable<SessionView>): EdgeInput[] {
-  const all = [...sessions];
-  const names = sessionNames(all);
-  return all.map((s) => {
-    const name = names.get(s.id)!;
-    return { id: s.id, title: name.title, detail: name.detail, startedAt: s.startedAt, state: stateOf(s), source: s.tool?.id ?? "", toolLabel: toolLabel(s) };
+/** One input per task, with the tool of the session that has it: the ones without news are `idle`. */
+export function taskInputs(tasks: Iterable<Task>): EdgeInput[] {
+  const all = [...tasks];
+  const names = taskNames(all);
+  return all.map((t) => {
+    const name = names.get(t.id)!;
+    return {
+      id: t.id, title: name.title, detail: name.detail, startedAt: t.place.startedAt, state: taskState(t),
+      source: t.holder.tool?.id ?? "", toolLabel: toolLabel(t.holder),
+    };
   });
 }
+
+/** The same for sessions that share no task, as a core without tasks sends them. */
+export const edgeInputs = (sessions: Iterable<SessionView>): EdgeInput[] => taskInputs(groupTasks(sessions).values());
 
 const empty = (order: string[]): EdgeModel => ({
   visible: false, left: [], right: [], moreLeft: 0, moreRight: 0, moreLeftId: null, moreRightId: null,
@@ -98,7 +95,7 @@ function arrow(input: EdgeInput, side: "left" | "right", rank: number): EdgeArro
   };
 }
 
-/** Sessions go in a line by start (oldest left, newest right) around the selected one. */
+/** Tasks go in a line by start (oldest left, newest right) around the selected one. */
 export function edgeModel(inputs: EdgeInput[], selectedId: string | null): EdgeModel {
   const sorted = [...inputs].sort((a, b) => a.startedAt - b.startedAt || a.id.localeCompare(b.id));
   const order = sorted.map((i) => i.id);

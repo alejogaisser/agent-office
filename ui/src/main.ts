@@ -11,6 +11,7 @@ import "./theme"; // v3: the design tokens become CSS custom properties first, b
 import "./styles.css";
 import {
   dismissSession,
+  dismissTask,
   focusClaude,
   getAgentCard,
   getAmbientFps,
@@ -34,14 +35,15 @@ import { createWorld } from "./scene";
 import { ControlUi } from "./control"; // S13
 import { OptionsTab } from "./options";
 import { Panel } from "./panel";
-import { adjacent, edgeInputs, edgeModel, neighbors, travelDir, type EdgeModel } from "./session-edges"; // N7
+import { adjacent, edgeModel, neighbors, taskInputs, travelDir, type EdgeModel } from "./session-edges"; // N7
 import { sessionNames } from "./session-name"; // codex: use display names in the session rankings.
 import { Store } from "./store";
 import { StoryFeed } from "./story-feed";
+import { arrivals, speakerIsland, speakerRef, taskBar, taskCard, taskRelay, taskWorld, waitKey, waitOf, type Task } from "./task-place";
 import type { CodexLimits, Delta, QuotaSnapshot, QuotaUpdate, ResourceUsage, SessionView } from "./types";
 import { el } from "./ui-kit";
 import { usagePanel } from "./usage-panel";
-import { cornerModel, hhmm, hotbarModel, islandCard, islandIdOf, islandRelay, waitDialog, worldModel, type ChatLine, type CornerModel, type WorldModel } from "./view-models";
+import { cornerModel, hhmm, waitDialog, type ChatLine, type CornerModel, type WorldModel } from "./view-models";
 import { isHidden, setMinimized as setWaitsMinimized, syncWaitClock } from "./waits";
 import type { HudHandlers, RelayEvent } from "./world-api";
 
@@ -74,7 +76,7 @@ card.onClose(() => {
   world.requestRender(); // the signs may use the corner again: one frame
 });
 function openCard(id: string): void {
-  const m = islandCard(store.selected(), id, Date.now());
+  const m = taskCard(store.selectedTask(), id, Date.now());
   if (!m) return;
   card.open(m);
   world.requestRender();
@@ -121,19 +123,20 @@ const options = new OptionsTab(() => drawLayer(), control);
 
 let worldSig = "";
 let lastWorld: WorldModel | null = null;
-let shownSession: string | null = null;
+let shownTask: string | null = null;
 function syncWorld(): void {
-  const s = store.selected();
-  const model = s ? worldModel(s, Date.now()) : null;
+  const t = store.selectedTask();
+  const model = t ? taskWorld(t, Date.now()) : null;
   lastWorld = model;
   const sig = JSON.stringify(model);
   if (sig === worldSig) return;
   worldSig = sig;
-  // N7: a change of session travels toward the side of its arrow (the arrow, a notice, or a session that closed)
-  const prev = shownSession;
-  shownSession = model?.sessionId ?? null;
+  // N7: a change of task travels toward the side of its arrow (the arrow, a notice, or a task that went away). Another
+  // session in the same task does not: the world keeps its id and only gets one more island (ADR 0038)
+  const prev = shownTask;
+  shownTask = model?.sessionId ?? null;
   if (prev && model && prev !== model.sessionId) {
-    const fresh = edgeModel(edgeInputs(store.sessions.values()), store.selectedId).order;
+    const fresh = edgeModel(taskInputs(store.tasks().values()), store.selectedTaskId).order;
     world.setWorld(model, travelDir(fresh.includes(prev) ? fresh : lastEdges.order, prev, model.sessionId));
   } else {
     world.setWorld(model);
@@ -152,8 +155,8 @@ function syncPreload(): void {
   if (preloadTimer) return;
   const now = Date.now();
   const models = neighbors(lastEdges, 4).flatMap((id) => {
-    const s = store.sessions.get(id);
-    return s ? [worldModel(s, now)] : [];
+    const t = store.tasks().get(id);
+    return t ? [taskWorld(t, now)] : [];
   });
   const sig = models.map(structure).join("#");
   if (sig === preloadSig) return;
@@ -172,7 +175,7 @@ function syncPreload(): void {
 
 let hudSig = "";
 const hudHandlers: HudHandlers = {
-  onSelect: (id) => selectSession(id),
+  onSelect: (id) => selectTask(id),
   onDismiss: (id) => void dismiss(id),
   onConsumo: () => openLayer("consumo"),
   onOptions: () => openLayer("opciones"),
@@ -181,10 +184,10 @@ const hudHandlers: HudHandlers = {
 function renderHud(): void {
   const now = Date.now();
   const corner = cornerModel(store.selected(), quota, now, resources, codexLimits);
-  const all = hotbarModel([...store.sessions.values()], store.selectedId, now);
+  const all = taskBar(store.tasks().values(), store.selectedTaskId, now);
   // N7: with arrows the bar keeps only «Pausa» (the active sessions are the arrows)
-  lastEdges = edgeModel(edgeInputs(store.sessions.values()), store.selectedId);
-  edges.render(lastEdges, (id) => selectSession(id));
+  lastEdges = edgeModel(taskInputs(store.tasks().values()), store.selectedTaskId);
+  edges.render(lastEdges, (id) => selectTask(id));
   const bar = lastEdges.visible ? { ...all, active: [], visible: all.paused.length > 0 } : all;
   syncPreload();
   lastCorner = corner;
@@ -195,16 +198,22 @@ function renderHud(): void {
 }
 
 let dialogSig = "";
-/** The wait of the selected session as a dialog; the options come from the panel. Redraws only when it changed. */
+/** The wait on screen (`waitKey`): it keeps its place until it is solved. */
+let shownWait: string | null = null;
+/**
+ * One wait of the task on screen as a dialog; the options come from the panel. Redraws only when it changed. The answer
+ * goes to `waiting`, the session that asked, which may not be the one that has the task (ADR 0038).
+ */
 function syncDialog(force = false): void {
-  const sel = store.selected();
-  const waiting = sel ? panel.cards().find((c) => c.id === sel.id) : undefined;
-  const dialog = waiting ? waitDialog(waiting, control) : null;
+  const waiting = waitOf(store.selectedTask(), panel.cards(), shownWait);
+  shownWait = waiting ? waitKey(waiting) : null;
+  const asked = waiting ? waitDialog(waiting, control) : null;
+  const dialog = asked && { ...asked, speakerAgentId: speakerRef(asked.sessionId, asked.speakerAgentId) };
   const sig = JSON.stringify([dialog, dialog ? waiting?.waitDetail : null, waiting?.wait?.since, panel.choicesSignature()]);
   if (!force && sig === dialogSig) return;
   dialogSig = sig;
   // a tool that does not answer from the app gets the question, without buttons
-  chat.setWait(dialog, dialog && sel && informs(sel, "answers") ? (host) => panel.renderChoices(host, dialog.sessionId) : () => {});
+  chat.setWait(dialog, dialog && waiting && informs(waiting, "answers") ? (host) => panel.renderChoices(host, dialog.sessionId) : () => {});
 }
 
 function refreshWaits(): void {
@@ -229,14 +238,14 @@ function updateEmpty(): void {
 /** N2: the open card follows the data (it closes when its island or the session goes away). */
 function syncCard(): void {
   const id = card.openId;
-  if (id !== null) card.update(islandCard(store.selected(), id, Date.now()));
+  if (id !== null) card.update(taskCard(store.selectedTask(), id, Date.now()));
 }
 
 let chatFor: string | null = null;
 
 function refreshAll(): void {
-  if (chatFor !== store.selectedId) {
-    chatFor = store.selectedId;
+  if (chatFor !== store.selectedTaskId) {
+    chatFor = store.selectedTaskId;
     chat.hush();
   }
   syncWorld();
@@ -266,7 +275,7 @@ async function loadHistory(force = false): Promise<void> {
     return;
   }
   await feed.load(s, force);
-  if (store.selectedId === s.id) chat.setHistory(feed.lines(s));
+  if (store.selected()?.id === s.id) chat.setHistory(feed.lines(s));
 }
 
 async function toggleHistory(): Promise<void> {
@@ -288,26 +297,32 @@ function localLine(sessionId: string, speaker: string, text: string): ChatLine {
   };
 }
 
-/** «Dar por terminada»: the core hides it (the delta removes it); if it refused, the chat says why. */
-async function dismiss(id: string): Promise<void> {
-  const tool = toolLabel(store.sessions.get(id) ?? {}); // read before: the delta may remove it
-  const done = await dismissSession(id).catch(() => false);
-  if (!done) chat.say(feed.addLocal(id, localLine(id, tool, "No se pudo dar por terminada: volvió a trabajar.")));
+/** «Dar por terminada»: the core hides the whole task (the delta removes it); if it refused, the chat says why. */
+async function dismiss(taskId: string): Promise<void> {
+  const task = store.tasks().get(taskId); // read before: the delta may remove it
+  if (!task) return;
+  const { id } = task.holder;
+  const done = await (task.known ? dismissTask(task.id) : dismissSession(id)).catch(() => false);
+  if (!done) say(feed.addLocal(id, localLine(id, toolLabel(task.holder), "No se pudo dar por terminada: volvió a trabajar.")));
 }
 
-chat.onSpeaker((agentId) => world.focus(islandIdOf(store.selected(), agentId)));
+/** The box names the session with the agent: in a task, several have a Main. */
+function say(line: ChatLine): void {
+  chat.say({ ...line, speakerAgentId: speakerRef(line.sessionId, line.speakerAgentId) });
+}
+chat.onSpeaker((ref) => world.focus(speakerIsland(store.selectedTask(), ref)));
 
 /** Permissions have no line in the transcript: the UI says «pedí permiso» once per wait, and does not keep it. */
 const permSeen = new Set<string>();
-function sayPermission(sel: SessionView, seed: boolean): void {
-  const cs = panel.cards().find((c) => c.id === sel.id);
+function sayPermission(s: SessionView, seed: boolean): void {
+  const cs = panel.cards().find((c) => c.id === s.id);
   if (!cs?.wait || cs.wait.reason !== "permission") return;
-  const key = `${cs.id}:${cs.wait.since}`;
+  const key = waitKey(cs);
   if (permSeen.has(key)) return;
   permSeen.add(key);
   if (seed) return;
   const d = waitDialog(cs, control);
-  if (d) chat.say(feed.addLocal(cs.id, feed.permissionLine(cs, d.speakerAgentId, d.speaker, d.roleKey)));
+  if (d) say(feed.addLocal(cs.id, feed.permissionLine(cs, d.speakerAgentId, d.speaker, d.roleKey)));
 }
 
 // ---- the relays: the packets that travel along the links ----
@@ -315,35 +330,36 @@ function sayPermission(sel: SessionView, seed: boolean): void {
 /** Reports and returns of the same agent arrive together; the packet goes once. */
 const reported = new Map<string, number>();
 const REPORT_DEDUPE_MS = 5000;
-function relays(sel: SessionView, d: Delta): void {
+function relays(t: Task, d: Delta): void {
   const now = Date.now();
-  // the scene draws islands (one per role): the relay between two instances goes between their islands
-  const out = (x: RelayEvent): void => {
-    const r = islandRelay(sel, x);
+  // the scene draws islands (one per role and session): the relay between two instances goes between their islands; the
+  // one of a session of another task goes nowhere
+  const out = (sessionId: string, x: RelayEvent): void => {
+    const r = taskRelay(t, sessionId, x);
     if (r) world.relay(r);
   };
   for (const [k, at] of reported) if (now - at > REPORT_DEDUPE_MS * 2) reported.delete(k);
   for (const h of d.handoffs ?? []) {
-    if (h.sessionId !== sel.id || h.kind !== "spawn") continue;
-    out({ kind: "spawn", fromAgentId: h.fromAgentId, toAgentId: h.toAgentId, atMs: h.atMs, fixtureOnly: h.fixtureOnly });
+    if (h.kind !== "spawn") continue;
+    out(h.sessionId, { kind: "spawn", fromAgentId: h.fromAgentId, toAgentId: h.toAgentId, atMs: h.atMs, fixtureOnly: h.fixtureOnly });
   }
   for (const r of d.reports ?? []) {
-    if (r.sessionId !== sel.id) continue;
-    reported.set(`${sel.id}:${r.fromAgentId}`, now);
-    out({ kind: "report", fromAgentId: r.fromAgentId, toAgentId: r.toAgentId, atMs: r.atMs });
+    reported.set(`${r.sessionId}:${r.fromAgentId}`, now);
+    out(r.sessionId, { kind: "report", fromAgentId: r.fromAgentId, toAgentId: r.toAgentId, atMs: r.atMs });
   }
   for (const h of d.handoffs ?? []) {
-    if (h.sessionId !== sel.id || h.kind !== "return") continue;
-    if (!h.fixtureOnly && now - (reported.get(`${sel.id}:${h.fromAgentId}`) ?? 0) < REPORT_DEDUPE_MS) continue;
-    out({ kind: "return", fromAgentId: h.fromAgentId, toAgentId: h.toAgentId, atMs: h.atMs, fixtureOnly: h.fixtureOnly });
+    if (h.kind !== "return") continue;
+    if (!h.fixtureOnly && now - (reported.get(`${h.sessionId}:${h.fromAgentId}`) ?? 0) < REPORT_DEDUPE_MS) continue;
+    out(h.sessionId, { kind: "return", fromAgentId: h.fromAgentId, toAgentId: h.toAgentId, atMs: h.atMs, fixtureOnly: h.fixtureOnly });
   }
 }
 
 // ---- selection ----
 
-function selectSession(id: string): void {
-  if (store.selectedId === id) return;
-  void usageMark("card", id);
+function selectTask(id: string): void {
+  const task = store.tasks().get(id);
+  if (!task || store.selectedTaskId === id) return;
+  void usageMark("card", task.holder.id);
   card.close();
   store.select(id);
   refreshAll();
@@ -429,7 +445,7 @@ document.addEventListener("keydown", (e) => {
   const id = adjacent(lastEdges, e.key === "ArrowLeft" ? "left" : "right");
   if (!id) return;
   e.preventDefault();
-  selectSession(id);
+  selectTask(id);
 });
 window.addEventListener("resize", () => world.resize());
 
@@ -445,20 +461,25 @@ function onDeltaMsg(d: Delta): void {
   store.apply(d);
   store.pendingHandoffs = [];
   feed.forget(d.sessionsRemoved);
+  const task = store.selectedTask();
   const sel = store.selected();
   const fresh = feed.push(d.story);
+  const before = lastWorld;
   const started = import.meta.env.DEV ? performance.now() : 0;
   refreshAll();
   if (import.meta.env.DEV) deltaMs.push(performance.now() - started);
-  if (!sel) {
+  if (!task || !sel) {
     chat.setHistory([]);
     return;
   }
-  relays(sel, d);
-  sayPermission(sel, false);
-  const mine = fresh.filter((ev) => ev.sessionId === sel.id);
-  for (const ev of mine) chat.say(feed.say(ev, sel));
-  if (mine.length > 0) chat.setHistory(feed.lines(sel));
+  for (const r of arrivals(before, lastWorld, Date.now())) world.relay(r);
+  relays(task, d);
+  for (const s of task.sessions) sayPermission(s, false);
+  for (const ev of fresh) {
+    const s = task.sessions.find((x) => x.id === ev.sessionId);
+    if (s) say(feed.say(ev, s));
+  }
+  if (fresh.some((ev) => ev.sessionId === sel.id)) chat.setHistory(feed.lines(sel));
   else if (sel.storyRev !== undefined) void loadHistory();
 }
 
@@ -472,12 +493,16 @@ async function reloadSnapshot(): Promise<void> {
   else chat.setHistory([]);
 }
 
-/** A notification was clicked: reload, then show that session's dialog. */
+/** A notification was clicked: reload, then show that session's dialog in its task, ahead of an older one. */
 async function handleNotifyClick(id: string | null): Promise<void> {
   await reloadSnapshot().catch(() => {});
-  if (typeof id === "string" && store.sessions.has(id)) {
+  const task = typeof id === "string" ? store.taskOf(id) : undefined;
+  if (task) {
     closeLayer();
-    selectSession(id);
+    const waiting = panel.cards().find((c) => c.id === id);
+    if (waiting) shownWait = waitKey(waiting);
+    selectTask(task.id);
+    syncDialog();
     panel.focusChoices();
   }
 }

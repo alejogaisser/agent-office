@@ -1,4 +1,4 @@
-// N7: the arrows at the left and right edges of the window, one per session. DOM only, built with `el()` and
+// N7: the arrows at the left and right edges of the window, one per task. DOM only, built with `el()` and
 // `textContent` (no HTML strings). The blink is CSS (styles.css), so it never asks the scene for a frame.
 import type { EdgeArrow, EdgeModel } from "./session-edges";
 import { el } from "./ui-kit";

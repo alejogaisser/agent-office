@@ -1,3 +1,4 @@
+import type { Task } from "./task-place";
 import type { SessionView } from "./types";
 
 export interface SessionName {
@@ -57,5 +58,24 @@ export function sessionNames(sessions: Iterable<SessionView>): Map<string, Sessi
       });
     }
   }
+  return names;
+}
+
+/** ADR 0038: a task is named after the folder of its worktree; without one, after its session, as always. */
+export function taskNames(tasks: Iterable<Task>): Map<string, SessionName> {
+  const names = new Map<string, SessionName>();
+  const bySession = new Map<string, string>();
+  const alone: SessionView[] = [];
+  for (const t of tasks) {
+    const title = clean(t.place.name);
+    if (title) {
+      const project = clean(t.place.project?.name);
+      names.set(t.id, { title, detail: project.toLocaleLowerCase() === title.toLocaleLowerCase() ? "" : project });
+    } else {
+      alone.push(t.center);
+      bySession.set(t.center.id, t.id);
+    }
+  }
+  for (const [session, name] of sessionNames(alone)) names.set(bySession.get(session)!, name);
   return names;
 }

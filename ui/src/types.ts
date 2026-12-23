@@ -169,6 +169,10 @@ export interface SessionView {
   source: "registry" | "mtime";
   /** ADR 0039: the only thing the UI asks about the tool (session-presentation.ts). */
   tool?: ToolInfo;
+  /** ADR 0038: the task the session belongs to, or its own id; absent from a core without tasks. */
+  placeId?: string;
+  /** ADR 0038: who launched the session through Orca, only with proof: it is an agent of that one's task. */
+  launchedBy?: LaunchedBy;
   startedAt: number;
   lastActivityAt: number;
   agents: AgentView[];
@@ -192,6 +196,49 @@ export interface SessionView {
   context?: ContextView | null;
 }
 
+/** The agent that launched a session: `main` or a subagent of `sessionId`. It may not be on screen any more. */
+export interface LaunchedBy {
+  sessionId: string;
+  agentId: string;
+}
+
+/** ADR 0038: a task, that is, the sessions of one linked worktree, or a single session anywhere else. No path in it. */
+export interface PlaceView {
+  /** `task:` and a hash, or the id of the session. */
+  id: string;
+  /** The folder of the worktree; null: the session gives the name. */
+  name: string | null;
+  branch: string | null;
+  project: ProjectView | null;
+  startedAt: number;
+  /** The session that has the task now. It says nothing about who asked for a permission. */
+  holderId: string;
+  /** The ones in the snapshot: the first of the task first, the launched ones at the end. */
+  sessionIds: string[];
+  /** The newest ones, oldest first. A leg may name a session that is not in the snapshot; empty: no model answered. */
+  legs: LegView[];
+  moreLegs: number;
+}
+
+/** A git repository; `hint` (the folder above) tells two with the same name apart. */
+export interface ProjectView {
+  id: string;
+  name: string;
+  hint: string | null;
+}
+
+/** A stretch of a task done by one session with one model. */
+export interface LegView {
+  sessionId: string;
+  tool: { id: string; label: string };
+  model: string | null;
+  startedAt: number;
+  /** Null only while the session works or waits for the user. */
+  endedAt: number | null;
+  /** Its start was not read. */
+  partial: boolean;
+}
+
 export type ContextLevel = "ok" | "warn" | "high";
 
 /** N3: numbers and a level only (computed in the core, ADR 0003). */
@@ -205,6 +252,8 @@ export interface ContextView {
 export interface Snapshot {
   generatedAt: number;
   sessions: SessionView[];
+  /** Absent from a core without tasks: every session is then its own. */
+  places?: PlaceView[];
   error: string | null;
 }
 
@@ -225,6 +274,9 @@ export interface Delta {
   reports?: ReportEvent[];
   /** Fase 1: story events, live only (never in the first look at a session). */
   story?: StoryEvent[];
+  /** Whole tasks, in the same delta as the sessions that changed them. */
+  placesUpserted?: PlaceView[];
+  placesRemoved?: string[];
 }
 
 export interface ReportEvent {

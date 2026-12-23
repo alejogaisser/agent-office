@@ -72,6 +72,10 @@ jobs:
         if: success() || failure()
         working-directory: ui
         run: npm run test:world
+      - name: test:place
+        if: success() || failure()
+        working-directory: ui
+        run: npm run test:place
       - name: test:citadel
         if: success() || failure()
         working-directory: ui
