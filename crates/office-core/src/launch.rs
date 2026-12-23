@@ -1,0 +1,181 @@
+//! Agents that a session launched through Orca (docs/decisions/0038). Orca answers a launch with the id it gives to the
+//! first message of the new session, and that id proves who launched it. Transcripts come from outside: of a result
+//! only that id is kept, and only when its hour falls within the call. Everything else is dropped here.
+use crate::line::Lenient;
+use serde::de::IgnoredAny;
+use serde::Deserialize;
+use std::collections::VecDeque;
+use std::fmt;
+use std::sync::Arc;
+
+/// Bytes of a result that are looked at.
+pub const MAX_OUTPUT: usize = 256 * 1024;
+/// Launches read of one call.
+pub const MAX_MARKS: usize = 16;
+/// Objects that do not parse before giving up on a result: it bounds the work on a hostile one.
+const MAX_BROKEN: usize = 16;
+/// Difference allowed between the clock of Orca and the hours of the transcript.
+const MARGIN_MS: i64 = 2_000;
+/// Calls of a session that may still get their result.
+const MAX_CALLS: usize = 64;
+/// Launches remembered of a session. Past it the oldest one goes, and its agent is seen on its own.
+const MAX_CLAIMS: usize = 256;
+const MAX_CALL_ID: usize = 200;
+
+/// The id Orca gave to a message: 13 digits with its hour and 32 hexadecimal ones. Its `Debug` does not say it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Mark {
+    at: i64,
+    rest: u128,
+}
+
+impl Mark {
+    pub fn parse(text: &str) -> Option<Self> {
+        let (at, rest) = text.split_once('-')?;
+        let digits = at.len() == 13 && at.bytes().all(|b| b.is_ascii_digit());
+        // in capitals it would be another text, and here both would be equal
+        let hex = rest.len() == 32 && rest.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+        if !digits || !hex {
+            return None;
+        }
+        Some(Self { at: at.parse().ok()?, rest: u128::from_str_radix(rest, 16).ok()? })
+    }
+
+    /// When Orca made it.
+    pub fn at(self) -> i64 {
+        self.at
+    }
+
+    /// Whoever looks at an id later does it in another call.
+    fn made_between(self, called: i64, answered: i64) -> bool {
+        (called - MARGIN_MS..=answered.saturating_add(MARGIN_MS)).contains(&self.at)
+    }
+}
+
+impl fmt::Debug for Mark {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Mark")
+    }
+}
+
+/// Whether a call may launch an agent. The name of the program is not looked for: it can come in a variable.
+pub fn is_launch(tool: &str, command: &str) -> bool {
+    matches!(tool, "Bash" | "PowerShell") && (command.contains("agent launch") || command.contains("worktree create"))
+}
+
+#[derive(Deserialize)]
+struct Reply {
+    ok: bool,
+    result: Answer,
+}
+
+#[derive(Deserialize)]
+struct Answer {
+    prompt: Option<Lenient<Prompt>>,
+    launch: Option<Lenient<Launch>>,
+}
+
+#[derive(Deserialize)]
+struct Launch {
+    prompt: Option<Lenient<Prompt>>,
+}
+
+#[derive(Deserialize)]
+struct Prompt {
+    #[serde(rename = "messageId")]
+    message_id: Option<String>,
+}
+
+fn mark_of(object: &str) -> Option<Mark> {
+    let Reply { ok: true, result } = serde_json::from_str(object).ok()? else { return None };
+    let launch = result.launch.and_then(|launch| launch.0?.prompt);
+    let id = |prompt: Option<Lenient<Prompt>>| prompt?.0?.message_id;
+    match (id(result.prompt), id(launch)) {
+        // two answers that do not agree say nothing
+        (Some(a), Some(b)) if a != b => None,
+        (a, b) => Mark::parse(&a.or(b)?),
+    }
+}
+
+/// The marks in the output of a command: the ones of the JSON objects that begin a line. An object inside another
+/// one or in the middle of a text does not count, and neither does one that was cut.
+pub fn marks(output: &str) -> Vec<Mark> {
+    let mut end = output.len().min(MAX_OUTPUT);
+    while !output.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut rest = &output[..end];
+    let mut found = Vec::new();
+    if !rest.contains("\"messageId\"") {
+        return found;
+    }
+    let mut broken = 0;
+    while found.len() < MAX_MARKS && broken < MAX_BROKEN {
+        if rest.starts_with('{') {
+            let mut objects = serde_json::Deserializer::from_str(rest).into_iter::<IgnoredAny>();
+            match objects.next() {
+                Some(Ok(_)) => {
+                    let (object, after) = rest.split_at(objects.byte_offset());
+                    found.extend(mark_of(object).filter(|mark| !found.contains(mark)));
+                    rest = after;
+                    continue;
+                }
+                // it never ends: whatever follows is a part of it
+                Some(Err(err)) if err.is_eof() => break,
+                _ => broken += 1,
+            }
+        }
+        let Some((_, next)) = rest.split_once('\n') else { break };
+        rest = next;
+    }
+    found
+}
+
+/// A launch that Orca answered.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Claim {
+    pub mark: Mark,
+    /// The agent that made the call: `main` or a subagent.
+    pub agent: String,
+    call: String,
+}
+
+/// The launches of a session. Reading a line again changes nothing.
+#[derive(Default)]
+pub struct Launches {
+    calls: VecDeque<(String, String, i64)>,
+    claims: Arc<Vec<Claim>>,
+}
+
+impl Launches {
+    /// `agent` made a call that is a launch (`is_launch`).
+    pub fn call(&mut self, agent: &str, id: &str, at: i64) {
+        if at <= 0 || id.len() > MAX_CALL_ID || self.calls.iter().any(|(who, call, _)| who == agent && call == id) {
+            return;
+        }
+        if self.calls.len() >= MAX_CALLS {
+            self.calls.pop_front();
+        }
+        self.calls.push_back((agent.to_owned(), id.to_owned(), at));
+    }
+
+    /// The result of a call, without error. Only the marks made during that call are its own.
+    pub fn answer(&mut self, agent: &str, id: &str, at: i64, marks: &[Mark]) {
+        let Some((_, _, called)) = self.calls.iter().find(|(who, call, _)| who == agent && call == id) else { return };
+        for mark in marks.iter().take(MAX_MARKS).filter(|mark| mark.made_between(*called, at)) {
+            let claim = Claim { mark: *mark, agent: agent.to_owned(), call: id.to_owned() };
+            if self.claims.contains(&claim) {
+                continue;
+            }
+            let claims = Arc::make_mut(&mut self.claims);
+            if claims.len() >= MAX_CLAIMS {
+                claims.remove(0);
+            }
+            claims.push(claim);
+        }
+    }
+
+    pub fn claims(&self) -> Arc<Vec<Claim>> {
+        self.claims.clone()
+    }
+}

@@ -1,5 +1,6 @@
 //! Decode only structural metadata from a Codex rollout.
 use super::limits::{self, CodexLimits, RawLimits};
+use crate::launch::Mark;
 use crate::line::parse_ts;
 use crate::model::{Activity, RoleInfo, Tokens};
 use crate::place::{clean_branch, Folder};
@@ -346,12 +347,16 @@ struct ChildActivity {
     #[serde(rename = "type")]
     kind: ItemKind,
     agent_thread_id: Option<String>,
+    /// The id that whoever sent a message gave to it.
+    #[serde(default, deserialize_with = "loose")]
+    client_id: Option<String>,
 }
 
 // Inspect the item discriminator before decoding its small typed variant.
 #[derive(Deserialize)]
 enum ItemKind {
     SubAgentActivity,
+    UserMessage,
     #[serde(other)]
     Other,
 }
@@ -489,6 +494,8 @@ pub(super) enum Event {
         turn: Option<String>,
         started: bool,
     },
+    /// A message of the user, with its mark if Orca sent it. Its text is not read.
+    Message(Option<Mark>),
     Usage {
         typed: bool,
         total: Option<Tokens>,
@@ -698,7 +705,9 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Option<Record>, ()> {
                 }
                 EventKind::ItemCompleted => {
                     let item: Item<ChildActivity> = payload(bytes)?;
-                    if let (ItemKind::SubAgentActivity, Some(id)) = (
+                    if matches!(item.item.kind, ItemKind::UserMessage) {
+                        Some(Event::Message(item.item.client_id.as_deref().and_then(Mark::parse)))
+                    } else if let (ItemKind::SubAgentActivity, Some(id)) = (
                         item.item.kind,
                         item.item.agent_thread_id.filter(|id| uuid(id)),
                     ) {

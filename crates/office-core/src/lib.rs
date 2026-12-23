@@ -6,6 +6,7 @@ pub mod context;
 pub mod control;
 pub mod discovery;
 pub mod dismiss;
+pub mod launch;
 pub mod layout;
 pub mod line;
 pub mod metrics;

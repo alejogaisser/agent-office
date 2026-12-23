@@ -417,3 +417,110 @@ fn quota_local_hour(ms: i64) -> Option<String> {
     let minutes = ms.div_euclid(60_000).rem_euclid(24 * 60);
     Some(format!("{:02}:{:02}", minutes / 60, minutes % 60))
 }
+
+/// A task with an agent launched through Orca, as the commands of the window reach it.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use office_core::launch::Mark;
+    use office_core::{Informs, SessionStatus, SessionView, ToolView};
+    use serde_json::json;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    const NOW: i64 = 1_796_122_800_000;
+    const CLAUDE: &str = "33333333-3333-4333-8333-333333333333";
+    const LAUNCHED: &str = "inventada:ses_01";
+
+    /// A tool that says the mark of its only session.
+    struct Fake(Rc<RefCell<Option<Vec<SessionView>>>>, Mark);
+
+    impl host::Source for Fake {
+        fn tool(&self) -> &'static str {
+            "inventada"
+        }
+
+        fn deadline(&self) -> i64 {
+            if self.0.borrow().is_some() { 0 } else { i64::MAX }
+        }
+
+        fn advance(&mut self, _: i64, _: &Config) -> Option<Vec<SessionView>> {
+            self.0.borrow_mut().take()
+        }
+
+        fn trace(&self, _: &str) -> Trace {
+            Trace { mark: Some(self.1), ..Trace::default() }
+        }
+    }
+
+    fn launched(last: i64, status: SessionStatus) -> SessionView {
+        let mut view: SessionView = serde_json::from_value(json!({
+            "id": LAUNCHED, "tool": ToolView::new("inventada", "Inventada", &[Informs::Status]), "title": "x",
+            "project": "x", "cwd": "", "status": "idle", "source": "mtime", "startedAt": NOW, "lastActivityAt": last,
+            "agents": [], "archivedDone": 0,
+        }))
+        .unwrap();
+        view.status = status;
+        view
+    }
+
+    #[test]
+    fn a_task_is_dismissed_with_what_it_launched_or_not_at_all() {
+        let tmp = std::env::temp_dir().join(format!("agent-office-launched-{}", std::process::id()));
+        let project = tmp.join("claude/projects/C--inventado");
+        std::fs::create_dir_all(&project).unwrap();
+        let id = format!("{NOW}-{:032x}", 1);
+        let answer = json!({"ok": true, "result": {"prompt": {"messageId": id}}}).to_string();
+        let ts = "2026-12-01T11:00:00Z";
+        let said = |stop: &str, content: serde_json::Value| {
+            json!({"type": "assistant", "timestamp": ts,
+                "message": {"id": stop, "model": "claude-opus-5-5", "stop_reason": stop, "content": content}})
+        };
+        let rows = [
+            json!({"type": "user", "timestamp": ts, "message": {"role": "user", "content": "x"}}),
+            said("tool_use", json!([{"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": {"command": "orca agent launch"}}])),
+            json!({"type": "user", "timestamp": ts, "message": {"role": "user",
+                "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": answer}]}}),
+            said("end_turn", json!([])),
+        ];
+        std::fs::write(project.join(format!("{CLAUDE}.jsonl")), rows.map(|row| format!("{row}\n")).concat()).unwrap();
+        let cfg = Config { claude_dir: tmp.join("claude"), use_session_registry: false, ..Config::default() };
+        let mut office = Office::new(cfg, Box::new(SystemProbe));
+        office.initial_scan(NOW + 1_000);
+        let news = Rc::new(RefCell::new(None));
+        let mut sources = host::Sources::default();
+        sources.add(Fake(news.clone(), Mark::parse(&id).unwrap()), NOW);
+        let mut book = Book::local();
+        let show = |view: SessionView, office: &mut Office, sources: &mut host::Sources, book: &mut Book, now: i64| {
+            *news.borrow_mut() = Some(vec![view]);
+            let (cfg, dismissals) = office.config_and_dismissals();
+            let found = sources.advance(now, cfg, dismissals);
+            found.into_iter().filter_map(|delta| placed(book, office, sources, Some(delta), now)).count()
+        };
+
+        show(launched(NOW + 500, SessionStatus::Working), &mut office, &mut sources, &mut book, NOW + 1_000);
+        let all = whole(&mut book, &office, &sources, NOW + 1_000);
+        assert_eq!((all.places.len(), all.places[0].id.as_str(), all.sessions.len()), (1, CLAUDE, 2));
+        let by = all.sessions.iter().find(|s| s.id == LAUNCHED).unwrap().launched_by.clone().unwrap();
+        assert_eq!((by.session_id.as_str(), by.agent_id.as_str()), (CLAUDE, "main"));
+
+        // Claude finished, and what it launched did not: nothing is hidden
+        let busy = dismiss_task(&mut office, &mut sources, &mut book, CLAUDE, NOW + 2_000);
+        assert_eq!(busy, (DismissResult::Busy, None));
+        assert!(office.dismissals().is_empty());
+
+        show(launched(NOW + 600, SessionStatus::Idle), &mut office, &mut sources, &mut book, NOW + 3_000);
+        let (result, delta) = dismiss_task(&mut office, &mut sources, &mut book, CLAUDE, NOW + 4_000);
+        let delta = delta.unwrap();
+        assert_eq!((result, delta.sessions_removed.len(), delta.places_removed.len()), (DismissResult::Dismissed, 2, 1));
+        assert!(delta.sessions_upserted.is_empty() && delta.places_upserted.is_empty());
+        assert_eq!(office.dismissals().ids(), [CLAUDE, LAUNCHED]);
+        assert!(whole(&mut book, &office, &sources, NOW + 4_000).sessions.is_empty());
+
+        // it works again: it is seen, with a task of its own while Claude is hidden
+        show(launched(NOW + 5_000, SessionStatus::Working), &mut office, &mut sources, &mut book, NOW + 5_000);
+        let all = whole(&mut book, &office, &sources, NOW + 5_000);
+        assert_eq!((all.sessions.len(), &all.sessions[0].launched_by, all.places[0].id.as_str()), (1, &None, LAUNCHED));
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
+}

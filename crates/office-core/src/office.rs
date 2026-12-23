@@ -5,6 +5,7 @@ use crate::discovery::{
     self, created_ms, find_transcript, first_ts, list_subagents, mtime_ms, project_name, read_registry, scan_recent,
     RegistryEntry, SessionFiles, SubFiles,
 };
+use crate::launch::Launches;
 use crate::line::{parse_into, truncate, LineEvent, ParseStats, SpawnInfo, ToolDetail, MAX_STR};
 use crate::model::*;
 use crate::place::{clean_branch, Folder, Readers, Trace, Turns};
@@ -143,6 +144,8 @@ struct Session {
     blocked: bool,
     /// First folder of a transcript read only from its end. `cwd` can be a later one.
     head_cwd: Option<String>,
+    /// The agents that Main or a subagent launched through Orca.
+    launches: Launches,
 }
 
 /// First `cwd` of a transcript, within its first `max` bytes.
@@ -636,6 +639,8 @@ impl Session {
                 clamp(*ts),
             ),
             LineEvent::TaskCreated { tool_use_id, task_id } => self.tasks.created(tool_use_id, task_id, now),
+            LineEvent::LaunchCall { tool_use_id, ts } => self.launches.call(agent, tool_use_id, *ts),
+            LineEvent::LaunchMarks { tool_use_id, marks, ts } => self.launches.answer(agent, tool_use_id, *ts, marks),
             LineEvent::ResultText { tool_use_id, first_line, .. } => {
                 self.tasks.result_text(tool_use_id, first_line, now)
             }
@@ -1216,6 +1221,7 @@ impl Session {
             context: crate::context::context_view(self.main.tokens.context, self.main.model.as_deref()),
             tool: claude_tool(),
             place_id: None,
+            launched_by: None,
             provider: None,
         };
         (header, agents)
@@ -1661,6 +1667,7 @@ impl Office {
             answered: None,
             blocked: false,
             head_cwd: None,
+            launches: Launches::default(),
         };
         if s.tl_truncated {
             s.turns.set_partial();
@@ -2193,6 +2200,8 @@ impl Readers for Office {
             branch: s.git_branch.clone(),
             blocked: s.blocked,
             seen: Some(s.last_seen()),
+            launches: s.launches.claims(),
+            mark: None,
         })
     }
 }

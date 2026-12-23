@@ -8,6 +8,7 @@ pub use incremental::{IncrementalReader, UpdateStats, UPDATE_BYTES};
 pub use limits::{CodexLimits, CodexWindow};
 
 use crate::context::ContextView;
+use crate::launch::Mark;
 use crate::line::ParseStats;
 use crate::model::{
     Activity, AgentView, RoleInfo, RoleTotal, SessionProvider, SessionSource, SessionStatus,
@@ -322,6 +323,8 @@ struct Rollout {
     primary: Option<Replay>,
     continuation: Option<Replay>,
     history_limit: usize,
+    /// The mark of the first message, once it is known which one is the first.
+    first_message: Option<Option<Mark>>,
 }
 
 impl Rollout {
@@ -330,7 +333,20 @@ impl Rollout {
             primary: None,
             continuation: None,
             history_limit,
+            first_message: None,
         }
+    }
+
+    /// A line that could not be read: it may have been the first message, so the next one does not count as such.
+    fn lost_line(&mut self) {
+        self.first_message.get_or_insert(None);
+    }
+
+    /// The mark of the message that began the session. A subagent or a fork has the one of the thread it comes from.
+    fn mark(&self) -> Option<Mark> {
+        let identity = &self.thread()?.identity;
+        let own = identity.parent.is_none() && !identity.forked && !identity.inconsistent;
+        self.first_message.flatten().filter(|_| own)
     }
 
     fn thread(&self) -> Option<&Thread> {
@@ -358,9 +374,14 @@ impl Rollout {
             Ok(None) => return,
             Err(()) => {
                 stats.malformed += 1;
+                self.lost_line();
                 return;
             }
         };
+        if let Event::Message(mark) = record.event {
+            self.first_message.get_or_insert(mark);
+            return;
+        }
         if let Event::Identity(identity) = record.event {
             if identity.id == id && self.primary.is_none() {
                 let at = record.at.min(now);
@@ -1058,6 +1079,7 @@ fn session(
         source: SessionSource::Mtime,
         tool: tool(),
         place_id: None,
+        launched_by: None,
         provider: Some(SessionProvider::Codex),
         started_at: root.started,
         last_activity_at,

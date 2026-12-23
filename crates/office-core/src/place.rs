@@ -2,10 +2,12 @@
 //! and who has the task now. Sessions stay the truth and keep their ids: this is a layer over the deltas of the
 //! readers. The folder a transcript names comes from outside, so it is checked as text before touching the disk
 //! (a network path would make Windows connect and send credentials) and it never leaves this module: only ids and
-//! the names of folders do.
+//! the names of folders do. A session that an agent launched through Orca is one more agent of the task of that agent,
+//! only when a mark proves it (`launch`).
 use crate::dismiss::Dismissals;
+use crate::launch::{Claim, Mark};
 use crate::model::{
-    Activity, Delta, LegView, PlaceView, ProjectView, SessionStatus, SessionView, Snapshot, ToolTag, WaitReason,
+    Activity, Delta, LaunchedBy, LegView, PlaceView, ProjectView, SessionStatus, SessionView, Snapshot, ToolTag, WaitReason,
 };
 use crate::notify::{task_title, WaitEntry};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
@@ -33,6 +35,8 @@ pub const MAX_COPIES: usize = 6;
 const MAX_TRAIL: usize = 32;
 /// Sessions whose place is remembered after they leave the app.
 const MAX_SPOTS: usize = 512;
+/// How far from the launch a session may begin for its mark to be asked for again.
+const LAUNCH_NEAR_MS: i64 = 10 * 60_000;
 
 // ---- the folder of a session -----------------------------------------------
 
@@ -605,6 +609,10 @@ pub struct Trace {
     pub blocked: bool,
     /// The last sign as its reader compares it with a dismissal, when it is not the one of the view.
     pub seen: Option<i64>,
+    /// The agents it launched through Orca.
+    pub launches: Arc<Vec<Claim>>,
+    /// The mark of its first message, if Orca sent it.
+    pub mark: Option<Mark>,
 }
 
 pub trait Readers {
@@ -724,6 +732,12 @@ fn close(view: &mut SessionView) {
     }
 }
 
+/// Whether the launches that lead to `id` come back to it, or it names itself.
+fn in_circle(links: &Links, id: &str) -> bool {
+    let next = |at: &&str| links.get(*at).map(|by| by.session_id.as_str());
+    std::iter::successors(links.get(id).map(|by| by.session_id.as_str()), next).take(links.len()).any(|at| at == id)
+}
+
 struct Task {
     members: BTreeSet<String>,
     shown: Option<PlaceView>,
@@ -735,11 +749,23 @@ struct Task {
     due: Option<i64>,
 }
 
+/// By launched session, the agent that launched it. It has no circles.
+type Links = BTreeMap<String, LaunchedBy>;
+
+/// The session at the start of the launches that lead to `id`: itself when nobody launched it.
+fn root<'a>(links: &'a Links, mut id: &'a str) -> &'a str {
+    while let Some(by) = links.get(id) {
+        id = &by.session_id;
+    }
+    id
+}
+
 /// Every session of the app and the place where it belongs. It sees each delta on its way to the window.
 pub struct Book {
     disk: Box<dyn Disk>,
     home: Option<Route>,
     members: BTreeMap<String, Member>,
+    links: Links,
     tasks: BTreeMap<String, Task>,
     /// What was found for each session, oldest first. A worktree deleted afterwards changes nothing.
     spots: HashMap<String, Spot>,
@@ -752,6 +778,7 @@ impl Book {
             disk,
             home: home.and_then(Path::to_str).and_then(Route::absolute),
             members: BTreeMap::new(),
+            links: Links::new(),
             tasks: BTreeMap::new(),
             spots: HashMap::new(),
             spot_order: VecDeque::new(),
@@ -782,7 +809,8 @@ impl Book {
                 continue;
             };
             let dismissed = dismissals.get(&id).is_some();
-            let shared = member.place != id;
+            // its place goes on if it is a worktree with others, or if there are agents that it launched
+            let shared = member.place != id || self.tasks.get(&id).is_some_and(|task| task.members.len() > 1);
             match member.here {
                 Here::Live if shared && !dismissed => {
                     touched.insert(member.place.clone());
@@ -793,8 +821,10 @@ impl Book {
                     if member.here != Here::Trail {
                         delta.sessions_removed.push(id.clone());
                     }
-                    touched.insert(member.place.clone());
+                    let place = member.place.clone();
                     self.forget(&id);
+                    self.forget_dismissed(&place, dismissals, &mut delta);
+                    touched.insert(place);
                 }
             }
         }
@@ -857,13 +887,30 @@ impl Book {
         }
 
         for id in &news {
-            self.refresh(id, readers, &mut touched, &mut delta);
+            self.refresh(id, readers);
+        }
+        self.ask_marks(readers, &news);
+        loop {
+            self.settle_links(&news, &mut touched, &mut delta);
+            let known = self.members.len();
+            for place in &touched {
+                self.depart(place, &leaving, dismissals, &mut delta);
+            }
+            if self.members.len() == known {
+                break;
+            }
+            // one that is gone may have been the second one that said the same
         }
         for place in &touched {
-            self.settle(place, &leaving, dismissals, now, &mut delta);
+            self.settle(place, dismissals, now, &mut delta);
         }
+        // the window takes what is removed first: news of a session that is gone would bring it back
+        let gone: HashSet<&String> = delta.sessions_removed.iter().collect();
+        delta.sessions_upserted.retain(|view| !gone.contains(&view.id));
+        delta.agents_upserted.retain(|(id, _)| !gone.contains(id));
         for view in &mut delta.sessions_upserted {
             view.place_id = self.members.get(&view.id).map(|member| member.place.clone());
+            view.launched_by = self.links.get(&view.id).cloned();
         }
         (!delta.is_empty()).then_some(delta)
     }
@@ -902,7 +949,7 @@ impl Book {
         let places: Vec<String> = self.tasks.iter().filter(|(_, task)| due(task)).map(|(id, _)| id.clone()).collect();
         let mut delta = Delta::default();
         for place in places {
-            self.settle(&place, &HashSet::new(), dismissals, now, &mut delta);
+            self.settle(&place, dismissals, now, &mut delta);
         }
         (!delta.is_empty()).then_some(delta)
     }
@@ -920,10 +967,11 @@ impl Book {
     }
 
     /// In a linked worktree a notice says the project and the task. The id stays the one of the session that waits.
-    /// Of two projects with the same name, it says the folder above as the window does.
+    /// Of two projects with the same name, it says the folder above as the window does. An agent launched through Orca
+    /// is in the task of whoever launched it, whatever its own folder is: that one is what the notice opens.
     pub fn name_waits(&self, mut waits: Vec<WaitEntry>) -> Vec<WaitEntry> {
         for wait in &mut waits {
-            let spot = self.members.get(&wait.session_id).and_then(|member| member.spot.as_ref());
+            let spot = self.members.get(root(&self.links, &wait.session_id)).and_then(|member| member.spot.as_ref());
             if let Some((spot, name)) = spot.and_then(|spot| Some((spot, spot.task.as_ref()?.1.as_ref()?))) {
                 let project = spot.project.as_ref().map(|project| match &project.hint {
                     Some(hint) if self.has_twin(project) => format!("{} · {hint}", project.name),
@@ -948,8 +996,21 @@ impl Book {
         }
     }
 
-    /// Asks the reader about a session with news and puts it in its place.
-    fn refresh(&mut self, id: &str, readers: &dyn Readers, touched: &mut BTreeSet<String>, delta: &mut Delta) {
+    /// The ones that already left go with a task that is dismissed. Without this, one that launched an agent of another
+    /// task could still keep it.
+    fn forget_dismissed(&mut self, place: &str, dismissals: &Dismissals, delta: &mut Delta) {
+        let Some(task) = self.tasks.get(place) else { return };
+        let left = |id: &&String| self.members[*id].here != Here::Live && dismissals.get(id).is_some();
+        for id in task.members.iter().filter(left).cloned().collect::<Vec<_>>() {
+            if self.members[&id].here == Here::Copy {
+                delta.sessions_removed.push(id.clone());
+            }
+            self.forget(&id);
+        }
+    }
+
+    /// Asks the reader about a session with news.
+    fn refresh(&mut self, id: &str, readers: &dyn Readers) {
         let Some(member) = self.members.get_mut(id) else { return };
         member.trace = readers.trace(id);
         if member.spot.is_none() {
@@ -968,27 +1029,126 @@ impl Book {
                 self.spots.insert(id.to_owned(), spot);
             }
         }
-        let task = member.spot.as_ref().and_then(|spot| spot.task.as_ref());
-        let place = task.map_or_else(|| id.to_owned(), |(task, _)| task.clone());
-        if member.place != place {
-            let old = std::mem::replace(&mut member.place, place.clone());
-            member.view.place_id = Some(place.clone());
-            if delta.sessions_upserted.iter().all(|view| view.id != id) {
-                delta.sessions_upserted.push(member.header());
-            }
-            if let Some(task) = self.tasks.get_mut(&old) {
-                task.members.remove(id);
-                touched.insert(old);
-            }
-        }
-        member.view.place_id = Some(place.clone());
-        let new = || Task { members: BTreeSet::new(), shown: None, started: i64::MAX, cut: 0, lost: 0, due: None };
-        self.tasks.entry(place.clone()).or_insert_with(new).members.insert(id.to_owned());
-        touched.insert(place);
     }
 
-    /// Brings a place up to date after its sessions changed.
-    fn settle(&mut self, place: &str, leaving: &HashSet<String>, dismissals: &Dismissals, now: i64, delta: &mut Delta) {
+    /// The first message of a session is read a moment after the session, and that alone is no news of it. While a
+    /// launch has nobody, the sessions of that time without a mark are asked again.
+    fn ask_marks(&mut self, readers: &dyn Readers, news: &BTreeSet<String>) {
+        let claims = self.members.values().flat_map(|member| member.trace.launches.iter());
+        let mut missing: HashSet<Mark> = claims.map(|claim| claim.mark).collect();
+        if missing.is_empty() {
+            return;
+        }
+        for mark in self.members.values().filter_map(|member| member.trace.mark) {
+            missing.remove(&mark);
+        }
+        for (id, member) in &mut self.members {
+            let near = |mark: &Mark| member.view.started_at.abs_diff(mark.at()) <= LAUNCH_NEAR_MS as u64;
+            if member.here == Here::Live && member.trace.mark.is_none() && !news.contains(id) && missing.iter().any(near) {
+                member.trace.mark = readers.trace(id).mark;
+            }
+        }
+    }
+
+    /// Who launched whom: the mark of the first message of a single session is the one that a single call got. It
+    /// depends only on what there is now, never on what arrived first.
+    fn find_links(&self) -> Links {
+        // nothing once a second one says the same
+        let mut calls: HashMap<Mark, Option<(&str, &str)>> = HashMap::new();
+        for (id, member) in &self.members {
+            for claim in member.trace.launches.iter() {
+                calls.entry(claim.mark).and_modify(|call| *call = None).or_insert(Some((id, &claim.agent)));
+            }
+        }
+        let mut links = Links::new();
+        if calls.is_empty() {
+            return links;
+        }
+        let mut firsts: HashMap<Mark, Option<&str>> = HashMap::new();
+        for (id, member) in &self.members {
+            if let Some(mark) = member.trace.mark {
+                firsts.entry(mark).and_modify(|first| *first = None).or_insert(Some(id));
+            }
+        }
+        for (mark, first) in firsts {
+            let (Some(id), Some(Some((session, agent)))) = (first, calls.get(&mark)) else { continue };
+            // one of the trail is not on screen: nothing can hang from it
+            if self.members[*session].here != Here::Trail {
+                links.insert(id.to_owned(), LaunchedBy { session_id: session.to_string(), agent_id: agent.to_string() });
+            }
+        }
+        let circles: Vec<String> = links.keys().filter(|id| in_circle(&links, id)).cloned().collect();
+        links.retain(|id, _| !circles.contains(id));
+        links
+    }
+
+    /// Puts each session with news in its place, and the ones whose launch was proven or is not any more. A launched
+    /// one goes with whoever launched it, and from there with the first of all.
+    fn settle_links(&mut self, news: &BTreeSet<String>, touched: &mut BTreeSet<String>, delta: &mut Delta) {
+        let links = self.find_links();
+        let before = std::mem::replace(&mut self.links, links);
+        // One that left and was here only as an agent goes when its launcher does. One of the trail has no island to
+        // hang, and its leg was not one. Others may hang from the ones that go, so it is looked at again without them.
+        loop {
+            let over = |(id, member): &(&String, &Member)| match member.here {
+                Here::Live => false,
+                Here::Copy => before.contains_key(*id) && !self.links.contains_key(*id),
+                Here::Trail => self.links.contains_key(*id),
+            };
+            let gone: Vec<String> = self.members.iter().filter(over).map(|(id, _)| id.clone()).collect();
+            if gone.is_empty() {
+                break;
+            }
+            for id in gone {
+                if self.members[&id].here == Here::Copy {
+                    delta.sessions_removed.push(id.clone());
+                }
+                touched.insert(self.members[&id].place.clone());
+                self.forget(&id);
+            }
+            self.links = self.find_links();
+        }
+        let mut ids: BTreeSet<String> = news.clone();
+        ids.extend(before.keys().chain(self.links.keys()).cloned());
+        for id in ids {
+            let Some(member) = self.members.get(&id) else { continue };
+            let link = self.links.get(&id);
+            let first = root(&self.links, &id);
+            let task = self.members[first].spot.as_ref().and_then(|spot| spot.task.as_ref());
+            let place = task.map_or_else(|| first.to_owned(), |(task, _)| task.clone());
+            let moved = member.place != place || before.get(&id) != link;
+            if !moved && !news.contains(&id) {
+                continue;
+            }
+            let (link, Some(member)) = (link.cloned(), self.members.get_mut(&id)) else { continue };
+            let old = std::mem::replace(&mut member.place, place.clone());
+            member.view.place_id = Some(place.clone());
+            member.view.launched_by = link;
+            if moved {
+                if member.here != Here::Trail && delta.sessions_upserted.iter().all(|view| view.id != id) {
+                    delta.sessions_upserted.push(member.header());
+                }
+                if let Some(task) = self.tasks.get_mut(&old) {
+                    task.members.remove(&id);
+                    // it may have been the first one
+                    task.started = i64::MAX;
+                    touched.insert(old);
+                }
+            }
+            let new = || Task { members: BTreeSet::new(), shown: None, started: i64::MAX, cut: 0, lost: 0, due: None };
+            self.tasks.entry(place.clone()).or_insert_with(new).members.insert(id);
+            touched.insert(place);
+        }
+    }
+
+    /// The task's own dismissal says where its way starts. A session that is its own task has none: its entry goes away
+    /// as soon as it works again.
+    fn cut_of(place: &str, dismissals: &Dismissals) -> i64 {
+        if is_task_id(place) { dismissals.get(place).map_or(0, |entry| entry.at) } else { 0 }
+    }
+
+    /// The sessions of a place that leave stay as closed copies, and everything goes when none is left alive.
+    fn depart(&mut self, place: &str, leaving: &HashSet<String>, dismissals: &Dismissals, delta: &mut Delta) {
         let Some(task) = self.tasks.get_mut(place) else { return };
         let ids: Vec<String> = task.members.iter().cloned().collect();
         if !ids.iter().any(|id| self.members[id].here == Here::Live && !leaving.contains(id)) {
@@ -1003,7 +1163,7 @@ impl Book {
             return;
         }
         for id in ids.iter().filter(|id| leaving.contains(*id)) {
-            let Some(member) = self.members.get_mut(id) else { continue };
+            let Some(member) = self.members.get_mut(id).filter(|member| member.here == Here::Live) else { continue };
             let agents = member.shown().agents;
             close(&mut member.view);
             member.here = Here::Copy;
@@ -1012,14 +1172,18 @@ impl Book {
             let changed = member.view.agents.iter().zip(&agents).filter(|(now, before)| now != before);
             delta.agents_upserted.extend(changed.map(|(agent, _)| (id.clone(), agent.clone())));
         }
-        self.shut(place, &ids, delta);
-        // The task's own dismissal says where its way starts. A session that is its own task has none: its entry goes
-        // away as soon as it works again.
-        let cut = if is_task_id(place) { dismissals.get(place).map_or(0, |entry| entry.at) } else { 0 };
-        self.trim(place, cut, delta);
+        self.trim(place, Self::cut_of(place, dismissals), delta);
+    }
+
+    /// Brings a place up to date after its sessions changed.
+    fn settle(&mut self, place: &str, dismissals: &Dismissals, now: i64, delta: &mut Delta) {
+        self.shut(place, delta);
+        let cut = Self::cut_of(place, dismissals);
         let Some(task) = self.tasks.get_mut(place) else { return };
         let mut members: Vec<&Member> = task.members.iter().map(|id| &self.members[id]).collect();
         members.sort_by(|a, b| (a.view.started_at, &a.view.id).cmp(&(b.view.started_at, &b.view.id)));
+        // a launched one has no leg and never has the task: whoever launched it is always among the others
+        let (launched, members): (Vec<_>, Vec<_>) = members.into_iter().partition(|m| self.links.contains_key(&m.view.id));
         let mut turns: Vec<Turns> = members.iter().map(|member| member.turns(cut)).collect();
         if cut > 0 && turns.iter().all(|turns| turns.list.is_empty()) {
             // it worked just before the dismissal and that was read after it: only its last sign counts
@@ -1064,7 +1228,7 @@ impl Book {
             project: spot.and_then(|spot| spot.project.clone()),
             started_at: task.started,
             holder_id: members[holder].view.id.clone(),
-            session_ids: members.iter().filter(|m| m.here != Here::Trail).map(|m| m.view.id.clone()).collect(),
+            session_ids: members.iter().filter(|m| m.here != Here::Trail).chain(&launched).map(|m| m.view.id.clone()).collect(),
             legs: shown.collect(),
             more_legs: task.lost.saturating_add(u32::try_from(skipped).unwrap_or(u32::MAX)),
         };
@@ -1076,10 +1240,11 @@ impl Book {
 
     /// Closes the agents of a session as soon as it says it is closed, if its task goes on without it. Its reader
     /// only does it when the session leaves the app. If it comes back before that, they return as they were.
-    fn shut(&mut self, place: &str, ids: &[String], delta: &mut Delta) {
+    fn shut(&mut self, place: &str, delta: &mut Delta) {
+        let Some(task) = self.tasks.get(place) else { return };
         let closed = |member: &Member| member.view.status == SessionStatus::Closed;
-        let goes_on = is_task_id(place) && ids.iter().any(|id| self.members[id].here == Here::Live && !closed(&self.members[id]));
-        for id in ids {
+        let goes_on = task.members.iter().any(|id| self.members[id].here == Here::Live && !closed(&self.members[id]));
+        for id in &task.members {
             let Some(member) = self.members.get_mut(id).filter(|member| member.here == Here::Live) else { continue };
             let before = member.shut;
             member.shut = closed(member) && (before || goes_on);
@@ -1097,21 +1262,30 @@ impl Book {
         }
     }
 
-    /// Keeps the closed sessions of a task within bounds: the first session never goes, and the oldest go first.
+    /// Keeps the closed sessions of a task within bounds: the first session never goes, and the oldest go first. One
+    /// with agents that it launched on screen stays while they do, and a launched one leaves no trail.
     fn trim(&mut self, place: &str, cut: i64, delta: &mut Delta) {
         let Some(task) = self.tasks.get_mut(place) else { return };
         loop {
             let of = |here: Here| task.members.iter().map(|id| &self.members[id]).filter(move |m| m.here == here);
-            let first = task.members.iter().min_by_key(|id| (self.members[*id].view.started_at, *id));
+            let own = task.members.iter().filter(|id| !self.links.contains_key(*id));
+            let first = own.min_by_key(|id| (self.members[*id].view.started_at, *id));
+            let holds = |id: &str| task.members.iter().any(|other| self.links.get(other).is_some_and(|by| by.session_id == id));
             let oldest = |here: Here| {
-                let others = of(here).filter(|member| Some(&member.view.id) != first);
+                let others = of(here).filter(|member| Some(&member.view.id) != first && !holds(&member.view.id));
                 others.min_by_key(|member| (member.view.last_activity_at, &member.view.id)).map(|m| m.view.id.clone())
             };
-            if of(Here::Copy).count() > MAX_COPIES {
-                let Some(member) = oldest(Here::Copy).and_then(|id| self.members.get_mut(&id)) else { return };
-                delta.sessions_removed.push(member.view.id.clone());
-                delta.sessions_upserted.retain(|view| view.id != member.view.id);
-                delta.agents_upserted.retain(|(id, _)| *id != member.view.id);
+            let extra = (of(Here::Copy).count() > MAX_COPIES).then(|| oldest(Here::Copy)).flatten();
+            if let Some(id) = extra {
+                delta.sessions_removed.push(id.clone());
+                delta.sessions_upserted.retain(|view| view.id != id);
+                delta.agents_upserted.retain(|(session, _)| *session != id);
+                if self.links.remove(&id).is_some() {
+                    task.members.remove(&id);
+                    self.members.remove(&id);
+                    continue;
+                }
+                let Some(member) = self.members.get_mut(&id) else { return };
                 member.here = Here::Trail;
                 // the model of a tool without turns is read from its main agent
                 member.view.agents.retain(|agent| agent.id == "main");

@@ -389,12 +389,12 @@ impl IncrementalReader {
         threads
     }
 
-    /// The thread that stands for a session id (`codex:…`).
-    fn thread(&self, session: &str) -> Option<&Thread> {
+    /// The rollout that stands for a session id (`codex:…`), and its thread.
+    fn rollout(&self, session: &str) -> Option<(&Rollout, &Thread)> {
         let id = session.strip_prefix("codex:")?;
-        let threads = self.files.values().filter_map(|tracked| tracked.rollout()?.thread());
-        let same = threads.filter(|thread| thread.identity.id == id);
-        same.reduce(|old, thread| if stands_over(thread, old) { thread } else { old })
+        let rollouts = self.files.values().filter_map(Tracked::rollout);
+        let same = rollouts.filter_map(|rollout| Some((rollout, rollout.thread().filter(|thread| thread.identity.id == id)?)));
+        same.reduce(|old, next| if stands_over(next.1, old.1) { next } else { old })
     }
 
     /// Serve the reduced state without filesystem I/O.
@@ -507,17 +507,18 @@ impl IncrementalReader {
 
 impl Readers for IncrementalReader {
     fn folder(&self, id: &str) -> Option<Folder> {
-        self.thread(id)?.identity.folder.clone()
+        self.rollout(id)?.1.identity.folder.clone()
     }
 
     /// A Codex that stops for its limits says nothing about it: it ends its turn or goes quiet.
     fn trace(&self, id: &str) -> Trace {
-        let Some(thread) = self.thread(id) else { return Trace::default() };
+        let Some((rollout, thread)) = self.rollout(id) else { return Trace::default() };
         let mut turns = thread.turns.clone();
         if thread.history_partial {
             turns.set_partial();
         }
-        Trace { turns: Some(turns), branch: thread.identity.branch.clone(), blocked: false, seen: None }
+        let (branch, mark) = (thread.identity.branch.clone(), rollout.mark());
+        Trace { turns: Some(turns), branch, mark, ..Trace::default() }
     }
 }
 
@@ -742,6 +743,7 @@ impl Cursor {
                     clear_line(&mut self.partial);
                     self.skipping = true;
                     stats.oversized += 1;
+                    self.rollout.lost_line();
                 } else {
                     self.partial.extend_from_slice(body);
                 }

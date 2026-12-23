@@ -1,0 +1,25 @@
+{
+  "id": "req_inventado_1",
+  "ok": true,
+  "result": {
+    "outcome": { "kind": "created", "sessionId": "PRIV-SESION-1", "handle": "PRIV-MANGO-1", "tabId": "PRIV-PESTANA-1" },
+    "worktreeId": "PRIV-WORKTREE-1",
+    "receipt": { "mode": "chat", "preferred": "chat", "reason": "inventado", "detail": "PRIV-DETALLE" },
+    "prompt": { "delivery": "sent", "outcome": "accepted", "messageId": "@UNO@" },
+    "operationId": "PRIV-OPERACION-1"
+  },
+  "_meta": { "runtimeId": "PRIV-RUNTIME" }
+}
+{
+  "id": "req_inventado_2",
+  "ok": true,
+  "result": {
+    "worktree": { "id": "PRIV-WORKTREE-2", "path": "C:\\PRIV-RUTA\\hija", "branch": "PRIV-RAMA", "isMainWorktree": false, "linkedPR": null },
+    "launch": {
+      "outcome": { "kind": "created", "sessionId": "PRIV-SESION-2", "handle": "PRIV-MANGO-2", "tabId": "PRIV-PESTANA-2" },
+      "prompt": { "delivery": "sent", "outcome": "accepted", "messageId": "@DOS@" },
+      "operationId": "PRIV-OPERACION-2"
+    }
+  },
+  "_meta": { "runtimeId": "PRIV-RUNTIME" }
+}

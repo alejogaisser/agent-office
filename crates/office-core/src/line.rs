@@ -3,6 +3,7 @@
 use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::Deserialize;
 use serde_json::Value;
+use crate::launch::{self, Mark};
 use crate::model::{OptionView, QuestionView};
 use std::fmt;
 use std::marker::PhantomData;
@@ -148,6 +149,17 @@ pub enum LineEvent {
         first_line: String,
         ts: i64,
     },
+    /// A call that may launch an agent through Orca. Nothing of its command is kept.
+    LaunchCall {
+        tool_use_id: String,
+        ts: i64,
+    },
+    /// A result without error that has marks of launches. It says nothing about the call being one.
+    LaunchMarks {
+        tool_use_id: String,
+        marks: Vec<Mark>,
+        ts: i64,
+    },
     /// First line of the `message` a subagent hands back with `SubagentHandback`.
     Handback {
         first_line: String,
@@ -201,7 +213,7 @@ pub fn parse_into(bytes: &[u8], stats: &mut ParseStats) -> Vec<LineEvent> {
 // ---- lenient deserialization helpers -------------------------------------
 
 /// Deserializes a map as `T`; any other JSON shape becomes `None`.
-struct Lenient<T>(Option<T>);
+pub(crate) struct Lenient<T>(pub(crate) Option<T>);
 
 impl<'de, T: Deserialize<'de>> Deserialize<'de> for Lenient<T> {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -295,7 +307,14 @@ impl<'de> Deserialize<'de> for Content {
 
 /// First non-empty line of a string, cut to `REPORT_MAX` chars. Never fails:
 /// any other JSON shape becomes `None`.
+#[derive(Default)]
 struct FirstLine(Option<String>);
+
+impl FirstLine {
+    fn of(s: &str) -> Self {
+        Self(first_line_of(s))
+    }
+}
 
 fn first_line_of(s: &str) -> Option<String> {
     s.lines()
@@ -304,8 +323,8 @@ fn first_line_of(s: &str) -> Option<String> {
         .map(|l| truncate(l, REPORT_MAX))
 }
 
-/// Visitor shared by `FirstLine` and `ResultFirst`: strings go through `on_str`,
-/// every other shape is consumed and becomes `None`.
+/// Visitor shared by the texts of a transcript: strings go through `of`, every other shape is consumed and becomes
+/// the default.
 macro_rules! lenient_text {
     ($name:ident, $on_seq:path) => {
         impl<'de> Deserialize<'de> for $name {
@@ -317,32 +336,32 @@ macro_rules! lenient_text {
                         f.write_str("any json value")
                     }
                     fn visit_str<E>(self, s: &str) -> Result<$name, E> {
-                        Ok($name(first_line_of(s)))
+                        Ok($name::of(s))
                     }
                     fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<$name, A::Error> {
-                        $on_seq(seq).map($name)
+                        $on_seq(seq)
                     }
                     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<$name, A::Error> {
                         while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
-                        Ok($name(None))
+                        Ok($name::default())
                     }
                     fn visit_bool<E>(self, _: bool) -> Result<$name, E> {
-                        Ok($name(None))
+                        Ok($name::default())
                     }
                     fn visit_i64<E>(self, _: i64) -> Result<$name, E> {
-                        Ok($name(None))
+                        Ok($name::default())
                     }
                     fn visit_u64<E>(self, _: u64) -> Result<$name, E> {
-                        Ok($name(None))
+                        Ok($name::default())
                     }
                     fn visit_f64<E>(self, _: f64) -> Result<$name, E> {
-                        Ok($name(None))
+                        Ok($name::default())
                     }
                     fn visit_unit<E>(self) -> Result<$name, E> {
-                        Ok($name(None))
+                        Ok($name::default())
                     }
                     fn visit_none<E>(self) -> Result<$name, E> {
-                        Ok($name(None))
+                        Ok($name::default())
                     }
                 }
                 d.deserialize_any(V)
@@ -351,35 +370,57 @@ macro_rules! lenient_text {
     };
 }
 
-fn skip_seq<'de, A: SeqAccess<'de>>(mut seq: A) -> Result<Option<String>, A::Error> {
+fn skip_seq<'de, A: SeqAccess<'de>, T: Default>(mut seq: A) -> Result<T, A::Error> {
     while seq.next_element::<IgnoredAny>()?.is_some() {}
-    Ok(None)
+    Ok(T::default())
 }
 
 lenient_text!(FirstLine, skip_seq);
+
+/// What is kept of the text of a result: its first line and the marks of the agents it launched.
+#[derive(Default)]
+struct Output {
+    first_line: Option<String>,
+    marks: Vec<Mark>,
+}
+
+impl Output {
+    fn of(s: &str) -> Self {
+        Self { first_line: first_line_of(s), marks: launch::marks(s) }
+    }
+}
+
+lenient_text!(Output, skip_seq);
 
 #[derive(Deserialize)]
 struct TextBlock {
     #[serde(rename = "type")]
     ty: Option<String>,
-    text: Option<FirstLine>,
+    text: Option<Output>,
 }
 
 /// `tool_result.content`: a string, or an array of blocks (first text block wins).
-struct ResultFirst(Option<String>);
+#[derive(Default)]
+struct ResultFirst(Output);
 
-fn first_text_block<'de, A: SeqAccess<'de>>(mut seq: A) -> Result<Option<String>, A::Error> {
-    let mut found: Option<String> = None;
+impl ResultFirst {
+    fn of(s: &str) -> Self {
+        Self(Output::of(s))
+    }
+}
+
+fn first_text_block<'de, A: SeqAccess<'de>>(mut seq: A) -> Result<ResultFirst, A::Error> {
+    let mut found: Option<Output> = None;
     while let Some(b) = seq.next_element::<Lenient<TextBlock>>()? {
         if found.is_none() {
             if let Some(b) = b.0 {
                 if b.ty.as_deref() == Some("text") {
-                    found = b.text.and_then(|t| t.0);
+                    found = b.text.filter(|text| text.first_line.is_some());
                 }
             }
         }
     }
-    Ok(found)
+    Ok(ResultFirst(found.unwrap_or_default()))
 }
 
 lenient_text!(ResultFirst, first_text_block);
@@ -813,6 +854,7 @@ pub fn parse_line(bytes: &[u8]) -> Result<Vec<LineEvent>, ParseError> {
                             _ => None,
                         };
                         let detail_id = id.clone();
+                        let launches = sv(&input.command).is_some_and(|command| launch::is_launch(&name, command));
                         let mut plan_evs = Vec::new();
                         plan_events(&name, &input, &id, ts, &mut plan_evs);
                         let skill = match name.as_str() {
@@ -834,7 +876,10 @@ pub fn parse_line(bytes: &[u8]) -> Result<Vec<LineEvent>, ParseError> {
                             spawn,
                         });
                         if let Some(detail) = detail {
-                            out.push(LineEvent::ToolDetail { id: detail_id, detail });
+                            out.push(LineEvent::ToolDetail { id: detail_id.clone(), detail });
+                        }
+                        if launches {
+                            out.push(LineEvent::LaunchCall { tool_use_id: detail_id, ts });
                         }
                         if let Some(first_line) = handback {
                             out.push(LineEvent::Handback { first_line, ts });
@@ -882,12 +927,12 @@ pub fn parse_line(bytes: &[u8]) -> Result<Vec<LineEvent>, ParseError> {
                                 Some("tool_result") => {
                                     if let Some(id) = b.tool_use_id {
                                         has_result = true;
-                                        let first_line = b.content.and_then(|c| c.0);
-                                        out.push(LineEvent::ToolResult {
-                                            tool_use_id: id.clone(),
-                                            is_error: b.is_error.unwrap_or(false),
-                                            ts,
-                                        });
+                                        let is_error = b.is_error.unwrap_or(false);
+                                        let Output { first_line, marks } = b.content.unwrap_or_default().0;
+                                        out.push(LineEvent::ToolResult { tool_use_id: id.clone(), is_error, ts });
+                                        if !is_error && !marks.is_empty() {
+                                            out.push(LineEvent::LaunchMarks { tool_use_id: id.clone(), marks, ts });
+                                        }
                                         if let Some(first_line) = first_line {
                                             out.push(LineEvent::ResultText { tool_use_id: id, first_line, ts });
                                         }

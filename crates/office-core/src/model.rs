@@ -225,9 +225,21 @@ pub struct SessionView {
     /// The task the session belongs to, or its own id. Set by `place::Book`; without it the session is its own task.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub place_id: Option<String>,
+    /// Who launched the session through Orca, only when it is proven: it is an agent of the task of that one, whose
+    /// `place_id` it shares. Set by `place::Book`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launched_by: Option<LaunchedBy>,
     /// Older name of `tool`, kept until the UI stops reading it. Claude omits it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<SessionProvider>,
+}
+
+/// The agent that launched a session: `main` or a subagent of `session_id`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LaunchedBy {
+    pub session_id: String,
+    pub agent_id: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -335,7 +347,7 @@ pub struct PlaceView {
     pub started_at: i64,
     /// The session that has the task now, one of `session_ids`.
     pub holder_id: String,
-    /// The ones in the snapshot, the first of the task first.
+    /// The ones in the snapshot, the first of the task first and the launched ones (`launched_by`) at the end.
     pub session_ids: Vec<String>,
     /// The newest ones, oldest first.
     pub legs: Vec<LegView>,
