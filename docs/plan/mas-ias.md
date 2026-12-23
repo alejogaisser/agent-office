@@ -246,7 +246,7 @@ Lo probé con `rusqlite` 0.44 sobre bases inventadas, en Windows. Abrir «en sol
 
 ### OpenCode 1
 - Ruta: `OPENCODE_DB` si es absoluta; si no, `XDG_DATA_HOME` o `~/.local/share`, más `opencode/opencode.db`. Comprobado en el código público de la 1.19.6. Las variables son las que ve la app.
-- Columnas permitidas: `session` (`id`, `parent_id`, `directory`, `agent`, `model`, `tokens_*`, `time_created`, `time_updated`, `time_archived`), `message` (`id`, `session_id`, `time_created`, `time_updated`, `data`), `part` (`message_id`, `time_created`, `time_updated`, `data`) y `sqlite_master` para reconocer la forma.
+- Columnas permitidas: `session` (`id`, `parent_id`, `directory`, `agent`, `model`, `tokens_*`, `time_created`, `time_updated`, `time_archived`), `message` (`id`, `session_id`, `time_created`, `time_updated`, `data`), `part` (`id`, `message_id`, `time_created`, `time_updated`, `data`) y `sqlite_master` para reconocer la forma.
 - De `message.data`: `role`, `modelID`, `providerID`, `agent`, `finish`, `time.*`, `tokens.*` y solo el tipo de `error`. De `part.data`, únicamente del último mensaje: `type`, `tool`, `state.status` y `state.time.*`.
 - Sesiones con actividad dentro del plazo de Codex, no archivadas, más sus padres hasta 8 niveles.
 - **Trabaja** si el turno está abierto, hubo una señal en los últimos 10 min y existe `-wal`. Turno abierto: el último mensaje es del usuario, la última respuesta no tiene `time.completed`, o su `finish` es `tool-calls` o `unknown` y no tiene error. Es la regla de salida del propio programa (`prompt.ts`, 1.19.6). Los 10 min cubren a un OpenCode que se cayó. Si un comando pasa más de 10 min sin escribir nada, se ve en reposo hasta la próxima señal.
@@ -254,7 +254,7 @@ Lo probé con `rusqlite` 0.44 sobre bases inventadas, en Windows. Abrir «en sol
 - Una sesión hija es un subagente. Su tipo sale de `agent`. `modelVia` sale de `providerID`.
 - **Tokens:** `input` no incluye lo que salió de caché. Medido en la sesión real: la suma de sus 4 respuestas coincide con los totales de la sesión. `reasoning` se suma a la salida.
 - **Cuándo no se adivina:** `Unknown` si hay mensajes y no se reconoce ninguno, o si las horas no son enteros en milisegundos. Una fila mala entre otras buenas se saltea.
-- **Una sesión pesada no apaga a las demás:** si no entra en 250 ms, se leen menos mensajes suyos y queda parcial.
+- **Una sesión pesada no apaga a las demás, y la misma base da siempre lo mismo:** cuánto se lee de cada una se decide por tamaño y cantidad, nunca por el reloj. Lo que no entra queda parcial. Si el tiempo corta una lectura, vale la anterior entera.
 - **Modelo con un nombre que no pasa las reglas:** «sin dato», no el anterior.
 - **OpenCode cerrado a mitad de una respuesta:** sus turnos se cortan, para que no retenga la tarea.
 - `informs`: `status`, `subagents`, `tokens`, `model`. **No** `waits`: permisos y preguntas pendientes viven solo en su memoria (código público, 1.19.6).
