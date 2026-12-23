@@ -271,6 +271,8 @@ Un turno es un pedido con respuesta de un modelo: guarda inicio, última activid
 | Varios turnos seguidos | un solo tramo |
 | Dos sesiones de Claude seguidas | Claude → Claude |
 
+La tabla describe los tramos que arma el core. **En pantalla** (2026-12-23) el recorrido aparece solo si cambió la IA, con los pasos seguidos de la misma IA en uno: «Claude opus → Claude sonnet» y «Claude → Claude» no se muestran. Límite: el core manda los últimos 12 tramos; un cambio de IA anterior a esos no se ve.
+
 **Quién la tiene ahora**: de las sesiones que trabajan o esperan, la que empezó antes su turno. Si ninguna trabaja, la del turno más reciente, aunque se haya cerrado. Así, un agente que arranca en el mismo worktree no le quita la tarea a quien lo lanzó. Una sesión frenada por un límite, o sin señales por 10 minutos, no cuenta si otra trabaja: si no, un relevo por falta de cuota seguiría a nombre de la anterior.
 
 ### Cómo se dibuja
