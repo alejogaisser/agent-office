@@ -2547,21 +2547,34 @@ Object.assign(cases, {
     try {
       const cdp = await context.newCDPSession(page);
       await page.clock.resume(); // the browser makes the gesture in its own time
-      for (const [i, where] of ["texto", "texto", "texto", "pie"].entries()) {
-        await page.evaluate(([id, c]) => { window.__aoHolds([]); window.__aoHold("fx-islas", id, "", { toolInput: { command: c } }); }, [`gesto-${i}`, command]);
+      const TRIES = 6;
+      let ids = 0;
+      /** One gesture over a new request: what the wheel asked for, how far the dialog went and the steps of the browser that are longer than one of ours. */
+      const gesture = async (where) => {
+        await page.evaluate(([id, c]) => { window.__aoHolds([]); window.__aoHold("fx-islas", id, "", { toolInput: { command: c } }); }, [`gesto-${++ids}`, command]);
         await sleep(1000);
-        await page.evaluate(() => {
+        const ours = await page.evaluate(() => {
+          const d = document.querySelector(".voxel-dialog--wait");
           window.__wheel = [];
-          document.querySelector(".voxel-dialog--wait").addEventListener("wheel", (e) => window.__wheel.push([e.deltaY, e.cancelable]), { passive: true });
+          d.addEventListener("wheel", (e) => window.__wheel.push([Math.round(e.deltaY), e.cancelable]), { passive: true });
+          return d.clientHeight - 18; // `wheelSteps`: what is in sight but for a line
         });
         const box = await page.locator(".voxel-dialog--wait").boundingBox();
         // fast enough for every step but the first to be longer than what is in sight
         await cdp.send("Input.synthesizeScrollGesture", { x: Math.round(box.x + 100), y: Math.round(where === "texto" ? box.y + 60 : box.y + box.height - 5), yDistance: -600, speed: 9000, gestureSourceType: "mouse" });
         await sleep(600);
         const o = await page.evaluate(() => ({ top: Math.round(document.querySelector(".voxel-dialog--wait").scrollTop), steps: window.__wheel }));
-        const asked = Math.round(o.steps.reduce((sum, [by]) => sum + by, 0)), firm = o.steps.filter(([, cancelable]) => !cancelable).length;
-        expect(asked > 500 && o.top > 100 && o.top <= asked + 2, `${where} ${i + 1}: la rueda pidió ${asked} px y avanzó ${o.top}: ${JSON.stringify(o.steps)}`);
-        notes.push(`${where}: ${o.top} de ${asked} px, ${firm} de ${o.steps.length} pasos sin poder cancelar`);
+        const asked = o.steps.reduce((sum, [by]) => sum + by, 0), said = o.steps.map(([by, cancelable]) => `${by}${cancelable ? "" : "!"}`).join(" ");
+        expect(asked > 500 && o.top > 100 && o.top <= asked + o.steps.length, `${where}: la rueda pidió ${asked} px y avanzó ${o.top} (pasos ${said}; «!» no se puede cancelar)`);
+        return { ours, said, long: o.steps.filter(([by, cancelable]) => !cancelable && by > ours).length, note: `${where}: ${o.top} de ${asked} px, pasos ${said}` };
+      };
+      for (const where of ["texto", "texto", "texto", "pie"]) {
+        // how the browser cuts a gesture is up to it: over the text, one without a long step of its own proves nothing
+        for (let tries = 1; ; tries++) {
+          const o = await gesture(where);
+          if (where === "pie" || o.long > 0) { notes.push(`${o.note}${tries > 1 ? ` (intento ${tries})` : ""}`); break; }
+          expect(tries < TRIES, `${where}: en ${TRIES} gestos el navegador no hizo ningún paso suyo de más de ${o.ours} px, el caso no prueba nada: ${o.said}`);
+        }
       }
       expect(!errors.length, errors.join("; "));
     } finally { await context.close(); }
