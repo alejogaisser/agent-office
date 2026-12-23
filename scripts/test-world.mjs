@@ -664,7 +664,8 @@ try {
     eq(place.taskCard(task, `role:${key}`, NOW).agents.length, 2);
     // the corner speaks of who has the task, and never adds the tokens of the other one
     const corner = cornerModel({ ...task.holder, countedTenths: 510_000 }, null, NOW, null, null, place.trailLine(task));
-    eq([corner.tokensText, corner.trailText].join("|"), "51k tokens|Recorrido: sin dato");
+    eq(corner.tokensText, "51k tokens");
+    eq(corner.trailText, null, "two AIs without legs: nothing says which one followed which");
     eq(cornerModel(a, null, NOW).trailText, null);
   });
 

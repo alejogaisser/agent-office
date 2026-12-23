@@ -272,12 +272,34 @@ await check("place.trail", () => {
   eq(p.trailText(both(back, CX)), "Codex → Claude → Codex");
   eq(p.trailText(both(back, CX), 2), "… → Claude → Codex");
   eq(p.trailText(both(back, CX, { moreLegs: 3 })), "… → Codex → Claude → Codex");
-  const models = [leg(claude, NOW - 60 * MIN, NOW - 40 * MIN), leg(claude, NOW - 39 * MIN, null, { model: "claude-sonnet-5-5-20261201" })];
-  eq(p.trailText(both(models)), "Claude opus-5-5 → Claude sonnet-5-5");
   // the corner: as many steps as fit, and the last one always
   eq(p.cornerTrail(both(back, CX)), "Recorrido: Codex → Claude → Codex");
-  eq(p.cornerTrail(both(models)), "Recorrido: … → Claude sonnet-5-5");
-  eq(p.trailText(both([leg(claude, NOW - 60 * MIN, NOW - 40 * MIN, { sessionId: CL2 }), leg(claude, NOW - 39 * MIN, null)])), "Claude → Claude");
+  const four = [leg(claude, NOW - 90 * MIN, NOW - 61 * MIN, { sessionId: CL2 }), ...back];
+  eq(p.cornerTrail(both(four, CX)), "Recorrido: … → Codex → Claude → Codex");
+  // only another AI makes a way: not another model, another session nor the legs the core left out
+  for (const [label, legs] of [
+    ["another model", [leg(claude, NOW - 60 * MIN, NOW - 40 * MIN), leg(claude, NOW - 39 * MIN, null, { model: "claude-sonnet-5-5-20261201" })]],
+    ["another session", [leg(claude, NOW - 60 * MIN, NOW - 40 * MIN, { sessionId: CL2 }), leg(claude, NOW - 39 * MIN, null)]],
+    ["two at once", [leg(claude, NOW - 60 * MIN, null, { sessionId: CL2 }), leg(claude, NOW - 30 * MIN, null)]],
+  ]) {
+    for (const o of [{}, { moreLegs: 3 }]) {
+      const t = both(legs, CL, o);
+      eq([p.trailText(t), p.trailLine(t), p.cornerTrail(t)], ["Claude", null, null], label);
+      ok(!("place" in p.taskCard(t, "main", NOW)), `${label}: no section on the card`);
+    }
+  }
+  // steps in a row of one AI are one, on the line and on the card
+  const joined = both([
+    leg(codex, NOW - 90 * MIN, NOW - 61 * MIN),
+    leg(claude, NOW - 60 * MIN, NOW - 40 * MIN, { sessionId: CL2, partial: true }),
+    leg(claude, NOW - 39 * MIN, null, { model: "claude-sonnet-5-5" }),
+  ]);
+  eq([p.trailText(joined), p.trailLine(joined)], ["Codex → Claude", "Recorrido: Codex → Claude"]);
+  eq(p.trailRows(joined, NOW).map((r) => [r.tool, r.model, r.hours, r.mark, r.partial]), [
+    ["Codex", "gpt-6.2-sol", `${h(90)} – ${h(61)}`, null, false],
+    ["Claude", "opus-5-5, sonnet-5-5", `desde ${h(60)}`, "ahora", true],
+  ]);
+  eq(p.trailRows(joined, NOW, CL).map((r) => [r.model, r.hours]), [["sonnet-5-5", `desde ${h(39)}`]], "what one session had of a step");
   eq(p.trailText(both([leg(codex, NOW - 60 * MIN, NOW - 40 * MIN, { tool: { id: "x", label: " " } })], CX)), "Herramienta sin identificar");
 });
 
@@ -301,7 +323,8 @@ await check("place.card", () => {
 
 await check("place.no-legs", () => {
   const t = opened([codex, claude], [place([codex, claude], CL)]).tasks().get(T);
-  eq([p.trailText(t), p.trailLine(t), p.trailRows(t, NOW)], ["sin dato", "Recorrido: sin dato", []]);
+  eq([p.trailText(t), p.trailLine(t), p.trailRows(t, NOW)], ["sin dato", null, []], "nothing says that the AI changed");
+  ok(!("place" in p.taskCard(t, "main", NOW)));
   const w = p.taskWorld(t, NOW);
   eq(island(w, REL).tokensText.split(" · ").at(-1), "ahora");
   ok(!w.elapsedText.includes("ahora"));
@@ -343,20 +366,20 @@ await check("place.parallel", () => {
 await check("place.parallel-model-change", () => {
   const legs = [leg(codex, NOW - 60 * MIN, NOW - 10 * MIN), leg(claude, NOW - 30 * MIN, null), leg(codex, NOW - 10 * MIN, null, { model: "gpt-6.1-sol" })];
   const t = opened([{ ...codex, ...working }, claude], [place([codex, claude], CX, legs)]).selectedTask();
-  eq(p.trailLine(t), "Recorrido: Codex gpt-6.2-sol → Codex gpt-6.1-sol, con Claude a la vez");
-  eq(p.trailRows(t, NOW).map((r) => r.mark), [null, "a la vez", "ahora"]);
+  eq(p.trailLine(t), "Recorrido: Codex, con Claude a la vez");
+  eq(p.trailRows(t, NOW).map((r) => [r.tool, r.model, r.mark]), [["Codex", "gpt-6.2-sol, gpt-6.1-sol", "ahora"], ["Claude", "opus-5-5", "a la vez"]]);
   eq(island(p.taskWorld(t, NOW), REL).tokensText.split(" · ").at(-1), "a la vez");
 });
 
 await check("place.model-change", () => {
   const legs = (...own) => [leg(codex, NOW - 60 * MIN, NOW - own[0] * MIN), leg(claude, NOW - 30 * MIN, own[3] ?? null), leg(codex, NOW - own[1] * MIN, own[2] ?? null, { model: "gpt-6.1-sol" })];
   const text = (list, holder = CX, change = {}) => p.trailText(opened([{ ...codex, ...working }, { ...claude, ...change }], [place([codex, claude], holder, list)]).selectedTask());
-  const along = "Codex gpt-6.2-sol → Codex gpt-6.1-sol, con Claude a la vez", back = "Codex → Claude → Codex";
+  const along = "Codex, con Claude a la vez", back = "Codex → Claude → Codex";
   eq(text(legs(10, 9, null, NOW - 5 * MIN), CX, { status: "idle" }), along, "the other one ended");
   eq(text(legs(20, 19, NOW - 2 * MIN, NOW - 5 * MIN), CX, { status: "idle" }), along, "both ended");
   // three models: the one in the middle is not somebody else's
   eq(text([leg(codex, NOW - 60 * MIN, NOW - 20 * MIN), leg(claude, NOW - 30 * MIN, null), leg(codex, NOW - 20 * MIN, NOW - 10 * MIN, { model: "gpt-6.1-sol" }), leg(codex, NOW - 10 * MIN, null, { model: "gpt-6-mini" })]),
-    "Codex gpt-6.2-sol → Codex gpt-6.1-sol → Codex gpt-6-mini, con Claude a la vez");
+    along);
   // the one that runs along is the one that changes
   eq(text([leg(codex, NOW - 60 * MIN, null), leg(claude, NOW - 30 * MIN, NOW - 20 * MIN), leg(claude, NOW - 19 * MIN, null, { model: "claude-sonnet-5-5" })]), "Codex, con Claude a la vez");
   // these were relays: it began while the first one was at rest, the same model cut by the core, or quiet for too long
@@ -745,9 +768,11 @@ await check("place.days", () => {
   const day = 24 * 60 * MIN;
   const noon = new Date(2026, 11, 23, 12, 0).getTime();
   eq([p.when(noon, noon + MIN), p.when(noon - day, noon), p.when(NaN, noon)], ["12:00", "22/12 12:00", "-"]);
-  const legs = [leg(codex, noon - 2 * day, noon - 2 * day + 13 * MIN), leg(codex, noon - day, noon - MIN), leg(claude, noon - MIN, null), leg(claude, noon - day, null)];
-  const t = opened([codex, claude], [place([codex, claude], CL, legs)]).selectedTask();
-  eq(p.trailRows(t, noon).map((r) => r.hours), ["21/12 12:00 – 12:13", "22/12 12:00 – 23/12 11:59", "desde 11:59", "desde 22/12 12:00"]);
+  const legs = [leg(codex, noon - 2 * day, noon - 2 * day + 13 * MIN), leg(claude, noon - day, noon - MIN), leg(codex, noon - MIN, null)];
+  const t = opened([codex, claude], [place([codex, claude], CX, legs)]).selectedTask();
+  eq(p.trailRows(t, noon).map((r) => r.hours), ["21/12 12:00 – 12:13", "22/12 12:00 – 23/12 11:59", "desde 11:59"]);
+  const open = opened([codex, claude], [place([codex, claude], CL, [leg(claude, noon - day, null)])]).selectedTask();
+  eq(p.trailRows(open, noon).map((r) => r.hours), ["desde 22/12 12:00"]);
   eq(p.taskCard(t, "main", noon).place.legs[0].hours, "21/12 12:00 – 12:13");
   const gone = opened([codex, { ...claude, startedAt: noon - day, status: "closed" }], [place([codex, claude], CX)]).selectedTask();
   ok(island(p.taskWorld(gone, noon), REL).tokensText.endsWith(" · 22/12 12:00"), "the sign of a session of yesterday");

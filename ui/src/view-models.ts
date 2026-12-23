@@ -159,7 +159,7 @@ export interface TaskListModel {
 export interface CornerModel {
   sessionText: string;
   activeText: string | null;
-  /** ADR 0038: «Recorrido: Codex → Claude»; null for a session that shares its task with nobody. */
+  /** ADR 0038: «Recorrido: Codex → Claude»; null while the task stayed in one AI. */
   trailText: string | null;
   /** Null when the session's tool does not inform tokens: the line is left out. */
   tokensText: string | null;

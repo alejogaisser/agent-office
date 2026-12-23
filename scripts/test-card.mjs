@@ -939,7 +939,8 @@ Object.assign(cases, {
       try {
         const c = await placeOf(page, "main");
         const hour = "\\d\\d:\\d\\d";
-        const wanted = [`^Claude · opus-5-5 ${hour} – ${hour} parcial$`, `^Claude · sonnet-5-5 ${hour} – ${hour}$`, `^Codex · gpt-6.2-sol ${hour} – ${hour}$`, `^Codex · sin dato ${hour} – ${hour}$`, `^Claude · opus-5-5 desde ${hour} ahora$`];
+        // the steps in a row of one AI are one, with each model it used
+        const wanted = [`^Claude · opus-5-5, sonnet-5-5 ${hour} – ${hour} parcial$`, `^Codex · gpt-6.2-sol ${hour} – ${hour}$`, `^Claude · opus-5-5 desde ${hour} ahora$`];
         expect(c.label === "Recorrido" && c.legs.length === wanted.length, JSON.stringify(c));
         wanted.forEach((w, i) => expect(new RegExp(w).test(c.legs[i]), `tramo ${i}: «${c.legs[i]}»`));
         expect(c.notes[0] === "y 3 más, de antes" && c.notes[1].startsWith("Parcial:") && c.notes.length === 2, JSON.stringify(c.notes));
@@ -947,9 +948,9 @@ Object.assign(cases, {
         const under = await page.evaluate(() => document.querySelector(".voxel-corner").getBoundingClientRect().top - document.querySelector(".voxel-card").getBoundingClientRect().bottom);
         expect(under >= 0, `la ficha tapa ${-under} px de la esquina`);
         const { trail } = await taskView(page);
-        expect(trail === "Recorrido: … → Codex → Claude", `esquina «${trail}»`);
+        expect(trail === "Recorrido: … → Claude → Codex → Claude", `esquina «${trail}»`);
         const own = await placeOf(page, `@${TASK_CX}/main`);
-        expect(own.legs.length === 2 && own.legs.every((l) => l.startsWith("Codex · ")) && !own.notes.length, JSON.stringify(own));
+        expect(own.legs.length === 1 && own.legs[0].startsWith("Codex · gpt-6.2-sol ") && !own.notes.length, JSON.stringify(own));
         const role = await page.evaluate(() => window.__ao.world().islands.find((i) => i.agentId.startsWith("role:") || i.agentId.includes("/role:")).agentId);
         expect((await placeOf(page, role)).label === null, "un rol tiene recorrido");
         await taskPrivacy(page, "largo");
