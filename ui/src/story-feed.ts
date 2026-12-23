@@ -7,7 +7,7 @@ import { getStory } from "./ipc";
 import { informs, toolLabel } from "./session-presentation";
 import { isShared, type Task } from "./task-place";
 import type { SessionView, StoryEvent, StoryView } from "./types";
-import { chatLine, hhmm, permissionText, type ChatLine } from "./view-models";
+import { chatLine, hhmm, type ChatLine, type WaitDialog } from "./view-models";
 
 const MAX_LOCAL = 50;
 
@@ -94,16 +94,14 @@ export class StoryFeed {
   }
 
   /** «Claude pidió permiso»: the local line for a permission wait (key is stable per wait). */
-  permissionLine(s: SessionView, speakerAgentId: string, speaker: string, roleKey: string): ChatLine {
-    const tool = s.waitDetail?.kind === "tool" ? s.waitDetail.tool : null;
-    const text = `${speaker}: ${permissionText(`${s.id}:${s.wait?.since ?? 0}`, tool)}`;
+  permissionLine(s: SessionView, d: WaitDialog): ChatLine {
     return {
       key: `local:perm:${s.id}:${s.wait?.since ?? 0}`,
       sessionId: s.id,
-      speakerAgentId,
-      roleKey,
-      speaker,
-      text,
+      speakerAgentId: d.speakerAgentId,
+      roleKey: d.roleKey,
+      speaker: d.speaker,
+      text: `${d.speaker}: ${d.text}`,
       time: hhmm(Date.now()),
       live: true,
     };

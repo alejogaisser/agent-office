@@ -17,6 +17,7 @@ import {
 } from "./ipc";
 import { confirmEnable, confirmUndo, showWriteError } from "./optin-dialog";
 import { isCommandTool, permDetail } from "./perm-card"; // S14
+import { sessionName } from "./session-name";
 import type {
   ControlHold,
   ControlPermHold,
@@ -404,8 +405,8 @@ export class ControlUi {
       const what = isCommandTool(h) ? "el comando" : h.toolName;
       this.onNote(
         allow
-          ? `Aprobaste ${what} en ${s.title}.${isCommandTool(h) ? " Se ejecuta ahora." : ""}`
-          : `Rechazaste ${what} en ${s.title}. ${h.agentId || h.agentType ? this.who(s, h) : "Main"} lo ve como rechazado.`,
+          ? `Aprobaste ${what} en ${sessionName(s).title}.${isCommandTool(h) ? " Se ejecuta ahora." : ""}`
+          : `Rechazaste ${what} en ${sessionName(s).title}. ${h.agentId || h.agentType ? this.who(s, h) : "Main"} lo ve como rechazado.`,
       );
     } catch {
       this.sentPerm.delete(s.id);
@@ -521,7 +522,7 @@ export class ControlUi {
       await controlAnswer(s.id, tu, picks);
       this.picks.delete(tu);
       const many = h.questions.length > 1;
-      this.onNote(`Contestaste ${answeredText(h, picks)} en ${s.title}. Main sigue con ${many ? "esas respuestas" : "esa respuesta"}.`);
+      this.onNote(`Contestaste ${answeredText(h, picks)} en ${sessionName(s).title}. Main sigue con ${many ? "esas respuestas" : "esa respuesta"}.`);
     } catch {
       this.sent.delete(tu);
       this.onNote("No pude mandar la respuesta: la pregunta ya no está retenida. Mirala en Claude.");

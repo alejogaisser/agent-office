@@ -354,7 +354,7 @@ function sayPermission(s: SessionView, seed: boolean): void {
   permSeen.add(key);
   if (seed) return;
   const d = waitDialog(cs, control);
-  if (d) say(feed.addLocal(cs.id, feed.permissionLine(cs, d.speakerAgentId, d.speaker, d.roleKey)));
+  if (d) say(feed.addLocal(cs.id, feed.permissionLine(cs, d)));
 }
 
 // ---- the relays: the packets that travel along the links ----

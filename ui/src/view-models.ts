@@ -1045,9 +1045,11 @@ export function waitDialog(s: SessionView, control: ControlUi): WaitDialog | nul
     text = d?.kind === "questions" ? (d.questions[0]?.question ?? QUESTION_FALLBACK) : QUESTION_FALLBACK;
   } else {
     const m = control.permModeFor(s);
-    if (m.kind === "interactive" && m.hold.agentId) speakerAgentId = m.hold.agentId;
+    const hold = m.kind === "interactive" ? m.hold : null;
+    if (hold?.agentId) speakerAgentId = hold.agentId;
     const d = s.waitDetail;
-    text = permissionText(`${s.id}:${s.wait?.since ?? 0}`, d?.kind === "tool" ? d.tool : null);
+    // what gets the answer is the permission held, and the core may still tell of another one
+    text = permissionText(`${s.id}:${s.wait?.since ?? 0}`, hold?.toolName ?? (d?.kind === "tool" ? d.tool : null));
   }
   const a = agentOf(s, speakerAgentId);
   const who = a ?? agentOf(s, "main");

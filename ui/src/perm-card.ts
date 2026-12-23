@@ -13,17 +13,17 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: 
 /** More characters than this and the card asks to scroll to the end before deciding. */
 export const LONG_CHARS = 120;
 
-// C0 except tab and line feed (plus DEL), C1, zero-width and direction marks, embeddings and
-// isolates, invisible operators and the BOM.
+// C0 except tab and line feed (plus DEL), C1, zero-width and direction marks, line and paragraph separators,
+// embeddings and isolates, invisible operators, the BOM and the tags and variation selectors of plane 14.
 // eslint-disable-next-line no-control-regex
-const HIDDEN = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F​-‏‪-‮⁠-⁤⁦-⁩﻿]/g;
+const HIDDEN = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u061C\u200B-\u200F\u2028-\u202E\u2060-\u2064\u2066-\u2069\uFEFF\u{E0000}-\u{E0FFF}]/gu;
 
 /** `s` with the hidden characters spelled out, and how many there were. */
 export function visible(s: string): { text: string; hidden: number } {
   let hidden = 0;
   const text = s.replace(HIDDEN, (c) => {
     hidden++;
-    return `⟨U+${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0")}⟩`;
+    return `⟨U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}⟩`;
   });
   return { text, hidden };
 }
@@ -106,7 +106,11 @@ export function permDetail(h: ControlPermHold, sid: string): HTMLElement[] {
     const hint = bigHint(command.length, "el comando");
     if (hint) out.push(hint);
     const desc = str(input?.description);
-    if (desc) out.push(el("p", "whint", desc));
+    if (desc) {
+      const v = visible(desc);
+      flag.hidden += v.hidden;
+      out.push(el("p", "whint", v.text));
+    }
   } else if (tool === "Write" && filePath !== null && typeof input?.content === "string") {
     out.push(path(filePath));
     out.push(el("p", "wlabel", "Contenido"));

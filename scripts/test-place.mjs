@@ -39,6 +39,7 @@ writeFileSync(entry, [
   `export { taskNames } from ${src("session-name.ts")};`,
   `export { cornerModel, hhmm, islandCard, waitDialog, worldModel } from ${src("view-models.ts")};`,
   `export { ControlUi } from ${src("control.ts")};`,
+  `export { permDetail, permSummary, visible } from ${src("perm-card.ts")};`,
   `export { Panel } from ${src("panel.ts")};`,
   `export { ClickGuard, GONE_MS, GUARD_MS } from ${src("click-guard.ts")};`,
   `export { dismissTask } from ${src("ipc.ts")};`,
@@ -484,6 +485,33 @@ await check("place.perms", async () => {
   const store = opened([codex, claude, kid], [place([codex, claude, kid], CL)]);
   const got = await answer(store, [hold(CX2, "perm-kid", t0)], "approve");
   eq(got, { speaker: "Otra", args: ["control_decide", { sessionId: CX2, holdId: "perm-kid", allow: true }] });
+});
+
+// ---- what is asked is read as it is, and no text of a request leaves the dialog ----
+await check("place.safe-texts", async () => {
+  // characters that draw nothing or turn the text around are spelled out, in the command and in its description
+  for (const c of ["\u061c", "\u200b", "\u2028", "\u2029", "\u202e", "\u2066", "\ufeff", "\u{e0000}", "\u{e0041}", "\u{e01ef}", "\u{e0fff}"]) {
+    const code = c.codePointAt(0).toString(16).toUpperCase().padStart(4, "0");
+    eq(p.visible(`a${c}b`), { text: `a⟨U+${code}⟩b`, hidden: 1 }, code);
+    ok(!p.permSummary({ ...hold(CL, "h", 1), toolInput: { command: `ls${c}` } }).complete, code);
+    const parts = p.permDetail({ ...hold(CL, "h", 1), toolInput: { command: "ls", description: `ver${c}` } }, CL).map((n) => n.text);
+    ok(parts.includes(`ver⟨U+${code}⟩`) && parts.some((x) => x.startsWith("Hay 1 carácter invisible")), parts.join("|"));
+  }
+  eq(p.visible("día\tñandú 日本 👍\n"), { text: "día\tñandú 日本 👍\n", hidden: 0 });
+  // the note names the session as the rest of the screen: its title can be the text of a request
+  const control = new p.ControlUi(() => {});
+  const notes = [];
+  control.onNote = (text) => notes.push(text);
+  await control.decide(claude, hold(CL, "n1", 1), true);
+  await control.decide(claude, hold(CL, "n2", 1), false);
+  await control.send(claude, { toolUseId: "q", sessionId: CL, questions: [{ options: [{ label: "Sí" }] }] }, [[0]]);
+  eq([notes.length, notes.every((x) => x.includes(" en relevo.")), notes.some((x) => x.includes("PRIV"))], [3, true, false], notes.join("|"));
+  // the sentence names the tool of the permission that gets the answer, not the one the core tells of
+  control.status = { state: "on", activatedAt: 0, appStartedAt: 0, holds: [], readOnly: [], permHolds: [{ ...hold(CL, "h", 1), toolName: "Write" }], permReadOnly: [], rev: 1 };
+  const text = p.waitDialog(asks(claude, NOW, "Bash"), control).text;
+  ok(text.includes("Write") && !text.includes("Bash"), text);
+  control.status.permHolds = [];
+  ok(p.waitDialog(asks(claude, NOW, "Bash"), control).text.includes("Bash"));
 });
 
 await check("place.wait-order", () => {
