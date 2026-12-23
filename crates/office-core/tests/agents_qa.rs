@@ -419,7 +419,17 @@ fn qa_codex_task_names_and_missing_parent() {
         assert_eq!(agent(&s, id).asked_model, None, "{id}");
     }
     assert!(!agent(&s, REPEATED).model_differs);
-    assert!(!text.contains("PRIV"), "{text}");
+    // a plain task name is what the agent is called, and that is the only place where it goes
+    assert_eq!(agent(&s, TWIN_A).description.as_deref(), Some("PRIV par"));
+    assert_eq!(agent(&s, CHILD).description, None);
+    let mut rest = text;
+    for name in ["PRIV par", "PRIV mala", "PRIV inherit"] {
+        let field = format!("\"description\":\"{name}\"");
+        assert_eq!(rest.matches(&field).count(), 1, "{name}");
+        // the text has the `Debug` of the view too
+        rest = rest.replace(&field, "").replace(&format!("description: Some(\"{name}\")"), "");
+    }
+    assert!(!rest.contains("PRIV"), "{rest}");
 }
 
 #[test]

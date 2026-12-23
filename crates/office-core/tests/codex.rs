@@ -650,10 +650,11 @@ fn privacy_discards_transcript_values_and_preserves_input_bytes() {
     assert!(s.wait_detail.is_none());
     // the last model reported cannot be shown, and the one before is no longer true
     assert!(s.agents[0].model.is_none());
-    assert!(s
-        .agents
-        .iter()
-        .all(|agent| agent.description.is_none() && agent.target.is_none()));
+    assert!(s.agents.iter().all(|agent| agent.target.is_none()));
+    // the plain name of the work of a subagent, and never its path (`/PRIV-PATH-S`)
+    let named = |agent: &office_core::model::AgentView| agent.description.clone();
+    let names: Vec<_> = s.agents.iter().filter_map(named).collect();
+    assert_eq!(names, ["PRIV PATH S"]);
     assert_eq!(before, (fs::read(root).unwrap(), fs::read(child).unwrap()));
 }
 
