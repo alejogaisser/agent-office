@@ -231,9 +231,9 @@ Lo probé con `rusqlite` 0.44 sobre bases inventadas, en Windows. Abrir «en sol
 **Costo medido** con 431 MB inventados (2.000 sesiones, 60.000 mensajes, 240.000 partes): 92 ms recorrer las sesiones, 14 ms los mensajes de 64 y 7 ms las partes de sus últimos mensajes. Abrir y cerrar, 1,2 ms. No hay índice por `time_updated`, por eso conviene que no corra junto a Claude.
 
 **Garantía de no leer lo privado**, en cuatro capas:
-1. Autorizador de SQLite con lista cerrada de tabla y columna. Todo lo demás se rechaza al preparar la consulta, también dentro de un `WHERE`. Medido: `title`, `select *`, `credential`, `pragma`, `attach` y `delete`, rechazados. Funciones permitidas: `json_extract`, `json_valid` y `length`.
+1. Autorizador de SQLite con lista cerrada de tabla y columna. Todo lo demás se rechaza al preparar la consulta, también dentro de un `WHERE`. Medido: `title`, `select *`, `credential`, `pragma`, `attach` y `delete`, rechazados. Funciones permitidas: `json_extract`, `json_valid` y `octet_length`, que mide sin cargar la fila. **No alcanza solo:** una columna generada se resuelve al cargar el esquema, sin pasar por el autorizador. Por eso antes se comprueba que `session`, `message` y `part` sean tablas comunes, sin columnas generadas ni ocultas; si no, `Unknown`.
 2. Consultas fijas en el código, sin texto armado. Nunca sale una columna `data` entera: solo campos con nombre, como `$.modelID`.
-3. Filtro `length(data) <= 1048576 AND json_valid(data)` antes de extraer. Sin él, una fila mala tira toda la consulta.
+3. Filtro `octet_length(data) <= 1048576 AND json_valid(data)` antes de extraer. Sin él, una fila mala tira toda la consulta. Los demás textos (ids, carpeta, agente, modelo, herramienta) también llevan tope: sin memoria, Rust cierra la app entera y ningún aislamiento lo contiene.
 4. AC8 y AC9.
 
 **Lo que esto no evita:** para sacar `$.modelID`, SQLite carga la fila entera en memoria, con su texto. No sale de ahí, pero pasa por el proceso.
@@ -253,6 +253,10 @@ Lo probé con `rusqlite` 0.44 sobre bases inventadas, en Windows. Abrir «en sol
 - Sin `-wal`, nadie tiene la base abierta: nada trabaja.
 - Una sesión hija es un subagente. Su tipo sale de `agent`. `modelVia` sale de `providerID`.
 - **Tokens:** `input` no incluye lo que salió de caché. Medido en la sesión real: la suma de sus 4 respuestas coincide con los totales de la sesión. `reasoning` se suma a la salida.
+- **Cuándo no se adivina:** `Unknown` si hay mensajes y no se reconoce ninguno, o si las horas no son enteros en milisegundos. Una fila mala entre otras buenas se saltea.
+- **Una sesión pesada no apaga a las demás:** si no entra en 250 ms, se leen menos mensajes suyos y queda parcial.
+- **Modelo con un nombre que no pasa las reglas:** «sin dato», no el anterior.
+- **OpenCode cerrado a mitad de una respuesta:** sus turnos se cortan, para que no retenga la tarea.
 - `informs`: `status`, `subagents`, `tokens`, `model`. **No** `waits`: permisos y preguntas pendientes viven solo en su memoria (código público, 1.19.6).
 
 ### OpenCode 2
@@ -367,4 +371,5 @@ El contrato final está en `crates/office-core/src/readers.rs` y manda sobre el 
 - 2026-12-23: primera versión.
 - 2026-12-23: orden nuevo (OpenCode 1, Antigravity, Copilot, OpenCode 2). Aprobado por Alejo a través de la sesión de coordinación. OK a la charla inventada en OpenCode; la de Copilot la hace él. No se pasa a OpenCode 2 hasta cerrar el tramo 5 ni se usa la lista de Orca.
 - 2026-12-23: AC16 comprueba también en la carpeta real que leer no deja archivos. La investigación había dejado 12 `-shm` y `-wal` por abrir con `mode=ro`. Ese método no se usa más sobre bases reales, tampoco en guiones de prueba. Vale igual para Antigravity (tramo 3).
+- 2026-12-23: revisión del tramo 2. Columnas generadas, topes de texto, formas nuevas y sesiones pesadas de OpenCode.
 - 2026-12-23: contrato final del tramo 1, pendientes para el 2 y security reviewer en el tramo 6.
