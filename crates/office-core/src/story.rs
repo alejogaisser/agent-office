@@ -18,6 +18,10 @@ pub enum StoryKind {
     /// A report reached whoever launched the subagent (foreground result or `SubagentHandback`).
     #[serde(rename_all = "camelCase")]
     Handback { from_agent_id: String, to_agent_id: String, worked_ms: Option<i64> },
+    /// ADR 0042: a message to an agent already launched; ids only, never its text. `after_agent_ids` (0 to 3) are
+    /// the agents whose report it is deduced to carry (ADR 0043).
+    #[serde(rename_all = "camelCase")]
+    Messaged { from_agent_id: String, to_agent_id: String, after_agent_ids: Vec<String> },
     /// An agent crossed a counted-token threshold.
     #[serde(rename_all = "camelCase")]
     Milestone { agent_id: String, counted_tokens: u64, elapsed_ms: i64 },

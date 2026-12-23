@@ -131,6 +131,7 @@ impl AgentTracker {
             target: self.target.clone(),
             activity_since: self.activity_since,
             started_at: self.started_at,
+            round_started_at: None,
             last_activity_at: self.last_activity_at,
             tokens: self.tokens,
             model,
