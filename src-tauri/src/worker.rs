@@ -1,6 +1,7 @@
 //! One thread owns the Office. It blocks on `recv_timeout` until the nearest
 //! deadline, so there is no fixed tick. Emits are coalesced to one per 100 ms.
 mod codex;
+mod host;
 
 use crate::logging::log;
 use crate::toast;
@@ -19,7 +20,8 @@ const IDLE_POLL_MS: i64 = 15_000;
 
 pub enum WorkerMsg {
     Paths(Vec<PathBuf>),
-    Codex(crate::watcher::codex::Change),
+    /// A hint for one source, named by the id of its tool.
+    Source { tool: &'static str, change: crate::watcher::codex::Change },
     Visible(bool),
     // codex: the quota worker uses the existing native toast thread.
     QuotaAlert(office_core::quota_alert::QuotaNotice),
@@ -42,11 +44,32 @@ fn count(d: &Delta) -> usize {
         + d.spawned.len()
 }
 
-fn reply_snapshot(mut snapshot: Snapshot, codex: Option<&codex::CodexHost>, reply: Sender<Snapshot>) {
-    if let Some(codex) = codex {
-        codex.append_to(&mut snapshot);
-    }
+fn reply_snapshot(mut snapshot: Snapshot, sources: &host::Sources, reply: Sender<Snapshot>) {
+    sources.append_to(&mut snapshot);
     let _ = reply.send(snapshot);
+}
+
+/// «Dar por terminada». The id says whose session it is: without a prefix it is Claude's.
+fn dismiss(office: &mut Office, sources: &mut host::Sources, id: &str, now: i64) -> (DismissResult, Option<Delta>) {
+    if office_core::tool::split_session_id(id).is_some() {
+        sources.dismiss(id, now, office.config_and_dismissals().1)
+    } else {
+        office.dismiss(id, now)
+    }
+}
+
+/// Every tool besides Claude. A new one is a `host::Source` added here.
+fn sources(app: &AppHandle) -> host::Sources {
+    let mut list = host::Sources::default();
+    let tx = tauri::Manager::try_state::<crate::commands::AppState>(app).map(|state| state.tx.clone());
+    if let (Some(root), Some(tx)) = (crate::watcher::codex::sessions_root(), tx) {
+        let now = now_ms();
+        let source = codex::CodexSource::new(root, now, move |change| {
+            let _ = tx.send(WorkerMsg::Source { tool: office_core::codex::TOOL_ID, change });
+        });
+        list.add(source, now);
+    }
+    list
 }
 
 pub fn run(app: AppHandle, cfg: Config, rx: Receiver<WorkerMsg>, mut watcher: Option<OfficeWatcher>) {
@@ -58,12 +81,7 @@ pub fn run(app: AppHandle, cfg: Config, rx: Receiver<WorkerMsg>, mut watcher: Op
         office.set_dismissals(Dismissals::load(&p, now_ms(), true));
     }
     let snap = office.initial_scan(now_ms());
-    let mut codex = crate::watcher::codex::sessions_root().and_then(|root| {
-        let tx = tauri::Manager::try_state::<crate::commands::AppState>(&app)?.tx.clone();
-        Some(codex::CodexHost::new(root, now_ms(), move |change| {
-            let _ = tx.send(WorkerMsg::Codex(change));
-        }))
-    });
+    let mut sources = sources(&app);
     log(&format!("initial scan sessions={}", snap.sessions.len()));
     let mut notifier = Notifier::new(office.config().notify);
     notifier.seed(&office.current_waits());
@@ -87,8 +105,8 @@ pub fn run(app: AppHandle, cfg: Config, rx: Receiver<WorkerMsg>, mut watcher: Op
     loop {
         let now = now_ms();
         let mut wake = next_poll;
-        if let Some(codex) = &codex {
-            wake = wake.min(codex.deadline());
+        if let Some(dl) = sources.deadline() {
+            wake = wake.min(dl);
         }
         if let Some(dl) = office.next_deadline_ms() {
             wake = wake.min(dl);
@@ -138,23 +156,12 @@ pub fn run(app: AppHandle, cfg: Config, rx: Receiver<WorkerMsg>, mut watcher: Op
                     dirty = false;
                 }
             }
-            Ok(WorkerMsg::Codex(change)) => {
-                if let Some(codex) = &mut codex {
-                    codex.changed(change, now_ms());
-                }
-            }
+            Ok(WorkerMsg::Source { tool, change }) => sources.changed(tool, change, now_ms()),
             Ok(WorkerMsg::Snapshot(reply)) => {
-                reply_snapshot(office.snapshot(), codex.as_ref(), reply);
+                reply_snapshot(office.snapshot(), &sources, reply);
             }
             Ok(WorkerMsg::Dismiss { session_id, reply }) => {
-                let (result, delta) = if office_core::codex::session_uuid(&session_id).is_some() {
-                    match &mut codex {
-                        Some(codex) => codex.dismiss(&session_id, now_ms(), office.config_and_dismissals().1),
-                        None => (DismissResult::NotFound, None),
-                    }
-                } else {
-                    office.dismiss(&session_id, now_ms())
-                };
+                let (result, delta) = dismiss(&mut office, &mut sources, &session_id, now_ms());
                 log(&format!("dismiss {result:?}"));
                 emit(delta, visible, &mut dirty);
                 notifier.observe(&office.current_waits(), now_ms());
@@ -167,12 +174,12 @@ pub fn run(app: AppHandle, cfg: Config, rx: Receiver<WorkerMsg>, mut watcher: Op
             Err(RecvTimeoutError::Disconnected) => break,
         }
         let now = now_ms();
-        if let Some(codex) = &mut codex {
-            let (cfg, dismissals) = office.config_and_dismissals();
-            emit(codex.advance(now, cfg, dismissals), visible, &mut dirty);
+        let (cfg, dismissals) = office.config_and_dismissals();
+        for delta in sources.advance(now, cfg, dismissals) {
+            emit(Some(delta), visible, &mut dirty);
         }
         // N4: Codex rate limits go out with the quota, on the same revision and event.
-        if let Some(limits) = codex.as_mut().and_then(|codex| codex.take_limits(now)) {
+        for limits in sources.take_limits(now) {
             let host = tauri::Manager::state::<crate::commands::QuotaHost>(&app);
             if let Some(update) = host.update_codex(limits) {
                 let _ = app.emit("office://quota", update);

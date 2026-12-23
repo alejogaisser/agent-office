@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 // N2: the island card (AC3, AC6, AC8, AC9, AC11, AC12) on `vite dev` with a fake clock, `?fixture=islas`, 1280x800.
 // The stub of `get_agent_card` lives in ui/src/dev/fixture.ts (a made-up plugin with N2-PLUGIN-SENTINEL; Architect and
-// Coder come from it, Tester has none and is the built-in). Local, like test:ambient: it is not part of the CI.
+// Engineer come from it, Test engineer has none and is the built-in). Local, like test:ambient: it is not part of the CI.
 //
 //   node scripts/test-card.mjs [case,case]        (or `npm run test:card [case,case]` from ui/)
 //
 // Cases: n2.open-label, n2.open-island, n2.drag-no-open, n2.shift-no-open, n2.right-no-open, n2.hub-no-open, n2.dblclick,
 // n2.escape, n2.close-button, n2.session-switch, n2.prompt-lazy, n2.builtin, n2.main, n2.live, n2.privacy, n2.calls,
-// n2.frames-rest, n2.frames-ambient, n2.cost, r5.retired, t4.agents, t4.warn, t4.foreign, t4.signs, t4.long (ADR 0040,
+// n2.frames-rest, n2.frames-ambient, n2.cost, r5.retired, t4.agents, t4.warn, t4.foreign, t4.titles, t4.signs, t4.long (ADR 0040,
 // `&flujo=`). Output: `CHECK <name> ok` or `FAIL <name>: <why>`; exit 1 if any fails.
 // Vite: reuses one answering on http://localhost:5173/ or starts one and stops it on exit. Playwright is resolved with
 // createRequire from ui/ or from NODE_PATH (never run `playwright install`).
@@ -86,14 +86,18 @@ async function ensureVite() {
 class Check extends Error {}
 const expect = (cond, why) => { if (!cond) throw new Check(why); };
 
-/** Every `description` and `target` of the fixture script (4+ chars) and its project paths: none may reach a card. */
+/**
+ * Every `description` and `target` of the fixture script (4+ chars) and its project paths: none may reach a card, but
+ * for one thing: the `description` of an agent is its title, and it may be in the title of its own row.
+ */
 function fixtureSecrets() {
   const out = new Set(["C:/sim", "sim/islas", "N2-MAIN-PROMPT-SENTINEL"]);
+  const titles = new Set();
   const walk = (v) => {
     if (Array.isArray(v)) v.forEach(walk);
     else if (v && typeof v === "object") {
       for (const [k, x] of Object.entries(v)) {
-        if ((k === "description" || k === "target") && typeof x === "string" && x.length >= 4) out.add(x);
+        if ((k === "description" || k === "target") && typeof x === "string" && x.length >= 4) (k === "description" && v.role ? titles : out).add(x);
         else walk(x);
       }
     }
@@ -101,7 +105,7 @@ function fixtureSecrets() {
   for (const name of ["islas.ndjson", "islas-roles.ndjson"]) {
     for (const line of fs.readFileSync(path.join(repo, "ui", "src", "dev", name), "utf8").split("\n")) if (line.trim()) walk(JSON.parse(line));
   }
-  return [...out];
+  return { never: [...out], titles: [...titles] };
 }
 const SECRETS = fixtureSecrets();
 
@@ -143,7 +147,9 @@ async function open(browser, { query = "", at = AT, finishScript = false, size =
 const stats = (page) => page.evaluate(() => window.__aoScene.stats());
 const card = (page) => page.evaluate(() => {
   const c = document.querySelector(".voxel-card");
-  return c ? { title: c.querySelector(".voxel-card__title")?.textContent ?? "", text: c.textContent ?? "", mark: c.dataset.mark, skills: [...c.querySelectorAll(".voxel-card__skill")].map((e) => e.textContent) } : null;
+  const rest = c?.cloneNode(true);
+  rest?.querySelectorAll(".voxel-card__agent-title").forEach((e) => e.remove());
+  return c ? { title: c.querySelector(".voxel-card__title")?.textContent ?? "", text: c.textContent ?? "", rest: rest.textContent, mark: c.dataset.mark, skills: [...c.querySelectorAll(".voxel-card__skill")].map((e) => e.textContent) } : null;
 });
 
 /** ADR 0040: the card of a role island of `&flujo=`: title, «Qué hace», the rows of its agents and what was asked of the plugin. */
@@ -159,8 +165,14 @@ async function flowCard(page, key) {
       what: c.querySelector(".voxel-card__text").textContent,
       shown: !c.querySelector(".voxel-card__agents").closest(".voxel-card__sec").hidden,
       note: c.querySelector(".voxel-card__agents").previousElementSibling.textContent,
-      // head, model and, only when the note does not say it, the launcher
-      rows: [...c.querySelectorAll(".voxel-card__agent")].map((r) => [...r.children].map((e) => e.textContent)),
+      // head, model and, only when the note does not say it, the launcher; the title of each line apart
+      rows: [...c.querySelectorAll(".voxel-card__agent")].map((r) => [...r.querySelectorAll(".voxel-card__agent-head, .voxel-card__agent-model, .voxel-card__launcher")].map((e) => e.textContent)),
+      tasks: [...c.querySelectorAll(".voxel-card__agent")].map((r) => r.querySelector(".voxel-card__agent-title")?.textContent ?? null),
+      titleHeights: [...c.querySelectorAll(".voxel-card__agent-title")].map((e) => Math.round(e.getBoundingClientRect().height)),
+      model: [...c.querySelectorAll(".voxel-card__sec")].find((e) => e.querySelector(".voxel-card__label").textContent === "Modelo").querySelector(".voxel-card__text").textContent,
+      meta: c.querySelector(".voxel-card__meta").textContent,
+      wide: Math.max(...[c, c.querySelector(".voxel-card__body")].map((e) => e.scrollWidth - e.clientWidth)),
+      rest: (() => { const copy = c.cloneNode(true); copy.querySelectorAll(".voxel-card__agent-title").forEach((e) => e.remove()); return copy.textContent; })(),
       heights: [...c.querySelectorAll(".voxel-card__agent")].map((r) => Math.round(r.getBoundingClientRect().height)),
       warns: [...c.querySelectorAll(".voxel-card__warn")].map((e) => e.textContent),
       // everything drawn in the warning color, whatever its class
@@ -224,7 +236,9 @@ async function click(page, [x, y], opts) {
 
 /** Fails when the card shows a path, an install path or any text of the fixture's agents. */
 function privacy(c) {
-  for (const bad of [":\\", "\\\\", "/Users/", "installPath", ...SECRETS]) expect(!c.text.includes(bad), `la ficha de ${c.title} contiene «${bad}»`);
+  for (const bad of [":\\", "\\\\", "/Users/", "installPath", ...SECRETS.never]) expect(!c.text.includes(bad), `la ficha de ${c.title} contiene «${bad}»`);
+  expect(typeof c.rest === "string" && SECRETS.titles.length > 0, "sin texto o sin títulos que revisar");
+  for (const bad of SECRETS.titles) expect(!c.rest.includes(bad), `la ficha de ${c.title} contiene «${bad}» fuera del título de su renglón`);
 }
 
 const cases = {
@@ -365,7 +379,7 @@ const cases = {
       await page.evaluate(() => window.__aoCard.open("role:software-test-engineer"));
       await page.clock.runFor(300);
       const c = await card(page);
-      expect(c && c.title.startsWith("Tester"), `ficha: ${JSON.stringify(c?.title)}`);
+      expect(c && c.title.startsWith("Test engineer"), `ficha: ${JSON.stringify(c?.title)}`);
       expect(c.text.includes("No viene de un plugin: es un agente integrado de Claude Code o uno de usuario o de proyecto."), "falta el texto de integrado");
       expect(!(await page.evaluate(() => document.querySelector(".voxel-card__details") !== null)), "tiene sección Prompt");
       privacy(c);
@@ -525,11 +539,11 @@ Object.assign(cases, {
       // most were launched by Main: said once, the exception says its own
       const tester = await flowCard(page, "software-test-engineer");
       expect(tester.note === "Claude · Los lanzó Main, salvo donde se aclara", `mayoría: ${tester.note}`);
-      expect(launcher(tester) === "-|-|Lo lanzó Coder", `mayoría: ${JSON.stringify(tester.rows)}`);
+      expect(launcher(tester) === "-|-|Lo lanzó Engineer", `mayoría: ${JSON.stringify(tester.rows)}`);
       expect(tester.rows.map((r) => r[1]).join() === "sonnet-5-5,haiku-4-5,haiku-4-5", `modelos: ${JSON.stringify(tester.rows)}`);
       // a tie: nothing above, every line says who
       const tie = await flowCard(page, "software-architect");
-      expect(tie.note === "Claude" && launcher(tie) === "Lo lanzó Main|Lo lanzó Coder", `empate: ${tie.note} ${launcher(tie)}`);
+      expect(tie.note === "Claude" && launcher(tie) === "Lo lanzó Main|Lo lanzó Engineer", `empate: ${tie.note} ${launcher(tie)}`);
       // a single agent
       const one = await flowCard(page, "software-engineer");
       expect(one.note === "Claude · Lo lanzó Main" && launcher(one) === "-", `un agente: ${one.note} ${launcher(one)}`);
@@ -542,17 +556,17 @@ Object.assign(cases, {
       expect(ext.title === "Tester (otro-plugin) x10", `título: ${ext.title}`);
       expect(ext.rows.length === 8 && ext.more === "y 2 más", `filas ${ext.rows.length}, «${ext.more}»`);
       expect(ext.note === "Claude · A estos los lanzó Main, salvo donde se aclara", `más de 8: ${ext.note}`);
-      expect(launcher(ext) === "-|No sé quién lo lanzó|Lo lanzó un agente que ya no está|Lo lanzó Coder|-|-|-|-", `excepciones: ${launcher(ext)}`);
+      expect(launcher(ext) === "-|No sé quién lo lanzó|Lo lanzó un agente que ya no está|Lo lanzó Engineer|-|-|-|-", `excepciones: ${launcher(ext)}`);
       expect(ext.rows[0][1] === "sin dato de modelo (pidió haiku)" && ext.rows[1][1] === "deepseek-chat", `modelos: ${ext.rows[0][1]} / ${ext.rows[1][1]}`);
-      const times = ext.rows.map((r) => r[0].slice(2, 7));
+      const times = ext.rows.map((r) => r[0].slice(0, 5));
       expect(times.join() === [...times].sort().reverse().join(), `orden: ${times}`);
       for (const c of [tester, tie, one, helper, ext]) {
         expect(c.shown, "la lista está oculta");
-        privacy({ title: c.title, text: c.text });
+        privacy(c);
         expect(!/fl-|role:/.test(c.text), `un id en la ficha de ${c.title}`);
       }
-      // one line each when there is nothing to add
-      expect(Math.max(...tester.heights.slice(0, 2)) <= 18, `renglones de Tester: ${tester.heights}`);
+      // one line without a title, two with it, and one more for the exception
+      expect(tester.heights[1] <= 18 && tester.heights[0] > tester.heights[1], `renglones de Test engineer: ${tester.heights}`);
       expect(tester.heights[2] > tester.heights[0], `la excepción va debajo de su agente: ${tester.heights}`);
       await page.evaluate(() => window.__aoCard.open("main"));
       await page.clock.runFor(300);
@@ -597,6 +611,58 @@ Object.assign(cases, {
       }
     } finally { await context.close(); }
   },
+  async "t4.titles"(browser) {
+    const { context, page, errors } = await open(browser, { query: "&qa-ambient=0&flujo=1&codex=1" });
+    const logs = [];
+    page.on("console", (m) => logs.push(m.text()));
+    try {
+      // the sign: an unnamed agent alone is called by its title, several keep the general name, the others their own
+      const names = await page.evaluate(() => Object.fromEntries(window.__ao.world().islands.map((i) => [i.agentId.slice(5), i.name])));
+      const wanted = { subagent: "Buscar dónde se arma el cartel", "general-purpose": "General x3", claude: "Claude (agente)", "software-test-engineer": "Test engineer x3", "software-engineer": "Engineer", "otro-plugin:tester": "Tester (otro-plugin) x10" };
+      for (const [key, name] of Object.entries(wanted)) expect(names[key] === name, `cartel ${key}: ${names[key]}`);
+      const solo = await flowCard(page, "subagent");
+      expect(solo.title === "Buscar dónde se arma el cartel" && JSON.stringify(solo.tasks) === "[null]", `sin nombre: ${solo.title} ${JSON.stringify(solo.tasks)}`);
+      const several = await flowCard(page, "general-purpose");
+      expect(JSON.stringify(several.tasks) === JSON.stringify([null, "Medir el arranque de la app", "Revisar las dependencias"]), `varios: ${JSON.stringify(several.tasks)}`);
+      const bare = await flowCard(page, "claude");
+      expect(bare.title === "Claude (agente)" && JSON.stringify(bare.tasks) === "[null]", `sin título: ${bare.title}`);
+      // «test engineer» only says the name again
+      const testers = await flowCard(page, "software-test-engineer");
+      expect(JSON.stringify(testers.tasks) === JSON.stringify(["Romper el recorte de nombres", null, "Probar la ficha en 900x600"]), `testers: ${JSON.stringify(testers.tasks)}`);
+      const ext = await flowCard(page, "otro-plugin:tester");
+      expect(ext.tasks[5] === null && ext.tasks[6] === "Revisar el módulo 4", `ajenos: ${JSON.stringify(ext.tasks)}`);
+      expect([...ext.tasks[4]].length === 40 && ext.tasks[4].includes("…"), `título largo: ${ext.tasks[4]}`);
+      // «Modelo» says what the header says, though the newest informed none
+      expect(ext.meta.endsWith("\ndeepseek-chat") && ext.model === "deepseek-chat en uso", `modelo: ${JSON.stringify(ext.meta)} / ${ext.model}`);
+      for (const c of [solo, several, testers, ext]) {
+        expect(c.titleHeights.every((h) => h <= 18) && c.wide <= 0, `${c.title}: títulos ${c.titleHeights}, ancho ${c.wide}`);
+        privacy(c);
+      }
+      // titles are on the signs and in the card: not in the corner, the arrows, the sessions, a tooltip nor the console
+      const outside = await page.evaluate(() => [
+        ...[...document.querySelectorAll(".voxel-corner, #edges, .voxel-sessions")].map((e) => e.outerHTML),
+        ...[...document.querySelectorAll("[title], [aria-label]")].filter((e) => !e.closest(".voxel-label")).flatMap((e) => [e.getAttribute("title"), e.getAttribute("aria-label")]),
+        document.title,
+      ].join("\n"));
+      for (const title of ["Buscar dónde", "Revisar las dep", "Romper el recorte", "Revisar el módulo", "Arreglar la flecha"]) {
+        expect(!outside.includes(title) && !logs.some((l) => l.includes(title)), `«${title}» fuera del cartel y la ficha`);
+      }
+      // markup in a title is text, on the sign and in the card
+      await page.evaluate(() => {
+        const at = Date.now();
+        window.__aoDelta({ sessionsUpserted: [], sessionsRemoved: [], agentsRemoved: [], spawned: [], handoffs: [], agentsUpserted: [["fx-islas", {
+          id: "fl-solo", parentId: "main", role: { key: "subagent", label: "Subagent", color: "#888", team: "general", room: "general-other", plugin: null },
+          description: "<img src=x>\u202e <b>hola</b>", activity: "done", toolName: null, target: null, activitySince: at, startedAt: at, lastActivityAt: at,
+          tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, context: 0, partial: false }, model: null, skills: [], spawnDepth: 1, countedTenths: 100,
+        }]] });
+      });
+      await page.clock.runFor(1000);
+      const marked = await flowCard(page, "subagent");
+      const dom = await page.evaluate(() => ({ tags: document.querySelectorAll(".voxel-card img, .voxel-card b, .voxel-label img, .voxel-label b").length, sign: document.querySelector('.voxel-label[data-agent-id="role:subagent"]')?.textContent ?? "" }));
+      expect(marked.title === "<img src=x> <b>hola</b>" && dom.tags === 0 && dom.sign.includes(marked.title), `marcado: ${marked.title} ${JSON.stringify(dom)}`);
+      expect(!errors.length, errors.join("; "));
+    } finally { await context.close(); }
+  },
   async "t4.signs"(browser) {
     // AC39: signs with model and long names cover no other sign and no panel, and none grows past a few lines
     const notes = [];
@@ -632,6 +698,10 @@ Object.assign(cases, {
       const key = await page.evaluate(() => window.__ao.world().islands.find((i) => i.agentId.includes(":", 5)).agentId.slice(5));
       const c = await flowCard(page, key);
       expect(c.title.length >= 130 && c.rows[0][1].startsWith("Pidió haiku, usó "), `${c.title.length} ${JSON.stringify(c.rows)}`);
+      // a title of 200 characters without a space: one line, in the row and on the sign of an unnamed one
+      expect([...c.tasks[0]].length === 40 && c.titleHeights[0] <= 18, `título: ${c.tasks[0]} ${c.titleHeights}`);
+      const solo = await page.evaluate(() => window.__ao.world().islands.find((i) => i.agentId === "role:subagent").name);
+      expect([...solo].length === 40 && solo.includes("…"), `cartel sin nombre: ${solo}`);
       const box = await page.evaluate(() => {
         const card = document.querySelector(".voxel-card");
         const body = card.querySelector(".voxel-card__body");

@@ -1,5 +1,5 @@
 // N2: the island card. A plate (same look as the corner block and the island signs) with the agents of a role and
-// who launched them (ADR 0040), what an agent does, its model, the skills it used and its prompt, folded. The description, the model and the prompt come from
+// their titles and who launched them (ADR 0040), what an agent does, its model, the skills it used and its prompt, folded. The description, the model and the prompt come from
 // the agent's definition in the installed plugin (`get_agent_card`, read once per opening, never per delta);
 // the state, the used model and the skill names come from the session model. Only `textContent`: nothing here
 // is ever parsed as markup, and no path reaches the screen.
@@ -42,17 +42,23 @@ export interface CardTimings {
 type Fetcher = (plugin: string | null, name: string) => Promise<AgentCard>;
 type Def = AgentCard | "loading";
 
+/**
+ * One agent: its mark, then its title (when it has one) over the time, state and model, and under them the launcher
+ * only when the note does not cover it. The spaces are not drawn (grid and flex), they keep the text readable when it
+ * is copied or read aloud. No separators: a wrapped part would leave one loose.
+ */
 function agentRow(a: CardAgent): HTMLElement {
   const mark = el("span", "voxel-card__mark", MARKS[a.mark]);
   mark.setAttribute("aria-hidden", "true");
-  const head = el("span", "voxel-card__agent-head");
-  head.dataset.mark = a.mark;
-  head.append(mark, ` ${a.head}`);
-  // one line, and a second one under it only for a launcher the note does not cover. The spaces are not drawn (flex),
-  // they keep the text readable when it is copied or read aloud. No separators: a wrapped part would leave one loose.
+  const body = el("span", "voxel-card__agent-body");
+  if (a.task !== null) body.append(el("span", "voxel-card__agent-title", a.task), " ");
+  const line = el("span", "voxel-card__agent-line");
+  line.append(el("span", "voxel-card__agent-head", a.head), " ", el("span", a.warnModel ? "voxel-card__agent-model voxel-card__warn" : "voxel-card__agent-model", a.model));
+  body.append(line);
+  if (a.launcher !== null) body.append(" ", el("span", `voxel-card__launcher ${a.warnLauncher ? "voxel-card__warn" : "voxel-card__none"}`, a.launcher));
   const row = el("li", "voxel-card__agent");
-  row.append(head, " ", el("span", a.warnModel ? "voxel-card__warn" : "", a.model));
-  if (a.launcher !== null) row.append(" ", el("span", `voxel-card__launcher ${a.warnLauncher ? "voxel-card__warn" : "voxel-card__none"}`, a.launcher));
+  row.dataset.mark = a.mark;
+  row.append(mark, " ", body);
   return row;
 }
 

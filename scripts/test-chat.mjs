@@ -78,7 +78,9 @@ try {
   });
 
   const VOICE_ROLE = { main: "main", architect: "software-architect", forge: "software-engineer", lab: "software-test-engineer", debugger: "software-debugger", review: "software-code-reviewer", docs: "software-docs-writer", explore: "Explore", devops: "software-devops", db: "software-db-engineer", diagrammer: "software-diagrammer", general: "general-purpose" };
-  const mkAgent = (id, role, label) => ({ id, parentId: id === "main" ? null : "main", role: { key: role, label, color: "#000", team: null, room: "r" }, description: "Plan the change", activity: "working", startedAt: 0, lastActivityAt: 0 });
+  const mkAgent = (id, role, label) => ({ id, parentId: id === "main" ? null : "main", role: { key: role, label, color: "#000", team: null, room: "r" },
+    // a role that names nobody is called by its title; every other description must never reach a line
+    description: role === "general-purpose" ? "Titulo propio" : "Plan the change", activity: "working", startedAt: 0, lastActivityAt: 0 });
   const session = (id, label = "Network Engineer") => ({
     id, title: "simulated SUBJ-123 Plan the change", displayName: null, project: "p", cwd: "c", startedAt: 0, lastActivityAt: 0, status: "working", wait: null, waitDetail: null, agents: [
       mkAgent("main", "main", "Main"), ...Object.entries(VOICE_ROLE).filter(([v]) => v !== "main").map(([v, r]) => mkAgent(`SUBJ-123-${v}`, r, label)),
@@ -102,7 +104,7 @@ try {
     ];
   };
   const all = [];
-  for (const label of ["Network Engineer", "Coder"]) {
+  for (const label of ["Network Engineer", "Engineer"]) {
     const s = session("sess-A", label);
     for (let seq = 1; seq <= 12; seq++)
       for (const a of agentIds)
@@ -202,6 +204,7 @@ try {
     for (const { line, s: ss, ev } of all) {
       ok(!/SUBJ-|Plan the change|simulated/.test(line.text), `leak: ${line.text}`);
       ok(!line.text.includes(ss.title), "title leak");
+      ok(line.text.includes("Titulo propio") === (line.speakerAgentId === "SUBJ-123-general"), `agent title: ${line.text}`);
       if (ev.kind === "handback") ok(!/arregl|resuelt|pasaron|aprob|encontr|atrap|éxito/i.test(line.text), `claim: ${line.text}`);
     }
     const ctl = (id) => ({ permModeFor: () => ({ kind: "other", hold: { agentId: id } }) });

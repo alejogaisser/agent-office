@@ -188,10 +188,17 @@ const readable = (page) => page.evaluate(() => [
   document.body.textContent,
   ...[...document.querySelectorAll("[title], [aria-label]")].flatMap((e) => [e.getAttribute("title"), e.getAttribute("aria-label")]),
 ].join("\n"));
+/** The titles of the fixture's Codex subagents (fixture.ts): signs, chat and card only. */
+const AGENT_TITLES = ["Revisar el importador", "Escribir la guía", "Buscar la fuga de memoria"];
 async function privacy(page, where) {
   const text = await readable(page);
   expect(!text.includes("SECRET"), `${where}: un texto secreto en pantalla`);
   expect(!CX_UUID.test(text), `${where}: un uuid en pantalla`);
+  const outside = await page.evaluate(() => [
+    ...[...document.querySelectorAll(".voxel-corner, #edges, .voxel-sessions, .voxel-slot, .voxel-paused")].map((e) => e.outerHTML),
+    ...[...document.querySelectorAll("[title], [aria-label]")].filter((e) => !e.closest(".voxel-label")).flatMap((e) => [e.getAttribute("title"), e.getAttribute("aria-label")]),
+  ].join("\n"));
+  expect(!AGENT_TITLES.some((t) => outside.includes(t)), `${where}: el título de un agente fuera del cartel, el chat o la ficha`);
 }
 
 const badges = (page) => page.evaluate(() => [...document.querySelectorAll(".voxel-edge:not(.voxel-edge--more)")].map((b) => {
@@ -329,6 +336,10 @@ const cases = {
         expect(s.texts[0] === what && s.texts[1] === model, `${id}: ${JSON.stringify(s)}`);
         expect(s.skills === "Codex no informa skills" && !s.prompt, `${id}: ${JSON.stringify(s)}`);
         expect(id !== "main" || s.title === "Codex", `título de Main: ${s.title}`);
+        // the unnamed one is called by its title; the Engineer keeps its name and says its title in the row
+        const task = await page.evaluate(() => document.querySelector(".voxel-card__agent-title")?.textContent ?? null);
+        if (id === "role:subagent") expect(s.title === "Buscar la fuga de memoria" && task === null, `${id}: ${s.title} / ${task}`);
+        if (id === "role:software-engineer") expect(s.title === "Engineer" && task === "Revisar el importador", `${id}: ${s.title} / ${task}`);
         const text = await cardText(page);
         expect(!/Claude Code|plugin|Ver prompt/i.test(text), `${id}: ${text}`);
         notes.push(`${id}: ${s.title}`);
@@ -687,7 +698,7 @@ const cases = {
       await ready(page);
       await sleep(AFTER_SCRIPT);
       const costCx = "codex:00000000-0000-4000-8000-000000000009";
-      const roles = [["main", "main", "Main", null], ["a1", "software-engineer", "Coder", "software"], ["a2", "content-writer", "Writer", "content"], ["a3", "subagent", "Subagente", null]];
+      const roles = [["main", "main", "Main", null], ["a1", "software-engineer", "Engineer", "software"], ["a2", "content-writer", "Writer", "content"], ["a3", "subagent", "Subagent", null]];
       const agent = ([id, k, label, team], activity, tenths) => ({
         id, parentId: id === "main" ? null : "main", role: { key: k, label, color: "", team, room: id === "main" ? "boss" : k },
         description: null, activity, toolName: null, target: null, activitySince: Date.now(), startedAt: Date.now() - 60_000,
