@@ -122,6 +122,11 @@ fn session(office: &Office) -> SessionView {
     office.snapshot().sessions.into_iter().find(|s| s.id == "s1").expect("session s1")
 }
 
+/// An answer that goes on, without tokens.
+fn step(ts: i64, id: &str) -> String {
+    json!({"type":"assistant","timestamp":iso(ts),"message":{"id":id,"model":MODEL,"stop_reason":null,"content":[]}}).to_string()
+}
+
 /// The ids of the subagents with tokens, or without them, in order of id.
 fn with_tokens(s: &SessionView, some: bool) -> Vec<&str> {
     let subs = s.agents.iter().filter(|a| a.id != "main" && (a.counted_tenths > 0) == some);
@@ -274,14 +279,17 @@ fn an_unread_sub_resumed_live_is_shown_working_and_finished() {
     let (s, _) = write(json!({"type":"custom-title","customTitle":"x"}).to_string(), real + 1);
     assert_eq!(activity(&s, "archived"), Activity::Done);
 
-    let (s, delta) = write(prompt(real + MIN), real + MIN);
+    // ADR 0042: the message alone is not work either, its answer is
+    let (s, _) = write(prompt(real + MIN), real + MIN);
+    assert_eq!(activity(&s, "archived"), Activity::Done);
+    let (s, delta) = write(step(real + 2 * MIN, "m_step"), real + 2 * MIN);
     assert_eq!(activity(&s, "archived"), Activity::Thinking);
     assert!(delta.story.is_empty() && delta.reports.is_empty() && delta.spawned.is_empty(), "nothing old is news");
 
     let (s, delta) = write(answer(real + 3 * MIN, "m_again"), real + 3 * MIN);
     let a = s.agents.iter().find(|a| a.id == "archived").unwrap();
     assert_eq!(a.activity, Activity::Done);
-    assert_eq!(a.started_at, real + MIN, "since it was resumed");
+    assert_eq!((a.started_at, a.round_started_at), (end - 5 * MIN, Some(real + MIN)), "its start does not move");
     assert_eq!(a.counted_tenths, 15_000, "only what it spent now");
     assert!(a.tokens.partial, "what it did before was not read");
     assert_eq!(s.agents.len(), 10, "nobody leaves");
@@ -387,13 +395,16 @@ fn late_lines_do_not_bring_an_unread_sub_back() {
     }
 }
 
-/// One that was resumed and never answers falls asleep: the session does not work for ever.
+/// One that got a message and does not answer is not working, and one that began to answer and went quiet falls asleep:
+/// the session does not work for ever.
 #[test]
 fn a_resumed_sub_that_never_answers_does_not_keep_the_session_working() {
     let real = now_ms();
     let (env, mut office) = one_unread(real);
     // an hour of the future is the present
     let s = write_live(&env, &mut office, "old", &[prompt(real + 900 * HOUR)], real + MIN);
+    assert_ne!(s.status, office_core::SessionStatus::Working);
+    let s = write_live(&env, &mut office, "old", &[step(real + 900 * HOUR, "m_s")], real + 2 * MIN);
     assert_eq!(s.status, office_core::SessionStatus::Working);
     office.tick(real + 7 * MIN);
     let s = session(&office);

@@ -122,6 +122,12 @@ fn session(office: &Office) -> SessionView {
     office.snapshot().sessions.into_iter().find(|s| s.id == "s1").expect("session s1")
 }
 
+/// The first line of an answer that goes on.
+fn step(ts: i64) -> String {
+    json!({"type":"assistant","timestamp":iso(ts),"message":{"id":"m_step","model":MODEL,"stop_reason":null,"content":[]}})
+        .to_string()
+}
+
 fn activity(s: &SessionView, id: &str) -> Activity {
     s.agents.iter().find(|a| a.id == id).unwrap().activity
 }
@@ -164,26 +170,25 @@ fn an_old_line_after_the_resume_does_not_count_the_gap() {
 
 /// Main writes to it a second time: it is seen working again, and its time grows with its tokens.
 #[test]
-#[ignore = "etapa 2, ADR 0042"]
 fn a_sub_resumed_twice_works_twice() {
     let real = now_ms();
     let (env, mut office) = one_unread(real);
     write_live(&env, &mut office, "old", &[prompt(real + MIN)], real + MIN);
     write_live(&env, &mut office, "old", &[answer(real + 3 * MIN, "m_1")], real + 3 * MIN);
-    let s = write_live(&env, &mut office, "old", &[prompt(real + 10 * MIN)], real + 10 * MIN);
-    let activity = s.agents.iter().find(|a| a.id == "old").unwrap().activity;
+    write_live(&env, &mut office, "old", &[prompt(real + 10 * MIN)], real + 10 * MIN);
+    let s = write_live(&env, &mut office, "old", &[step(real + 11 * MIN)], real + 11 * MIN);
+    let activity = activity(&s, "old");
     let s = write_live(&env, &mut office, "old", &[answer(real + 20 * MIN, "m_2")], real + 20 * MIN);
     assert_eq!((activity, worked(&s)), (Activity::Thinking, 12));
 }
 
 /// The same for one that was read at startup: it must not be told apart from an unread one.
 #[test]
-#[ignore = "etapa 2, ADR 0042"]
 fn a_shown_sub_resumed_live_is_shown_working() {
     let real = now_ms();
     let (env, mut office) = one_unread(real);
-    let s = write_live(&env, &mut office, "recent", &[prompt(real + MIN)], real + MIN);
-    assert_eq!(s.agents.iter().find(|a| a.id == "recent").unwrap().activity, Activity::Thinking);
+    let s = write_live(&env, &mut office, "recent", &[prompt(real + MIN), step(real + 2 * MIN)], real + 2 * MIN);
+    assert_eq!(activity(&s, "recent"), Activity::Thinking);
 }
 
 /// The summary of a hook that arrives late is not work.
@@ -215,7 +220,8 @@ fn what_is_not_work_does_not_resume_it() {
     }
 }
 
-/// What a real resume begins with brings it back at once; a notice for the model, only when it does something.
+/// ADR 0042: a message brings it back when it answers, whatever the message is. Work without a message does not: its
+/// end was seen.
 #[test]
 fn a_real_resume_is_seen() {
     let real = now_ms();
@@ -230,13 +236,13 @@ fn a_real_resume_is_seen() {
         (user(json!("go on"), false), true),
         (user(json!([{"type":"text","text":"go on"}]), false), true),
         (user(json!("it said [Request interrupted by user], go on"), false), true),
-        (user(json!("go on"), true), false),
-        (work.clone(), true),
+        (user(json!("go on"), true), true),
+        (work.clone(), false),
     ] {
         let (env, mut office) = one_unread(real);
         let s = write_live(&env, &mut office, "old", &[line.clone()], at);
-        assert_eq!(activity(&s, "old") != Activity::Done, seen, "{line}");
+        assert_eq!(activity(&s, "old"), Activity::Done, "{line}");
         let s = write_live(&env, &mut office, "old", &[work.clone()], at);
-        assert_ne!(activity(&s, "old"), Activity::Done, "{line}, and then it works");
+        assert_eq!(activity(&s, "old") != Activity::Done, seen, "{line}, and then it works");
     }
 }
