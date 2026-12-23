@@ -599,9 +599,14 @@ try {
     };
     const role = b2Vm.islandCard(s, `role:${ROLES.coder.key}`, NOW);
     eq(role.agents[0].task, "SECRET-AGENT", "a subagent's title is in its row");
-    delete role.agents[0].task; // and only there: not on the sign of a role with a name, not in the arrows nor «Pausa»
+    const world = worldModel(s, NOW);
+    eq(world.main.people[0].title, null);
+    eq(world.islands[0].people[0].title, "SECRET-AGENT", "and on the label of its person");
+    // and only there: not on the sign of a role with a name, not in the arrows nor «Pausa»
+    delete role.agents[0].task;
+    delete world.islands[0].people[0].title;
     const shown = texts([
-      edgeModel(inputsOf([s, other]), "me"), worldModel(s, NOW), b2Vm.islandCard(s, "main", NOW),
+      edgeModel(inputsOf([s, other]), "me"), world, b2Vm.islandCard(s, "main", NOW),
       role, barOf([{ ...s, status: "waiting", wait: { reason: "finished", since: NOW } }], null, NOW),
     ]).join(" | ");
     ok(!shown.includes("SECRET"), `leaks: ${shown}`);
@@ -1293,6 +1298,14 @@ try {
     const long = { ...solo, key: "otro:qa", label: `${"N".repeat(64)} (${"p".repeat(64)})`, plugin: "otro" };
     ok(named(null, long).length <= 40, "a long foreign label is cut");
     eq(named("Arreglar la flecha", ROLES.tester), "Test engineer", "a role names its agent");
+  });
+
+  check("people-title", () => {
+    const titled = (description, key = "tester") => worldModel(session([{ ...agent("x1", key), description }]), NOW).islands[0].people[0].title;
+    eq(titled("Arreglar la flecha"), "Arreglar la flecha");
+    eq(titled(null), null);
+    eq(titled("Claude"), null, "it would pass for Main");
+    ok(!/[\u202e\u200b]/.test(titled("Arre\u202eglar\u200b la flecha") ?? ""), "ready to be drawn");
   });
 
   check("people-main", () => {

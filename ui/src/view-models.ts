@@ -89,6 +89,8 @@ export interface PersonModel {
   statusText: string;
   /** What the agent is called (`calledName`), ready to be drawn. */
   name: string;
+  /** What tells it from the others of its role: the title its session gave it. Null without one, or when `name` says it. */
+  title: string | null;
   /** Null: «sin dato de modelo». */
   model: string | null;
   startedAt: number;
@@ -386,10 +388,13 @@ function agentOf(s: SessionView, id: string | null | undefined): AgentView | und
 
 function personOf(s: SessionView, a: AgentView, others: readonly string[]): PersonModel {
   const model = shortModel(a.model);
+  const called = calledName(a, toolLabel(s), others);
+  const title = titleOf(a);
   return {
     id: a.id,
     ...stateOf(s, markOf(a.activity), a.activity),
-    name: clipLabel(calledName(a, toolLabel(s), others), NAME_MAX),
+    name: clipLabel(called, NAME_MAX),
+    title: title !== null && title !== called && !isTaken(title, [toolLabel(s), ...others]) ? title : null,
     model: model && clip(model, MODEL_MAX),
     startedAt: a.startedAt,
   };
@@ -543,7 +548,7 @@ export function worldModel(s: SessionView, now: number, others: readonly string[
     : {
         agentId: "main", parentId: null, roleKey: "main", name: toolLabel(s), ...stateOf(s, "wait", "sleeping"),
         timeText: clock(now - s.startedAt), tokensText: tokensOf(s, 0), startedAt: s.startedAt, team: null,
-        people: [{ id: "main", ...stateOf(s, "wait", "sleeping"), name: toolLabel(s), model: null, startedAt: s.startedAt }],
+        people: [{ id: "main", ...stateOf(s, "wait", "sleeping"), name: toolLabel(s), title: null, model: null, startedAt: s.startedAt }],
       };
   const groups = new Map<string, AgentView[]>();
   for (const a of s.agents) {
