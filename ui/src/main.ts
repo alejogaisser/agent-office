@@ -42,7 +42,7 @@ import { sessionNames } from "./session-name"; // codex: use display names in th
 import { Store } from "./store";
 import { StoryFeed } from "./story-feed";
 import {
-  alsoNamed, arrivals, cornerTrail, isNews, isShared, messageRelays, RelayWatch, sameAsked, speakerIsland, speakerRef, taskBar, taskCard, taskDialog, taskRelay, taskWorld, waitOf, type Asked, type Task,
+  alsoNamed, arrivals, cornerTrail, isNews, isShared, messageRelays, RelayWatch, sameAsked, speakerIsland, speakerRef, taskBar, taskCard, taskDialog, taskRelay, taskWorld, waitOf, withHolds, type Asked, type Task,
 } from "./task-place";
 import type { CodexLimits, Delta, QuotaSnapshot, QuotaUpdate, ResourceUsage, SessionView, StoryEvent } from "./types";
 import { el } from "./ui-kit";
@@ -108,6 +108,7 @@ let lastCorner: CornerModel | null = null;
 
 const control = new ControlUi(() => {
   panel.invalidate();
+  if (!isHidden()) syncWorld(); // ADR 0044: the island of who asks
   syncWaitClock(panel.cards().length > 0 && !isHidden()); // S14: a hold arrives without a core delta
   syncDialog();
   renderHud();
@@ -138,7 +139,7 @@ let lastWorld: WorldModel | null = null;
 let onScreen: Shown | null = null;
 function syncWorld(): void {
   const t = store.selectedTask();
-  const model = t ? taskWorld(t, Date.now()) : null;
+  const model = t ? withHolds(taskWorld(t, Date.now()), t, control.status) : null;
   lastWorld = model;
   const projects = store.projects();
   const prev = onScreen;

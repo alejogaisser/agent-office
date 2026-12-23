@@ -1279,6 +1279,39 @@ await check("place.dismiss", async () => {
   eq([store.tasks().get(T).known, store.tasks().get(CL2).known], [true, false], "a made up place is not a task of the core");
 });
 
+// ADR 0044: the agent of a held permission still works for the core; the world says that it asks.
+await check("place.asks", () => {
+  const status = (...permHolds) => ({ state: "active", activatedAt: 0, appStartedAt: 0, holds: [], readOnly: [], permHolds, permReadOnly: [], rev: 1 });
+  const by = (sessionId, agentId) => ({ ...hold(sessionId, `h-${sessionId}-${agentId}`, 1), agentId });
+  const two = agent("b2", role("software-engineer"), { activity: "running" });
+  const both = { ...claude, agents: [...claude.agents, two] };
+  const t = opened([codex, both], [place([codex, both], CL)]).selectedTask();
+  const plain = p.taskWorld(t, NOW), before = structuredClone(plain);
+  const every = (w) => [w.main, ...w.islands].flatMap((i) => i.people.map((x) => ({ ...x, island: i })));
+  const asking = (...holds) => every(p.withHolds(plain, t, status(...holds))).filter((x) => x.asks).map((x) => x.id);
+  const here = (sessionId, id) => p.islandId(t, sessionId, id);
+  // nobody asks: the same world, so nothing is drawn again
+  for (const st of [null, status(), { ...status(by(CL, "b2")), state: "off" }]) ok(p.withHolds(plain, t, st) === plain);
+  eq(asking(by(CL, "b2")), [here(CL, "b2")]);
+  eq(asking(by(CL, null)), [here(CL, "main")]);
+  eq(asking(by(CX, null)), [here(CX, "main")], "each session has its Main");
+  eq(asking(by(CL, "a1")), [here(CL, "a1")], "the two sessions have an a1");
+  eq(asking(by(CX, "a1")), [here(CX, "a1")]);
+  eq(asking(by(CL, "b1"), by(CX, null)).sort(), [here(CL, "b1"), here(CX, "main")].sort(), "two at once");
+  // nobody else is marked for one that is not here
+  for (const h of [by(CL, "nadie"), by(CX, "b2"), by(CL2, "b2"), by(CL2, null), by(CL, `@${CX}/main`), by(CL, `@${CX}/a1`)]) eq(asking(h), [], `${h.sessionId} ${h.agentId}`);
+  const gone = { ...codex, status: "closed" }, shut = opened([gone, both], [place([gone, both], CL)]).selectedTask();
+  eq(every(p.withHolds(p.taskWorld(shut, NOW), shut, status(by(CX, null)))).filter((x) => x.asks), [], "a closed session asks for nothing");
+  // its mark and the ones of its island stay as the core has them; the text does not say that it runs
+  const w = p.withHolds(plain, t, status(by(CL, "b2"), by(CX, "a1")));
+  const of = (id) => every(w).find((x) => x.id === id);
+  eq([of(here(CL, "b2")).mark, of(here(CL, "b2")).statusText, of(here(CL, "b1")).statusText], ["work", "Pide permiso", "En ejecución"]);
+  eq([of(here(CL, "b2")).island.mark, of(here(CL, "b2")).island.statusText], ["work", "En ejecución"], "the other one of the island goes on");
+  eq(of(here(CX, "a1")).island.statusText, "Pide permiso", "alone on its island");
+  eq(plain, before, "the world it was given does not change");
+  eq(JSON.stringify(p.withHolds(plain, t, status())), JSON.stringify(plain));
+});
+
 await check("place.dialog", () => {
   const control = new p.ControlUi(() => {});
   const by = (agentId) => { control.status = { state: "on", activatedAt: 0, appStartedAt: 0, holds: [], readOnly: [], permHolds: [{ ...hold(CL, "h", 1), agentId }], permReadOnly: [], rev: 1 }; };

@@ -416,7 +416,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   const shown = (island: Island) => meshes.ready(island.model.agentId);
   const shownLevel = (id: string): "near" | "mid" | "far" | undefined => meshes.ready(id) ? meshes.level(id) : "far";
 
-  const figure = (person: PersonModel): FigureState => person.mark === "wait" ? agentState(person).bang ? "ask" : "idle" : person.mark;
+  const figure = (person: PersonModel): FigureState => agentState(person).bang ? "ask" : person.mark === "wait" ? "idle" : person.mark;
 
   function showLabel(agent: IslandModel): void {
     const main = agent.agentId === model?.main.agentId;
@@ -424,7 +424,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     const meta = main
       ? [model!.elapsedText, model!.stage, model!.archived ? `+${model!.archived} archivadas` : null].filter(Boolean).join(" · ")
       : `${agent.timeText} · ${agent.tokensText}`;
-    if (signs.show(agent.agentId, { title, meta, mark: agent.mark, statusText: agent.statusText, main, people: main ? [] : agent.people.map(figure),
+    if (signs.show(agent.agentId, { title, meta, mark: agent.mark, statusText: agent.statusText, main, people: agent.people.filter((person) => !main || person.asks).map(figure),
       without: main ? 0 : crews.without(agent.agentId, recipeOf(agent), agent.people.length) ?? 0 })) labelsDirty = true;
   }
 
@@ -679,7 +679,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     const boxes = new Map(personBoxes(TAG_PX, nearIsland!).filter((box) => box.right > 0 && box.left < width && box.bottom > 0 && box.top < height).map((box) => [box.person, box]));
     const chosen = cardOpen() ? pickedPerson : null;
     const group = (person: PersonModel) => person.id === hoveredPerson || person.id === chosen ? 0 : agentState(person).bang ? 1 : person.mark === "work" ? 2 : 3;
-    return peopleOf(island.model).filter((person) => boxes.has(person.id) && (person.mark !== "done" || group(person) === 0))
+    return peopleOf(island.model).filter((person) => boxes.has(person.id) && (person.mark !== "done" || group(person) < 2))
       .map((person) => ({ id: person.id, name: person.title ?? person.name, detail: `${person.statusText} · ${person.model ?? "sin dato de modelo"}`,
         mark: person.mark, group: group(person), person: boxes.get(person.id)!.ground, now: boxes.get(person.id)! }))
       .sort((a, b) => a.group - b.group);
@@ -1490,7 +1490,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   }
 
   /** What the scene shows of the persons of an island. */
-  const peopleKey = (agent: IslandModel): string => JSON.stringify(agent.people.map(({ id, mark, statusText, name, title, model: used }) => [id, mark, statusText, name, title, used]));
+  const peopleKey = (agent: IslandModel): string => JSON.stringify(agent.people.map(({ id, mark, statusText, name, title, model: used, asks: held }) => [id, mark, statusText, name, title, used, held]));
 
   /** N7: `adopted` is a layout worked out ahead (the cache or the trip's job): the same islands, order and bridges as placing them here. */
   function applyWorld(next: WorldModel | null, adopted: PreparedWorld | null = null): void {

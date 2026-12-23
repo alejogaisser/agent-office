@@ -164,7 +164,7 @@ async function near(page, id) {
   const flew = await page.evaluate((i) => {
     const [l, t, r, b] = window.__aoScene.stats().screens.find((s) => s.id === i).box;
     for (let k = 0; k < 400; k++) {
-      const x = (l + (r - l) * ((k % 20) + 0.5) / 20) * innerWidth, y = (t + (b - t) * (Math.floor(k / 20) + 0.5) / 20) * innerHeight;
+      const x = Math.round((l + (r - l) * ((k % 20) + 0.5) / 20) * innerWidth), y = Math.round((t + (b - t) * (Math.floor(k / 20) + 0.5) / 20) * innerHeight); // as a click has them
       if (window.__aoScene.islandAt(x, y) !== i) continue;
       document.querySelector("canvas#scene").dispatchEvent(new MouseEvent("dblclick", { clientX: x, clientY: y, bubbles: true }));
       return true;
@@ -194,7 +194,146 @@ const change = (page, sessionId, agents, more = {}) => page.evaluate(([id, list,
 }, [sessionId, agents, more]);
 const helpers = (n, own) => Array.from({ length: n }, (_, i) => ({ id: `ay-${i}`, key: "general-purpose", label: "General purpose", team: "general", ...own(i) }));
 
+/** `n` agents at work on up to 10 role islands, as Claude leaves them while they wait for a permission. */
+const reviewers = (n) => Array.from({ length: n }, (_, i) => ({ id: `rev-${i}`, key: `rol-${i % 10}`, label: `Revisor inventado ${i % 10}`, team: ["general", "software", "content"][i % 10 % 3], activity: "running", activitySince: 1000 + i }));
+/** The hook holds a permission of each of these agents and of no other (null: Main); their data does not change. */
+const holdOnly = (page, agents, sessionId = "fx-islas") => page.evaluate(([list, id]) => {
+  window.__aoHolds([]);
+  list.forEach((agentId, i) => window.__aoHold(id, `perm-${i}-${agentId}`, "npm test", { agentId }));
+}, [agents, sessionId]);
+/** What the screen says of who asks: islands with «!» on their sign, persons with «!», and the asking islands on screen. */
+const asking = (page, islands) => page.evaluate((ids) => {
+  const inside = (hull, x, y) => hull.every((a, i) => { const b = hull[(i + 1) % hull.length], c = hull[(i + 2) % hull.length]; const side = (q) => (b.x - a.x) * (q.y - a.y) - (b.y - a.y) * (q.x - a.x); return side({ x, y }) * side(c) >= 0; });
+  const seen = window.__aoScene.silhouettes().filter(({ id, hull }) => {
+    if (!ids.includes(id) || hull.length < 3) return false;
+    for (let x = 4; x < innerWidth; x += 8) for (let y = 4; y < innerHeight; y += 8) if (inside(hull, x, y)) return true;
+    return false;
+  }).map(({ id }) => id);
+  // the ones that wait for an answer in the invented story, which goes on
+  const waits = [window.__ao.world().main, ...window.__ao.world().islands].flatMap((i) => i.people.filter((p) => p.mark === "wait" && p.statusText === "En espera").map((p) => [i.agentId, p.id]));
+  return {
+    seen, waits: { signs: [...new Set(waits.map(([id]) => id))].filter((id) => id !== "main"), people: waits.map(([, id]) => id) }, signs: [...document.querySelectorAll(".voxel-label")].filter((e) => e.querySelector('.voxel-label-people i[data-state="ask"]')).map((e) => e.dataset.agentId).sort(),
+    people: window.__aoScene.stats().agents.filter((a) => a.bang).map((a) => a.person).sort(),
+  };
+}, islands);
+
 const cases = {
+  // ADR 0044: a permission of Claude leaves its agent «running»: only the hook knows that it asks. Its island has its
+  // sign with «!» and nobody else's does; when it is solved, it goes back to what it was.
+  async "asks.held"(browser) {
+    const notes = [];
+    for (const size of [[900, 600], [1280, 800]]) for (const n of [1, 5, 30]) {
+      const { context, page, errors } = await open(browser, "fixture=islas&proyecto=lista&qa-ambient=0", { size, at: 76000 });
+      try {
+        await change(page, "fx-islas", reviewers(n));
+        await page.clock.runFor(6000);
+        const island = (who) => who === null ? "main" : `role:rol-${Number(who.slice(4)) % 10}`;
+        const levels = { full: 0, short: 0 };
+        let out = 0;
+        const check = async (who, when) => {
+          const where = `${size.join("x")}, ${n} personas, pide ${who.map((x) => x ?? "Main")}, ${when}`, ids = [...new Set(who.map(island))];
+          const m = await measureSigns(page), got = await asking(page, ids);
+          const bad = m.bad.filter((text) => /pisa a|se sale/.test(text));
+          expect(!bad.length, `${where}: ${bad.join("; ")}`);
+          expect(got.signs.join() === [...new Set([...got.waits.signs, ...ids])].sort().join(), `${where}: «!» en los carteles ${got.signs}`);
+          expect(got.people.join() === [...new Set([...got.waits.people, ...who.map((x) => x ?? "main")])].sort().join(), `${where}: «!» en ${got.people}`);
+          out += ids.length - got.seen.length;
+          for (const id of got.seen) {
+            const level = m.signs.find(([x]) => x === id)?.[1] ?? "oculto";
+            expect(level === "short" || level === "full", `${where}: cartel de ${id} ${level}`);
+            levels[level]++;
+          }
+        };
+        const last = `rev-${n - 1}`, turns = n === 1 ? [["rev-0"], [null], ["rev-0", null]] : [["rev-0"], [last], [`rev-${n >> 1}`, "rev-0"], [null]];
+        for (const who of turns) { // one, then another one with no pause, then two at once, then Main
+          await holdOnly(page, who);
+          await page.clock.runFor(200);
+          await check(who, "recién");
+          await page.clock.runFor(4000);
+          await check(who, "a los 4 s");
+          if (process.env.SHOTS) await page.screenshot({ path: path.join(process.env.SHOTS, `pide-${size.join("x")}-${n}-${who.map((x) => x ?? "main").join("+")}.png`) });
+          expect((await page.evaluate(() => window.__aoSessions().find((x) => x.id === "fx-islas").agents.filter((a) => a.id.startsWith("rev-")).every((a) => a.activity === "running"))), "el agente dejó de figurar trabajando");
+        }
+        for (const who of [[last], [null]]) {
+          await holdOnly(page, who);
+          await page.clock.runFor(3000);
+          for (let k = 1; k <= 24; k++) {
+            await page.evaluate(() => window.__aoScene.orbit(15));
+            await page.clock.runFor(120);
+            await check(who, `girando a ${k * 15}°`);
+            await page.clock.runFor(500);
+            await check(who, `a ${k * 15}°`);
+          }
+        }
+        await holdOnly(page, [last]);
+        await page.clock.runFor(1000);
+        const aria = (await signOf(page, island(last))).aria;
+        expect(n > 10 ? aria.includes("1 espera respuesta") : aria.includes("Pide permiso") && !aria.includes("En ejecución"), `el cartel dice «${aria}»`);
+        await holdOnly(page, []);
+        await page.clock.runFor(200);
+        const solved = await asking(page, []), sign = await signOf(page, island(last));
+        expect(solved.signs.join() === solved.waits.signs.sort().join() && solved.people.join() === solved.waits.people.sort().join(), `resuelto: «!» en ${solved.signs} y ${solved.people}`);
+        expect(sign.figures.every((f) => f === "work") && sign.aria.includes(n > 10 ? "3 trabajan" : "En ejecución"), `resuelto: ${sign.figures}, «${sign.aria}»`);
+        // nobody of the scene: nobody is marked
+        await holdOnly(page, ["nadie"]);
+        await page.clock.runFor(500);
+        const nobody = await asking(page, []);
+        expect(nobody.signs.join() === nobody.waits.signs.sort().join() && nobody.people.join() === nobody.waits.people.sort().join(), `un id de nadie marcó a ${nobody.signs} y ${nobody.people}`);
+        expect(!errors.length, errors.join("; "));
+        notes.push(`${size.join("x")} con ${n}: ${levels.full} completos, ${levels.short} cortos, ${out} fuera de la ventana`);
+      } finally { await context.close(); }
+    }
+    return notes.join(" | ");
+  },
+  // Up close: the one that asks sits with «!» while the others work, and its tag says why; then it goes on.
+  async "asks.near"(browser) {
+    const { context, page } = await open(browser, "fixture=islas&proyecto=lista", { at: 76000 });
+    try {
+      await change(page, "fx-islas", helpers(5, (i) => ({ key: "software-engineer", label: "Engineer", team: "software", activity: "running", description: `Tarea de prueba ${i}` })));
+      await page.clock.runFor(4000);
+      await near(page, ENGINEER);
+      await holdOnly(page, ["ay-1"]);
+      await page.clock.runFor(12000);
+      const look = async () => (await stats(page)).agents.filter((a) => /^ay-/.test(a.person)).map((a) => `${a.person} ${a.state}${a.bang ? " !" : ""}`).sort();
+      const tag = () => page.evaluate(() => [...document.querySelectorAll(".voxel-tag")].filter((e) => getComputedStyle(e).visibility !== "hidden" && e.style.display !== "none").map((e) => e.textContent));
+      const held = await look(), says = await tag();
+      if (process.env.SHOTS) await page.screenshot({ path: path.join(process.env.SHOTS, "pide-cerca-1280.png") });
+      expect(held.join() === "ay-0 walk,ay-1 sit !,ay-2 walk,ay-3 walk,ay-4 walk", `con el permiso: ${held}`);
+      expect(says.some((t) => t.includes("Tarea de prueba 1") && t.includes("Pide permiso")), `etiquetas: ${says}`);
+      await holdOnly(page, []);
+      await page.clock.runFor(3000);
+      const solved = await look();
+      expect(solved.every((x) => x.endsWith("walk")) && !(await tag()).some((t) => t.includes("Pide permiso")), `resuelto: ${solved}; ${await tag()}`);
+      return `${held}; ${says.find((t) => t.includes("Pide permiso"))}`;
+    } finally { await context.close(); }
+  },
+  // ADR 0032: a held permission asks for the frames of its change and no more; one that changes nothing here, for none.
+  async "asks.rest"(browser) {
+    const notes = [];
+    for (const reducedMotion of ["no-preference", "reduce"]) {
+      const { context, page } = await open(browser, "fixture=islas&proyecto=lista", { at: 76000, reducedMotion });
+      try {
+        await change(page, "fx-islas", reviewers(5));
+        await page.clock.runFor(20000);
+        const spend = async (ms) => { const a = (await stats(page)).frames; await page.clock.runFor(ms); return (await stats(page)).frames - a; };
+        const before = await spend(12000);
+        await holdOnly(page, ["rev-2"]);
+        const changed = await spend(12000), held = await spend(12000);
+        expect(held <= before + 2, `cuadros en 12 s: ${before} sin pedidos y ${held} con uno`);
+        expect(changed - before <= 6, `${changed} cuadros en los 12 s del cambio, contra ${before}`);
+        if (reducedMotion === "reduce") {
+          await holdOnly(page, []);
+          await page.clock.runFor(3000);
+          const quiet = await spend(1000);
+          await holdOnly(page, ["rev-2"], "fx-flechas"); // of a session that is not on screen
+          const other = await spend(1000);
+          expect(other <= quiet, `${other} cuadros por un permiso de otra tarea`);
+        }
+        notes.push(`${reducedMotion === "reduce" ? "movimiento reducido: " : ""}${before} sin pedidos, ${changed} al pedir, ${held} con el pedido`);
+      } finally { await context.close(); }
+    }
+    return notes.join("; ");
+  },
   // ADR 0044: who asks for something has its sign at once, on an island whose state does not change (another one works).
   async "people.ask"(browser) {
     const { context, page } = await open(browser, "fixture=islas&codex=1&qa-ambient=0", { size: [900, 600], at: 76000 });

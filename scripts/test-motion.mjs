@@ -196,6 +196,7 @@ check("agents.state", () => {
     [{ mark: "wait", statusText: "Inactivo" }, "sit", false],
     [{ mark: "wait", statusText: "Con error" }, "sit", false],
     [{ mark: "done", statusText: "Terminó" }, "sit", false],
+    [{ mark: "work", statusText: "Pide permiso", asks: true }, "sit", true], // a held permission: the core has it at work
   ];
   for (const [model, state, bang] of cases) {
     const got = motion.agentState(model);
