@@ -326,12 +326,13 @@ Un solo coder y en orden. **No recomiendo varios a la vez:** todos registran su 
 
 ### Lo que dejó el tramo 1 para los siguientes
 El contrato final está en `crates/office-core/src/readers.rs` y manda sobre el bloque de código de arriba.
-- `read(now, until, limit, cfg)`: `until` corta la lectura entera a los 5 s y tiene que llegar a cada consulta. Todas las horas, también las de `Turns`, se eligen con `newest(horas, limit)`.
+- `read(now, until, limit, cfg)`: el lector tiene que volver antes de `until` (5 s para toda la lectura); nadie lo corta desde afuera. En SQLite lo cumplen el `progress_handler` y un control entre consultas. Todas las horas, también las de `Turns`, se eligen con `newest(horas, limit)`.
 - El constructor de un lector no toca el disco: corre en el hilo del worker.
 - Un filtro común rearma cada vista, con topes de 64 sesiones, 200 agentes y 256 turnos. Los nombres de herramienta fuera de su lista se borran: cada lector agrega los suyos. No pasan rama, etapas, totales por rol ni detalle de la espera.
 - **El filtro valida la forma de un texto, no de qué columna salió:** una clave puede parecer un modelo. La barrera es la lista cerrada de columnas de SQLite, activa antes de la primera consulta. En las pruebas, cada columna prohibida lleva una marca propia sin espacios (`PRIV_credential`).
 - `LIMIT` y largo de fila van en la consulta. Conexión y transacción se cierran en toda salida. `rusqlite::Error` se convierte en `Failure` en la puerta, sin registrar su texto.
 - Registrar el primer lector pide pasar `cfg` a `sources()`, sacar `tx` del bloque de Codex y borrar el `expect(dead_code)` de `mod apart`.
+- Un lector que informe lanzamientos necesita antes un tope propio: 64 sesiones por 256 superan las 4.096 marcas comunes (`MAX_PROOFS`) y desplazarían las de Claude. OpenCode no los informa.
 - **Pendiente para el tramo 2:** AC23, que hoy falla. Sobran dos pruebas que no pueden fallar: `nothing_is_remembered_from_one_read_to_the_next` y `a_clock_that_was_behind_…` de `readers.rs`.
 - **Límite aceptado:** si el reloj estuvo adelantado y se corrige, hasta reiniciar la app se aceptan horas de ese rato.
 
