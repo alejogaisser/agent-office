@@ -7,7 +7,8 @@
 //
 // Cases: n2.open-label, n2.open-island, n2.drag-no-open, n2.shift-no-open, n2.right-no-open, n2.hub-no-open, n2.dblclick,
 // n2.escape, n2.close-button, n2.session-switch, n2.prompt-lazy, n2.builtin, n2.main, n2.live, n2.privacy, n2.calls,
-// n2.frames-rest, n2.frames-ambient, n2.cost, r5.retired, t4.agents, t4.warn, t4.foreign, t4.titles, t4.signs, t4.long (ADR 0040,
+// n2.frames-rest, n2.frames-ambient, n2.cost, r5.retired, e2.persons, e2.person, e2.codex, e2.messages, e2.pick, e2.notice
+// (ADR 0041, 0043, 0046), t4.agents, t4.warn, t4.foreign, t4.titles, t4.signs, t4.long (ADR 0040,
 // `&flujo=`), p6.relay, p6.parallel, p6.launched, p6.card, p6.room, p6.perms, p6.keep, p6.asker, p6.history,
 // p6.dismiss, p6.back (ADR 0038, `&tarea=`), project.list, project.perms, project.more, project.history, project.guard,
 // project.names, project.hidden, project.resize, project.tall, project.full (ADR 0038, `&proyecto=`), perm.first, perm.params,
@@ -901,7 +902,7 @@ Object.assign(cases, {
         const out = await page.evaluate(() => {
           const card = document.querySelector(".voxel-card"), list = card.querySelector(".voxel-card__persons"), r = card.getBoundingClientRect();
           return {
-            marks: [...list.children].map((e) => e.dataset.mark), scrolls: list.scrollHeight > list.clientHeight + 1, share: list.clientHeight / innerHeight,
+            marks: [...list.children].map((e) => e.dataset.mark), apart: [...list.querySelectorAll(".voxel-card__agent-line")].every((e) => /\S\u00a0· \S/.test(e.textContent)), scrolls: list.scrollHeight > list.clientHeight + 1, share: list.clientHeight / innerHeight,
             // without a second scroll to see the end of the list
             inside: r.top >= 0 && r.bottom <= innerHeight && list.getBoundingClientRect().bottom <= card.querySelector(".voxel-card__body").getBoundingClientRect().bottom, marked: list.querySelectorAll('[aria-selected="true"]').length, ids: /ps-0|coder1/.test(card.outerHTML),
           };
@@ -910,6 +911,7 @@ Object.assign(cases, {
         expect(out.marks.join() === [...Array(count("work")).fill("work"), ...Array(count("wait")).fill("wait"), ...Array(count("done")).fill("done")].join(), `${where}: orden ${out.marks}`);
         const words = [[count("work"), "trabaja", "trabajan"], [count("wait"), "en espera", "en espera"], [count("done"), "terminó", "terminaron"]].filter(([k]) => k).map(([k, one, many]) => `${k} ${k === 1 ? one : many}`).join(", ");
         expect(c.meta.startsWith(`${n} agentes: ${words} · `), `${where}: ${c.meta}`);
+        expect(out.apart, `${where}: el estado y el modelo se leen pegados`);
         expect(out.inside && c.wide <= 0 && out.share <= 0.41 && out.scrolls === (n > 5) && !out.marked && !out.ids, `${where}: ${JSON.stringify(out)}`);
         for (const mark of ["work", "wait", "done"]) {
           const times = c.rows.filter((_, i) => out.marks[i] === mark).map((r) => r[0].slice(0, 5));
@@ -989,6 +991,114 @@ Object.assign(cases, {
         expect(said === note, `${query}: ${said}`);
       } finally { await context.close(); }
     }
+  },
+  async "e2.messages"(browser) {
+    // AC10, AC20: what Main writes goes to that person, with the dotted line of the report it carries; nothing old flies
+    const ENGINEER = "role:software-engineer";
+    const flown = async (page) => { const { total } = (await stats(page)).events; return [total.messenger, total.dotted]; };
+    const { context, page, errors } = await open(browser, { query: "&personas=3&mensajes=1", still: true });
+    try {
+      const start = await flown(page);
+      expect(start.join() === "0,0", `al abrir vuelan ${start}`);
+      const until = async (t) => { await page.clock.runFor(t - await page.evaluate((t0) => Date.now() - t0, T0 + 1000)); return flown(page); };
+      for (const [when, from, to, want] of [["el que lleva un reporte", 51_000, 53_500, "1,1"], ["el que no lleva nada", 56_800, 58_500, "1,0"]]) {
+        const before = await until(from), after = await until(to);
+        expect(after.map((n, i) => n - before[i]).join() === want, `${when}: ${before} -> ${after}`);
+      }
+      const lines = await page.evaluate(() => window.__ao.story().map((l) => l.text));
+      expect(lines.filter((l) => l.includes("deducido")).length === 1, `historial: ${JSON.stringify(lines)}`);
+      expect(!errors.length, errors.join("; "));
+    } finally { await context.close(); }
+    // the same message, sent while nobody looked: it comes with the history and flies nothing
+    const late = await open(browser, { query: "&personas=3&mensajes=1", at: 46_000 });
+    try {
+      const hide = (v) => late.page.evaluate((h) => { Object.defineProperty(document, "hidden", { configurable: true, get: () => h }); document.dispatchEvent(new Event("visibilitychange")); }, v);
+      const before = await flown(late.page);
+      await hide(true);
+      await late.page.clock.fastForward(12_000);
+      await hide(false);
+      await late.page.clock.runFor(1500);
+      const after = await flown(late.page), lines = await late.page.evaluate(() => window.__ao.story().map((l) => l.text));
+      expect(lines.some((l) => l.includes("deducido")), `no llegó con la historia: ${JSON.stringify(lines)}`);
+      expect(after.join() === before.join(), `al volver vuelan ${before} -> ${after}`);
+      const who = await late.page.evaluate((i) => window.__ao.world().islands.find((x) => x.agentId === i).people.length, ENGINEER);
+      expect(who === 3, `${who} personas`);
+      expect(!late.errors.length, late.errors.join("; "));
+    } finally { await late.context.close(); }
+  },
+  async "e2.pick"(browser) {
+    // AC19: a click on a person opens the card of the island with that one marked; from afar, the card as always
+    const ENGINEER = "role:software-engineer";
+    const { context, page, errors } = await open(browser, { query: "&personas=12", at: 45_000 });
+    const opened = () => page.evaluate(() => {
+      const on = [...document.querySelectorAll('.voxel-card__agent[aria-selected="true"]')];
+      return { id: window.__aoCard.openId(), n: on.length, title: on[0]?.querySelector(".voxel-card__agent-title")?.textContent ?? null };
+    });
+    const onCanvas = ([x, y]) => page.evaluate(([a, b]) => document.elementFromPoint(a, b)?.id === "scene", [x, y]);
+    const middle = (a) => [a.screen[0] * 1280, (a.screen[1] + a.screen[2]) / 2 * 800];
+    const mine = async () => (await stats(page)).agents.filter((a) => a.id === ENGINEER);
+    try {
+      let far = null;
+      for (const a of await mine()) if (a.screenPx < 24 && await onCanvas(middle(a)) && await page.evaluate(([[x, y], i]) => window.__aoScene.islandAt(x, y) === i, [middle(a), ENGINEER])) { far = a; break; }
+      expect(far, "de lejos no hay nadie a la vista");
+      await click(page, middle(far));
+      let o = await opened();
+      expect(o.id === ENGINEER && o.n === 0, `de lejos: ${JSON.stringify(o)}`);
+      await closeCard(page);
+      // straight to the canvas: the card of the first click may open under the pointer
+      await page.evaluate(([x, y]) => document.querySelector("canvas#scene").dispatchEvent(new MouseEvent("dblclick", { clientX: x, clientY: y, bubbles: true })), middle(far));
+      await page.clock.runFor(3000);
+      await closeCard(page);
+      await page.clock.runFor(500);
+      const done = [];
+      for (const { id, box } of (await stats(page)).tags.slice(0, 2)) {
+        const at = [(box.left + box.right) / 2, (box.top + box.bottom) / 2];
+        await click(page, at);
+        const title = await page.evaluate(([i, p]) => window.__ao.world().islands.find((x) => x.agentId === i).people.find((x) => x.id === p).title, [ENGINEER, id]);
+        o = await opened();
+        expect(o.id === ENGINEER && o.n === 1 && title !== null && o.title === title, `clic en «${title}»: ${JSON.stringify(o)}`);
+        done.push(title);
+        await closeCard(page);
+        await page.clock.runFor(300);
+      }
+      const s = await stats(page);
+      expect(new Set(done).size === 2, `personas distintas: ${done}; ${s.camera.mode}, ${s.tags.length} etiquetas`);
+      expect(!errors.length, errors.join("; "));
+    } finally { await context.close(); }
+  },
+  async "e2.notice"(browser) {
+    // AC33: the notice of a request that is not answered here opens another one of the task, and it says so while it is there
+    const { context, page, errors } = await taskPage(browser, "permisos", { at: 1000, query: "&lectura=1" });
+    const shown = async () => {
+      await page.clock.runFor(300);
+      return page.evaluate(() => {
+        const d = document.querySelector(".voxel-dialog--wait");
+        return { cmd: d?.querySelector("pre")?.textContent ?? null, notice: d?.querySelector(".voxel-dialog__notice")?.textContent ?? null, said: (d?.getAttribute("aria-describedby") ?? "").includes("notice") };
+      });
+    };
+    const is = async (when, cmd, notice) => {
+      const o = await shown();
+      expect(o.cmd === cmd && o.notice === notice && o.said === (notice !== null), `${when}: ${JSON.stringify(o)}`);
+    };
+    const NOTICE = "Este es otro pedido de la misma tarea. El del aviso se contesta en Claude.";
+    const push = "git push origin alejo/quota";
+    try {
+      await is("sin aviso", push, null);
+      await page.evaluate(() => window.__aoNotify("fx-islas"));
+      await is("el aviso del que está a la vista", push, null);
+      await page.evaluate(() => window.__aoNotify("fx-otra"));
+      await is("el aviso del otro", push, NOTICE);
+      if (process.env.E2_SHOT) await page.screenshot({ path: process.env.E2_SHOT, animations: "disabled" });
+      await page.evaluate(() => window.__aoHold("fx-islas", "perm-9", "npm run otro"));
+      await is("llega uno más", push, NOTICE);
+      await page.evaluate(() => window.__aoHolds(["perm-9"]));
+      await is("resuelto el que estaba", "npm run otro", null);
+      await page.evaluate(() => window.__aoNotify("fx-otra"));
+      await is("otro clic en el aviso", "npm run otro", NOTICE);
+      await page.evaluate(() => window.__aoHolds([]));
+      await is("no queda otro: el del aviso", "npm run build", null);
+      expect(!errors.length, errors.join("; "));
+    } finally { await context.close(); }
   },
   async "p6.relay"(browser) {
     // AC18: Codex works alone and Claude goes on: no trip, nothing moves, and everything says who has it

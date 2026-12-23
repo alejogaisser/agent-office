@@ -291,6 +291,12 @@ await check("place.roles", () => {
   const eng = `@${CL}/role:software-engineer`;
   const msg = { kind: "message", fromAgentId: "main", toAgentId: "b1", atMs: 1 };
   eq(p.taskRelay(t, CL, msg), { ...msg, fromAgentId: REL, toAgentId: eng, fromPersonId: `@${CL}/main`, toPersonId: `@${CL}/b1` });
+  // ADR 0043: a message of the story takes the reports it carries first; nothing else of the story travels
+  const said = { sessionId: CL, seq: 1, atMs: 5 };
+  eq(p.messageRelays({ ...said, kind: "messaged", fromAgentId: "main", toAgentId: "b1", afterAgentIds: ["t1", "t2"] }), [
+    { kind: "relay", fromAgentId: "t1", toAgentId: "b1", atMs: 5 }, { kind: "relay", fromAgentId: "t2", toAgentId: "b1", atMs: 5 }, { kind: "message", fromAgentId: "main", toAgentId: "b1", atMs: 5 },
+  ]);
+  for (const ev of [{ kind: "handback", fromAgentId: "b1", toAgentId: "main", workedMs: 1 }, { kind: "delegated", fromAgentId: "main", toAgentId: "b1", toRole: "x" }]) eq(p.messageRelays({ ...said, ...ev }), []);
   eq(p.taskCard(t, eng, NOW).agents.map((a) => a.id), island(w, eng).people.map((x) => x.id), "the card and the island say the same persons");
   eq(p.speakerIsland(t, p.speakerRef(CL, "main")), REL);
   eq(p.speakerIsland(t, p.speakerRef(CX, "main")), "main");

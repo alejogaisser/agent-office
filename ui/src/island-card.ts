@@ -49,7 +49,7 @@ type Def = AgentCard | "loading";
 /**
  * One agent: its mark, then its title (when it has one) over the time, state and model, and under them the launcher
  * only when the note does not cover it. The spaces are not drawn (grid and flex), they keep the text readable when it
- * is copied or read aloud. No separators: a wrapped part would leave one loose.
+ * is copied or read aloud. The dot stays with the state, so that a model that wraps leaves none loose.
  */
 function agentRow(a: CardAgent): HTMLElement {
   const mark = el("span", "voxel-card__mark", MARKS[a.mark]);
@@ -57,7 +57,7 @@ function agentRow(a: CardAgent): HTMLElement {
   const body = el("span", "voxel-card__agent-body");
   if (a.task !== null) body.append(el("span", "voxel-card__agent-title", a.task), " ");
   const line = el("span", "voxel-card__agent-line");
-  line.append(el("span", "voxel-card__agent-head", a.head), " ", el("span", a.warnModel ? "voxel-card__agent-model voxel-card__warn" : "voxel-card__agent-model", a.model));
+  line.append(el("span", "voxel-card__agent-head", a.head), "\u00a0· ", el("span", a.warnModel ? "voxel-card__agent-model voxel-card__warn" : "voxel-card__agent-model", a.model));
   body.append(line);
   if (a.launcher !== null) body.append(" ", el("span", `voxel-card__launcher ${a.warnLauncher ? "voxel-card__warn" : "voxel-card__none"}`, a.launcher));
   const row = el("li", "voxel-card__agent");

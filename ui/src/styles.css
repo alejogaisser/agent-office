@@ -768,7 +768,8 @@ body:has(.voxel-canvas) dialog.odialog .oactions::before {
 .voxel-card__agent-title,
 .voxel-card__launcher { display: block; }
 .voxel-card__agent-title { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--text); }
-.voxel-card__agent-line { display: flex; flex-wrap: wrap; column-gap: var(--space-3); }
+.voxel-card__leg .voxel-card__agent-line { display: flex; flex-wrap: wrap; column-gap: var(--space-3); }
+.voxel-card__agent-body > .voxel-card__agent-line { display: block; }
 .voxel-card__agent-head { color: var(--text-2); }
 /* its own state, whatever the mark of the card's head is */
 .voxel-card__agent[data-mark="wait"] .voxel-card__mark { color: var(--voxel-wait); }

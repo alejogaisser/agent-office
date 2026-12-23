@@ -8,7 +8,7 @@ import type { ControlUi } from "./control";
 import type { EdgeState } from "./session-edges";
 import { taskNames } from "./session-name";
 import { informs, isWorking, toolLabel } from "./session-presentation";
-import type { LaunchedBy, LegView, PlaceView, SessionView } from "./types";
+import type { LaunchedBy, LegView, PlaceView, SessionView, StoryEvent } from "./types";
 import {
   agentCalled, agentRole, clock, islandCard, islandIdOf, islandRelay, shortModel, waitDialog, when, worldModel,
   type CardPlace, type HotbarModel, type IslandCardModel, type IslandModel, type Mark, type WaitDialog, type WorldModel,
@@ -355,6 +355,16 @@ export function taskRelay(t: Task, sessionId: string, ev: RelayEvent): RelayEven
     ...(r.fromPersonId !== undefined && { fromPersonId: here(r.fromPersonId) }),
     ...(r.toPersonId !== undefined && { toPersonId: here(r.toPersonId) }),
   };
+}
+
+/** What travels for a message of the story: first the reports it carries (ADR 0043, deduced), then the message itself. */
+export function messageRelays(ev: StoryEvent): RelayEvent[] {
+  if (ev.kind !== "messaged") return [];
+  const to = { toAgentId: ev.toAgentId, atMs: ev.atMs, ...(ev.fixtureOnly && { fixtureOnly: true }) };
+  return [
+    ...ev.afterAgentIds.map((id): RelayEvent => ({ kind: "relay", fromAgentId: id, ...to })),
+    { kind: "message", fromAgentId: ev.fromAgentId, ...to },
+  ];
 }
 
 /** The sessions that just joined the world on screen, as the launch of an agent: their islands build themselves. */

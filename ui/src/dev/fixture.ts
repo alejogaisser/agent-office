@@ -423,6 +423,7 @@ let permRead: ControlStatus["permReadOnly"] = [];
 let askHolds: ControlHold[] = [];
 let controlRev = 1;
 let minimize: ((minimized: boolean) => void) | null = null;
+let notifyClick: ((payload: { sessionId: string }) => void) | null = null;
 const controlListeners = new Set<(s: ControlStatus) => void>();
 const permHold = (sessionId: string, holdId: string, agentId: string | null, command: string, ago: number): ControlPermHold => ({
   sessionId, holdId, agentId, agentType: agentId && "software-engineer", toolName: "Bash", toolInput: { command }, createdAt: base - ago, deadline: base + 10 * 60_000, sending: false,
@@ -437,6 +438,8 @@ if (placed) {
     __aoAsks: (holds: ControlHold[]): void => { askHolds = holds; setHolds(permHolds); },
     /** The host says that the window is minimized, or back. */
     __aoMinimize: (minimized: boolean): void => minimize?.(minimized),
+    /** A click on the system's notice of that session. */
+    __aoNotify: (sessionId: string): void => notifyClick?.({ sessionId }),
     __aoTask: () => structuredClone([...state.sessions.values()].filter((s) => s.placeId === TASK_ID)),
     __aoSent: () => sent.map(([cmd, args]) => [cmd, args]),
     __aoHolds: (ids: string[]): void => setHolds(permHolds.filter((h) => ids.includes(h.holdId))),
@@ -822,6 +825,10 @@ export function fixtureListen(event: string, cb: (payload: unknown) => void): ()
     const controlFn = (s: ControlStatus): void => cb(s);
     controlListeners.add(controlFn);
     return () => { controlListeners.delete(controlFn); };
+  }
+  if (event === "office://notify-click") {
+    notifyClick = cb;
+    return () => { notifyClick = null; };
   }
   if (event === "office://minimized") {
     minimize = cb;
