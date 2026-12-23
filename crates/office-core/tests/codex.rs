@@ -1117,7 +1117,7 @@ fn a_role_outside_the_catalog_keeps_its_name() {
         (longest.as_str(), longest.as_str(), ""),
         ("otro-plugin:tester", "otro-plugin:tester", "Tester (otro-plugin)"),
         ("otro-plugin:software_engineer", "otro-plugin:software_engineer", "Software Engineer (otro-plugin)"),
-        ("dev-team:tester", "tester", "Tester"),
+        ("dev-team:tester", "tester", "Test engineer"),
         (too_long.as_str(), "subagent", "Subagent"),
         ("con espacios", "subagent", "Subagent"),
         ("../x", "subagent", "Subagent"),
@@ -1128,7 +1128,7 @@ fn a_role_outside_the_catalog_keeps_its_name() {
         ("", "subagent", "Subagent"),
         ("_", "subagent", "Subagent"),
         ("---", "subagent", "Subagent"),
-        ("Tester", "Tester", "Tester (rol externo)"),
+        ("Test-Engineer", "Test-Engineer", "Test Engineer (rol externo)"),
         ("explorer", "explorer", "Explorer"),
         ("main", "main/externo", "Main (rol externo)"),
     ];

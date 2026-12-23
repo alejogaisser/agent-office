@@ -6,8 +6,8 @@ use std::sync::OnceLock;
 
 const TABLE: &[(&[&str], &str, &str, Option<&str>)] = &[
     (&["software-architect", "architect"], "Architect", "#4F7CAC", Some("software")),
-    (&["software-engineer", "coder", "engineer"], "Coder", "#5FA35F", Some("software")),
-    (&["software-test-engineer", "tester"], "Tester", "#D9A441", Some("software")),
+    (&["software-engineer", "coder", "engineer"], "Engineer", "#5FA35F", Some("software")),
+    (&["software-test-engineer", "tester"], "Test engineer", "#D9A441", Some("software")),
     (&["software-debugger"], "Debugger", "#C8553D", Some("software")),
     (&["software-code-reviewer"], "Code reviewer", "#8E6BBF", Some("software")),
     (&["software-security-reviewer"], "Security", "#B23A48", Some("software")),
@@ -378,7 +378,7 @@ mod tests {
     fn ours_and_names_without_a_plugin_stay_as_they_were() {
         for raw in ["tester", "gaisser-agents:tester", "dev-team:tester", "gaisser-agents:software-test-engineer"] {
             let r = role_for(Some(raw), false);
-            assert_eq!((r.label.as_str(), r.color.as_str(), r.team.as_deref()), ("Tester", "#D9A441", Some("software")), "{raw}");
+            assert_eq!((r.label.as_str(), r.color.as_str(), r.team.as_deref()), ("Test engineer", "#D9A441", Some("software")), "{raw}");
         }
         assert_eq!(role_for(Some("dev-team:tester"), false).plugin.as_deref(), Some("dev-team"));
         for (raw, label) in [("Explore", "Explorer"), ("general-purpose", "General"), ("web-fetch", "Web Fetch"), ("Data Wrangler", "Data Wrangler")] {
@@ -403,13 +403,14 @@ mod tests {
     #[test]
     fn a_name_without_a_plugin_that_reads_like_ours_says_it_is_not() {
         let cases = [
-            ("Tester", "Tester (rol externo)"),
-            ("CODER", "CODER (rol externo)"),
+            ("Test-Engineer", "Test Engineer (rol externo)"),
+            ("Tester", "Tester"),
+            ("ENGINEER", "ENGINEER (rol externo)"),
             ("code-reviewer", "Code Reviewer (rol externo)"),
             ("explorer", "Explorer"),
             ("ux", "Ux (rol externo)"),
             ("writer", "Writer (rol externo)"),
-            ("content-tester", "Tester (rol externo)"),
+            ("content-engineer", "Engineer (rol externo)"),
             ("claude", "Claude (agente)"),
             ("Codex", "Codex (rol externo)"),
         ];
