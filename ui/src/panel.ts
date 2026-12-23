@@ -2,7 +2,7 @@ import type { Store } from "./store";
 import type { FocusResult } from "./ipc";
 import type { SessionView, WaitDetail } from "./types";
 import { ALERT_REASONS, RO_PERM_TEXT, RO_TEXT, withHeldPerms, type ControlUi } from "./control"; // S13, S14
-import { fitHints, permSummary, visible } from "./perm-card"; // S21: a one-line command shows the compact card
+import { permSummary, visible } from "./perm-card"; // S21: a one-line command shows the compact card
 import { REASON_LABEL } from "./waits";
 import { sessionName } from "./session-name"; // codex: shared presentation.
 import { informs } from "./session-presentation";
@@ -46,6 +46,8 @@ export class Panel {
   private noteTimer: number | null = null;
   /** The host of the dialog's options, to focus its first control. */
   private choicesHost: HTMLElement | null = null;
+  /** The dialog around them, which is what scrolls. */
+  private dialog: HTMLElement | null = null;
   /** How many waits the last render saw. */
   count = 0;
 
@@ -173,14 +175,18 @@ export class Panel {
     const body = el("div", "wbody dcard__body");
     this.choicesBody(body, s);
     host.append(body);
-    fitHints(host);
-    this.control.restoreScroll(host); // S14: keep the scroll of a permission's blocks
+    const dialog = host.closest<HTMLElement>(".voxel-dialog--wait");
+    if (dialog !== this.dialog) {
+      this.dialog = dialog;
+      dialog?.addEventListener("scroll", () => this.fitHints(), { passive: true });
+    }
+    this.fitHints();
     if (focusId) host.querySelector<HTMLElement>(`[data-fid="${CSS.escape(focusId)}"]`)?.focus();
   }
 
-  /** The options have another size: what fits now may not have, and the other way round. */
+  /** They were drawn or scrolled, or the window has another size: whether the end of a permission is in sight (ADR 0046). */
   fitHints(): void {
-    if (this.choicesHost) fitHints(this.choicesHost);
+    if (this.choicesHost) this.control.syncRead(this.choicesHost);
   }
 
   private button(label: string, fid: string, onClick: () => void, primary = false): HTMLButtonElement {
@@ -228,7 +234,7 @@ export class Panel {
             this.h.onInvalidate?.();
           }),
         );
-        body.append(row);
+        body.querySelector(".wperm")!.append(row); // with the rest: it scrolls under the buttons
       }
       return;
     }
@@ -238,7 +244,9 @@ export class Panel {
       body.append(this.reasonEl(reason, RO_PERM_TEXT[reason]));
       return;
     }
-    body.append(this.roRow(s, goClaude, reason), this.reasonEl(reason, RO_PERM_TEXT[reason]));
+    const row = this.roRow(s, goClaude, reason);
+    row.classList.add("wfoot");
+    body.append(row, this.reasonEl(reason, RO_PERM_TEXT[reason]));
   }
 
   /** S13: «Solo lectura», «Ir a Claude» and, by reason, «Ir a Opciones» or «Reintentar canal». */

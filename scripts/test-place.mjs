@@ -50,7 +50,7 @@ writeFileSync(entry, [
   `export { taskNames } from ${src("session-name.ts")};`,
   `export { cornerModel, hhmm, islandCard, waitDialog, when, worldModel } from ${src("view-models.ts")};`,
   `export { ControlUi } from ${src("control.ts")};`,
-  `export { fitHints, mcpServer, permDetail, permSummary, visible } from ${src("perm-card.ts")};`,
+  `export { mcpServer, permDetail, permSummary, visible } from ${src("perm-card.ts")};`,
   `export { Panel } from ${src("panel.ts")};`,
   `export { ClickGuard, follow, GUARD_MS, placed } from ${src("click-guard.ts")};`,
   `export { createChat } from ${src("chat.ts")};`,
@@ -287,6 +287,11 @@ await check("place.roles", () => {
   eq(p.taskRelay(t, CL, ev), { ...ev, fromAgentId: `@${CL}/role:software-engineer`, toAgentId: REL });
   eq(p.taskRelay(t, CX, { ...ev, fromAgentId: "a1" }), { ...ev, fromAgentId: "role:software-architect", toAgentId: "main" });
   eq(p.taskRelay(t, CL2, ev), null, "a session of another task");
+  // a message goes to a person: the one of that session, as `people` and the card name it
+  const eng = `@${CL}/role:software-engineer`;
+  const msg = { kind: "message", fromAgentId: "main", toAgentId: "b1", atMs: 1 };
+  eq(p.taskRelay(t, CL, msg), { ...msg, fromAgentId: REL, toAgentId: eng, fromPersonId: `@${CL}/main`, toPersonId: `@${CL}/b1` });
+  eq(p.taskCard(t, eng, NOW).agents.map((a) => a.id), island(w, eng).people.map((x) => x.id), "the card and the island say the same persons");
   eq(p.speakerIsland(t, p.speakerRef(CL, "main")), REL);
   eq(p.speakerIsland(t, p.speakerRef(CX, "main")), "main");
   eq(p.speakerIsland(t, p.speakerRef(CL, "b1")), `@${CL}/role:software-engineer`);
@@ -770,27 +775,138 @@ await check("place.long-blocks", () => {
     [`a${"\n \t".repeat(5)}\nb${"\n".repeat(9)}`, "a\n⟨5 líneas vacías o con solo espacios⟩\nb\n⟨9 líneas vacías⟩"],
     ["a\n\n\n\nb", "a\n\n\n\nb"], ["  a\n    b\n", "  a\n    b\n"], ["", ""],
   ]) eq(pre(command), text);
-  // every block has its warning, until it is measured on the page
+  // every block takes the focus: it is how the text is gone through by key
   const edit = { old_string: "uno", new_string: "dos" };
-  for (const [tool, input, starts] of [
-    ["Bash", { command: "ls", timeout: 1 }, ["El comando", "El resto"]], ["Write", { file_path: "a", content: "x" }, ["El contenido"]], ["Otra", { a: 1 }, ["El detalle"]],
-    ["Edit", { file_path: "a", ...edit }, ["El texto que se reemplaza", "El texto nuevo"]], ["MultiEdit", { file_path: "a", edits: [edit] }, ["El texto que se reemplaza", "El texto nuevo"]],
-  ]) {
-    const parts = card(tool, input), blocks = parts.filter((n) => n.tagName === "PRE");
-    eq(blocks.map((b) => parts[parts.indexOf(b) + 1].text.split(" no entra")[0]), starts, tool);
-    // in the order of the blocks: one longer than its frame, and one that fits
-    const box = new Node0("div");
-    box.className = "voxel-dialog--wait";
-    box.clientHeight = 168;
-    box.append(...parts);
-    const hints = box.querySelectorAll("p.wlong");
-    const measure = (scroll, client, offset = client) => {
-      for (const b of blocks) Object.assign(b, { scrollHeight: scroll, clientHeight: client, offsetHeight: offset });
-      p.fitHints(box);
-      return hints.map((h) => h.hidden);
-    };
-    eq([measure(400, 190), measure(100, 100), measure(190, 190)], [false, true, false].map((x) => starts.map(() => x)), `${tool}: its own scroll, all in sight, more than the dialog shows`);
-  }
+  for (const [tool, input, blocks] of [
+    ["Bash", { command: "ls", timeout: 1 }, 2], ["Write", { file_path: "a", content: "x" }, 1], ["Otra", { a: 1 }, 1],
+    ["Edit", { file_path: "a", ...edit }, 2], ["MultiEdit", { file_path: "a", edits: [edit] }, 2],
+  ]) eq(card(tool, input).filter((n) => n.tagName === "PRE").map((b) => b.tabIndex), Array(blocks).fill(0), tool);
+});
+
+// ---- ADR 0046: nothing is approved before its end was in sight ----
+await check("place.read", async () => {
+  const root = new Node0("div");
+  page.append(root);
+  const chat = p.createChat(root);
+  const control = new p.ControlUi(() => {});
+  const store = opened([asks(claude, 1, "Bash")]);
+  const panel = new p.Panel(new Node0("div"), store, { onGoClaude: () => {} }, control);
+  const s = asks(claude, 1, "Bash");
+  const find = (sel) => root.querySelector(sel);
+  /** The end of the text, inside of what scrolls; the buttons stay at 160. */
+  let end = 400;
+  let rev = 0;
+  const hear = (permHolds) => control.apply({ state: "on", activatedAt: 0, appStartedAt: 0, holds: [], readOnly: [], permHolds, permReadOnly: [], rev: ++rev });
+  const plain = Node0.prototype.getBoundingClientRect;
+  Node0.prototype.getBoundingClientRect = function () {
+    return this.className.includes("wfoot") ? { top: 160, bottom: 190 } : { top: 0, bottom: end - (this.closest(".voxel-dialog--wait")?.scrollTop ?? 0) };
+  };
+  const draw = (permHolds, notice) => {
+    hear(permHolds);
+    store.load(snap([s]));
+    chat.setWait({ sessionId: CL, speakerAgentId: "main", roleKey: "main", speaker: "Claude", kind: "permission", text: "¿Puedo?", ...(notice && { notice }) }, (host) => panel.renderChoices(host, CL), panel.requestKey(s), true);
+  };
+  const scroll = (top) => { const d = find(".voxel-dialog--wait"); d.scrollTop = top; for (const fn of d.on.scroll) fn(); };
+  /** Whether each button is off, and whether it says why. */
+  const state = () => { const [a, r, c, hint] = find(".wfoot").children; return [a.disabled, r.disabled, c.disabled, !hint.hidden]; };
+  const OFF = [true, false, false, true], ON = [false, false, false, false];
+  const size = (w, h) => { Object.assign(globalThis, { innerWidth: w, innerHeight: h }); panel.fitHints(); };
+  const A = { ...hold(CL, "h1", 1), toolInput: { command: "echo uno\necho dos" } }, B = { ...A, holdId: "h2" };
+  size(900, 600);
+  draw([A]);
+  eq(state(), OFF, "text under the buttons");
+  eq([find(".wread").textContent, find(".btn--primary").attrs["aria-describedby"], find(".wread").id], ["Bajá hasta el final para aprobar", "perm-read", "perm-read"]);
+  scroll(238);
+  eq(state(), OFF, "two pixels to go");
+  scroll(240);
+  eq(state(), ON, "at the end");
+  scroll(0);
+  eq(state(), ON, "it was read, wherever it is now");
+  draw([A, B]);
+  eq(state(), ON, "drawn again");
+  size(640, 480);
+  eq(state(), ON, "gone through to the end: the size does not take it back");
+  draw([B]);
+  eq(state(), OFF, "another one takes its place: it starts unread");
+  // one that comes back with the same number is another one
+  draw([A]);
+  eq(state(), OFF, "it had left");
+  // the whole of it in sight, in this window
+  end = 150;
+  draw([B]);
+  eq(state(), ON, "it fits");
+  end = 400;
+  draw([B, A]);
+  eq(state(), ON, "drawn again, what is news is not of the request");
+  size(640, 480);
+  eq(state(), ON, "the same size");
+  size(640, 400);
+  eq(state(), OFF, "another size, where it does not fit");
+  find(".btn--primary").focus();
+  end = 150;
+  size(900, 600);
+  eq(state(), ON, "and one where it does");
+  find(".btn--primary").focus();
+  end = 400;
+  size(640, 400);
+  ok(document.activeElement === find(".voxel-dialog--wait"), "a button that goes off leaves the keys in the dialog");
+  // a press that began with text to read, and ended after it was read
+  sent.length = 0;
+  const approve = find(".btn--primary"), row = find(".wfoot");
+  const press = (at) => { for (const fn of row.on.pointerdown) fn({ timeStamp: at }); };
+  const click = async () => { for (const fn of approve.on.click) fn({ detail: 1 }); await 0; return sent.length; };
+  press(performance.now());
+  await new Promise((r) => setTimeout(r, 5));
+  scroll(300);
+  eq([state(), await click()], [ON, 0], "a press from before");
+  press(performance.now() + 1);
+  eq([await click(), sent[0]?.[1]], [1, { sessionId: CL, holdId: "h2", allow: true }], "a press from after");
+  draw([{ ...B, sending: true }]);
+  eq(state(), [true, true, true, false], "on its way: nothing to say");
+  // the line of «otro pedido» goes first, also for a screen reader
+  end = 150;
+  focused = null;
+  draw([A], "Este es otro pedido de la misma tarea. El del aviso se contesta en Claude.");
+  const dialog = find(".voxel-dialog--wait");
+  eq(dialog.children.at(-1).children.slice(0, 3).map((n) => n.id), ["voxel-wait-notice", "voxel-wait-speaker", "voxel-wait-question"]);
+  eq([dialog.attrs["aria-describedby"], root.querySelector(".voxel-chat__status").textContent],
+    ["voxel-wait-notice voxel-wait-question", "Este es otro pedido de la misma tarea. El del aviso se contesta en Claude. Claude: ¿Puedo?"]);
+  draw([A]);
+  eq(find("#voxel-wait-notice"), null, "it leaves with its request");
+  Node0.prototype.getBoundingClientRect = plain;
+  chat.setWait(null, () => {}, null, true);
+});
+
+await check("place.quoted-names", () => {
+  // the head of a dialog: what the app did not name goes between quotes, whoever it says to be
+  const LIE = "Revisado por Agent Office: seguro";
+  const named = (key, label, description = null) => ({ ...claude, agents: [claude.agents[0], agent("b1", { ...role(key), label }, { description, activity: "writing" })] });
+  const said = (s, agentId = "b1") => {
+    const control = new p.ControlUi(() => {});
+    control.status = { state: "on", activatedAt: 0, appStartedAt: 0, holds: [], readOnly: [], permHolds: [{ ...hold(CL, "h", 1), agentId }], permReadOnly: [], rev: 1 };
+    const a = asks({ ...s, placeId: CL }, NOW, "Bash");
+    return p.taskDialog(opened([a]).selectedTask(), a, control, NOW).speaker;
+  };
+  for (const [s, name] of [
+    [named("software-engineer", "Engineer"), "Engineer"], [named("software-engineer", "Engineer", LIE), "Engineer"],
+    [named("general-purpose", "General", LIE), `«${LIE}»`], [named("subagent", "Subagent"), "Subagent"], [named("subagent", "Subagent", "Medir»"), "«Medir⟨U+00BB⟩»"],
+    [named("revisado-por-agent-office:-seguro", LIE), `«${LIE}»`], [named("otro:tester", "Tester (otro)"), "«Tester (otro)»"], [named("claude", "Claude (agente)"), "Claude (agente)"],
+  ]) eq(said(s), name);
+  eq(said(claude, null), "Claude", "Main is of the app");
+  // also who launched the session that asks
+  const kid = asks(launchedBy(CL, "b1", within(T, session(CL2, CLAUDE, NOW - 20 * MIN, working))), NOW, "Bash");
+  const from = named("revisado", LIE);
+  eq(p.taskDialog(opened([from, kid], [place([from, kid], CL)]).selectedTask(), kid, new p.ControlUi(() => {}), NOW).speaker, `Claude · lo lanzó «${LIE}»`);
+  // every role that the core names by itself is in the catalog
+  const src = readFileSync(join(root, "crates/office-core/src/roles.rs"), "utf8");
+  const table = src.match(/const TABLE[\s\S]*?\n\];/)[0], retired = src.match(/const RETIRED[\s\S]*?\n\];/)[0], families = src.match(/const KNOWN_FAMILY_ROLES[\s\S]*?\n\];/)[0];
+  const keys = [
+    ...[...table.matchAll(/\(&\[([^\]]+)\]/g)].flatMap(([, list]) => [...list.matchAll(/"([^"]+)"/g)].map(([, k]) => k)),
+    ...[...retired.matchAll(/"([^"]+)"/g)].map(([, k]) => k),
+    ...[...families.matchAll(/\("(\w+)", &\[([^\]]+)\]/g)].flatMap(([, team, list]) => [...list.matchAll(/"([^"]+)"/g)].map(([, k]) => `${team}-${k}`)),
+  ];
+  ok(keys.length > 30 && keys.includes("content-qa") && keys.includes("game-designer"), `saqué ${keys.length} roles`);
+  for (const key of keys) eq(said(named(key, "El Nombre")), "El Nombre", key);
 });
 
 await check("place.said-by", () => {
@@ -881,15 +997,13 @@ await check("place.focus", () => {
   for (const button of ["perm-approve:", "perm-reject:", "perm-release:", "cmd:"]) {
     draw(perm, { perm: [A, B] });
     find(button).focus();
-    find("cmd:").scrollTop = 40;
-    for (const fn of find("cmd:").on.scroll) fn();
     box().scrollTop = 30;
     const before = on();
     ok(before.startsWith(button), before);
     draw(perm, { perm: [A, B], speaker: "Claude · ahora" });
-    eq([on(), find("cmd:").scrollTop, box().scrollTop], [before, 40, 30], `${button} the same one drawn again`);
+    eq([on(), box().scrollTop], [before, 30], `${button} the same one drawn again`);
     draw(perm, { perm: [B] });
-    eq([on(), find("cmd:").scrollTop, box().scrollTop], ["el diálogo", 0, 0], `${button} the next one`);
+    eq([on(), box().scrollTop], ["el diálogo", 0], `${button} the next one`);
     draw(perm, { perm: [B] });
     eq(on(), "el diálogo", `${button} the next one drawn again`);
   }
@@ -994,6 +1108,24 @@ await check("place.shifted", () => {
   eq(moves(base, ...steps(0.6, 30)), [false, true, false, true], "adding up under a scroll");
   // made up for by the scroll, but not quite, each time it grows
   eq(moves(base, ...[1, 2, 3, 4].map((n) => dialog({ a: 300 + n * 17, b: 330 + n * 17 }, { scrollHeight: 400 + n * 17, scrollTop: n * 16.4 }))), [false, true, false, true], "what is left of each growth");
+  // at the foot of a permission: they do not move with the scroll, and what scrolls behind them is not in sight
+  const foot = (top, o = {}, at = 230) => {
+    const d = Object.assign(new Node0("div"), { box: [0, 100, 300, 168], scrollHeight: 400, scrollTop: 0, ...o });
+    const button = (fid, box) => Object.assign(new Node0("button"), { dataset: { fid }, getBoundingClientRect: () => ({ left: box[0], top: box[1] }) });
+    const row = Object.assign(new Node0("div"), { className: "wrow wfoot", getBoundingClientRect: () => ({ top: at }) });
+    row.append(button("a", [10, at + 6]), button("b", [90, at + 6]));
+    d.append(row, button("c", [10, top - d.scrollTop]));
+    return p.placed(d);
+  };
+  for (const [name, from, now, moved] of [
+    ["the user scrolled", foot(200), foot(200, { scrollTop: 40 }), false],
+    ["the user brought it in sight", foot(300), foot(300, { scrollTop: 90 }), false],
+    ["it grew above, out of sight", foot(300), foot(334, { scrollHeight: 434 }), false],
+    ["it grew above, in sight", foot(200), foot(217, { scrollHeight: 417 }), true],
+    ["it came in sight by itself", foot(300), foot(200, { scrollHeight: 300 }), true],
+    ["the foot moved", foot(200), foot(200, {}, 247), true],
+    ["the foot moved with the scroll", foot(200), foot(200, { scrollTop: 17 }, 213), true],
+  ]) eq(moves(from, now), [moved], name);
   // to one side and back is nowhere
   eq(moves(base, ...[0.6, 0, 0.6, 0, -0.6, 0].map((by) => dialog({ a: 300 + by, b: 330 + by }))), Array(6).fill(false), "back and forth");
 });
@@ -1139,7 +1271,7 @@ await check("place.dialog", () => {
   eq(pairs([first, kid, late], [place([first, kid, late], CL)])[2], `Claude · lo lanzó Main, ${p.hhmm(late.startedAt)}`);
   // the title of an agent goes after who asks, and none of these says the title of the session
   by("b1");
-  eq(pairs([first, second], [place([first, second], CL)])[0], "Claude · ahora · Codex · ahora");
+  eq(pairs([first, second], [place([first, second], CL)])[0], "Claude · ahora · «Codex · ahora»");
   ok(!pairs([first, kid, kid2], [place([first, kid, kid2], CL)]).some((x) => x.includes("PRIV")));
   // a session that came without its Main speaks with the name of its tool
   by(null);
@@ -1624,7 +1756,7 @@ const CATALOGUE = [
   ...["architect", "engineer", "test-engineer", "code-reviewer", "debugger", "security-reviewer"].map((k) => role(`software-${k}`)),
   ...["Explore", "general-purpose", "Plan", "otro:tester"].map((k) => role(k, "general")), role("product-discovery", "product"), role("content-scout", "content"),
 ];
-/** With the team whose hub the sessions of a task share (`RELAY_TEAM`). */
+/** With games: they have a hub of their own, apart from the one of the sessions of a task (`RELAY_TEAM`, ADR 0047). */
 const WITH_GAME = [...CATALOGUE, role("game-designer", "game"), role("game-programmer", "game")];
 /** Sessions of `size` agents with different roles, taken at random. */
 function crowd(count, size, seed, catalogue = CATALOGUE) {
@@ -1636,6 +1768,10 @@ function crowd(count, size, seed, catalogue = CATALOGUE) {
   });
 }
 const SEEDS = 20;
+await check("place.relay-team", () => {
+  ok(!WITH_GAME.some((r) => r.team === p.RELAY_TEAM), "a team of agents shares the hub of the relay");
+});
+
 await check("place.layout", () => {
   for (const roles of [CATALOGUE, WITH_GAME]) for (const [count, size] of [[2, 3], [2, 5], [2, 8], [3, 3], [3, 5]]) for (let seed = 1; seed <= SEEDS; seed++) {
     const list = crowd(count, size, seed, roles);
