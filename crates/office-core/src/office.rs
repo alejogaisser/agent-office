@@ -9,7 +9,7 @@ use crate::line::{parse_into, truncate, LineEvent, ParseStats, SpawnInfo, ToolDe
 use crate::model::*;
 use crate::probe::ProcessProbe;
 use crate::reducer::{AgentTracker, ASK_TOOL};
-use crate::roles::{is_foreign, role_for, team_order};
+use crate::roles::{role_for, team_order};
 use crate::story::{milestone_at, StoryKind, StoryLog, StoryView};
 use crate::tail::{StartAt, TailReader};
 use crate::tasks::{SubStep, TaskBoard};
@@ -52,6 +52,8 @@ fn claude_tool() -> ToolView {
 struct SpawnRec {
     owner: String,
     info: SpawnInfo,
+    /// Another agent's transcript has a launch with this id too: it says neither who launched nor what was asked.
+    ambiguous: bool,
 }
 
 struct Sub {
@@ -323,15 +325,13 @@ impl Session {
                 let (aid, label) = self.agent_label(agent);
                 let ts = clamp(*ts);
                 if let Some(info) = spawn {
-                    // another plugin's agent is named whole, so it does not read as one of ours
-                    let ty = if is_foreign(&info.subagent_type) {
-                        role_for(Some(&info.subagent_type), false).key
-                    } else {
-                        timeline::strip_plugin(&info.subagent_type).to_string()
+                    // the validated name; another plugin's agent is named whole, so it does not read as one of ours
+                    let ty = match info.subagent_type.as_str() {
+                        "" => "agent".to_string(),
+                        raw => role_for(Some(raw), false).key,
                     };
-                    let ty = if ty.is_empty() { "agent" } else { &ty };
                     let sum = if info.description.is_empty() {
-                        ty.to_string()
+                        ty
                     } else {
                         format!("{ty} · {}", info.description)
                     };
@@ -482,11 +482,17 @@ impl Session {
             LineEvent::AgentName(t) if main => self.agent_name = Some(t.clone()),
             LineEvent::LastPrompt(t) if main => self.last_prompt = Some(t.clone()),
             LineEvent::ToolUse { id, spawn: Some(info), ts, .. } => {
-                if self.spawns.len() < MAX_SPAWNS {
-                    self.spawns.insert(
-                        truncate(id, 200),
-                        SpawnRec { owner: agent.to_string(), info: info.clone() },
-                    );
+                let key = truncate(id, 200);
+                let room = self.spawns.len() < MAX_SPAWNS;
+                match self.spawns.get_mut(&key) {
+                    // the same line read again
+                    Some(rec) if rec.owner == agent => rec.info = info.clone(),
+                    Some(rec) => rec.ambiguous = true,
+                    None if room => {
+                        let rec = SpawnRec { owner: agent.to_string(), info: info.clone(), ambiguous: false };
+                        self.spawns.insert(key, rec);
+                    }
+                    None => {}
                 }
                 let ty = if info.subagent_type.is_empty() { None } else { Some(info.subagent_type.as_str()) };
                 self.story.push_tool(
@@ -550,7 +556,11 @@ impl Session {
             let Some(t) = sub.tool_use_id.as_ref() else { continue };
             story.resolve_target(t, id);
             let Some(rec) = spawns.get(t) else { continue };
-            if rec.owner != *id {
+            if rec.ambiguous {
+                sub.tracker.parent_id = Some("main".to_string());
+                sub.tracker.parent_known = false;
+                sub.tracker.asked_model = None;
+            } else if rec.owner != *id {
                 if sub.tracker.parent_id.as_deref() != Some(rec.owner.as_str()) {
                     sub.tracker.parent_id = Some(rec.owner.clone());
                 }

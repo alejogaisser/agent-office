@@ -85,8 +85,8 @@ pub fn clean_model(raw: &str) -> Option<String> {
 }
 
 /// Whether the model that answered is not the one the launch asked for (docs/decisions/0040). Both come through
-/// `clean_model`. An alias is its family whatever the version, a full name differs by more than its date, and a
-/// plain word (`inherit`, `default`) names no model. In doubt it says no.
+/// `clean_model`. An alias is its family whatever the version, a full name differs by more than its provider and
+/// release (`release`), and a plain word (`inherit`, `default`) names no model. In doubt it says no.
 pub fn model_differs(asked: &str, used: &str) -> bool {
     let of_family = |family: &str| used.split(|c: char| !c.is_ascii_alphanumeric()).any(|part| part.eq_ignore_ascii_case(family));
     if let Some(family) = MODEL_FAMILIES.iter().find(|family| asked.eq_ignore_ascii_case(family)) {
@@ -94,18 +94,35 @@ pub fn model_differs(asked: &str, used: &str) -> bool {
         return !of_family(family) && MODEL_FAMILIES.iter().any(|other| of_family(other));
     }
     let plain_word = asked.bytes().all(|b| b.is_ascii_alphabetic());
-    !plain_word && !undated(asked).eq_ignore_ascii_case(undated(used))
+    !plain_word && release(asked) != release(used)
 }
 
-/// A model name without the date of its release (`-20261201`, `@20261201`) or `-latest`.
+/// A full model name without what only says who serves it or which release it is: an `owner/`, Bedrock's
+/// `anthropic.` prefix and `-v1:0`, `-latest`, the date and a `-0` minor version.
+fn release(model: &str) -> String {
+    let lower = model.to_ascii_lowercase();
+    let mut name = lower.rsplit('/').next().unwrap_or_default();
+    name = name.rsplit_once("anthropic.").map_or(name, |(_, rest)| rest);
+    let number = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    if let Some((base, version)) = name.rsplit_once("-v") {
+        if version.split_once(':').is_some_and(|(major, minor)| number(major) && number(minor)) {
+            name = base;
+        }
+    }
+    name = undated(name.strip_suffix("-latest").unwrap_or(name));
+    name.strip_suffix("-0").unwrap_or(name).to_owned()
+}
+
+/// A model name without a release date at its end.
 fn undated(model: &str) -> &str {
-    if let Some(name) = model.strip_suffix("-latest") {
-        return name;
-    }
-    match model.rsplit_once(['-', '@']) {
-        Some((name, date)) if date.len() == 8 && date.bytes().all(|b| b.is_ascii_digit()) => name,
-        _ => model,
-    }
+    // `0` stands for any digit
+    let without = |shape: &str| {
+        let at = model.len().checked_sub(shape.len())?;
+        let tail = model.get(at..)?;
+        let same = |(c, s): (u8, u8)| if s == b'0' { c.is_ascii_digit() } else { c == s };
+        tail.bytes().zip(shape.bytes()).all(same).then(|| &model[..at])
+    };
+    ["-00000000", "@00000000", "-0000-00-00"].into_iter().find_map(without).unwrap_or(model)
 }
 
 /// Who serves the model (`openai`, `ollama`): up to 32 of `[A-Za-z0-9._-]` with some letter, so a bare IP is no data.

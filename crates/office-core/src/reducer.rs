@@ -186,7 +186,9 @@ impl AgentTracker {
             // Done is sticky; only keep counting tokens.
             match ev {
                 LineEvent::AssistantMsg { msg_id, usage, model, .. } => {
-                    return self.count_tokens(msg_id, usage, model.as_deref());
+                    // a resumed agent may answer with another model
+                    let changed = self.note_model(model.as_deref());
+                    return self.count_tokens(msg_id, usage, model.as_deref()) || changed;
                 }
                 LineEvent::Compact { .. } => {
                     self.tokens.context = 0;
@@ -230,11 +232,7 @@ impl AgentTracker {
                 let t = clamp_ts(*ts, now_ms);
                 self.last_activity_at = t;
                 self.count_tokens(msg_id, usage, model.as_deref());
-                if let Some(m) = model.as_ref().filter(|m| m.as_str() != "<synthetic>") {
-                    if self.model.as_deref() != Some(m.as_str()) {
-                        self.model = Some(truncate(m, MAX_STR));
-                    }
-                }
+                self.note_model(model.as_deref());
                 if !self.is_main && !self.role_final {
                     if let Some(a) = attribution_agent {
                         self.role = role_for(Some(a), false);
@@ -310,6 +308,17 @@ impl AgentTracker {
                 } else {
                     false
                 }
+            }
+            _ => false,
+        }
+    }
+
+    /// The model that answered last. True when it changed.
+    fn note_model(&mut self, model: Option<&str>) -> bool {
+        match model.filter(|m| *m != "<synthetic>") {
+            Some(m) if self.model.as_deref() != Some(m) => {
+                self.model = Some(truncate(m, MAX_STR));
+                true
             }
             _ => false,
         }

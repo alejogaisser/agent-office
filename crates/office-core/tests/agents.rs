@@ -114,6 +114,7 @@ fn claude_says_who_launched_each_agent_and_which_model_it_asked_for() {
         ("tA", "gaisser-agents:software-engineer", Some("sonnet")),
         ("tB", "otro-plugin:tester", None),
         ("tP", "Explore", Some("C:\\modelos\\x.gguf")),
+        ("tH", "x/../crudo", None),
     ]
     .into_iter()
     .enumerate()
@@ -149,6 +150,9 @@ fn claude_says_who_launched_each_agent_and_which_model_it_asked_for() {
     let happened = env.scan().timeline("s1", None).unwrap();
     assert!(happened.entries.iter().any(|e| e.summary.starts_with("otro-plugin:tester · ")));
     assert!(happened.entries.iter().any(|e| e.summary.starts_with("software-engineer · ")));
+    // a type that is no name never gets there as written
+    assert!(happened.entries.iter().any(|e| e.summary.starts_with("subagent · ")));
+    assert!(!happened.entries.iter().any(|e| e.summary.contains("crudo")));
 
     // the new fields are only there when they say something
     let json = serde_json::to_value(&s).unwrap();
@@ -194,6 +198,29 @@ fn claude_never_puts_the_prompt_or_the_description_in_the_new_fields() {
         for key in ["askedModel", "modelDiffers", "parentKnown", "role", "model"] {
             assert!(!a[key].to_string().contains("PRIV-"), "{key}: {json}");
         }
+    }
+}
+
+/// The same launch id in two transcripts proves nothing; the same line twice is one launch.
+#[test]
+fn claude_two_owners_of_one_call_are_ambiguous() {
+    let env = Claude::new();
+    let t = env.now - 60_000;
+    let twice = says(t, "claude-opus-5-5", "tB", "Agent", launch("coder", Some("haiku")));
+    append(&env.main(), &says(t, "claude-opus-5-5", "tA", "Agent", launch("coder", Some("haiku"))));
+    append(&env.main(), &twice);
+    env.sub("a1", meta("coder", "tA", 1), says(t + 10, "claude-opus-5-5", "r1", "Read", json!({"file_path":"a"})));
+    env.sub("b1", meta("coder", "tB", 1), says(t + 11, "claude-opus-5-5", "r2", "Read", json!({"file_path":"a"})));
+    let mut office = env.scan();
+    assert_eq!(launched(agent(&claude_session(&office), "a1")), ("main", true, Some("haiku"), Some("claude-opus-5-5"), true));
+
+    append(&env.main(), &twice);
+    let other = env.sub("x1", meta("coder", "nada", 1), says(t + 20, "claude-opus-5-5", "tA", "Agent", launch("coder", Some("opus"))));
+    office.on_paths_changed(&[env.main(), other], env.now);
+    // the running office and a fresh one agree
+    for s in [claude_session(&office), claude_session(&env.scan())] {
+        assert_eq!(launched(agent(&s, "a1")), ("main", false, None, Some("claude-opus-5-5"), false));
+        assert_eq!(launched(agent(&s, "b1")), ("main", true, Some("haiku"), Some("claude-opus-5-5"), true));
     }
 }
 
@@ -330,12 +357,24 @@ fn a_model_differs_only_when_it_is_really_another() {
     for (asked, used) in same {
         assert!(!model_differs(asked, used), "{asked} / {used}");
     }
+    // the same model named by another provider or release, whichever side it is on
+    let one_model = [
+        ("claude-opus-5-5", "us.anthropic.claude-opus-5-5-v1:0"),
+        ("claude-opus-5-5", "anthropic/claude-opus-5-5"),
+        ("gpt-4o", "gpt-4o-2024-08-06"),
+        ("claude-sonnet-4-0", "claude-sonnet-4-20250514"),
+    ];
+    for (a, b) in one_model {
+        assert!(!model_differs(a, b) && !model_differs(b, a), "{a} / {b}");
+    }
     let other = [
         ("opus", "claude-sonnet-5-5"),
         ("fable", "claude-haiku-4-5"),
         ("claude-opus-5-5", "claude-sonnet-5-5"),
         ("claude-opus-5", "claude-opus-5-5"),
         ("gpt-6.1-sol", "gpt-6.2-sol"),
+        ("gpt-5", "gpt-5-mini"),
+        ("deepseek-v3", "deepseek"),
         ("o3", "gpt-6.2-sol"),
     ];
     for (asked, used) in other {

@@ -106,10 +106,67 @@ pub fn is_foreign(agent_type: &str) -> bool {
     agent_type.trim().split_once(':').is_some_and(|(plugin, _)| !OWN_PLUGINS.contains(&plugin))
 }
 
-/// A name of ours or without a plugin: short, and nothing that is not plainly a name (control and invisible
-/// characters, paths).
-fn readable(name: &str) -> bool {
-    name.chars().count() <= MAX_NAME && name.chars().all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.'))
+/// Characters that draw nothing or reorder what is around them: format and bidi controls, fillers, variation
+/// selectors and blanks that are not spaces.
+const INVISIBLE: &[(char, char)] = &[
+    ('\u{ad}', '\u{ad}'),
+    ('\u{34f}', '\u{34f}'),
+    ('\u{600}', '\u{605}'),
+    ('\u{61c}', '\u{61c}'),
+    ('\u{6dd}', '\u{6dd}'),
+    ('\u{70f}', '\u{70f}'),
+    ('\u{890}', '\u{891}'),
+    ('\u{8e2}', '\u{8e2}'),
+    ('\u{115f}', '\u{1160}'),
+    ('\u{17b4}', '\u{17b5}'),
+    ('\u{180b}', '\u{180f}'),
+    ('\u{200b}', '\u{200f}'),
+    ('\u{202a}', '\u{202e}'),
+    ('\u{2060}', '\u{206f}'),
+    ('\u{2800}', '\u{2800}'),
+    ('\u{3164}', '\u{3164}'),
+    ('\u{fe00}', '\u{fe0f}'),
+    ('\u{feff}', '\u{feff}'),
+    ('\u{ffa0}', '\u{ffa0}'),
+    ('\u{fff0}', '\u{fffb}'),
+    ('\u{110bd}', '\u{110bd}'),
+    ('\u{110cd}', '\u{110cd}'),
+    ('\u{13430}', '\u{1343f}'),
+    ('\u{1bca0}', '\u{1bca3}'),
+    ('\u{1d173}', '\u{1d17a}'),
+    ('\u{e0000}', '\u{e0fff}'),
+];
+
+/// An agent name that can be shown: short, drawn as it is written, without path separators and with some letter or
+/// digit. Look-alike letters of other scripts pass.
+fn shown_name(name: &str) -> bool {
+    let hidden = |c: char| INVISIBLE.iter().any(|&(from, to)| (from..=to).contains(&c));
+    name.chars().count() <= MAX_NAME
+        && name.chars().any(char::is_alphanumeric)
+        && !name.chars().any(|c| c.is_control() || (c.is_whitespace() && c != ' ') || matches!(c, '/' | '\\') || hidden(c))
+}
+
+/// Whether the screen already uses `label` for an agent of ours, for Main or for a tool.
+fn reads_like_ours(label: &str) -> bool {
+    let same = |other: &str| other.eq_ignore_ascii_case(label);
+    let of_family = KNOWN_FAMILY_ROLES.iter().flat_map(|(_, roles)| roles.iter().copied());
+    let retired = RETIRED.iter().filter_map(|name| FAMILIES.iter().find_map(|(prefix, ..)| name.strip_prefix(prefix)));
+    ["Main", "Claude", "Codex"].iter().any(|other| same(other))
+        || TABLE.iter().any(|(_, ours, ..)| same(ours))
+        || of_family.chain(retired).any(|name| same(&title_case(name)))
+}
+
+/// A role of a name our catalog does not have. Without a plugin prefix nothing says it is ours, so a label that
+/// reads like ours says it is not; and no subagent takes the key of Main («/» is in no name, so the new one is free).
+pub(crate) fn unlisted(mut role: RoleInfo, prefixed: bool) -> RoleInfo {
+    let main = role.key == "main";
+    if main {
+        role.key = "main/externo".into();
+    }
+    if main || (!prefixed && reads_like_ours(&role.label)) {
+        role.label = format!("{} (rol externo)", role.label);
+    }
+    role
 }
 
 /// A subagent with no name to show.
@@ -139,10 +196,11 @@ pub(crate) fn outside_role(key: &str, label: String, plugin: Option<String>) -> 
 /// The role of another plugin's agent: `<plugin>:<name>` is its key and the plugin is part of what is read, so it
 /// never passes for one of ours. A nested name (`<plugin>:<folder>:<name>`) keeps every part.
 fn foreign_role(raw: &str) -> RoleInfo {
-    if raw.len() > 2 * MAX_NAME + 1 || !raw.split(':').all(valid_ident) {
+    let mut parts = raw.split(':');
+    let plugin = parts.next().unwrap_or_default();
+    if raw.chars().count() > 2 * MAX_NAME + 1 || !valid_ident(plugin) || !parts.all(shown_name) {
         return unnamed();
     }
-    let plugin = raw.split(':').next().unwrap_or_default();
     let name = raw.rsplit(':').next().unwrap_or_default();
     outside_role(raw, format!("{} ({plugin})", title_case(name)), Some(plugin.to_string()))
 }
@@ -175,10 +233,11 @@ pub fn role_for(agent_type: Option<&str>, is_main: bool) -> RoleInfo {
         return foreign_role(raw);
     }
     let key = raw.rsplit(':').next().unwrap_or("");
-    if key.is_empty() || !readable(key) {
+    if !shown_name(key) {
         return unnamed();
     }
     let plugin = plugin_of(raw);
+    let prefixed = raw.contains(':');
     for (keys, label, color, team) in TABLE {
         if keys.contains(&key) {
             return RoleInfo {
@@ -199,7 +258,7 @@ pub fn role_for(agent_type: Option<&str>, is_main: bool) -> RoleInfo {
             let known = KNOWN_FAMILY_ROLES
                 .iter()
                 .any(|(t, roles)| t == team && roles.contains(&suffix));
-            return RoleInfo {
+            let role = RoleInfo {
                 room: if known { key.to_string() } else { format!("{team}-other") },
                 key: key.to_string(),
                 label: if suffix.is_empty() { title_case(team) } else { title_case(suffix) },
@@ -207,6 +266,7 @@ pub fn role_for(agent_type: Option<&str>, is_main: bool) -> RoleInfo {
                 team: Some((*team).into()),
                 plugin,
             };
+            return if known || is_retired(key) { role } else { unlisted(role, prefixed) };
         }
     }
     let (team, room) = if key.starts_with("software-") {
@@ -214,14 +274,15 @@ pub fn role_for(agent_type: Option<&str>, is_main: bool) -> RoleInfo {
     } else {
         ("general", "general-other")
     };
-    RoleInfo {
+    let role = RoleInfo {
         key: key.to_string(),
         label: title_case(key),
         color: PALETTE[(fnv1a(key) % 8) as usize].into(),
         team: Some(team.into()),
         room: room.into(),
         plugin,
-    }
+    };
+    unlisted(role, prefixed)
 }
 
 fn room_label(key: &str, team: &str) -> String {
@@ -314,10 +375,51 @@ mod tests {
             assert_eq!((r.label.as_str(), r.color.as_str(), r.team.as_deref()), ("Tester", "#D9A441", Some("software")), "{raw}");
         }
         assert_eq!(role_for(Some("dev-team:tester"), false).plugin.as_deref(), Some("dev-team"));
-        for (raw, label) in [("Explore", "Explorer"), ("general-purpose", "General"), ("web-fetch", "Web Fetch"), ("Code Reviewer", "Code Reviewer")] {
+        for (raw, label) in [("Explore", "Explorer"), ("general-purpose", "General"), ("web-fetch", "Web Fetch"), ("Data Wrangler", "Data Wrangler")] {
             assert_eq!(role_for(Some(raw), false).label, label);
         }
         assert_eq!(role_for(Some("software-foo"), false).team.as_deref(), Some("software"));
+    }
+
+    #[test]
+    fn any_readable_name_of_another_plugin_keeps_its_island() {
+        // the last one has a Cyrillic «е»: look-alike letters are accepted
+        for name in ["Code Reviewer", "QA (mobile)", "c++-reviewer", "revisión", "t\u{435}ster"] {
+            let raw = format!("otro-plugin:{name}");
+            let theirs = role_for(Some(&raw), false);
+            assert_eq!((theirs.key.as_str(), theirs.plugin.as_deref()), (raw.as_str(), Some("otro-plugin")), "{raw}");
+            assert!(theirs.label.ends_with(" (otro-plugin)"), "{}", theirs.label);
+            assert_eq!(role_for(Some(name), false).key, name);
+        }
+        assert_eq!(role_for(Some("otro:c++-reviewer"), false).label, "C++ Reviewer (otro)");
+    }
+
+    #[test]
+    fn a_name_without_a_plugin_that_reads_like_ours_says_it_is_not() {
+        let cases = [
+            ("Tester", "Tester (rol externo)"),
+            ("CODER", "CODER (rol externo)"),
+            ("code-reviewer", "Code Reviewer (rol externo)"),
+            ("explorer", "Explorer (rol externo)"),
+            ("ux", "Ux (rol externo)"),
+            ("writer", "Writer (rol externo)"),
+            ("content-tester", "Tester (rol externo)"),
+            ("claude", "Claude (rol externo)"),
+            ("Codex", "Codex (rol externo)"),
+        ];
+        for (raw, label) in cases {
+            let role = role_for(Some(raw), false);
+            assert_eq!((role.key.as_str(), role.label.as_str()), (raw, label), "{raw}");
+        }
+        for raw in ["main", "gaisser-agents:main", "Main"] {
+            let role = role_for(Some(raw), false);
+            assert_ne!(role.key, "main", "{raw}");
+            assert_eq!(role.label, "Main (rol externo)", "{raw}");
+        }
+        // ours, by name or by the prefix of our plugin, needs no clarification
+        for raw in ["tester", "Explore", "product-ux", "content-writer", "gaisser-agents:product-writer"] {
+            assert!(!role_for(Some(raw), false).label.contains("externo"), "{raw}");
+        }
     }
 
     #[test]
@@ -326,12 +428,28 @@ mod tests {
         let bad = [
             long.clone(),
             "a\nb".into(),
+            "a\tb".into(),
+            "a\u{a0}b".into(),
             "a\u{202e}b".into(),
+            "a\u{2066}b".into(),
+            "a\u{200b}b".into(),
+            "a\u{3164}".into(),
+            "a\u{115f}".into(),
+            "a\u{1160}".into(),
+            "a\u{ffa0}".into(),
+            "\u{3164}".into(),
+            "_".into(),
+            "---".into(),
+            " . ".into(),
+            "()".into(),
+            "otro:_".into(),
+            "otro::tester".into(),
+            "otro:a\u{3164}".into(),
+            "otro:a\\b".into(),
             "a/b".into(),
             "C:\\x\\y".into(),
             format!("otro:{long}"),
             format!("{long}:x"),
-            "otro:con espacios".into(),
             "otro:a/b".into(),
             "otro:".into(),
             ":tester".into(),

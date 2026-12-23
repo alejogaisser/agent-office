@@ -13,7 +13,9 @@ use crate::model::{
     Activity, AgentView, RoleInfo, RoleTotal, SessionProvider, SessionSource, SessionStatus,
     SessionView, Snapshot, Tokens, WaitInfo, WaitReason,
 };
-use crate::roles::{catalog, is_foreign, is_retired, outside_role, role_for, team_order, title_case};
+use crate::roles::{
+    catalog, is_foreign, is_retired, outside_role, role_for, team_order, title_case, unlisted,
+};
 use crate::tail::MAX_LINE;
 use crate::tool::{model_differs, Informs, ToolView};
 use crate::Config;
@@ -565,12 +567,11 @@ impl Thread {
     }
 
     /// The model this thread asked for when it launched `child`: only when the task name of the child names one
-    /// call and one child.
-    fn asked_model(&self, child: &Thread, siblings: &[&Thread]) -> Option<String> {
+    /// call and one child. `named` counts the children of this thread by task name.
+    fn asked_model(&self, child: &Thread, named: &HashMap<&str, usize>) -> Option<String> {
         let task = child.identity.task.as_deref()?;
-        let named = siblings.iter().filter(|s| s.identity.task.as_deref() == Some(task));
         // with a partial history there may be a second call that was never seen
-        if self.history_partial || named.count() != 1 {
+        if self.history_partial || named.get(task) != Some(&1) {
             return None;
         }
         self.spawn_asks.get(task)?.as_ref()?.1.clone()
@@ -879,6 +880,7 @@ fn safe_role(role: &str) -> Option<RoleInfo> {
     });
     let plain = |name: &str| {
         (1..=64).contains(&name.len())
+            && name.bytes().any(|b| b.is_ascii_alphanumeric())
             && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
     };
     let name = role.rsplit(':').next()?;
@@ -898,7 +900,7 @@ fn safe_role(role: &str) -> Option<RoleInfo> {
     Some(if known_alias || rooms.contains(&ours) || is_retired(&ours) {
         role_for(Some(&ours), false)
     } else {
-        outside_role(name, title_case(name), None)
+        unlisted(outside_role(name, title_case(name), None), role.contains(':'))
     })
 }
 
@@ -940,10 +942,14 @@ fn session(
         let siblings = children
             .get(parent.identity.id.as_str())
             .map_or(&[][..], Vec::as_slice);
+        let mut named = HashMap::new();
+        for task in siblings.iter().filter_map(|s| s.identity.task.as_deref()) {
+            *named.entry(task).or_insert(0usize) += 1;
+        }
         for &thread in siblings {
             let depth = depth.saturating_add(1);
             let mut agent = thread.view(depth, &root.identity.id);
-            agent.asked_model = parent.asked_model(thread, siblings);
+            agent.asked_model = parent.asked_model(thread, &named);
             agent.model_differs = agent
                 .asked_model
                 .as_deref()
@@ -1173,7 +1179,8 @@ mod tests {
             call("c3", "tres"),
         ];
         let one = read(child, usize::MAX, &[line("session_meta", serde_json::json!({"id":child,"source":spawn}))]);
-        let asked = |limit| read(parent, limit, &lines).asked_model(&one, &[&one]);
+        let named = HashMap::from([("uno", 1)]);
+        let asked = |limit| read(parent, limit, &lines).asked_model(&one, &named);
         assert_eq!(asked(usize::MAX).as_deref(), Some("gpt-6.2-sol"));
         assert_eq!(asked(3), None);
     }

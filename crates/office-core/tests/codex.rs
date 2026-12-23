@@ -1126,6 +1126,11 @@ fn a_role_outside_the_catalog_keeps_its_name() {
         ("otro:con espacios", "subagent", "Subagent"),
         ("tester\n", "subagent", "Subagent"),
         ("", "subagent", "Subagent"),
+        ("_", "subagent", "Subagent"),
+        ("---", "subagent", "Subagent"),
+        ("Tester", "Tester", "Tester (rol externo)"),
+        ("explorer", "explorer", "Explorer (rol externo)"),
+        ("main", "main/externo", "Main (rol externo)"),
     ];
     for (role, key, label) in cases {
         let codex = Rollouts::new();
