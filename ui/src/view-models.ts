@@ -369,14 +369,14 @@ function agentOf(s: SessionView, id: string | null | undefined): AgentView | und
 
 /** What a sign says instead of the time and the tokens of an agent that the core never read. */
 const UNREAD_TIME = "sin leer";
-const UNREAD_TOKENS = "sin dato de tokens";
+const UNREAD_TOKENS = "sin datos";
 
 /**
- * An agent the core never read: partial, with nothing counted and no model, and not at work (a new one has nothing yet
- * either). One read in part has tokens and keeps them.
+ * An agent the core never read: finished, partial, with nothing counted and no model. The core leaves unread only
+ * finished ones, and Codex marks `partial` while it has no total yet. One read in part has tokens and keeps them.
  */
 function unread(s: SessionView, a: AgentView): boolean {
-  return informs(s, "tokens") && a.tokens.partial && !a.countedTenths && !a.model && !WORKING.has(a.activity);
+  return a.activity === "done" && informs(s, "tokens") && a.tokens.partial && !a.countedTenths && !a.model;
 }
 
 function islandOf(s: SessionView, a: AgentView, now: number): IslandModel {

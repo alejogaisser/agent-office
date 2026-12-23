@@ -730,11 +730,11 @@ try {
   const sign = (agents, roleTotals) => said(sub(worldModel(session(agents, { roleTotals }), NOW), "tester"));
 
   check("unread-sign", () => {
-    eq(sign([unreadAgent("t1")]), "sin leer | sin dato de tokens");
-    eq(sign([unreadAgent("t1")], [short(1, 0, 0)]), "sin leer | sin dato de tokens");
-    eq(sign([unreadAgent("t1"), unreadAgent("t2")], [short(5, 0, 0)]), "sin leer | sin dato de tokens");
-    const main = agent("main", "main", { activity: "sleeping", countedTenths: 0, tokens: { partial: true } });
-    eq(said(worldModel(session([], { agents: [main] }), NOW).main), "sin leer | sin dato de tokens");
+    eq(sign([unreadAgent("t1")]), "sin leer | sin datos");
+    eq(sign([unreadAgent("t1")], [short(1, 0, 0)]), "sin leer | sin datos");
+    eq(sign([unreadAgent("t1"), unreadAgent("t2")], [short(5, 0, 0)]), "sin leer | sin datos");
+    const main = agent("main", "main", { countedTenths: 0, tokens: { partial: true } });
+    eq(said(worldModel(session([], { agents: [main] }), NOW).main), "sin leer | sin datos");
   });
 
   check("unread-not", () => {
@@ -755,6 +755,18 @@ try {
     ok(sub(worldModel(mute, NOW), "tester").timeText !== "sin leer");
   });
 
+  // Codex marks `partial` until it has a total: a chat just opened, without turns, is not one that was not read
+  check("unread-codex-quiet", () => {
+    for (const activity of ["waiting", "sleeping"]) {
+      const o = { activity, countedTenths: 0, tokens: { partial: true }, startedAt: NOW - 5 * MIN, lastActivityAt: NOW - 5 * MIN };
+      const s = session([], { tool: CODEX, agents: [agent("main", "main", o), agent("t1", "tester", o)] });
+      const w = worldModel(s, NOW);
+      eq(said(w.main), "5 m | 0 tokens", `Main ${activity}`);
+      eq(said(sub(w, "tester")), "5 m | 0 tokens", `subagent ${activity}`);
+      eq(islandCard(s, `role:${ROLES.tester.key}`, NOW).agents[0].head, `${hhmmOf(NOW - 5 * MIN)} · ${activity === "sleeping" ? "Inactivo" : "En espera"}`);
+    }
+  });
+
   check("unread-some", () => {
     // one read and one not: the sums stay, said as short
     const both = [read("t1", { countedTenths: 120_000, startedAt: NOW - 20 * MIN, lastActivityAt: NOW - 3 * MIN }), unreadAgent("t2")];
@@ -767,7 +779,7 @@ try {
     eq(sign([unreadAgent("t2")], [short(3, 17 * MIN, 120_000)]), "al menos 17 m | al menos 12k tokens", "only the ones that left were read");
     // a new one at work beside one never read: what it has is its own, and nothing of the other one
     const born = agent("t1", "tester", { countedTenths: 0, activity: "thinking", startedAt: NOW, lastActivityAt: NOW });
-    eq(sign([born, unreadAgent("t2")], [short(2, 0, 0)]), "recién | sin dato de tokens");
+    eq(sign([born, unreadAgent("t2")], [short(2, 0, 0)]), "recién | sin datos");
   });
 
   check("unread-card", () => {
@@ -777,7 +789,7 @@ try {
     eq(card.agents.map((a) => a.head).join(" / "), `${hhmmOf(NOW - 20 * MIN)} · Terminó / sin leer · Terminó`, "its start is not told either");
     eq(card.agents[1].model, "sin dato de modelo");
     const alone = islandCard(session([unreadAgent("t2")]), `role:${ROLES.tester.key}`, NOW);
-    eq(said(alone), "sin leer | sin dato de tokens");
+    eq(said(alone), "sin leer | sin datos");
   });
 
   // ---- ADR 0040 (AC35-AC38): the model on the signs, and who launched each agent ----
