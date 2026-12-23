@@ -821,6 +821,7 @@ export interface ChatApi { say(line: ChatLine): void; setHistory(lines: ChatLine
 ### Design decisions and trade-offs (Fase 1.1)
 - **Hidratar después de decidir, no al leer.** `add_session` crea los subagentes viejos sin parsear (`Skip`), con tiempos provisorios iguales al `mtime`. Solo cuando la sesión se queda (`add_if_alive` o `try_add_waiting` con `keep == true`), `hydrate_finished` parsea los `max_done_shown` más recientes por `mtime`. Así una sesión que se descarta no lee nada de más.
   - El tope se reparte entre todos ellos: los cortos toman lo que necesitan y los largos se dividen el resto en partes iguales. Antes se gastaba del más nuevo al más viejo, y el que no entraba se mostraba con 0 tokens.
+  - Si ya hay terminados recientes leídos, ocupan lugares: el tope va primero a los viejos que entran en los lugares libres, y lo que sobra a los que quedan archivados.
   - `views()` muestra con el mismo orden con que se lee (`finished_order`): primero los leídos, después por `mtime` descendente y por id. Un agente que se retomó cuenta por su último `mtime`, no por su primer cierre.
   - Rechazado: parsear dentro de `add_sub`. Leería hasta 64 MiB por cada sesión sondeada y descartada en el escaneo de 240 min.
 - **Modo explícito** `enum SubRead { Live, Finished, Skip }` en lugar del `cutoff`:
@@ -880,7 +881,7 @@ export function islandRelay(s: SessionView, ev: RelayEvent): RelayEvent | null  
   - `fn cheap_start(&mut self, id: &str)`: `started_at = first_ts(path, HEAD_TS_BYTES).or_else(|| created_ms(path)).filter(|t| *t > 0 && *t <= mtime).unwrap_or(mtime)`.
   - `fn hydrate_finished(&mut self, keep: usize, max_initial: u64, now: i64)`:
     - toma los subs con `skipped`, ordenados por `mtime` descendente y después por id (`finished_order`, el mismo orden de `views()`);
-    - elige los primeros `keep` que se pueden abrir. Cada uno necesita `min(len del archivo, max_initial)`, y `split_bytes` reparte el presupuesto (`max_initial × DONE_PARSE_BUDGET_FACTOR`): los cortos toman lo que necesitan y los largos se dividen el resto en partes iguales;
+    - elige los primeros `keep` que se pueden abrir. Cada uno necesita `min(len del archivo, max_initial)`, y `split_bytes` reparte el presupuesto (`max_initial × DONE_PARSE_BUDGET_FACTOR`): los cortos toman lo que necesitan y los largos se dividen el resto en partes iguales. Se reparte primero entre los que entran en los lugares que dejan los terminados ya leídos, y lo que sobra entre los demás;
     - de a uno, saca el `Sub`, arma su `SubFiles` (`agent_id`, `tail.path`, `meta_path`, `mtime`) y llama `add_sub(…, Finished, …)` con su parte como tope. Si en su parte no hay ninguna línea completa, vuelve a quedar `skipped`;
     - a todos los que quedan con `skipped`, les aplica `cheap_start`.
   - Llamadas:

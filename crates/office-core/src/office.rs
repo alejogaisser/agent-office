@@ -82,6 +82,8 @@ struct Sub {
     bg_shape: bool,
     /// Not read (old and finished, or no complete line in its part): times come from the file, tokens are unknown.
     skipped: bool,
+    /// What it did before this hour was not read (0 when it was read from its start): it is not counted as its time.
+    since: i64,
     /// When its file was created, read at its first launch.
     born: OnceCell<Option<i64>>,
 }
@@ -115,6 +117,16 @@ fn split_bytes(needs: &[u64], total: u64) -> Vec<u64> {
         left -= parts[i];
     }
     parts
+}
+
+/// The agent does something: not the notice that it stopped, nor a summary or a result that can arrive late.
+fn shows_work(ev: &LineEvent, line: &[u8]) -> bool {
+    match ev {
+        LineEvent::ToolUse { .. } => true,
+        LineEvent::AssistantMsg { model, .. } => model.as_deref() != Some(NO_MODEL),
+        LineEvent::UserPrompt { .. } => prompt_kind(line) == Prompt::User,
+        _ => false,
+    }
 }
 
 struct Emitted {
@@ -292,16 +304,17 @@ impl Session {
                 if event_ts(&ev).map_or(false, |t| t > 0) {
                     timed = true;
                 }
-                if let Some(ts) = event_ts(&ev) {
-                    self.resume_unread(agent, ts.min(now));
-                }
+                self.resume_unread(agent, &ev, &l, now);
                 if let Some(ts) = event_ts(&ev).filter(|t| *t > 0 && *t <= now) {
                     self.first_ts = Some(self.first_ts.map_or(ts, |f| f.min(ts)));
                     newest_ev = newest_ev.max(ts);
                     if agent == "main" {
                         self.main.started_at = self.main.started_at.min(ts);
                     } else if let Some(s) = self.subs.get_mut(agent) {
-                        s.tracker.started_at = s.tracker.started_at.min(ts);
+                        if s.tl_truncated && s.since == 0 {
+                            s.since = ts;
+                        }
+                        s.tracker.started_at = s.tracker.started_at.min(ts.max(s.since));
                     }
                 }
                 let before_tokens = self.counted_tokens(agent);
@@ -362,10 +375,12 @@ impl Session {
 
     /// A finished subagent that was not read works again: from here on it is followed like a live one. What it did
     /// before stays unread, so its tokens stay partial.
-    fn resume_unread(&mut self, agent: &str, ts: i64) {
+    fn resume_unread(&mut self, agent: &str, ev: &LineEvent, line: &[u8], now: i64) {
+        let Some(ts) = event_ts(ev).map(|ts| ts.min(now)) else { return };
         let unread = self.subs.get_mut(agent).filter(|s| s.skipped && ts > s.tracker.last_activity_at);
-        let Some(sub) = unread else { return };
+        let Some(sub) = unread.filter(|_| shows_work(ev, line)) else { return };
         sub.skipped = false;
+        sub.since = ts;
         sub.tracker.resume_at(ts);
         // the result of its first launch does not finish it again
         if let Some(tool) = &sub.tool_use_id {
@@ -566,7 +581,9 @@ impl Session {
 
     /// Remembers a delivered report until the next diff (the diff drops it for a first look).
     fn queue_report(&mut self, from: String, to: String, at_ms: i64, tool: Option<String>) {
-        let worked = self.subs.get(&from).map(|s| (at_ms - s.tracker.started_at).max(0));
+        // read only in part: how long it worked is not known
+        let known = self.subs.get(&from).filter(|s| !s.tl_truncated);
+        let worked = known.map(|s| (at_ms - s.tracker.started_at).max(0));
         self.story.push_tool(
             StoryKind::Handback { from_agent_id: from.clone(), to_agent_id: to.clone(), worked_ms: worked },
             at_ms,
@@ -588,7 +605,8 @@ impl Session {
             from = Some(self.main.started_at);
         }
         for s in self.subs.values().filter(|s| s.tl_truncated) {
-            from = Some(from.map_or(s.tracker.started_at, |f| f.max(s.tracker.started_at)));
+            let start = s.tracker.started_at.max(s.since);
+            from = Some(from.map_or(start, |f| f.max(start)));
         }
         let label_of = |id: &str| -> Option<String> {
             if id == "main" {
@@ -776,6 +794,7 @@ impl Session {
             tl_truncated,
             bg_shape: false,
             skipped: mode == SubRead::Skip,
+            since: 0,
             born: OnceCell::new(),
         };
         if let Some(mp) = &sf.meta_path {
@@ -786,6 +805,10 @@ impl Session {
         }
         self.subs.insert(id.clone(), sub);
         if parse {
+            if tl_truncated {
+                // its first line is not in the part that is read
+                self.cheap_start(&id);
+            }
             let any = self.read_agent(&id, now);
             if mode == SubRead::Finished {
                 if let Some(s) = self.subs.get_mut(&id) {
@@ -801,7 +824,7 @@ impl Session {
         }
     }
 
-    /// Start of a file that was not parsed: the later of its first timestamp and its creation time
+    /// Start of a file that was not parsed from its first line: the later of its first timestamp and its creation time
     /// (the head can carry context hours older than the real start), each only if in `(0, mtime]`;
     /// else its mtime. Never later than the mtime, never «now».
     fn cheap_start(&mut self, id: &str) {
@@ -831,8 +854,16 @@ impl Session {
             })
             .take(keep)
             .unzip();
-        let parts = split_bytes(&needs, max_initial.saturating_mul(DONE_PARSE_BUDGET_FACTOR));
-        for (id, part) in chosen.into_iter().zip(parts) {
+        // the ones that will be shown go first: recent ones, already read, take places too
+        let read = self.subs.values().filter(|s| s.tracker.activity == Activity::Done && !s.skipped).count();
+        let (seen, archived) = needs.split_at(keep.saturating_sub(read).min(needs.len()));
+        let total = max_initial.saturating_mul(DONE_PARSE_BUDGET_FACTOR);
+        let mut parts = split_bytes(seen, total);
+        parts.extend(split_bytes(archived, total - parts.iter().sum::<u64>()));
+        for ((id, part), need) in chosen.into_iter().zip(parts).zip(needs) {
+            if part == 0 && need > 0 {
+                continue;
+            }
             let Some(sub) = self.subs.remove(&id) else { continue };
             let sf = SubFiles { agent_id: id, path: sub.tail.path, meta_path: sub.meta_path, mtime_ms: sub.mtime };
             self.add_sub(sf, SubRead::Finished, now, part, sub.announced);
@@ -1233,9 +1264,9 @@ impl Session {
             t.counted_tenths = t.counted_tenths.saturating_add(s.tracker.tokens.counted_tenths());
             t.tokens_partial |= s.tracker.tokens.partial;
             // An unread (archived) instance only has file times, which span any idle gap
-            // (a resumed agent can show hours): it counts as a call but adds no time.
+            // (a resumed agent can show hours): it counts as a call but adds no time. One read in part adds that part.
             if s.tracker.activity == Activity::Done && !s.skipped {
-                t.done_worked_ms += (s.tracker.last_activity_at - s.tracker.started_at).max(0);
+                t.done_worked_ms += (s.tracker.last_activity_at - s.tracker.started_at.max(s.since)).max(0);
             }
         }
         for (key, set) in skill_sets {
@@ -1287,7 +1318,7 @@ impl Session {
         story.commit(&|tool| {
             subs.iter()
                 .find(|(_, s)| s.tool_use_id.as_deref() == Some(tool))
-                .map(|(id, s)| (id.clone(), s.tracker.started_at))
+                .map(|(id, s)| (id.clone(), (!s.tl_truncated).then_some(s.tracker.started_at)))
         });
     }
 

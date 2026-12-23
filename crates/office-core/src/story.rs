@@ -65,6 +65,9 @@ struct Slot {
     tool: Option<String>,
 }
 
+/// A launched subagent: its id, and its start when how long it worked is known.
+pub type Launched = (String, Option<i64>);
+
 pub struct StoryLog {
     session_id: String,
     entries: VecDeque<Slot>,
@@ -127,9 +130,9 @@ impl StoryLog {
     }
 
     /// Turns the staged events into entries: sorted by time (ties keep arrival order), numbered, bounded.
-    /// `resolve` maps a launching `tool_use_id` to (subagent id, its start), to fix reports that arrived
+    /// `resolve` maps a launching `tool_use_id` to its subagent, to fix reports that arrived
     /// before their subagent's transcript was known.
-    pub fn commit(&mut self, resolve: &dyn Fn(&str) -> Option<(String, i64)>) {
+    pub fn commit(&mut self, resolve: &dyn Fn(&str) -> Option<Launched>) {
         if self.staged.is_empty() {
             return;
         }
@@ -147,7 +150,7 @@ impl StoryLog {
                                 *from_agent_id = agent;
                             }
                             if worked_ms.is_none() {
-                                *worked_ms = Some((s.at - started).max(0));
+                                *worked_ms = started.map(|started| (s.at - started).max(0));
                             }
                         }
                         _ => {}
