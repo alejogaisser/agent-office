@@ -83,6 +83,15 @@ pub struct AgentView {
     /// Who serves the model (`openai`, `ollama`), if the source says it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_via: Option<String>,
+    /// The model named by the call that launched the agent, through `tool::clean_model`. Nothing else counts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked_model: Option<String>,
+    /// `asked_model` and `model` are really not the same (`tool::model_differs`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub model_differs: bool,
+    /// False when nothing says who launched the agent; `parent_id` is «main» all the same.
+    #[serde(default = "known", skip_serializing_if = "is_known")]
+    pub parent_known: bool,
     pub spawn_depth: u8,
     /// `tokens.counted_tenths()`, so the UI does not repeat the formula.
     #[serde(default)]
@@ -90,6 +99,14 @@ pub struct AgentView {
     /// N2: names of the skills the agent used (names only, never their arguments).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skills: Vec<String>,
+}
+
+fn known() -> bool {
+    true
+}
+
+fn is_known(known: &bool) -> bool {
+    *known
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

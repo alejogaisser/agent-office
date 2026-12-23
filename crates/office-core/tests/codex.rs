@@ -483,7 +483,7 @@ fn subagents_keep_their_tree_and_own_usage_across_finishes() {
     let grandchild = codex.put(
         "01",
         GRANDCHILD,
-        child_meta(GRANDCHILD, CHILD, "PRIV-ROL-W") + &child_event(17, 2, "task_started", "nieto"),
+        child_meta(GRANDCHILD, CHILD, "rol-nuevo") + &child_event(17, 2, "task_started", "nieto"),
     );
     append(
         &root,
@@ -519,7 +519,7 @@ fn subagents_keep_their_tree_and_own_usage_across_finishes() {
     assert_eq!(first.agents[1].tokens.input, 15);
     assert_eq!(first.agents[2].parent_id.as_deref(), Some(CHILD));
     assert_eq!(first.agents[2].spawn_depth, 2);
-    assert_eq!(first.agents[2].role.key, "subagent");
+    assert_eq!(first.agents[2].role.key, "rol-nuevo");
     assert_eq!(first.counted_tenths, 1125);
 
     append(&child, child_event(18, 13, "task_complete", "hijo"));
@@ -1080,9 +1080,14 @@ fn retired_agents_keep_their_role_in_every_spelling() {
             [name.to_string(), format!("gaisser-agents:{name}"), name.replace('-', "_")].map(|role| (role, *name))
         })
         .collect();
-    for invented in ["software-inventado", "gaisser-agents:content-inventado", "game_inventado", "content-other"] {
-        cases.push((invented.to_string(), "subagent"));
-    }
+    // docs/decisions/0040 changed this: a name outside the catalog is kept, in the general team.
+    let invented = [
+        ("software-inventado", "software-inventado"),
+        ("gaisser-agents:content-inventado", "content-inventado"),
+        ("game_inventado", "game_inventado"),
+        ("content-other", "content-other"),
+    ];
+    cases.extend(invented.map(|(role, key)| (role.to_string(), key)));
 
     for (role, key) in cases {
         let codex = Rollouts::new();
@@ -1091,10 +1096,64 @@ fn retired_agents_keep_their_role_in_every_spelling() {
         let (snapshot, _) = codex.read();
         let agent = &session(&snapshot, ROOT).agents[1];
         assert_eq!(agent.role.key, key, "{role}");
-        if key != "subagent" {
+        if RETIRED.contains(&key) {
             let team = key.split('-').next().unwrap();
             assert_eq!(agent.role.team.as_deref(), Some(team), "{role}");
             assert_eq!(agent.role.room, format!("{team}-other"), "{role}");
+        } else {
+            assert_eq!(agent.role.team.as_deref(), Some("general"), "{role}");
         }
     }
+}
+
+#[test]
+fn a_role_outside_the_catalog_keeps_its_name() {
+    let longest = "a".repeat(64);
+    let too_long = "a".repeat(65);
+    // (the role of the rollout, the key and the label it shows)
+    let cases = [
+        ("frontend", "frontend", "Frontend"),
+        ("my_Agent-2", "my_Agent-2", "My Agent 2"),
+        (longest.as_str(), longest.as_str(), ""),
+        ("otro-plugin:tester", "otro-plugin:tester", "Tester (otro-plugin)"),
+        ("otro-plugin:software_engineer", "otro-plugin:software_engineer", "Software Engineer (otro-plugin)"),
+        ("dev-team:tester", "tester", "Tester"),
+        (too_long.as_str(), "subagent", "Subagent"),
+        ("con espacios", "subagent", "Subagent"),
+        ("../x", "subagent", "Subagent"),
+        ("C:\\x", "subagent", "Subagent"),
+        ("otro/x:tester", "subagent", "Subagent"),
+        ("otro:con espacios", "subagent", "Subagent"),
+        ("tester\n", "subagent", "Subagent"),
+        ("", "subagent", "Subagent"),
+    ];
+    for (role, key, label) in cases {
+        let codex = Rollouts::new();
+        codex.put("01", ROOT, meta(ROOT));
+        codex.put("01", CHILD, child_meta(CHILD, ROOT, role) + &child_event(17, 2, "task_started", "hijo"));
+        let (snapshot, _) = codex.read();
+        let agent = &session(&snapshot, ROOT).agents[1];
+        assert_eq!(agent.role.key, key, "{role:?}");
+        if !label.is_empty() {
+            assert_eq!(agent.role.label, label, "{role:?}");
+        }
+        if key != "tester" {
+            assert_eq!(agent.role.team.as_deref(), Some("general"), "{role:?}");
+            assert_eq!(agent.role.room, "general-other", "{role:?}");
+        }
+    }
+}
+
+#[test]
+fn automatic_reviews_stay_hidden() {
+    let codex = Rollouts::new();
+    codex.put("01", ROOT, meta(ROOT));
+    codex.put(
+        "01",
+        CHILD,
+        record(1, "session_meta", json!({"id":CHILD,"parent_thread_id":ROOT,"source":{"subagent":{"other":"guardian"}}})),
+    );
+    let (snapshot, _) = codex.read();
+    assert_eq!(snapshot.sessions.len(), 1);
+    assert_eq!(session(&snapshot, ROOT).agents.len(), 1);
 }

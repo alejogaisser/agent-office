@@ -35,6 +35,10 @@ pub struct AgentTracker {
     pub role: RoleInfo,
     /// True once the role came from the meta file (or is main).
     pub role_final: bool,
+    /// Something says who launched it: the call was found, or it is of depth 1. Until then `parent_id` is a guess.
+    pub parent_known: bool,
+    /// The model named by the call that launched it.
+    pub asked_model: Option<String>,
     pub description: Option<String>,
     pub activity: Activity,
     pub tool_name: Option<String>,
@@ -88,6 +92,8 @@ impl AgentTracker {
             is_main,
             role: role_for(None, is_main),
             role_final: is_main,
+            parent_known: is_main,
+            asked_model: None,
             description: None,
             activity: if is_main { Activity::Waiting } else { Activity::Thinking },
             tool_name: None,
@@ -109,6 +115,12 @@ impl AgentTracker {
     }
 
     pub fn view(&self) -> AgentView {
+        let model = self.model.as_deref().and_then(crate::tool::clean_model);
+        let model_differs = self
+            .asked_model
+            .as_deref()
+            .zip(model.as_deref())
+            .is_some_and(|(asked, used)| crate::tool::model_differs(asked, used));
         AgentView {
             id: self.id.clone(),
             parent_id: self.parent_id.clone(),
@@ -121,8 +133,11 @@ impl AgentTracker {
             started_at: self.started_at,
             last_activity_at: self.last_activity_at,
             tokens: self.tokens,
-            model: self.model.as_deref().and_then(crate::tool::clean_model),
+            model,
             model_via: None,
+            asked_model: self.asked_model.clone(),
+            model_differs,
+            parent_known: self.parent_known,
             spawn_depth: self.spawn_depth,
             counted_tenths: self.tokens.counted_tenths(),
             skills: self.skills.clone(),

@@ -9,7 +9,7 @@ use crate::line::{parse_into, truncate, LineEvent, ParseStats, SpawnInfo, ToolDe
 use crate::model::*;
 use crate::probe::ProcessProbe;
 use crate::reducer::{AgentTracker, ASK_TOOL};
-use crate::roles::{role_for, team_order};
+use crate::roles::{is_foreign, role_for, team_order};
 use crate::story::{milestone_at, StoryKind, StoryLog, StoryView};
 use crate::tail::{StartAt, TailReader};
 use crate::tasks::{SubStep, TaskBoard};
@@ -162,6 +162,8 @@ fn apply_meta(sub: &mut Sub, path: &Path) {
     }
     if let Some(d) = m.spawn_depth {
         sub.tracker.spawn_depth = d.min(255) as u8;
+        // only Main launches at depth 1; deeper ones need the call that launched them
+        sub.tracker.parent_known |= d == 1;
     }
     if m.request_shape.as_deref() == Some("background") {
         sub.bg_shape = true;
@@ -321,8 +323,13 @@ impl Session {
                 let (aid, label) = self.agent_label(agent);
                 let ts = clamp(*ts);
                 if let Some(info) = spawn {
-                    let ty = timeline::strip_plugin(&info.subagent_type);
-                    let ty = if ty.is_empty() { "agent" } else { ty };
+                    // another plugin's agent is named whole, so it does not read as one of ours
+                    let ty = if is_foreign(&info.subagent_type) {
+                        role_for(Some(&info.subagent_type), false).key
+                    } else {
+                        timeline::strip_plugin(&info.subagent_type).to_string()
+                    };
+                    let ty = if ty.is_empty() { "agent" } else { &ty };
                     let sum = if info.description.is_empty() {
                         ty.to_string()
                     } else {
@@ -543,8 +550,12 @@ impl Session {
             let Some(t) = sub.tool_use_id.as_ref() else { continue };
             story.resolve_target(t, id);
             let Some(rec) = spawns.get(t) else { continue };
-            if rec.owner != *id && sub.tracker.parent_id.as_deref() != Some(rec.owner.as_str()) {
-                sub.tracker.parent_id = Some(rec.owner.clone());
+            if rec.owner != *id {
+                if sub.tracker.parent_id.as_deref() != Some(rec.owner.as_str()) {
+                    sub.tracker.parent_id = Some(rec.owner.clone());
+                }
+                sub.tracker.parent_known = true;
+                sub.tracker.asked_model.clone_from(&rec.info.model);
             }
             if sub.tracker.description.is_none() && !rec.info.description.is_empty() {
                 sub.tracker.description = Some(rec.info.description.clone());

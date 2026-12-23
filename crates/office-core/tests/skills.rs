@@ -259,7 +259,8 @@ fn plugin_of_and_role_plugin() {
     assert_eq!(role_for(None, true).plugin, None);
     assert_eq!(role_for(Some("p:product-ux"), false).plugin.as_deref(), Some("p"));
     assert_eq!(role_for(Some("p:custom-thing"), false).plugin.as_deref(), Some("p"));
-    assert_eq!(role_for(Some("p:custom-thing"), false).key, "custom-thing");
+    // docs/decisions/0040: another plugin's agent keeps its plugin in the key.
+    assert_eq!(role_for(Some("p:custom-thing"), false).key, "p:custom-thing");
 }
 
 /// The shape Claude Code writes when a skill, an own command or a built-in prompt is typed with `/`.

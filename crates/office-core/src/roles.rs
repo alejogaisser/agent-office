@@ -1,4 +1,5 @@
 //! Agent type -> role label and color.
+use crate::agent_def::valid_ident;
 use crate::layout::floor_plan;
 use crate::model::{Catalog, RoleInfo, RoomSpec, TeamSpec};
 use std::sync::OnceLock;
@@ -93,6 +94,59 @@ pub fn title_case(s: &str) -> String {
         .join(" ")
 }
 
+/// The plugins whose agents are ours: gaisser-agents and its old name. An agent of any other one keeps its own
+/// identity (docs/decisions/0040), however it is called.
+const OWN_PLUGINS: [&str; 2] = ["gaisser-agents", "dev-team"];
+
+/// Longest agent name that is shown; a plugin and a name, `<plugin>:<name>`, take twice that.
+const MAX_NAME: usize = 64;
+
+/// Whether an agent type carries the prefix of a plugin that is not ours.
+pub fn is_foreign(agent_type: &str) -> bool {
+    agent_type.trim().split_once(':').is_some_and(|(plugin, _)| !OWN_PLUGINS.contains(&plugin))
+}
+
+/// A name of ours or without a plugin: short, and nothing that is not plainly a name (control and invisible
+/// characters, paths).
+fn readable(name: &str) -> bool {
+    name.chars().count() <= MAX_NAME && name.chars().all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.'))
+}
+
+/// A subagent with no name to show.
+fn unnamed() -> RoleInfo {
+    RoleInfo {
+        key: "subagent".into(),
+        label: "Subagent".into(),
+        color: PALETTE[0].into(),
+        team: Some("general".into()),
+        room: "general-other".into(),
+        plugin: None,
+    }
+}
+
+/// A role no catalog of ours has: its own name and color, in the general team.
+pub(crate) fn outside_role(key: &str, label: String, plugin: Option<String>) -> RoleInfo {
+    RoleInfo {
+        key: key.to_string(),
+        label,
+        color: PALETTE[(fnv1a(key) % 8) as usize].into(),
+        team: Some("general".into()),
+        room: "general-other".into(),
+        plugin,
+    }
+}
+
+/// The role of another plugin's agent: `<plugin>:<name>` is its key and the plugin is part of what is read, so it
+/// never passes for one of ours. A nested name (`<plugin>:<folder>:<name>`) keeps every part.
+fn foreign_role(raw: &str) -> RoleInfo {
+    if raw.len() > 2 * MAX_NAME + 1 || !raw.split(':').all(valid_ident) {
+        return unnamed();
+    }
+    let plugin = raw.split(':').next().unwrap_or_default();
+    let name = raw.rsplit(':').next().unwrap_or_default();
+    outside_role(raw, format!("{} ({plugin})", title_case(name)), Some(plugin.to_string()))
+}
+
 /// Plugin part of a raw agent type (`gaisser-agents` in `gaisser-agents:software-architect`).
 /// `None` without a prefix or when the prefix is not a plain identifier.
 pub fn plugin_of(agent_type: &str) -> Option<String> {
@@ -117,16 +171,12 @@ pub fn role_for(agent_type: Option<&str>, is_main: bool) -> RoleInfo {
         };
     }
     let raw = agent_type.unwrap_or("").trim();
+    if is_foreign(raw) {
+        return foreign_role(raw);
+    }
     let key = raw.rsplit(':').next().unwrap_or("");
-    if key.is_empty() {
-        return RoleInfo {
-            key: "subagent".into(),
-            label: "Subagent".into(),
-            color: PALETTE[0].into(),
-            team: Some("general".into()),
-            room: "general-other".into(),
-            plugin: None,
-        };
+    if key.is_empty() || !readable(key) {
+        return unnamed();
     }
     let plugin = plugin_of(raw);
     for (keys, label, color, team) in TABLE {
@@ -231,4 +281,67 @@ pub fn catalog() -> Catalog {
 /// Floor index (0-based) of a team key; unknown teams sort last.
 pub fn team_order(team: &str) -> usize {
     TEAMS.iter().position(|(k, _)| *k == team).unwrap_or(TEAMS.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn another_plugin_never_takes_the_identity_of_ours() {
+        for name in ["tester", "architect", "coder", "software-engineer", "software-devops", "Explore", "product-ux"] {
+            let ours = role_for(Some(name), false);
+            let raw = format!("otro-plugin:{name}");
+            let theirs = role_for(Some(&raw), false);
+            assert_eq!(theirs.key, raw);
+            assert_ne!(theirs.label, ours.label, "{raw}");
+            assert_ne!(theirs.color, ours.color, "{raw}");
+            assert_eq!(theirs.team.as_deref(), Some("general"), "{raw}");
+            assert_eq!(theirs.room, "general-other", "{raw}");
+            assert_eq!(theirs.plugin.as_deref(), Some("otro-plugin"), "{raw}");
+        }
+        assert_eq!(role_for(Some("otro-plugin:tester"), false).label, "Tester (otro-plugin)");
+        // two plugins with the same agent are two agents, and so are two folders of one plugin
+        assert_ne!(role_for(Some("a:tester"), false).key, role_for(Some("b:tester"), false).key);
+        let nested = role_for(Some("otro:revision:tester"), false);
+        assert_eq!((nested.key.as_str(), nested.plugin.as_deref()), ("otro:revision:tester", Some("otro")));
+    }
+
+    #[test]
+    fn ours_and_names_without_a_plugin_stay_as_they_were() {
+        for raw in ["tester", "gaisser-agents:tester", "dev-team:tester", "gaisser-agents:software-test-engineer"] {
+            let r = role_for(Some(raw), false);
+            assert_eq!((r.label.as_str(), r.color.as_str(), r.team.as_deref()), ("Tester", "#D9A441", Some("software")), "{raw}");
+        }
+        assert_eq!(role_for(Some("dev-team:tester"), false).plugin.as_deref(), Some("dev-team"));
+        for (raw, label) in [("Explore", "Explorer"), ("general-purpose", "General"), ("web-fetch", "Web Fetch"), ("Code Reviewer", "Code Reviewer")] {
+            assert_eq!(role_for(Some(raw), false).label, label);
+        }
+        assert_eq!(role_for(Some("software-foo"), false).team.as_deref(), Some("software"));
+    }
+
+    #[test]
+    fn a_name_that_is_not_plainly_a_name_is_not_shown() {
+        let long = "a".repeat(MAX_NAME + 1);
+        let bad = [
+            long.clone(),
+            "a\nb".into(),
+            "a\u{202e}b".into(),
+            "a/b".into(),
+            "C:\\x\\y".into(),
+            format!("otro:{long}"),
+            format!("{long}:x"),
+            "otro:con espacios".into(),
+            "otro:a/b".into(),
+            "otro:".into(),
+            ":tester".into(),
+            "a b:tester".into(),
+            format!("gaisser-agents:{long}"),
+        ];
+        for raw in bad {
+            assert_eq!(role_for(Some(&raw), false), unnamed(), "{raw:?}");
+        }
+        let longest = format!("otro:{}", "a".repeat(MAX_NAME));
+        assert_eq!(role_for(Some(&longest), false).key, longest);
+    }
 }

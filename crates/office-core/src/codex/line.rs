@@ -1,7 +1,7 @@
 //! Decode only structural metadata from a Codex rollout.
 use super::limits::{self, CodexLimits, RawLimits};
 use crate::line::parse_ts;
-use crate::model::{Activity, Tokens};
+use crate::model::{Activity, RoleInfo, Tokens};
 use crate::tool::{clean_model, clean_model_via};
 use serde::de::{value::MapAccessDeserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
@@ -115,6 +115,44 @@ struct Subagent {
 struct Spawn {
     parent_thread_id: String,
     agent_role: Option<String>,
+    #[serde(default, deserialize_with = "loose")]
+    agent_path: Option<String>,
+}
+
+/// The arguments of `spawn_agent`, a JSON text. Read only for that call; the message of the task is skipped.
+#[derive(Deserialize)]
+struct SpawnCall {
+    #[serde(default, deserialize_with = "loose")]
+    arguments: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct SpawnArgs {
+    #[serde(default, deserialize_with = "loose")]
+    task_name: Option<String>,
+    #[serde(default, deserialize_with = "loose")]
+    model: Option<String>,
+}
+
+/// What a launch says about its subagent. No `Debug`: the task name is text the model wrote.
+pub(super) struct SpawnAsk {
+    pub task: String,
+    pub model: Option<String>,
+}
+
+const MAX_TASK_NAME: usize = 200;
+
+fn task_name(name: &str) -> Option<String> {
+    (1..=MAX_TASK_NAME).contains(&name.len()).then(|| name.to_owned())
+}
+
+fn spawn_ask(bytes: &[u8]) -> Option<SpawnAsk> {
+    let call: SpawnCall = payload(bytes).ok()?;
+    let args: SpawnArgs = serde_json::from_str(&call.arguments?).ok()?;
+    Some(SpawnAsk {
+        task: task_name(&args.task_name?)?,
+        model: args.model.as_deref().and_then(clean_model),
+    })
 }
 
 #[derive(Deserialize)]
@@ -371,7 +409,9 @@ pub(super) struct Identity {
     pub needs_attribution: bool,
     pub forked: bool,
     pub history_start: Option<u64>,
-    pub role: Option<String>,
+    pub role: Option<RoleInfo>,
+    /// End of `agent_path`: the task name its parent launched it with. Only joins the two, in memory.
+    pub task: Option<String>,
     /// Name of the working folder; the path itself is never kept.
     pub project: Option<String>,
     /// Who serves the model, as the header says.
@@ -403,6 +443,8 @@ pub(super) enum Event {
         id: String,
         turn: Option<String>,
         tool: Tool,
+        /// Only for `spawn_agent`.
+        spawn: Option<SpawnAsk>,
     },
     Output {
         id: String,
@@ -546,6 +588,7 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Option<Record>, ()> {
             }
             let mut parent = None;
             let mut role = None;
+            let mut task = None;
             let mut inconsistent = false;
             if let Some(Source {
                 subagent: Some(sub),
@@ -562,6 +605,11 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Option<Record>, ()> {
                         .or(meta.agent_role)
                         .as_deref()
                         .and_then(super::safe_role);
+                    task = spawn
+                        .agent_path
+                        .as_deref()
+                        .and_then(|path| path.rsplit('/').next())
+                        .and_then(task_name);
                 } else {
                     inconsistent = sub.other.is_some();
                 }
@@ -575,6 +623,7 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Option<Record>, ()> {
                 inconsistent,
                 history_start: meta.subagent_history_start_ordinal,
                 role,
+                task,
                 project: extras.cwd.as_deref().and_then(super::project::project_leaf),
                 model_via: extras.model_provider.as_deref().and_then(clean_model_via),
             }))
@@ -660,6 +709,9 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Option<Record>, ()> {
                     id,
                     turn,
                     tool: Tool::from_name(fields.name.as_deref()),
+                    spawn: (fields.name.as_deref() == Some("spawn_agent"))
+                        .then(|| spawn_ask(bytes))
+                        .flatten(),
                 }),
                 ToolKind::FunctionCallOutput | ToolKind::CustomToolCallOutput => {
                     id.map(|id| Event::Output { id, turn })
