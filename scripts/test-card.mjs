@@ -13,7 +13,7 @@
 // project.names, project.hidden, project.resize, project.tall, project.full (ADR 0038, `&proyecto=`), perm.first, perm.params,
 // perm.focus (what is approved was in sight; the last two leave PNGs in TEST_CARD_OUT, if it is given), perm.touch, perm.random (
 // the same by finger, and with random orders of events: TEST_CARD_SEEDS=1,2,3 picks them), perm.shift, perm.resize, perm.blur, perm.same,
-// perm.lines, perm.moves, perm.waits, perm.pick, perm.fit, perm.read (buttons that move by themselves, another window on top, one request that changes its state, and what does not fit in sight;
+// perm.lines, perm.moves, perm.waits, perm.pick, perm.fit, perm.read, perm.foot (buttons that move by themselves, another window on top, one request that changes its state, and what does not fit in sight;
 // `project.full` uses the GPU and writes its PNGs to target/qa-t9/, or TEST_CARD_OUT). TEST_CARD_GPU=1: GPU in every case.
 // Output: `CHECK <name> ok` or `FAIL <name>: <why>`; exit 1 if any fails.
 // Port: TEST_CARD_PORT (default 5173); it reuses a vite that answers there or starts one and stops it on exit. Playwright is resolved with
@@ -718,8 +718,8 @@ Object.assign(cases, {
       // most were launched by Main: said once, the exception says its own
       const tester = await flowCard(page, "software-test-engineer");
       expect(tester.note === "Claude · Los lanzó Main, salvo donde se aclara", `mayoría: ${tester.note}`);
-      expect(launcher(tester) === "-|-|Lo lanzó Engineer", `mayoría: ${JSON.stringify(tester.rows)}`);
-      expect(tester.rows.map((r) => r[1]).join() === "sonnet-5-5,haiku-4-5,haiku-4-5", `modelos: ${JSON.stringify(tester.rows)}`);
+      expect(launcher(tester) === "Lo lanzó Engineer|-|-", `mayoría: ${JSON.stringify(tester.rows)}`);
+      expect(tester.rows.map((r) => r[1]).join() === "haiku-4-5,sonnet-5-5,haiku-4-5", `modelos: ${JSON.stringify(tester.rows)}`);
       // a tie: nothing above, every line says who
       const tie = await flowCard(page, "software-architect");
       expect(tie.note === "Claude" && launcher(tie) === "Lo lanzó Main|Lo lanzó Engineer", `empate: ${tie.note} ${launcher(tie)}`);
@@ -730,12 +730,12 @@ Object.assign(cases, {
       const helper = await flowCard(page, "qa-tools:helper");
       expect(helper.note === "Claude" && launcher(helper) === "No sé quién lo lanzó", `desconocido: ${helper.note} ${launcher(helper)}`);
       expect(helper.rows[0][1] === "sin dato de modelo" && helper.more === "", `helper: ${JSON.stringify(helper)}`);
-      // more than 8: the note speaks only for the lines shown
+      // the ten of them: the note speaks for all
       const ext = await flowCard(page, "otro-plugin:tester");
       expect(ext.title === "Tester (otro-plugin)", `título: ${ext.title}`);
       expect(ext.rows.length === 10 && ext.more === "", `filas ${ext.rows.length}, «${ext.more}»`);
-      expect(ext.note === "Claude · A estos los lanzó Main, salvo donde se aclara", `más de 8: ${ext.note}`);
-      expect(launcher(ext) === "-|No sé quién lo lanzó|Lo lanzó un agente que ya no está|Lo lanzó Engineer|-|-|-|-", `excepciones: ${launcher(ext)}`);
+      expect(ext.note === "Claude · Los lanzó Main, salvo donde se aclara", `los diez: ${ext.note}`);
+      expect(launcher(ext) === "-|No sé quién lo lanzó|Lo lanzó un agente que ya no está|Lo lanzó Engineer|-|-|-|-|-|-", `excepciones: ${launcher(ext)}`);
       expect(ext.rows[0][1] === "sin dato de modelo (pidió haiku)" && ext.rows[1][1] === "deepseek-chat", `modelos: ${ext.rows[0][1]} / ${ext.rows[1][1]}`);
       const times = ext.rows.map((r) => r[0].slice(0, 5));
       expect(times.join() === [...times].sort().reverse().join(), `orden: ${times}`);
@@ -745,8 +745,8 @@ Object.assign(cases, {
         expect(!/fl-|role:/.test(c.text), `un id en la ficha de ${c.title}`);
       }
       // one line without a title, two with it, and one more for the exception
-      expect(tester.heights[1] <= 18 && tester.heights[0] > tester.heights[1], `renglones de Test engineer: ${tester.heights}`);
-      expect(tester.heights[2] > tester.heights[0], `la excepción va debajo de su agente: ${tester.heights}`);
+      expect(tester.heights[2] <= 22 && tester.heights[1] > tester.heights[2], `renglones de Test engineer: ${tester.heights}`);
+      expect(tester.heights[0] > tester.heights[1], `la excepción va debajo de su agente: ${tester.heights}`);
       await page.evaluate(() => window.__aoCard.open("main"));
       await page.clock.runFor(300);
       expect(await page.evaluate(() => document.querySelector(".voxel-card__agents").closest(".voxel-card__sec").offsetHeight === 0), "Main muestra la lista");
@@ -807,7 +807,7 @@ Object.assign(cases, {
       expect(bare.title === "Claude (agente)" && JSON.stringify(bare.tasks) === "[null]", `sin título: ${bare.title}`);
       // «test engineer» only says the name again
       const testers = await flowCard(page, "software-test-engineer");
-      expect(JSON.stringify(testers.tasks) === JSON.stringify(["Romper el recorte de nombres", null, "Probar la ficha en 900x600"]), `testers: ${JSON.stringify(testers.tasks)}`);
+      expect(JSON.stringify(testers.tasks) === JSON.stringify(["Probar la ficha en 900x600", "Romper el recorte de nombres", null]), `testers: ${JSON.stringify(testers.tasks)}`);
       const ext = await flowCard(page, "otro-plugin:tester");
       expect(ext.tasks[5] === null && ext.tasks[6] === "Revisar el módulo 4", `ajenos: ${JSON.stringify(ext.tasks)}`);
       expect([...ext.tasks[4]].length === 40 && ext.tasks[4].includes("…"), `título largo: ${ext.tasks[4]}`);
@@ -889,6 +889,106 @@ Object.assign(cases, {
       });
       expect(box.wide <= 0 && box.right <= 900 && box.bottom <= 600 && box.body >= 100, `ficha: ${JSON.stringify(box)}`);
     } finally { await context.close(); }
+  },
+  async "e2.persons"(browser) {
+    // AC13, AC17: every agent of the role has its row, and what follows the list stays at hand
+    for (const [n, size] of [[5, [900, 600]], [30, [900, 600]], [30, [1280, 800]]]) {
+      const { context, page, errors } = await open(browser, { query: `&qa-ambient=0&personas=${n}`, finishScript: true, size });
+      const where = `${n} en ${size.join("x")}`;
+      try {
+        const c = await flowCard(page, "software-engineer");
+        expect(c.title === "Engineer" && c.rows.length === n && c.more === "", `${where}: ${c.title}, ${c.rows.length} filas, «${c.more}»`);
+        const out = await page.evaluate(() => {
+          const card = document.querySelector(".voxel-card"), list = card.querySelector(".voxel-card__persons"), r = card.getBoundingClientRect();
+          return {
+            marks: [...list.children].map((e) => e.dataset.mark), scrolls: list.scrollHeight > list.clientHeight + 1, share: list.clientHeight / innerHeight,
+            // without a second scroll to see the end of the list
+            inside: r.top >= 0 && r.bottom <= innerHeight && list.getBoundingClientRect().bottom <= card.querySelector(".voxel-card__body").getBoundingClientRect().bottom, marked: list.querySelectorAll('[aria-selected="true"]').length, ids: /ps-0|coder1/.test(card.outerHTML),
+          };
+        });
+        const count = (mark) => out.marks.filter((m) => m === mark).length;
+        expect(out.marks.join() === [...Array(count("work")).fill("work"), ...Array(count("wait")).fill("wait"), ...Array(count("done")).fill("done")].join(), `${where}: orden ${out.marks}`);
+        const words = [[count("work"), "trabaja", "trabajan"], [count("wait"), "en espera", "en espera"], [count("done"), "terminó", "terminaron"]].filter(([k]) => k).map(([k, one, many]) => `${k} ${k === 1 ? one : many}`).join(", ");
+        expect(c.meta.startsWith(`${n} agentes: ${words} · `), `${where}: ${c.meta}`);
+        expect(out.inside && c.wide <= 0 && out.share <= 0.41 && out.scrolls === (n > 5) && !out.marked && !out.ids, `${where}: ${JSON.stringify(out)}`);
+        for (const mark of ["work", "wait", "done"]) {
+          const times = c.rows.filter((_, i) => out.marks[i] === mark).map((r) => r[0].slice(0, 5));
+          expect(times.join() === [...times].sort().reverse().join(), `${where}: ${mark} ${times}`);
+        }
+        privacy(c);
+        expect(!errors.length, errors.join("; "));
+      } finally { await context.close(); }
+    }
+  },
+  async "e2.person"(browser) {
+    // AC19: the picked one is marked and in sight, and stays so while the data changes; from the card, by mouse and by key
+    const { context, page, errors } = await open(browser, { query: "&qa-ambient=0&personas=30", finishScript: true, size: [900, 600] });
+    const look = () => page.evaluate(() => {
+      const list = document.querySelector(".voxel-card__persons"), on = [...list.querySelectorAll('[aria-selected="true"]')], box = list.getBoundingClientRect();
+      const r = on[0]?.getBoundingClientRect();
+      return {
+        n: on.length, at: on[0] ? [...list.children].indexOf(on[0]) : -1, title: on[0]?.querySelector(".voxel-card__agent-title")?.textContent ?? null,
+        seen: !!r && r.top >= box.top - 1 && r.bottom <= box.bottom + 1, said: list.getAttribute("aria-activedescendant") === (on[0]?.id ?? null), focus: document.activeElement === list,
+      };
+    });
+    const is = async (when, want) => {
+      const o = await look();
+      expect(o.n === (want.at === -1 ? 0 : 1) && o.said && (want.at === -1 || o.seen) && Object.entries(want).every(([k, v]) => o[k] === v), `${when}: ${JSON.stringify(o)}`);
+    };
+    try {
+      // as the union with the scene opens it (main.ts passes no person yet): the same class, the same data
+      const last = await page.evaluate(async () => {
+        const [{ IslandCard }, { islandCard }, { getSnapshot }] = await Promise.all(["island-card", "view-models", "ipc"].map((f) => import(`/src/${f}.ts`)));
+        const s = structuredClone((await getSnapshot()).sessions.find((x) => x.id === "fx-islas"));
+        const root = document.getElementById("island-card"), card = new IslandCard(root, () => new Promise(() => {}));
+        const model = () => islandCard(s, "role:software-engineer", Date.now());
+        const m = model(), id = m.agents.at(-1).id;
+        window.__e2 = {
+          open: (at) => card.open(model(), at === null ? null : model().agents[at].id),
+          wake: () => { Object.assign(s.agents.find((a) => a.id === id), { activity: "writing", startedAt: Date.now() }); card.update(model()); },
+          leave: () => { s.agents = s.agents.filter((a) => a.id !== id); card.update(model()); },
+        };
+        card.open(m, id);
+        return m.agents.at(-1).task;
+      });
+      await is("abierta en la última", { at: 29, title: last });
+      await page.evaluate(() => window.__e2.open(3));
+      await is("otra persona de la misma isla", { at: 3 });
+      await page.evaluate(() => window.__e2.open(null));
+      await is("la isla, sin persona", { at: -1 });
+      await page.evaluate(() => { window.__e2.open(29); window.__e2.wake(); document.querySelector(".voxel-card__persons").scrollTop = 0; });
+      await is("volvió a trabajar y subió", { at: 0, title: last });
+      await page.evaluate(() => window.__e2.leave());
+      await is("se fue", { at: -1 });
+      // the card of the app
+      await page.evaluate(() => document.getElementById("island-card").replaceChildren());
+      await flowCard(page, "software-engineer");
+      await page.locator(".voxel-card__agent").nth(2).click();
+      await is("clic", { at: 2 });
+      await page.focus(".voxel-card__close");
+      await page.keyboard.press("Tab");
+      await is("Tab", { focus: true, at: 2 });
+      for (const [key, at] of [["ArrowDown", 3], ["ArrowUp", 2], ["End", 29], ["ArrowDown", 29], ["ArrowUp", 28], ["Home", 0], ["ArrowUp", 0]]) {
+        await page.keyboard.press(key);
+        await is(key, { at, focus: true });
+      }
+      await page.keyboard.press("Escape");
+      expect(await page.evaluate(() => !document.querySelector(".voxel-card")), "Escape no cierra la ficha");
+      expect(!errors.length, errors.join("; "));
+    } finally { await context.close(); }
+  },
+  async "e2.codex"(browser) {
+    // AC21: a tool that does not inform messages says so on the card of its agents
+    for (const [query, id, note] of [["&flujo=1", "role:software-engineer", null], ["&tarea=relevo", null, "Codex no informa los mensajes entre agentes."]]) {
+      const { context, page } = await open(browser, { query: `&qa-ambient=0${query}`, finishScript: id !== null });
+      try {
+        const at = id ?? (await page.evaluate(() => window.__ao.world().islands.find((i) => i.agentId.startsWith("role:"))?.agentId));
+        expect(at, `${query}: ninguna isla de rol en el medio`);
+        await page.evaluate((i) => window.__aoCard.open(i), at);
+        const said = await page.evaluate(() => [...document.querySelectorAll(".voxel-card__note:not([hidden])")].map((e) => e.textContent).find((x) => x.includes("mensajes")) ?? null);
+        expect(said === note, `${query}: ${said}`);
+      } finally { await context.close(); }
+    }
   },
   async "p6.relay"(browser) {
     // AC18: Codex works alone and Claude goes on: no trip, nothing moves, and everything says who has it
@@ -2165,6 +2265,52 @@ Object.assign(cases, {
         expect(!errors.length, errors.join("; "));
       } finally { await context.close(); }
     }
+  },
+  async "perm.foot"(browser) {
+    // the buttons stay at the foot whatever is scrolled: when that foot itself moves they wait their 700 ms, read or not
+    const { context, page, errors } = await projectPage(browser, "lista", { size: [900, 600] });
+    const sent = async () => (await sentOf(page, "control_decide")).length;
+    const approve = "[data-fid^='perm-approve:']";
+    const top = () => page.evaluate((s) => Math.round(document.querySelector(s).getBoundingClientRect().top), approve);
+    const press = async () => { const r = await page.locator(approve).boundingBox(); await page.mouse.click(r.x + r.width / 2, r.y + r.height / 2); await page.clock.runFor(20); };
+    const style = (css) => page.evaluate((c) => {
+      document.getElementById("foot")?.remove();
+      document.head.append(Object.assign(document.createElement("style"), { id: "foot", textContent: c }));
+    }, css);
+    const scroll = (by) => page.evaluate((n) => { document.querySelector(".voxel-dialog--wait").scrollTop += n; }, by);
+    const MOVES = {
+      "crece el pie": () => style(".voxel-dialog--wait .wfoot { padding-bottom: 40px !important; }"),
+      "vuelve a su alto": () => style(""),
+      "crece el pie mientras se desplaza": async () => { await scroll(-60); await style(".voxel-dialog--wait .wfoot { padding-bottom: 40px !important; }"); },
+      "vuelve mientras se desplaza": async () => { await scroll(-60); await style(""); },
+      "cambia la ventana": () => page.setViewportSize({ width: 900, height: 640 }),
+    };
+    try {
+      await openStill(page);
+      let n = 0;
+      for (const [name, move] of Object.entries(MOVES)) {
+        await page.evaluate(([id, c]) => window.__aoHold("fx-flechas", id, c), [`h${++n}`, Array.from({ length: 30 }, (_, i) => `echo ${i}`).join("\n")]);
+        await page.clock.runFor(1000);
+        await scroll(9000);
+        await sleep(120);
+        await page.clock.runFor(1000);
+        const was = await top(), before = await sent();
+        await move();
+        await sleep(150); // sizes are of the browser, not of the clock
+        expect(Math.abs((await top()) - was) > 2, `${name}: el botón no se corrió, el caso no prueba nada`);
+        await press();
+        expect((await sent()) === before, `${name}: aprobó recién corrido`);
+        await page.clock.runFor(600);
+        await press();
+        expect((await sent()) === before, `${name}: aprobó antes de los 700 ms`);
+        await page.clock.runFor(200);
+        await press();
+        expect((await sent()) === before + 1, `${name}: pasado el tiempo no se pudo aprobar`);
+        await page.evaluate(() => window.__aoHolds([]));
+      }
+      expect(!errors.length, errors.join("; "));
+      return `${n} corrimientos del pie`;
+    } finally { await context.close(); }
   },
   async "perm.pick"(browser) {
     // choosing an answer changes the text next to the buttons and moves them: that was the user, and sending it at once works

@@ -391,7 +391,7 @@ function stateOf(s: SessionView, mark: Mark, activity: Activity): Pick<IslandMod
 
 /** The sign joins it after the time, so a tool without tokens says so instead of showing a zero. */
 function tokensOf(s: SessionView, tenths: number): string {
-  return informs(s, "tokens") ? `${tokensShort(tenths / 10)} tokens` : "sin dato de tokens";
+  return informs(s, "tokens") ? `${tokensShort(tenths / 10)} tokens` : NO_TOKENS;
 }
 
 function agentOf(s: SessionView, id: string | null | undefined): AgentView | undefined {
@@ -416,14 +416,23 @@ function personOf(s: SessionView, a: AgentView, others: readonly string[]): Pers
 const UNREAD_TIME = "sin leer";
 const UNREAD_TOKENS = "sin datos";
 
+/** What it says instead of the tokens of a tool, or of an agent, that does not tell them. */
+const NO_TOKENS = "sin dato de tokens";
+
+/** A finished agent without a token count: the core marks it partial. */
+const uncounted = (s: SessionView, a: AgentView): boolean => a.activity === "done" && informs(s, "tokens") && a.tokens.partial && !a.countedTenths;
+
+/**
+ * Whether the core can leave agents of this tool unread: only of one that also informs its story, which it takes from
+ * the file of each agent. The others (Codex) come read, and what is missing of them is only their count.
+ */
+const mayBeUnread = (s: SessionView): boolean => informs(s, "story");
+
 /**
  * An agent the core never read: finished, partial and with nothing counted. Its model may be known all the same, from
- * the end of its file. The core leaves unread only finished ones, and Codex marks `partial` while it has no total yet.
- * One read in part has tokens and keeps them.
+ * the end of its file. The core leaves unread only finished ones. One read in part has tokens and keeps them.
  */
-function unread(s: SessionView, a: AgentView): boolean {
-  return a.activity === "done" && informs(s, "tokens") && a.tokens.partial && !a.countedTenths;
-}
+const unread = (s: SessionView, a: AgentView): boolean => mayBeUnread(s) && uncounted(s, a);
 
 /** An agent read in part: it has more tokens than the counted ones, also while it works. */
 const countsShort = (s: SessionView, a: AgentView): boolean => informs(s, "tokens") && a.tokens.partial && !!a.countedTenths;
@@ -453,7 +462,7 @@ function islandOf(s: SessionView, a: AgentView, now: number): IslandModel {
     name: agentName(a, toolLabel(s)),
     ...stateOf(s, markOf(a.activity), a.activity),
     timeText: lost ? UNREAD_TIME : part ? partTime : clock(end - roundStart(a)),
-    tokensText: lost ? UNREAD_TOKENS : countsShort(s, a) ? atLeast(tokens) : tokens,
+    tokensText: lost ? UNREAD_TOKENS : uncounted(s, a) ? NO_TOKENS : countsShort(s, a) ? atLeast(tokens) : tokens,
     startedAt: a.startedAt,
     team: a.id === "main" ? null : (a.role.team ?? "general"),
     people: [personOf(s, a, [])],
@@ -544,10 +553,10 @@ function roleIsland(s: SessionView, key: string, group: AgentView[], rt: RoleTot
     if (worked >= 60_000) timeText = atLeast(timeText);
     else if (mark !== "work") {
       if (part.length > 0) timeText = startedText(Math.min(...part.map((a) => a.startedAt)), now);
-      else if (worked === 0 && tenths === 0) timeText = UNREAD_TIME; // nothing of the role was read
+      else if (worked === 0 && tenths === 0 && mayBeUnread(s)) timeText = UNREAD_TIME; // nothing of the role was read
     }
-    tokensText = tenths > 0 ? atLeast(tokensText) : UNREAD_TOKENS;
-  } else if (group.some((a) => countsShort(s, a))) tokensText = atLeast(tokensText);
+    tokensText = tenths > 0 ? atLeast(tokensText) : mayBeUnread(s) ? UNREAD_TOKENS : NO_TOKENS;
+  } else if (group.some((a) => countsShort(s, a) || uncounted(s, a))) tokensText = tenths > 0 ? atLeast(tokensText) : NO_TOKENS;
   return {
     agentId: `role:${key}`,
     parentId: islandIdOf(s, rep.parentId ?? "main"),

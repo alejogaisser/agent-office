@@ -776,6 +776,28 @@ try {
     }
   });
 
+  // a finished one of Codex without a total was read: what is missing is its count, with a model or without it
+  check("unread-codex-done", () => {
+    const codex = (agents, roleTotals) => session(agents, { tool: CODEX, roleTotals });
+    for (const model of [null, "gpt-6.1-sol"]) {
+      const one = unreadAgent("t1", { model, lastActivityAt: NOW - 20 * MIN });
+      const more = model ? `\n${model}` : "";
+      for (const totals of [undefined, [short(1, 10 * MIN, 0)]]) {
+        const s = codex([one], totals);
+        eq(said(sub(worldModel(s, NOW), "tester")), `10 m | sin dato de tokens${more}`);
+        const card = islandCard(s, `role:${ROLES.tester.key}`, NOW);
+        eq(said(card), `10 m | sin dato de tokens${more}`);
+        eq(card.agents[0].head, `${hhmmOf(NOW - 30 * MIN)} · Terminó`);
+      }
+    }
+    // beside one that did tell its tokens, the sum falls short; and with some that left the list nothing says «sin leer»
+    const told = read("t2", { countedTenths: 20_000, startedAt: NOW - 9 * MIN, lastActivityAt: NOW - 4 * MIN });
+    eq(said(sub(worldModel(codex([unreadAgent("t1"), told]), NOW), "tester")), "5 m | al menos 2k tokens\nopus-5-5");
+    ok(!JSON.stringify(worldModel(codex([unreadAgent("t1")], [short(3, 0, 0)]), NOW)).includes("sin leer"), "with some that left");
+    const main = agent("main", "main", { countedTenths: 0, tokens: { partial: true }, startedAt: NOW - 9 * MIN, lastActivityAt: NOW - 4 * MIN });
+    eq(said(worldModel(session([], { agents: [main], tool: CODEX }), NOW).main), "5 m | sin dato de tokens");
+  });
+
   check("unread-some", () => {
     // one read and one not: the sums stay, said as short
     const both = [read("t1", { countedTenths: 120_000, startedAt: NOW - 20 * MIN, lastActivityAt: NOW - 3 * MIN }), unreadAgent("t2")];

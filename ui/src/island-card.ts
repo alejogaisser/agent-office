@@ -97,6 +97,7 @@ export class IslandCard {
   private person: string | null = null;
   /** The row of each agent and what it shows: only the ones that change are built again. */
   private rows = new Map<string, { sig: string; row: HTMLElement }>();
+  private rowsSig = "";
   private readonly t: CardTimings = { openMs: [], updateMs: [], promptMs: [], arriveMs: [] };
 
   private box: HTMLElement | null = null;
@@ -235,6 +236,7 @@ export class IslandCard {
 
   private build(): void {
     this.rows.clear();
+    this.rowsSig = "";
     const mark = el("span", "voxel-card__mark");
     mark.setAttribute("aria-hidden", "true");
     const title = el("h2", "voxel-card__title");
@@ -351,8 +353,8 @@ export class IslandCard {
     p.agentsSec.hidden = m.agents.length === 0;
     setText(p.agentsNote, m.agentsNote);
     const sig = JSON.stringify(m.agents);
-    if (p.agents.dataset.sig !== sig) {
-      p.agents.dataset.sig = sig;
+    if (this.rowsSig !== sig) {
+      this.rowsSig = sig;
       const before = this.rows;
       this.rows = new Map(m.agents.map((a, i) => {
         const sig = JSON.stringify(a);

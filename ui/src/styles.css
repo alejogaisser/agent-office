@@ -758,12 +758,12 @@ body:has(.voxel-canvas) dialog.odialog .oactions::before {
 
 /* The agents of a role: its title over time, state and model and, when it is not the common one, who launched it (ADR 0040). */
 .voxel-card__agents { display: grid; gap: var(--space-1); margin: 0; padding: 0; list-style: none; }
-/* All the agents of the role: past a few of them the list scrolls by itself, so what follows stays at hand. */
-.voxel-card__persons { position: relative; max-height: 40vh; overflow-y: auto; }
+/* All the agents of the role: past a few of them the list scrolls by itself, so what follows stays at hand; in the lowest window it is shorter, to be whole inside of the card. */
+.voxel-card__persons { position: relative; max-height: min(40vh, 100vh - 410px); overflow-y: auto; padding: 3px; }
 .voxel-card__persons:focus-visible { outline-offset: -2px; }
-.voxel-card__persons > .voxel-card__agent { padding: 2px 6px; border-left: 3px solid transparent; }
+.voxel-card__persons > .voxel-card__agent { padding: 2px 6px 2px 9px; }
 .voxel-card__persons > .voxel-card__agent:hover { background: var(--surface-2); }
-.voxel-card__persons > .voxel-card__agent[aria-selected="true"] { border-left-color: var(--focus); background: var(--surface-2); }
+.voxel-card__persons > .voxel-card__agent[aria-selected="true"] { background: var(--surface-2); box-shadow: inset 0 0 0 1px var(--text), inset 4px 0 0 var(--text); }
 .voxel-card__agent { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 6px; font-size: var(--fs-label); }
 .voxel-card__agent-title,
 .voxel-card__launcher { display: block; }
