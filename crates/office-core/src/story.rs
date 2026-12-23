@@ -128,8 +128,8 @@ impl StoryLog {
 
     /// Turns the staged events into entries: sorted by time (ties keep arrival order), numbered, bounded.
     /// `resolve` maps a launching `tool_use_id` to (subagent id, its start), to fix reports that arrived
-    /// before their subagent's transcript was known.
-    pub fn commit(&mut self, resolve: &dyn Fn(&str) -> Option<(String, i64)>) {
+    /// before their subagent's transcript was known. No start when how long it worked is not known.
+    pub fn commit(&mut self, resolve: &dyn Fn(&str) -> Option<(String, Option<i64>)>) {
         if self.staged.is_empty() {
             return;
         }
@@ -147,7 +147,7 @@ impl StoryLog {
                                 *from_agent_id = agent;
                             }
                             if worked_ms.is_none() {
-                                *worked_ms = Some((s.at - started).max(0));
+                                *worked_ms = started.map(|started| (s.at - started).max(0));
                             }
                         }
                         _ => {}

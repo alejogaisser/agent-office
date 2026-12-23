@@ -340,9 +340,13 @@ fn done_parse_respects_byte_budget() {
     for i in 1..6 {
         let a = agent(&s, &format!("a{i}"));
         assert!(a.tokens.partial, "only its end was read");
-        assert!(a.started_at >= start(i) && a.started_at < a.last_activity_at, "a time of its own transcript");
+        assert_eq!(a.started_at, start(i), "first timestamp of the file");
         assert_eq!(a.activity, Activity::Done);
     }
+    // the short one adds its 3 minutes; the long ones, only from the first line that was read of each
+    let unread = 60 - (long[0] / size) as i64;
+    let rt = s.role_totals.iter().find(|r| r.key == ARCH).expect("role total");
+    assert_eq!(rt.done_worked_ms, 3 * MIN + 5 * (3 * MIN - unread * 1_000));
 
     // with budget to spare, no file goes over its own limit
     let (o, _) = scan(&env, |c| {

@@ -400,3 +400,91 @@ fn a_resumed_sub_that_never_answers_does_not_keep_the_session_working() {
     assert_eq!(s.agents.iter().find(|a| a.id == "old").unwrap().activity, Activity::Sleeping);
     assert_eq!(s.status, office_core::SessionStatus::Waiting);
 }
+
+/// The recent ones, already read, take places too: the bytes go first to the old ones that will be shown.
+#[test]
+fn the_bytes_go_first_to_the_ones_that_are_shown() {
+    let real = now_ms();
+    let env = Env::new(real);
+    let size = 60 * KIB;
+    // with one place free, one old one is shown; with none, no one; and what is left over goes to the archived ones
+    let counted = |recent: i64, keep: u32| {
+        for i in 0..3 {
+            let end = real - 5 * MIN - i * MIN;
+            let path = env.sub_path(&format!("recent{i}"));
+            if i < recent {
+                env.sub(&format!("recent{i}"), CODER, 2 * KIB, &[(end - MIN, end)]);
+            } else if path.exists() {
+                std::fs::remove_file(path).unwrap();
+            }
+        }
+        let s = env.scan(real, 16 * KIB, keep);
+        assert_eq!(unread(&s), Vec::<&str>::new(), "shown, but never read");
+        let old = s.agents.iter().find(|a| a.id == "old0").map(|a| a.counted_tenths);
+        (old, s.role_totals.iter().find(|r| r.key == REVIEWER).unwrap().counted_tenths)
+    };
+    for i in 0..8 {
+        old_with_steps(&env, &format!("old{i}"), size, real - (2 + i) * HOUR);
+    }
+    let (alone, _) = counted(0, 1);
+    let (shared, _) = counted(0, 8);
+    assert!(shared.unwrap() < alone.unwrap(), "eight places share the bytes");
+    let (first, all) = counted(3, 4);
+    assert_eq!(first, alone, "the only one shown is read up to its limit");
+    assert!(all > first.unwrap(), "and the rest of the bytes is used");
+    assert_eq!(counted(3, 3).0, None);
+}
+
+/// A finished subagent with 10 tokens in each line, so its tokens tell how much of it was read.
+fn old_with_steps(env: &Env, id: &str, size: usize, end: i64) {
+    env.sub(id, REVIEWER, 0, &[(end - HOUR, end)]);
+    let mut text = prompt(end - HOUR) + "\n";
+    for n in 0.. {
+        let step = json!({"type":"assistant","timestamp":iso(end - MIN),"message":{"id":format!("m_{n:05}"),"model":MODEL,
+            "stop_reason":"tool_use","usage":{"input_tokens":6,"output_tokens":4},"content":[]}});
+        text += &format!("{step}\n");
+        if text.len() > size {
+            break;
+        }
+    }
+    std::fs::write(env.sub_path(id), text + &answer(end, "m_end") + "\n").unwrap();
+    set_mtime(&env.sub_path(id), end);
+}
+
+/// One that was read in part has its real start, and its report does not say a time that is not the whole one.
+#[test]
+fn a_sub_read_in_part_has_its_real_start_and_no_worked_time_in_its_report() {
+    let real = now_ms();
+    let env = Env::new(real);
+    let end = real - 2 * HOUR;
+    let handback = json!({"type":"assistant","timestamp":iso(end),"message":{"id":"m_h","model":MODEL,"stop_reason":"tool_use",
+        "content":[{"type":"tool_use","id":"tu_h","name":"SubagentHandback","input":{"message":"listo"}}]}});
+    for (id, size) in [("long", 60 * KIB), ("short", 2 * KIB)] {
+        old_with_steps(&env, id, size, end - 1_000);
+        let text = std::fs::read_to_string(env.sub_path(id)).unwrap();
+        let kept: Vec<&str> = text.lines().collect();
+        // the report goes in place of the answer that closed it
+        let text = format!("{}\n{handback}\n", kept[..kept.len() - 1].join("\n"));
+        std::fs::write(env.sub_path(id), text).unwrap();
+        set_mtime(&env.sub_path(id), end);
+    }
+    let office = env.office(real, 16 * KIB, 8);
+    let s = session(&office);
+    let start = end - 1_000 - HOUR;
+    for id in ["long", "short"] {
+        let a = s.agents.iter().find(|a| a.id == id).unwrap();
+        assert_eq!((a.started_at, a.tokens.partial), (start, id == "long"), "{id}");
+    }
+    let worked = |id: &str| {
+        let story = office.story("s1").unwrap();
+        story.entries.iter().find_map(|e| match &e.kind {
+            office_core::story::StoryKind::Handback { from_agent_id, worked_ms, .. } if from_agent_id == id => Some(*worked_ms),
+            _ => None,
+        })
+    };
+    assert_eq!(worked("short"), Some(Some(end - start)));
+    assert_eq!(worked("long"), Some(None), "it reported, but nobody knows how long it worked");
+    // the hour before the part that was read is not its time
+    let role = s.role_totals.iter().find(|r| r.key == REVIEWER).unwrap();
+    assert_eq!(role.done_worked_ms, (end - start) + (MIN + 1_000));
+}
