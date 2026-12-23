@@ -224,8 +224,11 @@ function candidateTest(islands: Map<string, Island>, model: IslandModel, recipe:
 
 type Test = ReturnType<typeof candidateTest>;
 
-/** The search of always: a heading fan and a growing distance; after ATTEMPT_CAP tries the bridges stop being checked. */
-function search(origin: Vector3, angle: number, distance: number, test: Test): Vector3 {
+/**
+ * The search of always: a heading fan and a growing distance; after ATTEMPT_CAP tries the bridges stop being checked.
+ * `crowded`: with the hub of the relay and that of the games, side by side, it first looks at more headings and farther.
+ */
+function search(origin: Vector3, angle: number, distance: number, test: Test, crowded = false): Vector3 {
   for (let attempt = 0; ; attempt++) {
     const heading = angle + (attempt % 7 === 0 ? 0 : (attempt % 2 ? 1 : -1) * Math.ceil((attempt % 7) / 2) * 0.19);
     const headingVector = new Vector3(Math.cos(heading), 0, Math.sin(heading));
@@ -236,8 +239,8 @@ function search(origin: Vector3, angle: number, distance: number, test: Test): V
     if (point.length() <= origin.length() + 14) continue;
     if (attempt === ATTEMPT_CAP) {
       // before giving up a bridge check: every heading around the origin at growing distances
-      for (let ring = 0; ring < 9; ring++) for (let turn = 0; turn <= 10; turn++) for (const sign of turn === 0 ? [1] : [1, -1]) {
-        const around = angle + sign * turn * Math.PI / 10;
+      for (const [rings, turns] of crowded ? [[9, 10], [24, 24]] : [[9, 10]]) for (let ring = 0; ring < rings; ring++) for (let turn = 0; turn <= turns; turn++) for (const sign of turn === 0 ? [1] : [1, -1]) {
+        const around = angle + sign * turn * Math.PI / turns;
         const spot = new Vector3(Math.round(origin.x + Math.cos(around) * (distance + ring * 10)), 0,
           Math.round(origin.z + Math.sin(around) * (distance + ring * 10)));
         if (test(spot, true)) return spot;
@@ -353,7 +356,7 @@ function branchPosition(islands: Map<string, Island>, model: IslandModel, recipe
   const siblingCount = [...islands.values()].filter((island) => island.model.parentId === model.parentId).length;
   const angle = Math.atan2(origin.z - from.z, origin.x - from.x) + (siblingCount % 2 ? 0.77 : -1.05);
   const distance = Math.ceil(support(parent.recipe, unit(angle)) + support(recipe, unit(angle)) + GAP.link) + 1 + 18 * Math.floor(siblingCount / 2);
-  return { center: search(origin, angle, distance, candidateTest(islands, model, recipe, parent)), anchor: parent.model.agentId };
+  return { center: search(origin, angle, distance, candidateTest(islands, model, recipe, parent), [RELAY_HUB, SHARED_WITH[RELAY_HUB]].every((team) => islands.has(hubId(team)))), anchor: parent.model.agentId };
 }
 
 /** The island a bridge to `model` starts from: Main for a hub, its team's hub for a direct child, its parent for the rest. */

@@ -15,8 +15,8 @@ import { hash01 } from "./voxel-motion";
 
 type Ground = Pick<MeshedRecipe, "blocks" | "solid" | "top">;
 
-/** Where a person stands and sits, and where it looks. */
-export interface Place extends Cell { heading: number }
+/** Where a person stands and sits, and where it looks. `roof`: up on a building. */
+export interface Place extends Cell { heading: number; roof: boolean }
 
 /** Towards the camera of the overview, on the ground and per block travelled on it (OVERVIEW_DIRECTION). */
 const FRONT = { x: 0.615, z: 0.788, rise: 0.528 };
@@ -39,6 +39,8 @@ const ZONE_PAUSE: [number, number] = [1, 1];
 /** Cells a stretch of ground needs to count as room to walk, and the most places of an island (the core sends 200 agents). */
 const ROOM = 12;
 const MOST_PLACES = 200;
+/** The ground is what is at most this much over the level of the island, and what one can walk up to from there: a hill, not a roof. */
+const LEDGE = 2;
 
 /** Tops nobody stands on: plants, liquids and thin things. */
 const NO_TOP: ReadonlySet<VoxelKind> = new Set<VoxelKind>([
@@ -95,9 +97,9 @@ export function topAt(recipe: Ground, x: number, z: number): number {
 const placeCache = new WeakMap<object, Layout>();
 
 /**
- * The places of an island, the first persons first: the ground with room to walk that shows from the front and from both
- * sides of it, then what shows only from the front, then other tops of earth, stone or wood that show, both from the middle outwards, far apart first and nobody in front of
- * another; then the same closer together, down to 2 blocks; then what does not show.
+ * The places of an island, the first persons first: the ground that shows from the front and from both sides of it, then
+ * what shows only from the front, both from the middle outwards, far apart first and nobody in front of another; then the
+ * same closer together, down to 2 blocks; then the ground that does not show. Up on a building, only past all that.
  */
 export const peoplePlaces = (recipe: Ground): Place[] => layOut(recipe).places;
 
@@ -107,7 +109,7 @@ function layOut(recipe: Ground): Layout {
   const { cells } = agentSpots(recipe);
   const heights = columns(recipe), free = tops(recipe, heights);
   const height = (x: number, z: number) => heights[slot(x, z)] ?? -Infinity;
-  const seen = (cell: Cell, turn = 0): boolean => {
+  const seen = (cell: Cell, turn = 0, most = 1): boolean => {
     const toX = FRONT.x * Math.cos(turn) - FRONT.z * Math.sin(turn), toZ = FRONT.x * Math.sin(turn) + FRONT.z * Math.cos(turn);
     let hidden = 0;
     for (const h of BODY) {
@@ -120,14 +122,18 @@ function layOut(recipe: Ground): Layout {
         }
       }
     }
-    return hidden < 2;
+    return hidden <= most;
   };
   const front = (cell: Cell) => cell.x * FRONT.x + cell.z * FRONT.z;
   const ground = new Map<string, Cell>([...free].filter(([, top]) => top.natural));
   for (const [key, cell] of cells) ground.set(key, cell);
   // Room to walk: ground, not a roof, in a stretch of ROOM cells or more.
   const roomy = new Set<string>(), looked = new Set<string>();
-  const deep = new Map([...ground].filter(([key]) => cells.has(key) || free.get(key)!.deep));
+  const solid = new Map([...ground].filter(([key]) => cells.has(key) || free.get(key)!.deep));
+  const level = [...solid.values()].map(({ y }) => y).sort((a, b) => a - b)[solid.size >> 1] ?? Infinity;
+  const roof = ({ y }: Cell) => y > level + LEDGE;
+  const deep = new Map<string, Cell>();
+  for (const [key, cell] of solid) if (!deep.has(key) && !roof(cell)) for (const [k, c] of reachable(solid, cell)) deep.set(k, c);
   for (const [key, cell] of deep) {
     if (looked.has(key)) continue;
     const stretch = [...reachable(deep, cell).keys()];
@@ -136,10 +142,16 @@ function layOut(recipe: Ground): Layout {
       if (stretch.length >= ROOM) roomy.add(one);
     }
   }
-  const passes: Cell[][] = [[], [], [], [], []], sight = new Set<string>();
+  // ground that shows from everywhere, from the front, ledges that show, ground that does not, and up on the buildings
+  const passes: Cell[][] = [[], [], [], [], [], []], sight = new Set<string>(), roofs = new Set<Cell>();
   for (const [key, cell] of new Map<string, Cell>([...free, ...ground])) {
     if (seen(cell)) sight.add(key);
-    passes[roomy.has(key) ? sight.has(key) ? ASIDE.every((turn) => seen(cell, turn)) ? 0 : 1 : 3 : sight.has(key) && ground.has(key) ? 2 : 4].push(cell);
+    if (roomy.has(key)) passes[!sight.has(key) ? 3 : seen(cell, 0, 0) && ASIDE.every((turn) => seen(cell, turn, 0)) ? 0 : 1].push(cell);
+    else if (deep.has(key) || !roof(cell)) passes[sight.has(key) ? 2 : 3].push(cell);
+    else {
+      roofs.add(cell);
+      passes[sight.has(key) && ground.has(key) ? 4 : 5].push(cell);
+    }
   }
   // from the middle of what shows, in depth as much as sideways: the edge comes last
   const shown = passes[0].length + passes[1].length ? [...passes[0], ...passes[1]] : [...ground.values()];
@@ -159,15 +171,13 @@ function layOut(recipe: Ground): Layout {
     for (const cell of list) {
       if (places.length >= MOST_PLACES) return;
       if (places.some((p) => Math.hypot(p.x - cell.x, p.z - cell.z) < apart - 1e-6 || (clear && inFront(p, cell)))) continue;
-      places.push({ x: cell.x, z: cell.z, y: cell.y, heading: heading(cell) });
+      places.push({ x: cell.x, z: cell.z, y: cell.y, heading: heading(cell), roof: roofs.has(cell) });
     }
   };
-  const [open, walk, stand, ...rest] = passes;
-  for (const apart of APART) fill(open, apart, true);
-  for (const apart of APART) fill(walk, apart, true);
-  for (const apart of APART) fill(stand, apart, true);
-  for (const apart of [3, 2]) for (const list of [open, walk, stand]) fill(list, apart, false);
-  for (const list of rest) for (const apart of [4, 3, 2]) fill(list, apart, false);
+  const [open, walk, ledge, hidden, ...above] = passes;
+  for (const list of [open, walk, ledge]) for (const apart of APART) fill(list, apart, true);
+  for (const apart of [3, 2]) for (const list of [open, walk, ledge]) fill(list, apart, false);
+  for (const list of [hidden, ...above]) for (const apart of [4, 3, 2]) fill(list, apart, false);
   const out = { places, ground, sight };
   placeCache.set(recipe, out);
   return out;
@@ -325,7 +335,7 @@ export function createCrews() {
   const seatOf = (id: string, recipe: MeshedRecipe, place: number): Place => {
     if (id !== "main") return peoplePlaces(recipe)[place];
     const [spot] = prepare(id, recipe).spots;
-    return { ...spot, heading: FRONT_HEADING };
+    return { ...spot, heading: FRONT_HEADING, roof: false };
   };
 
   function crewOf(island: CrewIsland): { crew: Crew; fresh: boolean } {
