@@ -458,6 +458,7 @@ function onDeltaMsg(d: Delta): void {
     store.pendingHandoffs = [];
     return;
   }
+  const had = store.selected()?.id;
   store.apply(d);
   store.pendingHandoffs = [];
   feed.forget(d.sessionsRemoved);
@@ -480,7 +481,7 @@ function onDeltaMsg(d: Delta): void {
     if (s) say(feed.say(ev, s));
   }
   if (fresh.some((ev) => ev.sessionId === sel.id)) chat.setHistory(feed.lines(sel));
-  else if (sel.storyRev !== undefined) void loadHistory();
+  else if (sel.storyRev !== undefined || sel.id !== had) void loadHistory();
 }
 
 async function reloadSnapshot(): Promise<void> {
