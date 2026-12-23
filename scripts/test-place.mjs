@@ -42,6 +42,7 @@ writeFileSync(entry, [
   `export { permDetail, permSummary, visible } from ${src("perm-card.ts")};`,
   `export { Panel } from ${src("panel.ts")};`,
   `export { ClickGuard, GONE_MS, GUARD_MS } from ${src("click-guard.ts")};`,
+  `export { StoryFeed } from ${src("story-feed.ts")};`,
   `export { dismissTask } from ${src("ipc.ts")};`,
   `export { createIsland, hubModels, isHub, layoutStats, makeRoute } from ${src("scene/voxel-layout.ts")};`,
   `export { recipeId } from ${src("scene/voxel-recipes.ts")};`,
@@ -491,7 +492,8 @@ await check("place.perms", async () => {
 // ---- what is asked is read as it is, and no text of a request leaves the dialog ----
 await check("place.safe-texts", async () => {
   // characters that draw nothing or turn the text around are spelled out, in the command and in its description
-  for (const c of ["\u061c", "\u200b", "\u2028", "\u2029", "\u202e", "\u2066", "\ufeff", "\u{e0000}", "\u{e0041}", "\u{e01ef}", "\u{e0fff}"]) {
+  for (const c of ["\u061c", "\u200b", "\u2028", "\u2029", "\u202e", "\u2066", "\ufeff", "\u{e0000}", "\u{e0041}", "\u{e01ef}", "\u{e0fff}",
+    ...[0, 8, 0x0b, 0x0d, 0x7f, 0x9f, 0xad, 0x34f, 0x115f, 0x1160, 0x17b4, 0x17b5, 0x180b, 0x180e, 0x180f, 0x2064, 0x2065, 0x206a, 0x206f, 0x2800, 0x3164, 0xfe00, 0xfe0f, 0xffa0, 0xfff9, 0xfffb].map((n) => String.fromCodePoint(n))]) {
     const code = c.codePointAt(0).toString(16).toUpperCase().padStart(4, "0");
     eq(p.visible(`a${c}b`), { text: `a⟨U+${code}⟩b`, hidden: 1 }, code);
     ok(!p.permSummary({ ...hold(CL, "h", 1), toolInput: { command: `ls${c}` } }).complete, code);
@@ -549,6 +551,19 @@ await check("place.wait-order", () => {
   ]) eq(p.sameAsked(by(x), by(y)), one, JSON.stringify([x, y]));
   // a closed one asks for nothing
   eq(opened([{ ...b, ...closed }], [place([b], CL)]).waitingForUser(), []);
+});
+
+await check("place.perm-news", () => {
+  // two permissions held in one wait are two lines of the history, also with a moment without a hold between them
+  const seen = [], feed = new p.StoryFeed(async () => null), s = asks(claude, 100, "Bash");
+  const told = [null, "h1", null, "h2", null, "h1"].map((holdId, i) => {
+    const asked = p.askedBy({ ...s, wait: { ...s.wait, since: i < 2 ? 100 : 105 } }, holdId);
+    if (i === 2) p.isNews(seen, { ...asked, holdId: "h1" }); // the core dates it again while it is held
+    const news = p.isNews(seen, asked);
+    if (news) feed.addLocal(CL, feed.permissionLine(s, p.waitDialog(s, new p.ControlUi(() => {})), holdId));
+    return news;
+  });
+  eq([told, feed.lines(s, NOW).length], [[true, false, false, true, false, false], 2]);
 });
 
 await check("place.dismiss", async () => {
@@ -754,6 +769,42 @@ await check("place.guard", () => {
   send("keydown", 10_100, { key: "Enter" });
   ok(!send("keydown", 10_900, { key: "Enter", repeat: true }));
   ok(!send("click", 10_901));
+});
+
+await check("place.guard-any-order", () => {
+  // whatever came before, a request takes a press 700 ms after it was painted; and never sooner if it replaced another
+  const { GUARD_MS, GONE_MS } = p, KEYS = ["a", "b", "c", null], WAITS = [0, 5, 16, 300, GUARD_MS, GONE_MS - 1, GONE_MS, 5000];
+  const play = (steps) => {
+    let now = 0, frames = [], shown = null, goneAt = -Infinity, turn = 0, paintedAt = null, replaced = false;
+    const g = new p.ClickGuard((then) => frames.push([2, then]), () => now);
+    steps.forEach((step, i) => {
+      const [op, x] = step;
+      if (op === "wait") now += x;
+      else if (op === "frame") {
+        const due = frames.map(([left, then]) => [left - 1, then]);
+        frames = due.filter(([left]) => left > 0);
+        for (const [left, then] of due) if (left === 0) then();
+      } else if (x !== shown) {
+        replaced = x !== null && (shown !== null || now - goneAt < GONE_MS);
+        if (x === null) goneAt = now;
+        [shown, paintedAt] = [x, null];
+        const mine = ++turn;
+        frames.push([2, () => { if (mine === turn) paintedAt = now; }]); // when it is in sight
+        g.show(x);
+      } else g.show(x);
+      if (shown === null) return;
+      const said = `paso ${i}: ${JSON.stringify(steps.slice(0, i + 1))}`;
+      if (paintedAt !== null) ok(!g.blocks(paintedAt + GUARD_MS), `no se puede apretar: ${said}`);
+      if (replaced) ok(g.blocks(paintedAt === null ? 1e12 : paintedAt + GUARD_MS - 1), `se puede apretar antes de leerlo: ${said}`);
+    });
+  };
+  const FRAMES = [["frame"], ["frame"]];
+  play([["show", "h1"], ...FRAMES, ["show", "h2"], ["show", null], ...FRAMES, ["wait", GONE_MS + 1], ["show", "c"], ...FRAMES]);
+  let seed = 7;
+  const pick = (list) => list[(seed = (seed * 48271) % 2147483647) % list.length];
+  for (let n = 0; n < 5000; n++) {
+    play([...Array.from({ length: 14 }, () => pick([() => ["show", pick(KEYS)], () => ["wait", pick(WAITS)], () => ["frame"]])()), ...FRAMES]);
+  }
 });
 
 // ---- a core without tasks, or a session alone: as before ----

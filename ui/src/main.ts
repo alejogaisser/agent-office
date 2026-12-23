@@ -41,7 +41,7 @@ import { sessionNames } from "./session-name"; // codex: use display names in th
 import { Store } from "./store";
 import { StoryFeed } from "./story-feed";
 import {
-  arrivals, cornerTrail, isShared, RelayWatch, sameAsked, speakerIsland, speakerRef, taskBar, taskCard, taskDialog, taskRelay, taskWorld, waitOf, type Asked, type Task,
+  arrivals, cornerTrail, isNews, isShared, RelayWatch, speakerIsland, speakerRef, taskBar, taskCard, taskDialog, taskRelay, taskWorld, waitOf, type Asked, type Task,
 } from "./task-place";
 import type { CodexLimits, Delta, QuotaSnapshot, QuotaUpdate, ResourceUsage, SessionView } from "./types";
 import { el } from "./ui-kit";
@@ -345,14 +345,9 @@ function sayPermission(t: Task | null, s: SessionView): void {
   const cs = panel.cards().find((c) => c.id === s.id);
   if (!cs?.wait || cs.wait.reason !== "permission") return;
   const asked = panel.asked(cs);
-  const known = permSeen.findIndex((x) => sameAsked(x, asked));
-  if (known >= 0) {
-    permSeen[known] = asked; // the same one, maybe under a newer hour
-    return;
-  }
-  permSeen.push(asked);
+  if (!isNews(permSeen, asked)) return;
   const d = t && taskDialog(t, cs, control, Date.now());
-  if (d) chat.say(feed.addLocal(cs.id, feed.permissionLine(cs, d))); // its speaker already says of which session
+  if (d) chat.say(feed.addLocal(cs.id, feed.permissionLine(cs, d, asked.holdId))); // its speaker already says of which session
 }
 
 // ---- the relays: the packets that travel along the links ----

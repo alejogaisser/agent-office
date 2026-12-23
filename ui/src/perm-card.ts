@@ -2,6 +2,7 @@
 // never HTML: what the hook sent is shown literally, and the characters that hide things (control,
 // bidirectional and zero-width) show as ⟨U+XXXX⟩ so what the user reads is what runs.
 import type { ControlPermHold } from "./types";
+import { UNSEEN } from "./view-models";
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] {
   const e = document.createElement(tag);
@@ -13,10 +14,8 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: 
 /** More characters than this and the card asks to scroll to the end before deciding. */
 export const LONG_CHARS = 120;
 
-// C0 except tab and line feed (plus DEL), C1, zero-width and direction marks, line and paragraph separators,
-// embeddings and isolates, invisible operators, the BOM and the tags and variation selectors of plane 14.
-// eslint-disable-next-line no-control-regex
-const HIDDEN = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u061C\u200B-\u200F\u2028-\u202E\u2060-\u2064\u2066-\u2069\uFEFF\u{E0000}-\u{E0FFF}]/gu;
+// what a title drops, a command spells out; a tab and a line feed are drawn as they are
+const HIDDEN = new RegExp(`(?![\\t\\n])${UNSEEN.source}`, "gu");
 
 /** `s` with the hidden characters spelled out, and how many there were. */
 export function visible(s: string): { text: string; hidden: number } {

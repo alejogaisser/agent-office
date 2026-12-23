@@ -14,6 +14,8 @@ export class ClickGuard {
   /** A press that began before this is not for what is on screen; endless until the new request is painted. */
   private until = -Infinity;
   private pressedAt: number | null = null;
+  /** Counts the changes: only the paint of the last one tells of what is on screen. */
+  private turn = 0;
 
   /** `painted` calls back once what changed now is on screen. */
   constructor(private readonly painted: (then: () => void) => void, private readonly clock: () => number) {}
@@ -22,14 +24,16 @@ export class ClickGuard {
   show(key: string | null): void {
     if (key === this.shown) return;
     const now = this.clock();
-    const replaces = this.shown !== null || now - this.goneAt < GONE_MS;
+    // the third: one left before it was painted, so what is in sight may be older still, and `until` waits for a paint
+    const replaces = this.shown !== null || now - this.goneAt < GONE_MS || this.until === Infinity;
+    const turn = ++this.turn;
     this.shown = key;
     if (key === null) this.goneAt = now;
     else if (replaces) {
       this.until = Infinity;
       this.painted(() => {
         // another one may have come meanwhile: it waits for its own paint
-        if (this.shown === key && this.until === Infinity) this.until = this.clock() + GUARD_MS;
+        if (turn === this.turn) this.until = this.clock() + GUARD_MS;
       });
     }
   }

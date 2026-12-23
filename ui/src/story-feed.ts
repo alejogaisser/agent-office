@@ -128,10 +128,10 @@ export class StoryFeed {
     return line;
   }
 
-  /** «Claude pidió permiso»: the local line for a permission wait (key is stable per wait). */
-  permissionLine(s: SessionView, d: WaitDialog): ChatLine {
+  /** «Claude pidió permiso»: the local line for a permission wait (one key per permission: a wait may hold several). */
+  permissionLine(s: SessionView, d: WaitDialog, holdId: string | null): ChatLine {
     return {
-      key: `local:perm:${s.id}:${s.wait?.since ?? 0}`,
+      key: `local:perm:${s.id}:${s.wait?.since ?? 0}:${holdId ?? ""}`,
       sessionId: s.id,
       speakerAgentId: d.speakerAgentId,
       roleKey: d.roleKey,

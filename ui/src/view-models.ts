@@ -262,8 +262,11 @@ const FULL_PATH = new RegExp(
   ].join("|"),
   "iu",
 );
-/** Characters that draw nothing or reorder what is around them: controls, bidi, fillers, variation selectors. */
-const UNSEEN = /[\p{C}\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\ufe00-\ufe0f\uffa0\u{e0000}-\u{e0fff}]/gu;
+/**
+ * Characters that draw nothing or reorder what is around them: controls, bidi, line separators, fillers, variation
+ * selectors. The one list of the app: perm-card.ts uses it too.
+ */
+export const UNSEEN = /[\p{C}\u2028\u2029\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\ufe00-\ufe0f\uffa0\u{e0000}-\u{e0fff}]/gu;
 const bare = (text: string): string => text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
 
 /** The title ready to be drawn; null on Main, without one, with a path in it, or when it only says the agent's name again. */

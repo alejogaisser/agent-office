@@ -186,6 +186,14 @@ export function sameAsked(a: Asked, b: Asked): boolean {
   return a.since === b.since;
 }
 
+/** Whether nobody was told of this request yet; `seen` keeps it, with every name it ever had: a solved hold is still that one. */
+export function isNews(seen: Asked[], asked: Asked): boolean {
+  const at = seen.findIndex((x) => sameAsked(x, asked));
+  if (at < 0) seen.push(asked);
+  else seen[at] = { ...asked, holdId: asked.holdId ?? seen[at].holdId, toolUseId: asked.toolUseId ?? seen[at].toolUseId };
+  return at < 0;
+}
+
 /**
  * The wait to show while looking at a task: `keep` (the one on screen, or the one of a notice that was clicked) until
  * it is solved, so a dialog never turns into another one under the pointer; then the oldest. `waits` comes as
