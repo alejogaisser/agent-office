@@ -41,7 +41,7 @@ import { sessionNames } from "./session-name"; // codex: use display names in th
 import { Store } from "./store";
 import { StoryFeed } from "./story-feed";
 import {
-  arrivals, isShared, relayText, speakerIsland, speakerRef, taskBar, taskCard, taskDialog, taskRelay, taskWorld, trailLine, waitKey, waitOf, type Task,
+  arrivals, cornerTrail, isShared, relayText, speakerIsland, speakerRef, taskBar, taskCard, taskDialog, taskRelay, taskWorld, waitKey, waitOf, type Task,
 } from "./task-place";
 import type { CodexLimits, Delta, QuotaSnapshot, QuotaUpdate, ResourceUsage, SessionView } from "./types";
 import { el } from "./ui-kit";
@@ -176,8 +176,6 @@ function syncPreload(): void {
   world.preload(models);
 }
 
-/** The steps of the trail that fit in the corner block; the card of the island in the middle has them all. */
-const CORNER_STEPS = 3;
 let hudSig = "";
 const hudHandlers: HudHandlers = {
   onSelect: (id) => selectTask(id),
@@ -189,7 +187,7 @@ const hudHandlers: HudHandlers = {
 function renderHud(): void {
   const now = Date.now();
   const task = store.selectedTask();
-  const corner = cornerModel(store.selected(), quota, now, resources, codexLimits, task && trailLine(task, CORNER_STEPS));
+  const corner = cornerModel(store.selected(), quota, now, resources, codexLimits, task && cornerTrail(task));
   const all = taskBar(store.tasks().values(), store.selectedTaskId, now);
   // N7: with arrows the bar keeps only «Pausa» (the active sessions are the arrows)
   lastEdges = edgeModel(taskInputs(store.tasks().values()), store.selectedTaskId);

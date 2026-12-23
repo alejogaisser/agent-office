@@ -194,17 +194,15 @@ const TASK = "task:00000000000000aa";
 const TASK_CX = "codex:00000000-0000-4000-8000-0000000000a1";
 const TASK_OTHER = "fx-otra";
 const taskPage = (browser, kind, o = {}) => open(browser, { size: o.size, at: o.at, query: `&qa-ambient=0&tarea=${kind}${o.query ?? ""}` });
-/** What a person sees of the task: the corner, the signs, the box and where each island is. */
+/** What the page says of the task: the corner, the signs (also the ones out of the frame), the box and where each island is. */
 const taskView = async (page) => ({
   ...await page.evaluate(() => {
-    const seen = (e) => e && e.style.visibility !== "hidden" && e.style.display !== "none";
     return {
       world: window.__ao.world().sessionId,
       trail: document.querySelector(".voxel-corner__trail").textContent,
-      signs: Object.fromEntries([...document.querySelectorAll(".voxel-label")].filter(seen).map((l) => [l.dataset.agentId, l.innerText])),
+      signs: Object.fromEntries([...document.querySelectorAll(".voxel-label")].map((l) => [l.dataset.agentId, l.textContent])),
       said: document.querySelector(".voxel-dialog--live")?.textContent ?? "",
-      arrows: document.querySelectorAll("button.voxel-edge").length,
-      paused: document.querySelector(".voxel-sessions")?.textContent ?? "",
+      arrows: [...document.querySelectorAll("[data-fid^='voxel-edge:']")].map((e) => e.dataset.fid.slice(11)).join(), // «Sim Pausa» is another task
     };
   }),
   ...await page.evaluate(() => {
@@ -232,6 +230,24 @@ const placeOf = async (page, id) => {
 const taskPrivacy = async (page, where) => {
   const text = await page.evaluate(() => [document.body.innerText, ...[...document.querySelectorAll("[title], [aria-label]")].flatMap((e) => [e.title, e.getAttribute("aria-label")])].join("\n"));
   for (const x of [TASK, TASK_CX, "fx-islas", "fx-otra", "fx-antes", "00000000-0000", "proj:", "SECRET-TASK-TITLE", ...SECRETS.never]) expect(!text.includes(x), `${where}: se ve «${x}»`);
+};
+/** AC18 and AC23: the island of a session is in the frame, with its sign, and no panel is over the middle of it. */
+const inSight = async (page, id) => {
+  const s = await stats(page);
+  const box = s.screens.find((x) => x.id === id)?.box;
+  expect(box, `${id} no está en la escena`);
+  const why = await page.evaluate(([i, [x0, y0, x1, y1]]) => {
+    const l = document.querySelector(`.voxel-label[data-agent-id="${i}"]`);
+    if (!l || l.style.visibility === "hidden" || l.style.display === "none") return "sin cartel";
+    const [x, y] = [(x0 + x1) / 2 * innerWidth, (y0 + y1) / 2 * innerHeight];
+    if (x < 0 || y < 0 || x > innerWidth || y > innerHeight) return "fuera del cuadro";
+    const over = [...document.querySelectorAll(".voxel-corner, .voxel-tools, .voxel-sessions button, button.voxel-edge, .voxel-dialog")].find((e) => {
+      const r = e.getBoundingClientRect();
+      return x > r.left && x < r.right && y > r.top && y < r.bottom;
+    });
+    return over ? `tapada por ${over.className}` : null;
+  }, [id, box]);
+  expect(why === null, `la isla ${id}: ${why} (${box})`);
 };
 /** The commands of the kind `cmd` that the window sent, in order. */
 const sentOf = (page, cmd) => page.evaluate((c) => window.__aoSent().filter(([x]) => x === c).map(([, args]) => args), cmd);
@@ -760,30 +776,33 @@ Object.assign(cases, {
   },
   async "p6.relay"(browser) {
     // AC18: Codex works alone and Claude goes on: no trip, nothing moves, and everything says who has it
-    const { context, page, errors } = await taskPage(browser, "relevo", { at: 0 });
-    try {
-      const before = await taskView(page);
-      expect(before.world === TASK && before.trail === "", `antes: ${before.world} «${before.trail}»`);
-      const mine = `@fx-islas/main`;
-      expect(!(mine in before.at), "la isla de Claude ya estaba");
-      await page.clock.runFor(8000);
-      for (let i = 0; i < 40 && !(await stats(page)).settled; i++) await page.clock.runFor(250);
-      const after = await taskView(page);
-      expect(after.world === TASK && after.swaps === before.swaps, `viajes: ${before.swaps} -> ${after.swaps}`);
-      for (const [id, at] of Object.entries(before.at)) expect(JSON.stringify(after.at[id]) === JSON.stringify(at), `${id} se movió: ${at} -> ${after.at[id]}`);
-      expect(mine in after.at, "no apareció la isla de Claude");
-      expect(after.trail === "Recorrido: Codex → Claude", `esquina «${after.trail}»`);
-      expect(after.signs[mine]?.includes("Claude") && after.signs[mine].includes("ahora"), `cartel «${after.signs[mine]}»`);
-      expect(!after.signs.main.includes("ahora"), `cartel de Codex «${after.signs.main}»`);
-      expect(after.arrows === 0, `${after.arrows} flechas en una sola tarea`);
-      await page.click("#voxel-history-toggle");
-      await page.clock.runFor(300);
-      const lines = await page.evaluate(() => [...document.querySelectorAll(".voxel-history__line")].map((e) => e.textContent));
-      expect(lines.filter((l) => l.includes("Ahora sigue Claude.")).length === 1, `historial: ${JSON.stringify(lines)}`);
-      expect(lines.some((l) => l.includes("Codex no informa historial")), `historial: ${JSON.stringify(lines)}`);
-      await taskPrivacy(page, "relevo");
-      expect(!errors.length, errors.join("; "));
-    } finally { await context.close(); }
+    for (const size of [[1280, 800], [900, 600]]) {
+      const { context, page, errors } = await taskPage(browser, "relevo", { at: 0, size });
+      try {
+        const before = await taskView(page);
+        expect(before.world === TASK && before.trail === "", `antes: ${before.world} «${before.trail}»`);
+        const mine = `@fx-islas/main`;
+        expect(!(mine in before.at), "la isla de Claude ya estaba");
+        await page.clock.runFor(8000);
+        for (let i = 0; i < 40 && !(await stats(page)).settled; i++) await page.clock.runFor(250);
+        const after = await taskView(page);
+        expect(after.world === TASK && after.swaps === before.swaps, `viajes: ${before.swaps} -> ${after.swaps}`);
+        for (const [id, at] of Object.entries(before.at)) expect(JSON.stringify(after.at[id]) === JSON.stringify(at), `${id} se movió: ${at} -> ${after.at[id]}`);
+        expect(mine in after.at, "no apareció la isla de Claude");
+        expect(after.trail === "Recorrido: Codex → Claude", `esquina «${after.trail}»`);
+        expect(after.signs[mine]?.includes("Claude") && after.signs[mine].includes("ahora"), `cartel «${after.signs[mine]}»`);
+        await inSight(page, mine);
+        expect(!after.signs.main.includes("ahora"), `cartel de Codex «${after.signs.main}»`);
+        expect(after.arrows === before.arrows && !/task:|codex:|fx-islas/.test(after.arrows), `flechas ${before.arrows} -> ${after.arrows}`);
+        await page.click("#voxel-history-toggle");
+        await page.clock.runFor(300);
+        const lines = await page.evaluate(() => [...document.querySelectorAll(".voxel-history__line")].map((e) => e.textContent));
+        expect(lines.filter((l) => l.includes("Ahora sigue Claude.")).length === 1, `historial: ${JSON.stringify(lines)}`);
+        expect(lines.some((l) => l.includes("Codex no informa historial")), `historial: ${JSON.stringify(lines)}`);
+        await taskPrivacy(page, "relevo");
+        expect(!errors.length, errors.join("; "));
+      } finally { await context.close(); }
+    }
   },
   async "p6.parallel"(browser) {
     // AC41: two at once: nobody took it from anybody, nobody is said to have launched the other
@@ -807,7 +826,7 @@ Object.assign(cases, {
       const v = await taskView(page);
       const sign = v.signs[`@${TASK_CX}/main`];
       expect(sign?.includes("Codex") && !/ahora|a la vez/.test(sign), `cartel «${sign}»`);
-      expect(v.trail === "" && v.arrows === 0, `esquina «${v.trail}», ${v.arrows} flechas`);
+      expect(v.trail === "" && !/task:|codex:|fx-islas/.test(v.arrows), `esquina «${v.trail}», flechas ${v.arrows}`);
       const c = await placeOf(page, `@${TASK_CX}/main`);
       expect(c.label === "Origen" && c.notes.join() === "Lo lanzó Main", JSON.stringify(c));
       expect((await placeOf(page, "main")).label === null, "la de Claude tiene recorrido");
@@ -827,6 +846,10 @@ Object.assign(cases, {
         wanted.forEach((w, i) => expect(new RegExp(w).test(c.legs[i]), `tramo ${i}: «${c.legs[i]}»`));
         expect(c.notes[0] === "y 3 más, de antes" && c.notes[1].startsWith("Parcial:") && c.notes.length === 2, JSON.stringify(c.notes));
         expect(c.wide <= 0, `la ficha se pasa ${c.wide} px de ancho`);
+        const under = await page.evaluate(() => document.querySelector(".voxel-corner").getBoundingClientRect().top - document.querySelector(".voxel-card").getBoundingClientRect().bottom);
+        expect(under >= 0, `la ficha tapa ${-under} px de la esquina`);
+        const { trail } = await taskView(page);
+        expect(trail === "Recorrido: … → Codex → Claude", `esquina «${trail}»`);
         const own = await placeOf(page, `@${TASK_CX}/main`);
         expect(own.legs.length === 2 && own.legs.every((l) => l.startsWith("Codex · ")) && !own.notes.length, JSON.stringify(own));
         const role = await page.evaluate(() => window.__ao.world().islands.find((i) => i.agentId.startsWith("role:") || i.agentId.includes("/role:")).agentId);
@@ -861,6 +884,7 @@ Object.assign(cases, {
           expect(!out.bad.length, `${where}: se tapan ${out.bad.join()} (esquina ${out.corner} px)`);
           expect(!out.outside.length, `${where}: fuera de la ventana ${out.outside.join()}`);
           expect(!(out.lines > 2), `${where}: el recorrido ocupa ${out.lines} líneas`);
+          for (const [id, of] of [["@fx-islas/main", ["relevo", "paralelo", "permisos"]], [`@${TASK_CX}/main`, ["largo", "lanzado"]]]) if (of.includes(kind)) await inSight(page, id);
           expect(!errors.length, errors.join("; "));
           notes.push(`${where}: esquina ${out.corner} px`);
         } finally { await context.close(); }

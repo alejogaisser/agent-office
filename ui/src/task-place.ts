@@ -1,5 +1,5 @@
 // ADR 0038: a task (a linked worktree) seen as one place. It joins what `view-models.ts` builds for each of its
-// sessions into one world: the first session in the middle, each later one as an island on the hub `relevo`, and the
+// sessions into one world: the first session in the middle, each later one as an island on a hub of their own, and the
 // ones launched through Orca as agents of whoever launched them. Pure: no state, no DOM, no IPC.
 //
 // The joined view is only for drawing. A permission or a question belongs to the session that asked, so `waitOf` gives
@@ -15,8 +15,13 @@ import {
 } from "./view-models";
 import type { RelayEvent } from "./world-api";
 
-/** The hub of the sessions that took the task on. The scene gives any team it does not know a hub without a sign. */
-const RELAY_TEAM = "relevo";
+/**
+ * The hub of the sessions that took the task on. The scene places a hub by its team, and a team it does not know goes to
+ * the front left, under the corner block: the island that a relay has to show was never seen. This is the direction at
+ * the back right, where no panel is and no bridge crosses. No sign says the team; if the middle session also has agents
+ * of it, they share the hub.
+ */
+export const RELAY_TEAM = "game";
 /** What the scene draws as the generic shelter with its generic figure. */
 const SESSION_ROLE = "session";
 const NO_DATA = "sin dato";
@@ -225,15 +230,14 @@ export function taskWorld(t: Task, now: number): WorldModel {
     if (s !== t.center) {
       const launched = t.launched.has(s.id);
       const main = s.agents.find((a) => a.id === "main");
-      const model = shortModel(main?.model);
-      const tag = sessionTag(t, s);
+      // on the line of the model: a longer first line would wrap, and a tall sign finds no room next to the corner
+      const last = [shortModel(main?.model), sessionTag(t, s)].filter(Boolean).join(" · ");
       islands.push(dimmed(t, s, {
         ...w.main,
         agentId: islandId(t, s.id, "main"),
         parentId: launched ? launcherIsland(t, s, worlds) : "main",
         roleKey: SESSION_ROLE,
-        timeText: tag ? `${w.main.timeText} · ${tag}` : w.main.timeText,
-        tokensText: model ? `${w.main.tokensText}\n${model}` : w.main.tokensText,
+        tokensText: last ? `${w.main.tokensText}\n${last}` : w.main.tokensText,
         team: launched ? "general" : RELAY_TEAM,
       }));
     }
@@ -391,6 +395,14 @@ export function trailText(t: Task, max = Infinity): string {
 
 /** The line of the corner block; null for a session that shares its task with nobody. */
 export const trailLine = (t: Task, max?: number): string | null => (isShared(t) ? `Recorrido: ${trailText(t, max)}` : null);
+
+/** What fits in the two lines of the corner block in the narrowest window. */
+const CORNER_CHARS = 42;
+/** The same line for the corner block: the last steps that fit, because the one that has the task is the last one. */
+export function cornerTrail(t: Task): string | null {
+  const lines = [3, 2, 1].map((max) => trailLine(t, max));
+  return lines.find((line) => line === null || line.length <= CORNER_CHARS) ?? lines.at(-1)!;
+}
 
 /** Whether the session is at it: its tool says that it works, or it waits for the user. */
 const atIt = (s: SessionView): boolean => isWorking(s) || (s.wait != null && s.wait.reason !== "finished" && s.status !== "closed");

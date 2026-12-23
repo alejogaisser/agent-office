@@ -154,7 +154,7 @@ await check("place.one", () => {
   eq(bar.paused, [{ sessionId: T, title: "quota-relevo", meta: "Claude · en pausa hace 5 m" }]);
   store.select(T);
   const w = world(store);
-  eq([w.sessionId, w.title, w.islands.filter((i) => i.team === "relevo").length], [T, "quota-relevo", 1]);
+  eq([w.sessionId, w.title, w.islands.filter((i) => i.team === p.RELAY_TEAM).length], [T, "quota-relevo", 1]);
   const [input] = p.taskInputs([store.selectedTask()]);
   eq([input.title, input.detail, input.toolLabel, input.startedAt], ["quota-relevo", "agent-office", "Claude", codex.startedAt]);
 });
@@ -222,7 +222,7 @@ await check("place.handoff", () => {
   const now = spots(layOut(w1, islands));
   for (const [id, at] of Object.entries(was)) eq(now[id], at, `${id} moved`);
   const c = island(w1, REL);
-  eq([c.name, c.parentId, c.team, c.timeText, c.tokensText], ["Claude", "main", "relevo", "30 m · ahora", "1k tokens\nopus-5-5"]);
+  eq([c.name, c.parentId, c.team, c.timeText, c.tokensText], ["Claude", "main", p.RELAY_TEAM, "30 m", "1k tokens\nopus-5-5 · ahora"]);
   eq(p.recipeId(c.roleKey, false), "refugio");
   eq(p.trailLine(before.selectedTask()), "Recorrido: Codex → Claude");
   eq(before.selected().id, CL, "the corner follows who has it");
@@ -272,6 +272,9 @@ await check("place.trail", () => {
   eq(p.trailText(both(back, CX, { moreLegs: 3 })), "… → Codex → Claude → Codex");
   const models = [leg(claude, NOW - 60 * MIN, NOW - 40 * MIN), leg(claude, NOW - 39 * MIN, null, { model: "claude-sonnet-5-5-20261201" })];
   eq(p.trailText(both(models)), "Claude opus-5-5 → Claude sonnet-5-5");
+  // the corner: as many steps as fit, and the last one always
+  eq(p.cornerTrail(both(back, CX)), "Recorrido: Codex → Claude → Codex");
+  eq(p.cornerTrail(both(models)), "Recorrido: … → Claude sonnet-5-5");
   eq(p.trailText(both([leg(claude, NOW - 60 * MIN, NOW - 40 * MIN, { sessionId: CL2 }), leg(claude, NOW - 39 * MIN, null)])), "Claude → Claude");
   eq(p.trailText(both([leg(codex, NOW - 60 * MIN, NOW - 40 * MIN, { tool: { id: "x", label: " " } })], CX)), "Herramienta sin identificar");
 });
@@ -298,7 +301,7 @@ await check("place.no-legs", () => {
   const t = opened([codex, claude], [place([codex, claude], CL)]).tasks().get(T);
   eq([p.trailText(t), p.trailLine(t), p.trailRows(t)], ["sin dato", "Recorrido: sin dato", []]);
   const w = p.taskWorld(t, NOW);
-  eq(island(w, REL).timeText, "30 m · ahora");
+  eq(island(w, REL).tokensText.split(" · ").at(-1), "ahora");
   ok(!w.elapsedText.includes("ahora"));
 });
 
@@ -320,7 +323,7 @@ await check("place.parallel", () => {
   eq(p.trailLine(t), "Recorrido: Codex, con Claude a la vez");
   eq(p.trailRows(t).map((r) => r.mark), ["ahora", "a la vez"]);
   const w = world(store);
-  eq(island(w, REL).timeText, "30 m · a la vez");
+  eq(island(w, REL).tokensText, "1k tokens\nopus-5-5 · a la vez");
   ok(w.elapsedText.endsWith("· ahora"));
   ok(!texts([w, p.trailRows(t), p.taskCard(t, REL, NOW)]).some((x) => /lanz/i.test(x)), "says that somebody launched it");
   eq(p.launchedText(t, t.sessions[1]), null);
@@ -330,7 +333,7 @@ await check("place.parallel", () => {
   // a tool without state is never said to work
   const mute = { ...claude, tool: { id: "x", label: "X", informs: [] } };
   const quiet = opened([{ ...codex, ...working }, mute], [place([codex, mute], CX)]);
-  ok(!island(world(quiet), REL).timeText.includes("a la vez"));
+  ok(!/a la vez/.test(island(world(quiet), REL).timeText + island(world(quiet), REL).tokensText));
 });
 
 // ---- what stays ----
@@ -365,7 +368,7 @@ await check("place.closed", () => {
   store.apply(delta({ ...arrive({ ...copy, agents: copy.agents.map((a) => (a.activity === "done" ? a : { ...a, activity: "sleeping" })) }) }));
   eq(store.selectedTaskId, T);
   const w = world(store);
-  eq([island(w, REL).mark, island(w, REL).statusText, island(w, REL).timeText], ["done", "Sesión cerrada", `22 m · ${p.hhmm(claude.startedAt)}`]);
+  eq([island(w, REL).mark, island(w, REL).statusText, island(w, REL).timeText, island(w, REL).tokensText], ["done", "Sesión cerrada", "22 m", `1k tokens\nopus-5-5 · ${p.hhmm(claude.startedAt)}`]);
   eq(island(w, `@${CL}/role:software-architect`).statusText, "Terminó");
   eq(island(w, `@${CL}/role:software-engineer`).statusText, "Sesión cerrada");
   eq(p.taskWorld(store.selectedTask(), NOW + 60 * MIN).islands.find((i) => i.agentId === REL).timeText, island(w, REL).timeText, "its clock stopped");
@@ -716,7 +719,6 @@ await check("place.layout", () => {
 
 // The same places while they fill, agent by agent: what is placed does not move, so the last ones take what is left.
 await check("place.layout-grown", () => {
-  let tight = 0;
   for (const [count, size] of [[2, 5], [3, 5], [2, 8]]) for (let seed = 1; seed <= SEEDS; seed++) {
     const list = crowd(count, size, seed);
     const store = opened([{ ...list[0], agents: list[0].agents.slice(0, 1) }], [place([list[0]], CX)]);
@@ -727,14 +729,9 @@ await check("place.layout-grown", () => {
       const now = spots(layOut(world(store), islands));
       for (const id of Object.keys(was)) eq(now[id], was[id], `${id} moved`);
     }
-    const cross = crossings(islands);
-    if (size < 8) eq(cross, [], `${count} sesiones de ${size}, semilla ${seed}`);
-    else {
-      ok(cross.length <= 2, `semilla ${seed}: ${cross.join("; ")}`);
-      tight += Number(cross.length > 0);
-    }
+    eq(crossings(islands), [], `${count} sesiones de ${size}, semilla ${seed}`);
   }
-  return `2 de 8 agentes que llegan de a uno: ${tight} de ${SEEDS} mezclas con algún cruce`;
+  return `${SEEDS} mezclas de roles por tamaño`;
 });
 
 await check("place.privacy", () => {
