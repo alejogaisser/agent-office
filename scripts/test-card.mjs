@@ -1000,6 +1000,7 @@ Object.assign(cases, {
       await page.clock.runFor(100);
       await page.mouse.down();
       await page.clock.runFor(800);
+      await page.keyboard.press("Shift"); // another press meanwhile does not renew it
       await page.mouse.up();
       expect((await decided()).length === 0, `un clic que empezó antes contestó: ${JSON.stringify(await decided())}`);
       await approve.click();

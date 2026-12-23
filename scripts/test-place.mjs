@@ -338,6 +338,33 @@ await check("place.parallel", () => {
   ok(!/a la vez/.test(island(world(quiet), REL).timeText + island(world(quiet), REL).tokensText));
 });
 
+// The core splits the leg of a session when its model changes mid-turn (place.rs `legs`), also while another one runs
+// along: that one was never handed the task.
+await check("place.parallel-model-change", () => {
+  const legs = [leg(codex, NOW - 60 * MIN, NOW - 10 * MIN), leg(claude, NOW - 30 * MIN, null), leg(codex, NOW - 10 * MIN, null, { model: "gpt-6.1-sol" })];
+  const t = opened([{ ...codex, ...working }, claude], [place([codex, claude], CX, legs)]).selectedTask();
+  eq(p.trailLine(t), "Recorrido: Codex gpt-6.2-sol → Codex gpt-6.1-sol, con Claude a la vez");
+  eq(p.trailRows(t, NOW).map((r) => r.mark), [null, "a la vez", "ahora"]);
+  eq(island(p.taskWorld(t, NOW), REL).tokensText.split(" · ").at(-1), "a la vez");
+});
+
+await check("place.model-change", () => {
+  const legs = (...own) => [leg(codex, NOW - 60 * MIN, NOW - own[0] * MIN), leg(claude, NOW - 30 * MIN, own[3] ?? null), leg(codex, NOW - own[1] * MIN, own[2] ?? null, { model: "gpt-6.1-sol" })];
+  const text = (list, holder = CX, change = {}) => p.trailText(opened([{ ...codex, ...working }, { ...claude, ...change }], [place([codex, claude], holder, list)]).selectedTask());
+  const along = "Codex gpt-6.2-sol → Codex gpt-6.1-sol, con Claude a la vez", back = "Codex → Claude → Codex";
+  eq(text(legs(10, 9, null, NOW - 5 * MIN), CX, { status: "idle" }), along, "the other one ended");
+  eq(text(legs(20, 19, NOW - 2 * MIN, NOW - 5 * MIN), CX, { status: "idle" }), along, "both ended");
+  // three models: the one in the middle is not somebody else's
+  eq(text([leg(codex, NOW - 60 * MIN, NOW - 20 * MIN), leg(claude, NOW - 30 * MIN, null), leg(codex, NOW - 20 * MIN, NOW - 10 * MIN, { model: "gpt-6.1-sol" }), leg(codex, NOW - 10 * MIN, null, { model: "gpt-6-mini" })]),
+    "Codex gpt-6.2-sol → Codex gpt-6.1-sol → Codex gpt-6-mini, con Claude a la vez");
+  // the one that runs along is the one that changes
+  eq(text([leg(codex, NOW - 60 * MIN, null), leg(claude, NOW - 30 * MIN, NOW - 20 * MIN), leg(claude, NOW - 19 * MIN, null, { model: "claude-sonnet-5-5" })]), "Codex, con Claude a la vez");
+  // these were relays: it began while the first one was at rest, the same model cut by the core, or quiet for too long
+  eq(text(legs(31, 25)), back);
+  eq(text([leg(codex, NOW - 60 * MIN, NOW - 20 * MIN), leg(claude, NOW - 30 * MIN, NOW - 15 * MIN), leg(codex, NOW - 14 * MIN, null)]), back);
+  eq(text(legs(25, 14, null, NOW - 15 * MIN)), back);
+});
+
 // ---- what stays ----
 await check("place.stable", () => {
   const legs = [leg(codex, NOW - 60 * MIN, NOW - 40 * MIN), leg(claude, NOW - 39 * MIN, NOW - 20 * MIN)];
@@ -553,6 +580,50 @@ await check("place.wait-order", () => {
   eq(opened([{ ...b, ...closed }], [place([b], CL)]).waitingForUser(), []);
 });
 
+await check("place.answerable-first", () => {
+  // one that can only be read never covers one that can be answered; permissions and questions count the same
+  const since = Date.now() - 5 * MIN;
+  const first = { ...codex, tool: { ...CLAUDE, label: "Uno" } };
+  const questions = [{ header: null, question: "¿Cuál?", multiSelect: false, options: [{ label: "A" }] }];
+  const wants = (s, kind, at) => kind === "perm" ? asks(s, since + at, "Bash")
+    : { ...s, status: "waiting", wait: { reason: "question", since: since + at }, waitToolUseId: `q-${s.id}`, waitDetail: { kind: "questions", questions } };
+  for (const [ka, kb] of [["perm", "perm"], ["perm", "question"], ["question", "perm"], ["question", "question"]]) {
+    const name = `${ka} y ${kb}`;
+    const a = wants(first, ka, 1), b = wants(claude, kb, 2), kinds = { [CX]: ka, [CL]: kb };
+    const store = opened([a, b], [place([a, b], CX)]);
+    const control = new p.ControlUi(() => {});
+    const panel = new p.Panel(new Node0("div"), store, { onGoClaude: () => {} }, control);
+    /** `held` can be answered; `released` went to Claude; the others never came through the hook. */
+    const set = (held, released = []) => {
+      const of = (ids, kind) => ids.filter((id) => kinds[id] === kind);
+      control.status = {
+        state: "on", activatedAt: 0, appStartedAt: 0, rev: 1,
+        holds: of(held, "question").map((id) => ({ toolUseId: `q-${id}`, sessionId: id, questions, createdAt: since, deadline: Date.now() + MIN, sending: false })),
+        readOnly: of(released, "question").map((id) => ({ toolUseId: `q-${id}`, reason: "released", at: Date.now() })),
+        permHolds: of(held, "perm").map((id) => hold(id, `h-${id}`, since)),
+        permReadOnly: of(released, "perm").map((id) => ({ sessionId: id, reason: "timeout", at: Date.now() })),
+      };
+    };
+    const shown = (keep = null) => p.waitOf(store.selectedTask(), panel.cards(), keep, (s) => panel.asked(s), (s) => panel.answers(s));
+    set([CL]);
+    eq(shown().id, CL, `${name}: the oldest one can only be read`);
+    set([CX, CL]);
+    eq(shown().id, CX, `${name}: the oldest of two`);
+    const onA = panel.asked(shown()), onB = panel.asked(store.sessions.get(CL));
+    eq(shown(onB).id, CL, `${name}: the one on screen stays while it can be answered`);
+    set([CL], [CX]);
+    eq(shown(onA).id, CL, `${name}: the one on screen went to Claude or ran out`);
+    ok(panel.requestKey(store.sessions.get(CX)) !== panel.requestKey(store.sessions.get(CL)), "the guard has to see it change");
+    set([], [CX, CL]);
+    eq([shown().id, shown(onB).id], [CX, CL], `${name}: none can be answered, as before`);
+    // the tool does not take answers from here, whatever the hook holds
+    const mute = opened([{ ...a, tool: OTHER }, b], [place([a, b], CX)]);
+    set([CX, CL]);
+    const other = new p.Panel(new Node0("div"), mute, { onGoClaude: () => {} }, control);
+    eq(p.waitOf(mute.selectedTask(), other.cards(), null, (s) => other.asked(s), (s) => other.answers(s)).id, CL, `${name}: OTHER`);
+  }
+});
+
 await check("place.perm-news", () => {
   // two permissions held in one wait are two lines of the history, also with a moment without a hold between them
   const seen = [], feed = new p.StoryFeed(async () => null), s = asks(claude, 100, "Bash");
@@ -678,6 +749,8 @@ await check("place.days", () => {
   const t = opened([codex, claude], [place([codex, claude], CL, legs)]).selectedTask();
   eq(p.trailRows(t, noon).map((r) => r.hours), ["21/12 12:00 – 12:13", "22/12 12:00 – 23/12 11:59", "desde 11:59", "desde 22/12 12:00"]);
   eq(p.taskCard(t, "main", noon).place.legs[0].hours, "21/12 12:00 – 12:13");
+  const gone = opened([codex, { ...claude, startedAt: noon - day, status: "closed" }], [place([codex, claude], CX)]).selectedTask();
+  ok(island(p.taskWorld(gone, noon), REL).tokensText.endsWith(" · 22/12 12:00"), "the sign of a session of yesterday");
   const old = opened([{ ...lone, agents: [agent("main"), agent("a", role("Explore", "general"), { startedAt: noon - day })] }]).selectedTask();
   ok(p.taskCard(old, "role:Explore", noon).agents[0].head.startsWith("22/12 12:00 · "));
   ok(p.taskCard(old, "role:Explore", noon - day + MIN).agents[0].head.startsWith("12:00 · "));
@@ -713,10 +786,19 @@ await check("place.guard", () => {
   show(g, null, 40_000);
   now = 50_000;
   g.screenChanged();
-  show(g, "g", 50_000);
+  show(g, "g", 50_000 + GONE_MS + 1); // drawing it took longer than the wait
   ok(g.blocks(1e9), "the first one of a world that opened by itself");
   paint();
-  ok(!g.blocks(50_000 + GUARD_MS));
+  ok(!g.blocks(50_000 + GONE_MS + 1 + GUARD_MS));
+  show(g, null, 60_000);
+  g.screenChanged();
+  show(g, null, 65_000); // nobody asks there yet
+  show(g, "h", 65_000 + GONE_MS - 1);
+  ok(g.blocks(1e9), "just after it opened");
+  paint();
+  show(g, null, 66_000 + GONE_MS);
+  show(g, "i", 66_000 + 2 * GONE_MS);
+  ok(!g.blocks(66_000 + 2 * GONE_MS), "a change is used once");
   // one after the other: the paint of the first does not count for the second
   show(g, "e", 70_000);
   const [first] = paints.splice(0);
@@ -749,9 +831,13 @@ await check("place.guard", () => {
     start();
     paint();
     send(type, 10_100, o);
-    ok(!send("click", 10_750), `${type}: a press from before the limit`);
+    const click = (at) => {
+      if (type === "keydown") send("keyup", at, o); // a space presses when it is let go
+      return send("click", at, { detail: type === "keydown" ? 0 : 1 });
+    };
+    ok(!click(10_750), `${type}: a press from before the limit`);
     send(type, 10_800, o);
-    ok(send("click", 10_850), `${type}: the next one is good`);
+    ok(click(10_850), `${type}: the next one is good`);
   }
   // the page was stuck 900 ms before it could paint: the press made meanwhile is heard later
   start();
@@ -776,33 +862,88 @@ await check("place.guard", () => {
   paint();
   send("keydown", 10_100, { key: "Enter" });
   ok(!send("keydown", 10_900, { key: "Enter", repeat: true }));
-  ok(!send("click", 10_901));
+  ok(!send("click", 10_901, { detail: 0 }));
+
+  // each click against its own press, whatever else is pressed meanwhile; and one that ended in no click stops nobody
+  const down = (at, pointerId = 1) => send("pointerdown", at, { pointerId }), click = (at, pointerId = 1) => send("click", at, { detail: 1, pointerId });
+  const key = (type, at, k = " ") => send(type, at, { key: k }), byKey = (at) => send("click", at, { detail: 0 });
+  for (const [name, steps] of Object.entries({
+    "an Enter while the mouse is down": () => { down(10_100); key("keydown", 11_500, "Enter"); return [byKey(11_500), click(11_600)]; },
+    "the mouse while a space is down": () => { key("keydown", 10_100); down(11_500); const mouse = click(11_600); key("keyup", 11_700); return [mouse, byKey(11_700)]; },
+    "an Enter while a space is down": () => { key("keydown", 10_100); key("keydown", 11_500, "Enter"); const enter = byKey(11_500); key("keyup", 11_600, "Enter"); key("keyup", 11_700); return [enter, byKey(11_700)]; },
+    "two fingers": () => { down(10_100, 5); down(11_500, 6); return [click(11_600, 6), click(11_700, 5)]; },
+  })) {
+    start();
+    paint();
+    eq(steps(), [true, false], name);
+  }
+  for (const [name, stale] of Object.entries({
+    "let go outside": () => down(10_100),
+    "a space that pressed nothing": () => { key("keydown", 10_100); key("keyup", 10_200); },
+    "an Enter that pressed nothing": () => { key("keydown", 10_100, "Enter"); key("keyup", 10_200, "Enter"); },
+  })) {
+    for (const next of [() => { down(11_500); return click(11_600); }, () => { key("keydown", 11_500); key("keyup", 11_600); return byKey(11_600); }, () => { key("keydown", 11_500, "Enter"); return byKey(11_500); }, () => byKey(11_600)]) {
+      start();
+      paint();
+      stale();
+      ok(next(), `${name}: it stopped the next one, ${next}`);
+    }
+  }
+});
+
+// found by random clicks and keys in the browser: a key pressed while the mouse is down must not renew the press
+await check("place.guard-key-while-held", () => {
+  class Element0 { closest() { return this; } }
+  class Key0 { constructor(o) { Object.assign(this, { repeat: false, key: "" }, o); } }
+  Object.assign(globalThis, { Element: Element0, KeyboardEvent: Key0 });
+  let now = 0, paints = [];
+  const on = {}, g = new p.ClickGuard((then) => paints.push(then), () => now);
+  g.watch({ addEventListener: (type, fn) => (on[type] ??= []).push(fn) }, ".x");
+  const send = (type, at, o = {}) => {
+    let dropped = false;
+    const e = Object.assign(type === "keydown" ? new Key0(o) : { ...o }, { type, timeStamp: at, target: new Element0(), preventDefault() {}, stopImmediatePropagation() { dropped = true; } });
+    for (const fn of on[type] ?? []) fn(e);
+    return !dropped;
+  };
+  g.show("old");
+  now = 10_000;
+  g.show("new");
+  for (const then of paints.splice(0)) then();
+  send("pointerdown", 10_100); // nobody read it yet, and the button stays down
+  send("keydown", 11_500, { key: "Shift" });
+  ok(!send("click", 11_600), "the click of a press made 100 ms after the change went through");
 });
 
 await check("place.guard-any-order", () => {
   // whatever came before, a request takes a press 700 ms after it was painted; and never sooner if it replaced another
   const { GUARD_MS, GONE_MS } = p, KEYS = ["a", "b", "c", null], WAITS = [0, 5, 16, 300, GUARD_MS, GONE_MS - 1, GONE_MS, 5000];
   const play = (steps) => {
-    let now = 0, frames = [], shown = null, goneAt = -Infinity, turn = 0, paintedAt = null, replaced = false;
+    let now = 0, frames = [], shown = null, goneAt = -Infinity, turn = 0, paintedAt = null, replaced = false, moved = false;
     const g = new p.ClickGuard((then) => frames.push([2, then]), () => now);
     steps.forEach((step, i) => {
       const [op, x] = step;
       if (op === "wait") now += x;
       else if (op === "moved") {
-        goneAt = now; // the screen changed by itself: as if one had just left
+        moved = true; // another world: for the next one it is as if one had just left
         g.screenChanged();
       } else if (op === "frame") {
         const due = frames.map(([left, then]) => [left - 1, then]);
         frames = due.filter(([left]) => left > 0);
         for (const [left, then] of due) if (left === 0) then();
       } else if (x !== shown) {
+        if (moved) goneAt = now;
+        moved = false;
         replaced = x !== null && (shown !== null || now - goneAt < GONE_MS);
         if (x === null) goneAt = now;
         [shown, paintedAt] = [x, null];
         const mine = ++turn;
         frames.push([2, () => { if (mine === turn) paintedAt = now; }]); // when it is in sight
         g.show(x);
-      } else g.show(x);
+      } else {
+        if (moved) goneAt = now;
+        moved = false;
+        g.show(x);
+      }
       if (shown === null) return;
       const said = `paso ${i}: ${JSON.stringify(steps.slice(0, i + 1))}`;
       if (paintedAt !== null) ok(!g.blocks(paintedAt + GUARD_MS), `no se puede apretar: ${said}`);

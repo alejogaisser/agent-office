@@ -10,7 +10,7 @@ import { taskNames } from "./session-name";
 import { informs, isWorking, toolLabel } from "./session-presentation";
 import type { LaunchedBy, LegView, PlaceView, SessionView } from "./types";
 import {
-  agentCalled, agentRole, clock, hhmm, islandCard, islandIdOf, islandRelay, shortModel, waitDialog, when, worldModel,
+  agentCalled, agentRole, clock, islandCard, islandIdOf, islandRelay, shortModel, waitDialog, when, worldModel,
   type CardPlace, type HotbarModel, type IslandCardModel, type IslandModel, type Mark, type WaitDialog, type WorldModel,
 } from "./view-models";
 import type { RelayEvent } from "./world-api";
@@ -196,13 +196,22 @@ export function isNews(seen: Asked[], asked: Asked): boolean {
 
 /**
  * The wait to show while looking at a task: `keep` (the one on screen, or the one of a notice that was clicked) until
- * it is solved, so a dialog never turns into another one under the pointer; then the oldest. `waits` comes as
- * `Panel.cards()` gives it, oldest first, and `asked` tells what each one asks (`Panel.asked`). What comes back is the
- * session that asked, and the answer goes to its id.
+ * it is solved, so a dialog never turns into another one under the pointer; then the oldest. One that can only be read
+ * never covers one that `answers` from here, also when it is `keep`. `waits` comes as `Panel.cards()` gives it, oldest
+ * first; `asked` tells what each one asks (`Panel.asked`). What comes back is the session that asked, and the answer
+ * goes to its id.
  */
-export function waitOf(t: Task | null, waits: SessionView[], keep: Asked | null, asked: (s: SessionView) => Asked = askedBy): SessionView | undefined {
+export function waitOf(
+  t: Task | null,
+  waits: SessionView[],
+  keep: Asked | null,
+  asked: (s: SessionView) => Asked = askedBy,
+  answers: (s: SessionView) => boolean = () => false,
+): SessionView | undefined {
   const mine = t ? waits.filter((w) => member(t, w.id) !== undefined) : [];
-  return (keep && mine.find((w) => sameAsked(asked(w), keep))) ?? mine[0];
+  const here = mine.filter(answers);
+  const list = here.length > 0 ? here : mine;
+  return (keep && list.find((w) => sameAsked(asked(w), keep))) ?? list[0];
 }
 
 /** «Claude · a la vez», «Claude · lo lanzó Main»: which session it is, with nothing that an AI wrote. */
@@ -277,7 +286,7 @@ export function taskWorld(t: Task, now: number): WorldModel {
       const launched = t.launched.has(s.id);
       const main = s.agents.find((a) => a.id === "main");
       // on the line of the model: a longer first line would wrap, and a tall sign finds no room next to the corner
-      const last = [shortModel(main?.model), sessionTag(t, s)].filter(Boolean).join(" · ");
+      const last = [shortModel(main?.model), sessionTag(t, s, now)].filter(Boolean).join(" · ");
       islands.push(dimmed(t, s, {
         ...w.main,
         agentId: islandId(t, s.id, "main"),
@@ -379,6 +388,26 @@ export interface TrailRow {
 
 const legTool = (l: LegView): string => toolLabel({ tool: { ...l.tool, informs: [] } });
 
+/** As in the core (place.rs): a session without a sign for this long does not have the task any more. */
+const QUIET_MS = 10 * 60_000;
+
+/**
+ * What each leg is part of: the core cuts a leg when the model changes, also in the middle of the work, and nobody else
+ * took the task on then. The same model twice means that it did cut it because another session began in between.
+ */
+function stretches(legs: readonly LegView[]): LegView[] {
+  const last = new Map<string, { leg: LegView; whole: LegView }>();
+  return legs.map((leg) => {
+    const before = last.get(leg.sessionId);
+    const quietFrom = before?.leg.endedAt ?? leg.startedAt;
+    const goesOn = before !== undefined && before.leg.model !== leg.model && leg.startedAt - quietFrom < QUIET_MS
+      && !legs.some((l) => l.sessionId !== leg.sessionId && l.startedAt > quietFrom && l.startedAt <= leg.startedAt);
+    const whole = goesOn ? Object.assign(before.whole, { endedAt: leg.endedAt }) : { ...leg }; // one object for all its legs
+    last.set(leg.sessionId, { leg, whole });
+    return whole;
+  });
+}
+
 /** Whether `a`, of another session, was at it during all of `b`: then `b` ran along and the task was not handed over. */
 function covers(t: Task, a: LegView, b: LegView): boolean {
   if (a.sessionId === b.sessionId) return false;
@@ -391,7 +420,8 @@ function covers(t: Task, a: LegView, b: LegView): boolean {
 function legMarks(t: Task): (LegMark | null)[] {
   const { legs } = t.place;
   const now = t.holder.status === "closed" ? -1 : legs.map((l) => l.sessionId).lastIndexOf(t.holder.id);
-  return legs.map((leg, i) => (i === now ? "ahora" : legs.some((other) => covers(t, other, leg)) ? "a la vez" : null));
+  const whole = stretches(legs);
+  return whole.map((leg, i) => (i === now ? "ahora" : whole.some((other) => covers(t, other, leg)) ? "a la vez" : null));
 }
 
 /** What the sign of a session says of its part: from its last leg, or from its state when no leg came. */
@@ -404,9 +434,9 @@ function sessionMark(t: Task, s: SessionView): LegMark | null {
 }
 
 /** «ahora», «a la vez» or the hour it took the task; null for a launched one, which is an agent. */
-function sessionTag(t: Task, s: SessionView): string | null {
+function sessionTag(t: Task, s: SessionView, now: number): string | null {
   if (t.launched.has(s.id)) return null;
-  return sessionMark(t, s) ?? hhmm(t.place.legs.filter((l) => l.sessionId === s.id).at(-1)?.startedAt ?? s.startedAt);
+  return sessionMark(t, s) ?? when(t.place.legs.filter((l) => l.sessionId === s.id).at(-1)?.startedAt ?? s.startedAt, now);
 }
 
 /** The legs, oldest first: all of them, or the ones of one session. An hour that is not of today says its day. */
