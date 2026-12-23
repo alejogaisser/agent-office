@@ -731,11 +731,24 @@ export function agentCalled(s: SessionView, agentId: string, others: readonly st
   return a ? calledName(a, toolLabel(s), others) : null;
 }
 
-/** The general name of an agent of the session, never its title: nothing of it was written by an AI. */
+/** The general name of an agent of the session, never its title, as the dialogs say it. */
 export function agentRole(s: SessionView, agentId: string): string | null {
   const a = agentOf(s, agentId);
-  return a ? agentName(a, toolLabel(s)) : null;
+  return a ? signed(a, agentName(a, toolLabel(s))) : null;
 }
+
+/** The roles that the core names by itself (its catalog, the retired ones and the ones without a name, in roles.rs). */
+const CATALOG: ReadonlySet<string> = new Set([
+  "main", "main/externo", "subagent", "claude", "explorer", "Explore", "Plan", "general-purpose", "architect", "engineer", "coder", "tester",
+  ...["architect", "engineer", "test-engineer", "debugger", "code-reviewer", "security-reviewer"].map((x) => `software-${x}`),
+  "product-discovery", "product-reviewer", "product-ux", "content-designer", "content-qa", "content-scout", "game-qa", ...RETIRED.keys(),
+]);
+
+/**
+ * `name`, which is what `a` is called, for the head of a dialog: between quotes unless it is one of the catalog. A
+ * title, or the name of an agent of anybody, can be a sentence that passes for one of the app.
+ */
+const signed = (a: AgentView, name: string): string => (a.id === "main" || (CATALOG.has(a.role.key) && name === a.role.label) ? name : quoted(name));
 
 /**
  * The lines of a role's agents and the note above them. Who launched most of the listed ones is said once, and only
@@ -1241,7 +1254,7 @@ export function waitDialog(s: SessionView, control: ControlUi, others: readonly 
     sessionId: s.id,
     speakerAgentId,
     roleKey: a?.role.key ?? (speakerAgentId === "main" ? "main" : "subagent"),
-    speaker: unknown ?? (who ? calledName(who, toolLabel(s), others) : toolLabel(s)), // a session may come without its Main
+    speaker: unknown ?? (who ? signed(who, calledName(who, toolLabel(s), others)) : toolLabel(s)), // a session may come without its Main
     kind: reason,
     text,
   };

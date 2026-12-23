@@ -213,15 +213,21 @@ export const createChat: CreateChat = (root) => {
         const { box, body, name } = speech(dialog.roleKey, dialog.speaker);
         name.id = "voxel-wait-speaker";
         name.classList.toggle("voxel-dialog__name--session", dialog.several === true);
+        if (dialog.notice) {
+          const notice = el("p", "voxel-dialog__notice", dialog.notice);
+          notice.id = "voxel-wait-notice";
+          body.replaceChildren(notice, name);
+        }
         const question = el("p", "voxel-dialog__question", dialog.text);
         question.id = "voxel-wait-question";
         waitingChoices = el("div", "voxel-dialog__choices");
         body.append(question, waitingChoices);
         box.classList.add("voxel-dialog--wait");
+        box.dataset.kind = dialog.kind;
         box.setAttribute("role", "dialog");
         box.tabIndex = -1;
         box.setAttribute("aria-labelledby", name.id);
-        box.setAttribute("aria-describedby", question.id);
+        box.setAttribute("aria-describedby", dialog.notice ? `voxel-wait-notice ${question.id}` : question.id);
         waiting = box;
         root.append(box);
         speakerChanged?.(dialog.speakerAgentId);
@@ -248,7 +254,7 @@ export const createChat: CreateChat = (root) => {
           const now = row === null ? undefined : waiting.querySelector(".wrow")?.getBoundingClientRect().top;
           if (row !== null && now !== undefined) waiting.scrollTop += now - row;
         }
-        if (another && !inside) status.textContent = `Otro pedido. ${dialog.speaker}: ${dialog.text}`;
+        if (another && !inside) status.textContent = `${dialog.notice ?? "Otro pedido."} ${dialog.speaker}: ${dialog.text}`;
       }
     },
     onSpeaker(callback) {
