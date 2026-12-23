@@ -3,6 +3,7 @@ use super::{
     ReadStats, Rollout, Thread,
 };
 use crate::model::StaleReason;
+use crate::place::{Folder, Readers, Trace};
 use crate::tail::{CHUNK, MAX_LINE};
 use crate::{Config, Snapshot};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
@@ -388,6 +389,13 @@ impl IncrementalReader {
         threads
     }
 
+    /// The thread that stands for a session id (`codex:…`).
+    fn thread(&self, session: &str) -> Option<&Thread> {
+        let id = session.strip_prefix("codex:")?;
+        let threads = self.files.values().filter_map(|tracked| tracked.rollout()?.thread());
+        threads.filter(|thread| thread.identity.id == id).max_by_key(|thread| thread.last)
+    }
+
     /// Serve the reduced state without filesystem I/O.
     pub fn snapshot(&self, now: i64, cfg: &Config) -> Snapshot {
         let threads = self.threads();
@@ -493,6 +501,22 @@ impl IncrementalReader {
                 || tracked.has_unread()
                 || !tracked.stamp.older_than(cutoff)
         });
+    }
+}
+
+impl Readers for IncrementalReader {
+    fn folder(&self, id: &str) -> Option<Folder> {
+        self.thread(id)?.identity.folder.clone()
+    }
+
+    /// A Codex that stops for its limits says nothing about it: it ends its turn or goes quiet.
+    fn trace(&self, id: &str) -> Trace {
+        let Some(thread) = self.thread(id) else { return Trace::default() };
+        let mut turns = thread.turns.clone();
+        if thread.history_partial {
+            turns.set_partial();
+        }
+        Trace { turns: Some(turns), branch: thread.identity.branch.clone(), blocked: false }
     }
 }
 

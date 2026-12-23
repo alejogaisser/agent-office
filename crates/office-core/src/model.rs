@@ -222,6 +222,9 @@ pub struct SessionView {
     pub context: Option<crate::context::ContextView>,
     /// The tool that runs the session and what it reports. Always there, so nobody has to guess it.
     pub tool: crate::tool::ToolView,
+    /// The task the session belongs to, or its own id. Set by `place::Book`; without it the session is its own task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place_id: Option<String>,
     /// Older name of `tool`, kept until the UI stops reading it. Claude omits it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<SessionProvider>,
@@ -317,11 +320,67 @@ pub enum StaleReason {
     NoProcess,
 }
 
+/// A task: the sessions that started in the same linked worktree, or a single session anywhere else.
+/// See docs/decisions/0038. It holds names of folders, never a path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaceView {
+    /// `task:` and a hash, or the id of the session.
+    pub id: String,
+    /// The folder of the worktree. Without it the session gives the name.
+    pub name: Option<String>,
+    /// The last branch reported by the session that has the task.
+    pub branch: Option<String>,
+    pub project: Option<ProjectView>,
+    pub started_at: i64,
+    /// The session that has the task now, one of `session_ids`.
+    pub holder_id: String,
+    /// The ones in the snapshot, the first of the task first.
+    pub session_ids: Vec<String>,
+    /// The newest ones, oldest first.
+    pub legs: Vec<LegView>,
+    pub more_legs: u32,
+}
+
+/// A git repository, named after its folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectView {
+    pub id: String,
+    pub name: String,
+    /// The folder above, to tell two projects with the same name apart. Never the one of the user.
+    pub hint: Option<String>,
+}
+
+/// A stretch of a task done by one session with one model.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LegView {
+    pub session_id: String,
+    pub tool: ToolTag,
+    pub model: Option<String>,
+    pub started_at: i64,
+    /// Nothing while the session works or waits for the user.
+    pub ended_at: Option<i64>,
+    /// Its start was not read.
+    pub partial: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolTag {
+    pub id: String,
+    pub label: String,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
     pub generated_at: i64,
     pub sessions: Vec<SessionView>,
+    /// The task of every session. A reader leaves it empty: `place::Book` fills it.
+    #[serde(default)]
+    pub places: Vec<PlaceView>,
     pub error: Option<String>,
 }
 
@@ -350,6 +409,11 @@ pub struct Delta {
     /// Fase 1: story events seen live (never in the first look at a session).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub story: Vec<crate::story::StoryEvent>,
+    /// Whole tasks, in the same delta as the sessions that changed them.
+    #[serde(default)]
+    pub places_upserted: Vec<PlaceView>,
+    #[serde(default)]
+    pub places_removed: Vec<String>,
 }
 
 impl Delta {
@@ -362,6 +426,8 @@ impl Delta {
             && self.handoffs.is_empty()
             && self.reports.is_empty()
             && self.story.is_empty()
+            && self.places_upserted.is_empty()
+            && self.places_removed.is_empty()
     }
 }
 

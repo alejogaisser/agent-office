@@ -1,0 +1,997 @@
+//! Tasks and projects (docs/decisions/0038): which sessions share a linked worktree, which repository it belongs to,
+//! and who has the task now. Sessions stay the truth and keep their ids: this is a layer over the deltas of the
+//! readers. The folder a transcript names comes from outside, so it is checked as text before touching the disk
+//! (a network path would make Windows connect and send credentials) and it never leaves this module: only ids and
+//! the names of folders do.
+use crate::dismiss::Dismissals;
+use crate::model::{
+    Activity, Delta, LegView, PlaceView, ProjectView, SessionStatus, SessionView, Snapshot, ToolTag, WaitReason,
+};
+use crate::notify::{task_title, WaitEntry};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+const TASK_PREFIX: &str = "task:";
+const PROJECT_PREFIX: &str = "proj:";
+/// Folders above the session where `.git` is looked for.
+const MAX_UP: usize = 32;
+const MAX_DEPTH: usize = 128;
+const MAX_PATH: usize = 4096;
+/// Bytes read of a `.git` file. One of a worktree has less than 100.
+const MAX_GIT_FILE: usize = 1024;
+const MAX_NAME: usize = 80;
+const MAX_BRANCH: usize = 100;
+/// Turns kept per session.
+const MAX_TURNS: usize = 256;
+/// Without signs for this long, a session does not keep the task from another one that works.
+const QUIET_MS: i64 = 10 * 60_000;
+pub const MAX_LEGS: usize = 12;
+/// Closed sessions of a live task that keep their islands.
+pub const MAX_COPIES: usize = 6;
+/// Closed sessions of a live task that keep only their legs.
+const MAX_TRAIL: usize = 32;
+/// Sessions whose place is remembered after they leave the app.
+const MAX_SPOTS: usize = 512;
+
+// ---- the folder of a session -----------------------------------------------
+
+/// The folder where a session started, as its transcript says. It has no `Debug` nor `Serialize` on purpose.
+#[derive(Clone)]
+pub struct Folder(String);
+
+impl Folder {
+    pub fn new(raw: &str) -> Option<Self> {
+        (!raw.trim().is_empty() && raw.len() <= MAX_PATH).then(|| Self(raw.to_owned()))
+    }
+
+    /// The path, only when it is a plain one on a drive of this computer (on Unix, from the root). Network and
+    /// device paths, relative ones and names that Windows reads as something else are nothing.
+    fn local(&self) -> Option<Route> {
+        let plain = if cfg!(windows) {
+            starts_with_drive(&self.0)
+        } else {
+            self.0.starts_with('/') && !self.0.starts_with("//")
+        };
+        let route = plain.then(|| Route::absolute(&self.0)).flatten()?;
+        let names_ok = !cfg!(windows) || route.parts.iter().all(|part| plain_name(part));
+        (route.parts.len() <= MAX_DEPTH && names_ok).then_some(route)
+    }
+}
+
+/// A file name that Windows opens as it is written: no streams, wildcards nor device names.
+fn plain_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+    let port = |prefix: &str| {
+        stem.strip_prefix(prefix).is_some_and(|n| n.chars().count() == 1 && n.chars().all(|c| c.is_numeric()))
+    };
+    let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$") || port("COM") || port("LPT");
+    !device && !name.ends_with(['.', ' ']) && !name.contains([':', '*', '?', '"', '<', '>', '|'])
+}
+
+/// An absolute path as text, with `.` and `..` resolved without touching the disk. No `Debug`: it is a path.
+#[derive(Clone, PartialEq)]
+struct Route {
+    /// `C:`, `\\server\share`, or nothing on Unix.
+    root: String,
+    parts: Vec<String>,
+}
+
+impl Route {
+    fn absolute(text: &str) -> Option<Self> {
+        if text.chars().any(char::is_control) {
+            return None;
+        }
+        let text = text.replace('/', "\\");
+        let (mut rest, mut unc) = (text.as_str(), false);
+        if let Some(long) = rest.strip_prefix(r"\\?\") {
+            (rest, unc) = match long.get(..4) {
+                Some(head) if head.eq_ignore_ascii_case(r"UNC\") => (&long[4..], true),
+                _ => (long, false),
+            };
+            if !unc && !starts_with_drive(rest) {
+                return None;
+            }
+        } else if rest.starts_with(r"\\.\") {
+            return None;
+        } else if let Some(share) = rest.strip_prefix(r"\\") {
+            (rest, unc) = (share, true);
+        }
+        let (root, rest) = if unc {
+            let mut parts = rest.splitn(3, '\\');
+            let (server, share) = (parts.next()?, parts.next()?);
+            if server.is_empty() || share.is_empty() {
+                return None;
+            }
+            (format!(r"\\{server}\{share}"), parts.next().unwrap_or_default())
+        } else if starts_with_drive(rest) {
+            // `C:folder` is relative to wherever that drive is
+            if !rest[2..].starts_with('\\') {
+                return None;
+            }
+            (rest[..2].to_owned(), &rest[2..])
+        } else if rest.starts_with('\\') {
+            (String::new(), rest)
+        } else {
+            return None;
+        };
+        let mut route = Self { root, parts: Vec::new() };
+        route.walk(rest);
+        Some(route)
+    }
+
+    /// `text` from this folder: a relative path, or an absolute one on its own.
+    fn resolve(&self, text: &str) -> Option<Self> {
+        if text.starts_with(['\\', '/']) || starts_with_drive(text) {
+            return Self::absolute(text);
+        }
+        if text.is_empty() || text.chars().any(char::is_control) {
+            return None;
+        }
+        let mut route = self.clone();
+        route.walk(&text.replace('/', "\\"));
+        Some(route)
+    }
+
+    fn walk(&mut self, text: &str) {
+        for part in text.split('\\') {
+            match part {
+                "" | "." => {}
+                ".." => {
+                    self.parts.pop();
+                }
+                _ => self.parts.push(part.to_owned()),
+            }
+        }
+    }
+
+    /// The folder `depth` levels under the root.
+    fn at(&self, depth: usize) -> Self {
+        Self { root: self.root.clone(), parts: self.parts[..depth].to_vec() }
+    }
+
+    fn path(&self) -> PathBuf {
+        let sep = std::path::MAIN_SEPARATOR_STR;
+        PathBuf::from(format!("{}{sep}{}", self.root, self.parts.join(sep)))
+    }
+
+    /// The form ids are made of: lower case, `\`, no separator at the end. It is kept in `dismissed.json` as a hash,
+    /// so it cannot change.
+    fn key(&self) -> String {
+        std::iter::once(self.root.as_str())
+            .chain(self.parts.iter().map(String::as_str))
+            .collect::<Vec<_>>()
+            .join("\\")
+            .to_lowercase()
+    }
+
+    /// The folder of a user, whose name is never shown nor counts as a project.
+    fn is_home(&self, home: Option<&Route>) -> bool {
+        let of_users = matches!(self.parts.as_slice(), [users, _] if ["users", "home"].iter().any(|n| users.eq_ignore_ascii_case(n)));
+        of_users || home.is_some_and(|home| home.key() == self.key())
+    }
+}
+
+fn starts_with_drive(text: &str) -> bool {
+    matches!(text.as_bytes(), [letter, b':', ..] if letter.is_ascii_alphabetic())
+}
+
+fn hashed(prefix: &str, route: &Route) -> String {
+    let hash = route.key().bytes().fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
+    });
+    format!("{prefix}{hash:016x}")
+}
+
+/// Whether `id` names a linked worktree and not a session.
+pub fn is_task_id(id: &str) -> bool {
+    id.starts_with(TASK_PREFIX)
+}
+
+/// Whether `id` has the shape of the id of a place: `task:` and 16 hexadecimal digits, or the id of a session.
+pub fn valid_place_id(id: &str) -> bool {
+    match id.strip_prefix(TASK_PREFIX) {
+        Some(hash) => hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f')),
+        None => crate::tool::valid_session_id(id),
+    }
+}
+
+/// Draws nothing, or reorders what is around it.
+fn hidden(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}'..='\u{1160}' | '\u{17b4}'..='\u{17b5}'
+            | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}'
+            | '\u{2800}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}'
+            | '\u{e0000}'..='\u{e0fff}')
+}
+
+fn folder_name(raw: &str) -> Option<String> {
+    let name: String = raw.chars().filter(|c| !hidden(*c)).take(MAX_NAME).collect();
+    let name = name.trim();
+    (!name.is_empty()).then(|| name.to_owned())
+}
+
+fn clean_branch(raw: &str) -> Option<String> {
+    let ok = !raw.is_empty()
+        && raw != "HEAD"
+        && raw.chars().count() <= MAX_BRANCH
+        && !raw.chars().any(|c| c.is_whitespace() || hidden(c));
+    ok.then(|| raw.to_owned())
+}
+
+// ---- the disk ----------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Look {
+    Missing,
+    Folder,
+    File,
+    /// A link, a file that only exists in a cloud, or something that cannot be read: nothing behind it is looked at.
+    Other,
+}
+
+/// The only access to the disk with a folder that comes from a transcript.
+pub trait Disk: Send {
+    /// Whether the drive is a disk fixed to this computer. Asked before anything else.
+    fn is_fixed(&self, drive: char) -> bool;
+    /// What there is at `path`, without following it.
+    fn look(&self, path: &Path) -> Look;
+    /// The first bytes of a file, up to `max`.
+    fn head(&self, path: &Path, max: usize) -> Option<Vec<u8>>;
+}
+
+pub struct LocalDisk;
+
+#[cfg(windows)]
+fn elsewhere(meta: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const RECALL_ON_OPEN: u32 = 0x0004_0000;
+    // reparse point, offline, recall on open, recall on data access
+    const FILE: u32 = 0x0000_0400 | 0x0000_1000 | RECALL_ON_OPEN | 0x0040_0000;
+    meta.file_attributes() & (if meta.is_dir() { RECALL_ON_OPEN } else { FILE }) != 0
+}
+
+#[cfg(not(windows))]
+fn elsewhere(_: &std::fs::Metadata) -> bool {
+    false
+}
+
+impl Disk for LocalDisk {
+    #[cfg(windows)]
+    fn is_fixed(&self, drive: char) -> bool {
+        const DRIVE_FIXED: u32 = 3;
+        let root = [drive as u16, u16::from(b':'), u16::from(b'\\'), 0];
+        // The text ends in NUL and lives through the call.
+        unsafe { windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(root.as_ptr()) == DRIVE_FIXED }
+    }
+
+    #[cfg(not(windows))]
+    fn is_fixed(&self, _: char) -> bool {
+        true
+    }
+
+    fn look(&self, path: &Path) -> Look {
+        match std::fs::symlink_metadata(path) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Look::Missing,
+            Err(_) => Look::Other,
+            Ok(meta) if meta.file_type().is_symlink() || elsewhere(&meta) => Look::Other,
+            Ok(meta) if meta.is_dir() => Look::Folder,
+            Ok(meta) if meta.is_file() => Look::File,
+            Ok(_) => Look::Other,
+        }
+    }
+
+    fn head(&self, path: &Path, max: usize) -> Option<Vec<u8>> {
+        use std::io::Read;
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+            options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+        }
+        let file = options.open(path).ok()?;
+        let meta = file.metadata().ok()?;
+        if !meta.is_file() || elsewhere(&meta) {
+            return None;
+        }
+        let mut bytes = Vec::with_capacity(max);
+        file.take(max as u64).read_to_end(&mut bytes).ok()?;
+        Some(bytes)
+    }
+}
+
+/// Where a session belongs. Nothing in it is a path.
+#[derive(Clone, Default, PartialEq)]
+struct Spot {
+    /// Id and name of the linked worktree.
+    task: Option<(String, Option<String>)>,
+    project: Option<ProjectView>,
+}
+
+/// Looks for `.git` from the folder of the session up. The path that a `.git` file names is only read as text.
+fn locate(folder: &Folder, disk: &dyn Disk, home: Option<&Route>) -> Spot {
+    let nowhere = Spot::default();
+    let Some(route) = folder.local() else { return nowhere };
+    if route.root.chars().next().is_some_and(|drive| !disk.is_fixed(drive)) {
+        return nowhere;
+    }
+    // From the root down, because behind a link there may be another computer.
+    let mut depth = 0;
+    while depth < route.parts.len() {
+        match disk.look(&route.at(depth + 1).path()) {
+            Look::Folder => depth += 1,
+            Look::Other => return nowhere,
+            Look::Missing | Look::File => break,
+        }
+    }
+    for level in (1..=depth).rev().take(MAX_UP) {
+        let here = route.at(level);
+        if here.is_home(home) {
+            return nowhere;
+        }
+        let git = here.path().join(".git");
+        match disk.look(&git) {
+            Look::Missing => continue,
+            Look::Other => return nowhere,
+            Look::Folder => {
+                let common = here.resolve(".git");
+                return Spot { task: None, project: common.and_then(|common| project_of(&common, home)) };
+            }
+            Look::File => {
+                let Some(target) = disk.head(&git, MAX_GIT_FILE).and_then(|bytes| git_dir(&bytes, &here)) else {
+                    return nowhere;
+                };
+                return match common_of_worktree(&target) {
+                    Some(common) => Spot {
+                        task: Some((hashed(TASK_PREFIX, &here), here.parts.last().and_then(|name| folder_name(name)))),
+                        project: project_of(&common, home),
+                    },
+                    // a submodule, or a repository that keeps its data somewhere else
+                    None => Spot { task: None, project: project_of(&target, home) },
+                };
+            }
+        }
+    }
+    nowhere
+}
+
+/// The path of a `.git` file (`gitdir: …`). A line that does not fit in what was read is nothing.
+fn git_dir(bytes: &[u8], here: &Route) -> Option<Route> {
+    let end = bytes.iter().position(|&b| b == b'\n').or((bytes.len() < MAX_GIT_FILE).then_some(bytes.len()))?;
+    let target = std::str::from_utf8(&bytes[..end]).ok()?.strip_prefix("gitdir:")?.trim();
+    here.resolve(target).filter(|route| (1..=MAX_DEPTH).contains(&route.parts.len()))
+}
+
+/// `<common>/worktrees/<name>` is a linked worktree. A submodule in a folder called `worktrees` is not.
+fn common_of_worktree(target: &Route) -> Option<Route> {
+    let depth = target.parts.len().checked_sub(2).filter(|depth| *depth > 0)?;
+    let submodule = matches!(&target.parts[..depth], [.., git, modules] if git == ".git" && modules == "modules");
+    (target.parts[depth].eq_ignore_ascii_case("worktrees") && !submodule).then(|| target.at(depth))
+}
+
+/// The project of a common git folder: its name is the one of the folder that has `.git`, or of the bare repository.
+fn project_of(common: &Route, home: Option<&Route>) -> Option<ProjectView> {
+    let last = common.parts.last()?;
+    // `.git`, and also `.bare`, are inside the folder that has the name
+    let depth = common.parts.len() - usize::from(last.starts_with('.'));
+    let owner = common.at(depth);
+    let raw = owner.parts.last()?;
+    if owner.is_home(home) {
+        return None;
+    }
+    let bare = raw.len().checked_sub(4).filter(|at| *at > 0 && raw.is_char_boundary(*at));
+    let name = match bare {
+        Some(at) if last == raw && raw[at..].eq_ignore_ascii_case(".git") => &raw[..at],
+        _ => raw,
+    };
+    // what is above a submodule is the repository that has it, not the folders inside its `.git`
+    let inside = common.parts.windows(2).position(|pair| pair[0] == ".git" && matches!(pair[1].as_str(), "modules" | "worktrees"));
+    let above = common.at(inside.unwrap_or(depth - 1));
+    Some(ProjectView {
+        id: hashed(PROJECT_PREFIX, common),
+        name: folder_name(name)?,
+        hint: above.parts.last().filter(|_| !above.is_home(home)).and_then(|name| folder_name(name)),
+    })
+}
+
+// ---- turns -------------------------------------------------------------------
+
+/// A request that a model answered.
+#[derive(Debug, Clone, PartialEq)]
+struct Turn {
+    started: i64,
+    last: i64,
+    model: Option<Arc<str>>,
+    /// It arrived before the previous one ended: for who has the task, both are the same work.
+    joined: bool,
+}
+
+/// The turns of a session, oldest first. The readers feed it as they read; it holds times and models only.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Turns {
+    list: Vec<Turn>,
+    /// A request nobody answered yet. `/model` stays here and never counts.
+    asked: Option<i64>,
+    open: bool,
+    partial: bool,
+}
+
+impl Turns {
+    pub fn ask(&mut self, at: i64) {
+        self.asked = Some(at);
+    }
+
+    /// The model answered. `model` comes through `tool::clean_model`.
+    pub fn answer(&mut self, at: i64, model: Option<&str>) {
+        let last = self.list.last_mut();
+        let floor = last.as_ref().map_or(i64::MIN, |turn| turn.started);
+        let asked = self.asked.take();
+        let joined = last.is_some() && (self.open || asked.is_none());
+        self.open = true;
+        match last {
+            Some(turn) if asked.is_none() && turn.model.as_deref() == model => turn.last = turn.last.max(at),
+            _ => {
+                let started = asked.unwrap_or(at).max(floor);
+                self.list.push(Turn { started, last: at.max(started), model: model.map(Arc::from), joined });
+                self.fit();
+            }
+        }
+    }
+
+    /// Any other sign of the session.
+    pub fn touch(&mut self, at: i64) {
+        if let (None, Some(turn)) = (self.asked, self.list.last_mut()) {
+            turn.last = turn.last.max(at);
+        }
+    }
+
+    pub fn end(&mut self) {
+        self.asked = None;
+        self.open = false;
+    }
+
+    /// The start of the session was not read.
+    pub fn set_partial(&mut self) {
+        self.partial = true;
+    }
+
+    /// The oldest pair with the same model becomes one turn; without any, the oldest turn goes.
+    fn fit(&mut self) {
+        if self.list.len() <= MAX_TURNS {
+            return;
+        }
+        match self.list.windows(2).position(|pair| pair[0].model == pair[1].model) {
+            Some(at) => {
+                let next = self.list.remove(at + 1);
+                self.list[at].last = self.list[at].last.max(next.last);
+            }
+            None => {
+                self.list.remove(0);
+                self.partial = true;
+            }
+        }
+    }
+}
+
+struct Leg {
+    who: usize,
+    model: Option<Arc<str>>,
+    started: i64,
+    last: i64,
+    partial: bool,
+}
+
+/// The way of a task. A turn extends the last leg of its session, unless the model changed or another session began a
+/// turn while this one was quiet. Turns before `cut` do not count.
+fn legs(all: &[Turns], cut: i64) -> Vec<Leg> {
+    let mut order: Vec<(i64, usize, usize)> = Vec::new();
+    for (who, turns) in all.iter().enumerate() {
+        let counted = turns.list.iter().enumerate().filter(|(_, turn)| turn.started >= cut);
+        order.extend(counted.map(|(index, turn)| (turn.started, who, index)));
+    }
+    order.sort_unstable();
+    let mut out: Vec<Leg> = Vec::new();
+    let mut current: Vec<Option<usize>> = vec![None; all.len()];
+    let mut latest = vec![i64::MIN; all.len()];
+    for (started, who, index) in order {
+        let turn = &all[who].list[index];
+        let same = current[who].filter(|&leg| {
+            let leg = &out[leg];
+            leg.model == turn.model && !latest.iter().enumerate().any(|(other, at)| other != who && *at > leg.last)
+        });
+        match same {
+            Some(leg) => out[leg].last = out[leg].last.max(turn.last),
+            None => {
+                current[who] = Some(out.len());
+                let partial = index == 0 && all[who].partial;
+                out.push(Leg { who, model: turn.model.clone(), started, last: turn.last, partial });
+            }
+        }
+        latest[who] = started;
+    }
+    out
+}
+
+/// When the work a session is doing began: its last turn, or the first of the ones joined to it. Another session that
+/// began in between cuts it.
+fn work_started(all: &[Turns], who: usize, cut: i64) -> Option<i64> {
+    let list = &all[who].list;
+    let mut at = list.len().checked_sub(1).filter(|at| list[*at].started >= cut)?;
+    while at > 0 && list[at].joined && list[at - 1].started >= cut {
+        let gap = list[at - 1].last + 1..=list[at].started;
+        let others = all.iter().enumerate().filter(|(other, _)| *other != who);
+        if others.flat_map(|(_, turns)| &turns.list).any(|turn| gap.contains(&turn.started)) {
+            break;
+        }
+        at -= 1;
+    }
+    Some(list[at].started)
+}
+
+// ---- the book ------------------------------------------------------------------
+
+/// What a reader knows of a session besides its view.
+#[derive(Clone, Default)]
+pub struct Trace {
+    /// Nothing when the tool does not report turns: the session is a single leg.
+    pub turns: Option<Turns>,
+    /// The last branch reported, as it came.
+    pub branch: Option<String>,
+    /// Stopped by a usage limit.
+    pub blocked: bool,
+}
+
+pub trait Readers {
+    /// The folder where the session started. Asked until it is known, and then never again.
+    fn folder(&self, id: &str) -> Option<Folder>;
+    fn trace(&self, id: &str) -> Trace;
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Here {
+    Live,
+    /// It left the app while its task goes on: shown closed.
+    Copy,
+    /// Only its legs are left.
+    Trail,
+}
+
+struct Member {
+    /// As it was sent, agents included.
+    view: SessionView,
+    here: Here,
+    place: String,
+    spot: Option<Spot>,
+    trace: Trace,
+}
+
+impl Member {
+    fn asks(&self) -> bool {
+        matches!(&self.view.wait, Some(wait) if wait.reason != WaitReason::Finished)
+    }
+
+    /// It works or waits for the user, on something a model already answered.
+    fn busy(&self) -> bool {
+        self.here == Here::Live
+            && (self.asks() || self.view.status == SessionStatus::Working)
+            && self.trace.turns.as_ref().map_or(true, |turns| turns.asked.is_none() && !turns.list.is_empty())
+    }
+
+    /// Its turns, or the whole session as one when the tool does not report them.
+    fn turns(&self, cut: i64) -> Turns {
+        if let Some(turns) = &self.trace.turns {
+            return turns.clone();
+        }
+        let last = self.view.last_activity_at;
+        let main = self.view.agents.iter().find(|agent| agent.id == "main");
+        let model = main.and_then(|agent| agent.model.as_deref()).map(Arc::from);
+        let turn = Turn { started: self.view.started_at.max(cut), last, model, joined: false };
+        Turns { list: if last >= cut { vec![turn] } else { Vec::new() }, ..Turns::default() }
+    }
+
+    /// The view as a delta carries it, without agents.
+    fn header(&mut self) -> SessionView {
+        let agents = std::mem::take(&mut self.view.agents);
+        let header = self.view.clone();
+        self.view.agents = agents;
+        header
+    }
+}
+
+/// A session that left, as it stays on screen: nothing to answer and nobody working. An agent is `done` only if its
+/// source said so.
+fn close(view: &mut SessionView) {
+    view.status = SessionStatus::Closed;
+    view.wait = None;
+    view.wait_detail = None;
+    view.wait_tool_use_id = None;
+    view.stale = None;
+    if let Some(tasks) = &mut view.tasks {
+        tasks.closed_at.get_or_insert(view.last_activity_at);
+    }
+    for agent in &mut view.agents {
+        agent.tool_name = None;
+        agent.target = None;
+        if agent.activity != Activity::Done {
+            agent.activity = Activity::Sleeping;
+            agent.activity_since = agent.last_activity_at;
+        }
+    }
+}
+
+struct Task {
+    members: BTreeSet<String>,
+    shown: Option<PlaceView>,
+    started: i64,
+    cut: i64,
+    /// Legs of sessions that are not even in the trail.
+    lost: u32,
+    /// When a session of the task goes quiet.
+    due: Option<i64>,
+}
+
+/// Every session of the app and the place where it belongs. It sees each delta on its way to the window.
+pub struct Book {
+    disk: Box<dyn Disk>,
+    home: Option<Route>,
+    members: BTreeMap<String, Member>,
+    tasks: BTreeMap<String, Task>,
+    /// What was found for each session, oldest first. A worktree deleted afterwards changes nothing.
+    spots: HashMap<String, Spot>,
+    spot_order: VecDeque<String>,
+}
+
+impl Book {
+    pub fn new(disk: Box<dyn Disk>, home: Option<&Path>) -> Self {
+        Self {
+            disk,
+            home: home.and_then(Path::to_str).and_then(Route::absolute),
+            members: BTreeMap::new(),
+            tasks: BTreeMap::new(),
+            spots: HashMap::new(),
+            spot_order: VecDeque::new(),
+        }
+    }
+
+    /// The real disk and the folder of the user.
+    pub fn local() -> Self {
+        let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from);
+        Self::new(Box::new(LocalDisk), home.as_deref())
+    }
+
+    /// Puts the sessions of a delta in their places. A session that leaves a task that goes on becomes a closed copy.
+    /// Nothing when there is no news left to send.
+    pub fn apply(&mut self, mut delta: Delta, readers: &dyn Readers, dismissals: &Dismissals, now: i64) -> Option<Delta> {
+        let mut touched = BTreeSet::new();
+        let mut leaving = HashSet::new();
+        let arriving: HashSet<String> = delta.sessions_upserted.iter().map(|s| s.id.clone()).collect();
+        let mut again = HashSet::new();
+        for id in std::mem::take(&mut delta.sessions_removed) {
+            if arriving.contains(&id) {
+                // it left and came back between two readings: only what changed is news
+                again.insert(id);
+                continue;
+            }
+            let Some(member) = self.members.get(&id) else {
+                delta.sessions_removed.push(id);
+                continue;
+            };
+            let dismissed = dismissals.get(&id).is_some();
+            let shared = member.place != id;
+            match member.here {
+                Here::Live if shared && !dismissed => {
+                    touched.insert(member.place.clone());
+                    leaving.insert(id);
+                }
+                Here::Copy | Here::Trail if !dismissed => {}
+                _ => {
+                    if member.here != Here::Trail {
+                        delta.sessions_removed.push(id.clone());
+                    }
+                    touched.insert(member.place.clone());
+                    self.forget(&id);
+                }
+            }
+        }
+
+        let mut before: Vec<(String, Vec<String>)> = Vec::new();
+        for view in &mut delta.sessions_upserted {
+            // no path leaves the core, and the window never used this one
+            view.cwd.clear();
+            let id = view.id.clone();
+            match self.members.get_mut(&id) {
+                Some(member) if member.here == Here::Live && !again.contains(&id) => {
+                    let agents = std::mem::take(&mut member.view.agents);
+                    member.view = view.clone();
+                    member.view.agents = agents;
+                }
+                Some(member) => {
+                    // back: its reader sends every agent it has, and the ones of the copy it lacks are left over
+                    before.push((id, member.view.agents.iter().map(|agent| agent.id.clone()).collect()));
+                    member.view = view.clone();
+                    member.here = Here::Live;
+                }
+                None => {
+                    let member = Member {
+                        view: view.clone(),
+                        here: Here::Live,
+                        place: String::new(),
+                        spot: None,
+                        trace: Trace::default(),
+                    };
+                    self.members.insert(id, member);
+                }
+            }
+        }
+        let mut news: BTreeSet<String> = arriving.into_iter().collect();
+        for (id, agent) in &delta.agents_upserted {
+            let Some(member) = self.members.get_mut(id).filter(|member| member.here == Here::Live) else { continue };
+            match member.view.agents.iter_mut().find(|known| known.id == agent.id) {
+                Some(known) => known.clone_from(agent),
+                None => member.view.agents.push(agent.clone()),
+            }
+            news.insert(id.clone());
+        }
+        for (id, agent) in &delta.agents_removed {
+            let Some(member) = self.members.get_mut(id).filter(|member| member.here == Here::Live) else { continue };
+            member.view.agents.retain(|known| known.id != *agent);
+            news.insert(id.clone());
+        }
+        for (id, agents) in before {
+            let member = &self.members[&id];
+            let gone = agents.into_iter().filter(|old| member.view.agents.iter().all(|agent| agent.id != *old));
+            delta.agents_removed.extend(gone.map(|agent| (id.clone(), agent)));
+        }
+
+        for id in &news {
+            self.refresh(id, readers, &mut touched, &mut delta);
+        }
+        for place in &touched {
+            self.settle(place, &leaving, dismissals, now, &mut delta);
+        }
+        for view in &mut delta.sessions_upserted {
+            view.place_id = self.members.get(&view.id).map(|member| member.place.clone());
+        }
+        (!delta.is_empty()).then_some(delta)
+    }
+
+    /// The same for everything at once: `snapshot` gets the closed copies and the places, and from now on the deltas
+    /// start from it. It takes the pending deltas of every reader to be applied before.
+    pub fn snapshot(&mut self, snapshot: &mut Snapshot, readers: &dyn Readers, dismissals: &Dismissals, now: i64) {
+        let mut delta = Delta::default();
+        let listed: HashSet<&str> = snapshot.sessions.iter().map(|s| s.id.as_str()).collect();
+        let live = self.members.iter().filter(|(id, member)| member.here == Here::Live && !listed.contains(id.as_str()));
+        delta.sessions_removed.extend(live.map(|(id, _)| id.clone()));
+        // a full view: listed as removed too, so what it does not bring is left over
+        delta.sessions_removed.extend(listed.iter().map(|id| id.to_string()));
+        for view in &mut snapshot.sessions {
+            let agents = std::mem::take(&mut view.agents);
+            delta.agents_upserted.extend(agents.into_iter().map(|agent| (view.id.clone(), agent)));
+            delta.sessions_upserted.push(view.clone());
+        }
+        self.apply(delta, readers, dismissals, now);
+        for view in &mut snapshot.sessions {
+            view.clone_from(&self.members[&view.id].view);
+        }
+        let copies = self.members.values().filter(|member| member.here == Here::Copy);
+        snapshot.sessions.extend(copies.map(|member| member.view.clone()));
+        snapshot.places = self.tasks.values().filter_map(|task| task.shown.clone()).collect();
+        snapshot.places.sort_by(|a, b| a.started_at.cmp(&b.started_at).then_with(|| a.id.cmp(&b.id)));
+    }
+
+    /// When a task may change hands by time alone.
+    pub fn deadline(&self) -> Option<i64> {
+        self.tasks.values().filter_map(|task| task.due).min()
+    }
+
+    pub fn tick(&mut self, dismissals: &Dismissals, now: i64) -> Option<Delta> {
+        let due = |task: &Task| task.due.is_some_and(|due| due <= now);
+        let places: Vec<String> = self.tasks.iter().filter(|(_, task)| due(task)).map(|(id, _)| id.clone()).collect();
+        let mut delta = Delta::default();
+        for place in places {
+            self.settle(&place, &HashSet::new(), dismissals, now, &mut delta);
+        }
+        (!delta.is_empty()).then_some(delta)
+    }
+
+    /// The sessions of a place, and whether each one is still in the app. Nothing for a place that is not there.
+    pub fn sessions_of(&self, place: &str) -> Option<Vec<(String, bool)>> {
+        let task = self.tasks.get(place)?;
+        Some(task.members.iter().map(|id| (id.clone(), self.members[id].here == Here::Live)).collect())
+    }
+
+    /// Whether the session is a closed copy, which no reader knows.
+    pub fn is_copy(&self, id: &str) -> bool {
+        self.members.get(id).is_some_and(|member| member.here == Here::Copy)
+    }
+
+    /// In a linked worktree a notice says the project and the task. The id stays the one of the session that waits.
+    pub fn name_waits(&self, mut waits: Vec<WaitEntry>) -> Vec<WaitEntry> {
+        for wait in &mut waits {
+            let spot = self.members.get(&wait.session_id).and_then(|member| member.spot.as_ref());
+            if let Some((spot, name)) = spot.and_then(|spot| Some((spot, spot.task.as_ref()?.1.as_ref()?))) {
+                wait.title = task_title(spot.project.as_ref().map(|project| project.name.as_str()), name);
+            }
+        }
+        waits
+    }
+
+    fn forget(&mut self, id: &str) {
+        if let Some(member) = self.members.remove(id) {
+            if let Some(task) = self.tasks.get_mut(&member.place) {
+                task.members.remove(id);
+            }
+        }
+    }
+
+    /// Asks the reader about a session with news and puts it in its place.
+    fn refresh(&mut self, id: &str, readers: &dyn Readers, touched: &mut BTreeSet<String>, delta: &mut Delta) {
+        let Some(member) = self.members.get_mut(id) else { return };
+        member.trace = readers.trace(id);
+        if member.spot.is_none() {
+            member.spot = self.spots.get(id).cloned();
+        }
+        if member.spot.is_none() {
+            if let Some(folder) = readers.folder(id) {
+                let spot = locate(&folder, &*self.disk, self.home.as_ref());
+                member.spot = Some(spot.clone());
+                if self.spot_order.len() >= MAX_SPOTS {
+                    if let Some(oldest) = self.spot_order.pop_front() {
+                        self.spots.remove(&oldest);
+                    }
+                }
+                self.spot_order.push_back(id.to_owned());
+                self.spots.insert(id.to_owned(), spot);
+            }
+        }
+        let task = member.spot.as_ref().and_then(|spot| spot.task.as_ref());
+        let place = task.map_or_else(|| id.to_owned(), |(task, _)| task.clone());
+        if member.place != place {
+            let old = std::mem::replace(&mut member.place, place.clone());
+            member.view.place_id = Some(place.clone());
+            if delta.sessions_upserted.iter().all(|view| view.id != id) {
+                delta.sessions_upserted.push(member.header());
+            }
+            if let Some(task) = self.tasks.get_mut(&old) {
+                task.members.remove(id);
+                touched.insert(old);
+            }
+        }
+        member.view.place_id = Some(place.clone());
+        let new = || Task { members: BTreeSet::new(), shown: None, started: i64::MAX, cut: 0, lost: 0, due: None };
+        self.tasks.entry(place.clone()).or_insert_with(new).members.insert(id.to_owned());
+        touched.insert(place);
+    }
+
+    /// Brings a place up to date after its sessions changed.
+    fn settle(&mut self, place: &str, leaving: &HashSet<String>, dismissals: &Dismissals, now: i64, delta: &mut Delta) {
+        let Some(task) = self.tasks.get_mut(place) else { return };
+        let ids: Vec<String> = task.members.iter().cloned().collect();
+        if !ids.iter().any(|id| self.members[id].here == Here::Live && !leaving.contains(id)) {
+            for id in ids {
+                if self.members.remove(&id).is_some_and(|member| member.here != Here::Trail) {
+                    delta.sessions_removed.push(id);
+                }
+            }
+            if self.tasks.remove(place).is_some_and(|task| task.shown.is_some()) {
+                delta.places_removed.push(place.to_owned());
+            }
+            return;
+        }
+        for id in ids.iter().filter(|id| leaving.contains(*id)) {
+            let Some(member) = self.members.get_mut(id) else { continue };
+            let agents = member.view.agents.clone();
+            close(&mut member.view);
+            member.here = Here::Copy;
+            delta.sessions_upserted.push(member.header());
+            let changed = member.view.agents.iter().zip(&agents).filter(|(now, before)| now != before);
+            delta.agents_upserted.extend(changed.map(|(agent, _)| (id.clone(), agent.clone())));
+        }
+        // The task's own dismissal says where its way starts. A session that is its own task has none: its entry goes
+        // away as soon as it works again.
+        let cut = if is_task_id(place) { dismissals.get(place).map_or(0, |entry| entry.at) } else { 0 };
+        self.trim(place, cut, delta);
+        let Some(task) = self.tasks.get_mut(place) else { return };
+        let mut members: Vec<&Member> = task.members.iter().map(|id| &self.members[id]).collect();
+        members.sort_by(|a, b| (a.view.started_at, &a.view.id).cmp(&(b.view.started_at, &b.view.id)));
+        let turns: Vec<Turns> = members.iter().map(|member| member.turns(cut)).collect();
+
+        let started = members.iter().zip(&turns).map(|(member, turns)| {
+            let first = turns.list.iter().map(|turn| turn.started).find(|at| *at >= cut);
+            let view = &member.view;
+            if view.started_at >= cut { view.started_at } else { first.unwrap_or(view.last_activity_at.max(cut)) }
+        });
+        let started = started.min().unwrap_or(now);
+        task.started = if task.cut == cut { task.started.min(started) } else { started };
+        task.cut = cut;
+
+        let holder = holder(&members, &turns, cut, now);
+        let live = members.iter().filter(|member| member.here == Here::Live).count();
+        let quiet_at = members.iter().filter(|member| member.busy()).map(|m| m.view.last_activity_at + QUIET_MS);
+        task.due = if live > 1 { quiet_at.filter(|at| *at > now).min() } else { None };
+
+        let all = legs(&turns, cut);
+        let skipped = all.len().saturating_sub(MAX_LEGS);
+        let shown = all.iter().enumerate().skip(skipped).map(|(index, leg)| {
+            let member = members[leg.who];
+            let on = member.busy() && all[index + 1..].iter().all(|later| later.who != leg.who);
+            LegView {
+                session_id: member.view.id.clone(),
+                tool: ToolTag { id: member.view.tool.id.clone(), label: member.view.tool.label.clone() },
+                model: leg.model.as_deref().map(str::to_owned),
+                started_at: leg.started,
+                ended_at: (!on).then_some(leg.last),
+                partial: leg.partial,
+            }
+        });
+        let spot = members[holder].spot.as_ref();
+        let view = PlaceView {
+            id: place.to_owned(),
+            name: spot.and_then(|spot| spot.task.as_ref()).and_then(|(_, name)| name.clone()),
+            branch: members[holder].trace.branch.as_deref().and_then(clean_branch),
+            project: spot.and_then(|spot| spot.project.clone()),
+            started_at: task.started,
+            holder_id: members[holder].view.id.clone(),
+            session_ids: members.iter().filter(|m| m.here != Here::Trail).map(|m| m.view.id.clone()).collect(),
+            legs: shown.collect(),
+            more_legs: task.lost.saturating_add(u32::try_from(skipped).unwrap_or(u32::MAX)),
+        };
+        if task.shown.as_ref() != Some(&view) {
+            delta.places_upserted.push(view.clone());
+            task.shown = Some(view);
+        }
+    }
+
+    /// Keeps the closed sessions of a task within bounds: the first session never goes, and the oldest go first.
+    fn trim(&mut self, place: &str, cut: i64, delta: &mut Delta) {
+        let Some(task) = self.tasks.get_mut(place) else { return };
+        loop {
+            let of = |here: Here| task.members.iter().map(|id| &self.members[id]).filter(move |m| m.here == here);
+            let first = task.members.iter().min_by_key(|id| (self.members[*id].view.started_at, *id));
+            let oldest = |here: Here| {
+                let others = of(here).filter(|member| Some(&member.view.id) != first);
+                others.min_by_key(|member| (member.view.last_activity_at, &member.view.id)).map(|m| m.view.id.clone())
+            };
+            if of(Here::Copy).count() > MAX_COPIES {
+                let Some(member) = oldest(Here::Copy).and_then(|id| self.members.get_mut(&id)) else { return };
+                delta.sessions_removed.push(member.view.id.clone());
+                delta.sessions_upserted.retain(|view| view.id != member.view.id);
+                delta.agents_upserted.retain(|(id, _)| *id != member.view.id);
+                member.here = Here::Trail;
+                // the model of a tool without turns is read from its main agent
+                member.view.agents.retain(|agent| agent.id == "main");
+                member.view.tasks = None;
+                member.view.role_totals = Vec::new();
+            } else if of(Here::Trail).count() > MAX_TRAIL {
+                let Some(id) = oldest(Here::Trail) else { return };
+                let turns: Vec<Turns> = task.members.iter().map(|id| self.members[id].turns(cut)).collect();
+                let who = task.members.iter().position(|member| *member == id);
+                let gone = legs(&turns, cut).iter().filter(|leg| Some(leg.who) == who).count();
+                task.lost = task.lost.saturating_add(u32::try_from(gone).unwrap_or(u32::MAX));
+                task.members.remove(&id);
+                self.members.remove(&id);
+            } else {
+                return;
+            }
+        }
+    }
+}
+
+/// Who has the task: of the sessions at work, the one that began first, so another that starts meanwhile does not take
+/// it. One stopped by a limit or without signs for a while counts only if nobody else works. Without any at work, the
+/// one with the latest turn, even closed.
+fn holder(members: &[&Member], turns: &[Turns], cut: i64, now: i64) -> usize {
+    let present = || members.iter().enumerate().filter(|(_, member)| member.here != Here::Trail);
+    let at_work = present().filter(|(_, member)| member.busy()).min_by_key(|(who, member)| {
+        let stuck = member.trace.blocked || now - member.view.last_activity_at >= QUIET_MS;
+        (stuck, work_started(turns, *who, cut).unwrap_or(member.view.started_at), *who)
+    });
+    let latest = || {
+        let last = |who: usize| turns[who].list.last().map(|turn| turn.started).filter(|at| *at >= cut);
+        present().filter_map(|(who, _)| last(who).map(|at| (at, who))).max().map(|(_, who)| who)
+    };
+    let newest = || present().filter(|(_, m)| m.here == Here::Live).max_by_key(|(_, m)| m.view.last_activity_at);
+    at_work.map(|(who, _)| who).or_else(latest).or_else(|| newest().map(|(who, _)| who)).unwrap_or(0)
+}

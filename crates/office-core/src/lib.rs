@@ -14,6 +14,7 @@ pub mod notify;
 pub mod office;
 pub mod optin;
 pub mod peer;
+pub mod place;
 pub mod probe;
 pub mod reducer;
 pub mod resources;

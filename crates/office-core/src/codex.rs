@@ -13,6 +13,7 @@ use crate::model::{
     Activity, AgentView, RoleInfo, RoleTotal, SessionProvider, SessionSource, SessionStatus,
     SessionView, Snapshot, Tokens, WaitInfo, WaitReason,
 };
+use crate::place::Turns;
 use crate::roles::{
     catalog, is_foreign, is_retired, outside_role, role_for, team_order, title_case, unlisted,
 };
@@ -112,6 +113,7 @@ fn snapshot(now_ms: i64, sessions: Vec<SessionView>) -> Snapshot {
     Snapshot {
         generated_at: now_ms,
         sessions,
+        places: Vec::new(),
         error: None,
     }
 }
@@ -517,6 +519,7 @@ struct Thread {
     /// By task name, the call of `spawn_agent` that used it and the model it asked for; nothing once two calls used
     /// the name. The model writes task names: they join threads in memory and are never shown nor logged.
     spawn_asks: HashMap<String, Option<(String, Option<String>)>>,
+    turns: Turns,
 }
 
 impl Thread {
@@ -547,6 +550,7 @@ impl Thread {
             finished: None,
             notices: HashMap::new(),
             spawn_asks: HashMap::new(),
+            turns: Turns::default(),
         }
     }
 
@@ -604,8 +608,14 @@ impl Thread {
         true
     }
 
+    /// Something only a model produces arrived inside a turn.
+    fn answered(&mut self, at: i64) {
+        self.turns.answer(at, self.model.as_deref());
+    }
+
     fn set_activity(&mut self, activity: Activity, tool_name: Option<&'static str>, at: i64) {
         self.last = self.last.max(at);
+        self.turns.touch(at);
         if self.activity != activity || self.tool_name != tool_name {
             self.changed = self.changed.max(at);
             self.activity = activity;
@@ -651,6 +661,7 @@ impl Thread {
                 self.turn = Some(turn.clone());
                 self.work_started = Some(at);
                 self.finished = None;
+                self.turns.ask(at);
                 self.pending.clear();
                 self.pending_by_id.clear();
                 self.set_activity(Activity::Thinking, None, at);
@@ -661,6 +672,10 @@ impl Thread {
                 self.pending_by_id.clear();
                 self.last_ended = Some(at);
                 self.finished = finished.then_some(at);
+                if *finished {
+                    self.answered(at);
+                }
+                self.turns.end();
                 let activity = if self.identity.parent.is_some() {
                     Activity::Done
                 } else {
@@ -680,6 +695,7 @@ impl Thread {
                     self.history_partial = true;
                     return;
                 }
+                self.answered(at);
                 self.calls_seen.insert(id.clone());
                 self.call_sequence += 1;
                 self.pending_by_id.insert(id.clone(), self.call_sequence);
@@ -718,6 +734,9 @@ impl Thread {
                 }
                 if let (true, Some(name)) = (*typed, model) {
                     self.set_model(name, at);
+                }
+                if self.is_turn(None, at) {
+                    self.answered(at);
                 }
                 if let Some(value) = context {
                     if self.compacted_at.map_or(true, |boundary| at >= boundary)
@@ -1029,6 +1048,7 @@ fn session(
         wait_tool_use_id: None,
         source: SessionSource::Mtime,
         tool: tool(),
+        place_id: None,
         provider: Some(SessionProvider::Codex),
         started_at: root.started,
         last_activity_at,

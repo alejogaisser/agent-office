@@ -1,6 +1,8 @@
 //! Prints the office state as JSON. `--once` prints one Snapshot; `--follow`
 //! then streams each Delta as NDJSON (renderer-agnostic contract, ADR 0003).
-use office_core::{Config, Dismissals, Office, SystemProbe};
+use office_core::codex::{IncrementalReader, UPDATE_BYTES};
+use office_core::place::{Book, Folder, Readers, Trace};
+use office_core::{Config, Dismissals, Office, Snapshot, SystemProbe};
 use std::io::Write;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -9,8 +11,50 @@ fn real_now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
 
+/// Claude and, with `--codex-dir`, Codex. The id says whose session it is.
+struct Both<'a>(&'a Office, Option<&'a IncrementalReader>);
+
+impl Both<'_> {
+    fn of(&self, id: &str) -> Option<&dyn Readers> {
+        match office_core::tool::split_session_id(id) {
+            Some(_) => self.1.map(|codex| codex as &dyn Readers),
+            None => Some(self.0),
+        }
+    }
+}
+
+impl Readers for Both<'_> {
+    fn folder(&self, id: &str) -> Option<Folder> {
+        self.of(id)?.folder(id)
+    }
+
+    fn trace(&self, id: &str) -> Trace {
+        self.of(id).map_or_else(Trace::default, |reader| reader.trace(id))
+    }
+}
+
+/// Reads the Codex sessions the app would show and adds them to the snapshot.
+fn add_codex(dir: PathBuf, now: i64, cfg: &Config, dismissals: &Dismissals, snap: &mut Snapshot) -> IncrementalReader {
+    let mut reader = IncrementalReader::new(dir);
+    if let Err(err) = reader.rescan(now, cfg) {
+        eprintln!("codex: {:?}", err.kind());
+    }
+    while reader.has_pending() {
+        // the last pass reads nothing: a file that cannot be read is not waited for
+        let stats = reader.update(now, UPDATE_BYTES, cfg);
+        if stats.bytes_read == 0 && stats.limits_bytes == 0 && stats.files_opened == 0 {
+            break;
+        }
+    }
+    let shown = reader.snapshot(now, cfg).sessions;
+    let hidden = |id: &str, last: i64| dismissals.get(id).is_some_and(|entry| last <= entry.mark);
+    snap.sessions.extend(shown.into_iter().filter(|s| !hidden(&s.id, s.last_activity_at)));
+    reader
+}
+
 fn main() {
     let mut claude_dir: Option<PathBuf> = None;
+    let mut codex_dir: Option<PathBuf> = None;
     let mut once = false;
     let mut catalog = false;
     let mut follow = false;
@@ -27,6 +71,7 @@ fn main() {
     while let Some(a) = args.next() {
         match a.as_str() {
             "--claude-dir" => claude_dir = args.next().map(PathBuf::from),
+            "--codex-dir" => codex_dir = args.next().map(PathBuf::from),
             "--once" => once = true,
             "--follow" => follow = true,
             "--catalog" => catalog = true,
@@ -41,8 +86,9 @@ fn main() {
             "--now-ms" => fixed_now = args.next().and_then(|v| v.parse().ok()),
             "-h" | "--help" => {
                 eprintln!(
-                    "office-dump [--claude-dir DIR] [--once] [--follow] [--now-ms N] [--stale-minutes N] [--catalog]
+                    "office-dump [--claude-dir DIR] [--codex-dir DIR] [--once] [--follow] [--now-ms N] [--stale-minutes N] [--catalog]
             [--timeline SESSION_ID [--usage-dir DIR]] [--story SESSION_ID]
+            (--codex-dir adds the Codex sessions of that folder to the tasks; not with --follow)
             (--usage-dir also reads dismissed.json: sessions dismissed by hand stay hidden; never written here)
 office-dump --metrics --from YYYY-MM-DD --to YYYY-MM-DD [--utc-offset +HH:MM|-HH:MM] [--claude-dir DIR] [--usage-dir DIR]
             prints the three success metrics as JSON (offline, read-only; --utc-offset defaults to +00:00)"
@@ -54,6 +100,10 @@ office-dump --metrics --from YYYY-MM-DD --to YYYY-MM-DD [--utc-offset +HH:MM|-HH
                 std::process::exit(2);
             }
         }
+    }
+    if follow && codex_dir.is_some() {
+        eprintln!("--codex-dir reads once: it does not go with --follow");
+        std::process::exit(2);
     }
     if catalog {
         println!("{}", serde_json::to_string(&office_core::roles::catalog()).unwrap_or_default());
@@ -107,7 +157,7 @@ office-dump --metrics --from YYYY-MM-DD --to YYYY-MM-DD [--utc-offset +HH:MM|-HH
         // read-only: the dump never writes the list
         office.set_dismissals(Dismissals::load(&dir.join(office_core::dismiss::FILE_NAME), now(), false));
     }
-    let snap = office.initial_scan(now());
+    let mut snap = office.initial_scan(now());
     if let Some(sid) = story {
         println!("{}", serde_json::to_string(&office.story(&sid)).unwrap_or_default());
         return;
@@ -119,6 +169,9 @@ office-dump --metrics --from YYYY-MM-DD --to YYYY-MM-DD [--utc-offset +HH:MM|-HH
         println!("{}", serde_json::to_string(&view).unwrap_or_default());
         return;
     }
+    let codex = codex_dir.map(|dir| add_codex(dir, now(), office.config(), office.dismissals(), &mut snap));
+    let mut book = Book::local();
+    book.snapshot(&mut snap, &Both(&office, codex.as_ref()), office.dismissals(), now());
     let out = std::io::stdout();
     if once || !follow {
         println!("{}", serde_json::to_string(&snap).unwrap_or_default());
@@ -129,7 +182,9 @@ office-dump --metrics --from YYYY-MM-DD --to YYYY-MM-DD [--utc-offset +HH:MM|-HH
     if follow {
         loop {
             std::thread::sleep(Duration::from_millis(500));
-            if let Some(d) = office.poll(now()) {
+            let polled = office.poll(now());
+            let known = Both(&office, None);
+            if let Some(d) = polled.and_then(|d| book.apply(d, &known, office.dismissals(), now())) {
                 let mut o = out.lock();
                 let _ = writeln!(o, "{}", serde_json::to_string(&d).unwrap_or_default());
                 let _ = o.flush();

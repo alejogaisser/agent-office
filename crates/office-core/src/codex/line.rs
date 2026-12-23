@@ -2,6 +2,7 @@
 use super::limits::{self, CodexLimits, RawLimits};
 use crate::line::parse_ts;
 use crate::model::{Activity, RoleInfo, Tokens};
+use crate::place::Folder;
 use crate::tool::{clean_model, clean_model_via};
 use serde::de::{value::MapAccessDeserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
@@ -47,6 +48,12 @@ impl Loose for String {
 }
 
 impl Loose for Source {
+    fn object<'de, M: MapAccess<'de>>(map: M) -> Result<Option<Self>, M::Error> {
+        Self::deserialize(MapAccessDeserializer::new(map)).map(Some)
+    }
+}
+
+impl Loose for Git {
     fn object<'de, M: MapAccess<'de>>(map: M) -> Result<Option<Self>, M::Error> {
         Self::deserialize(MapAccessDeserializer::new(map)).map(Some)
     }
@@ -174,6 +181,16 @@ struct Extras {
     cwd: Option<String>,
     #[serde(deserialize_with = "loose")]
     model_provider: Option<String>,
+    #[serde(deserialize_with = "loose")]
+    git: Option<Git>,
+}
+
+/// Only the branch: the address of the remote can carry credentials.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Git {
+    #[serde(deserialize_with = "loose")]
+    branch: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -412,8 +429,12 @@ pub(super) struct Identity {
     pub role: Option<RoleInfo>,
     /// End of `agent_path`: the task name its parent launched it with. Only joins the two, in memory.
     pub task: Option<String>,
-    /// Name of the working folder; the path itself is never kept.
+    /// Name of the working folder.
     pub project: Option<String>,
+    /// The working folder itself, only to find its task. `Folder` cannot be shown nor sent.
+    pub folder: Option<Folder>,
+    /// The branch when the session began, as it came.
+    pub branch: Option<String>,
     /// Who serves the model, as the header says.
     pub model_via: Option<String>,
 }
@@ -625,6 +646,8 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Option<Record>, ()> {
                 role,
                 task,
                 project: extras.cwd.as_deref().and_then(super::project::project_leaf),
+                folder: extras.cwd.as_deref().and_then(Folder::new),
+                branch: extras.git.and_then(|git| git.branch),
                 model_via: extras.model_provider.as_deref().and_then(clean_model_via),
             }))
         }

@@ -7,6 +7,7 @@ use crate::discovery::{
 };
 use crate::line::{parse_into, truncate, LineEvent, ParseStats, SpawnInfo, ToolDetail, MAX_STR};
 use crate::model::*;
+use crate::place::{Folder, Readers, Trace, Turns};
 use crate::probe::ProcessProbe;
 use crate::reducer::{AgentTracker, ASK_TOOL};
 use crate::roles::{role_for, team_order};
@@ -14,7 +15,7 @@ use crate::story::{milestone_at, StoryKind, StoryLog, StoryView};
 use crate::tail::{StartAt, TailReader};
 use crate::tasks::{SubStep, TaskBoard};
 use crate::timeline::{self, Timeline};
-use crate::tool::{Informs, ToolView, CLAUDE_ID};
+use crate::tool::{clean_model, Informs, ToolView, CLAUDE_ID};
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -31,6 +32,10 @@ const STALE_PROBE_BYTES: u64 = 1 << 20;
 const DONE_PARSE_BUDGET_FACTOR: u64 = 4;
 /// Fase 1.1: head of a transcript read to find its first timestamp when the file is not parsed.
 const HEAD_TS_BYTES: usize = 16 * 1024;
+/// Head of a big transcript read once, to find the folder where the session started.
+const HEAD_CWD_BYTES: u64 = 1 << 20;
+/// Model of the messages Claude Code writes by itself: nobody answered.
+const NO_MODEL: &str = "<synthetic>";
 const MAX_DETAILS: usize = 16;
 const MAX_PENDING_REPORTS: usize = 256;
 /// S14: a registry «waiting» with no pending call is not a wait until this long after `updatedAt`.
@@ -128,6 +133,24 @@ struct Session {
     content_at: i64,
     /// What happened, as ids and numbers (the chat turns it into template lines).
     story: StoryLog,
+    /// Main's turns, for the way of its task.
+    turns: Turns,
+    /// A usage limit rejected Main's last request.
+    blocked: bool,
+    /// First folder of a transcript read only from its end. `cwd` can be a later one.
+    head_cwd: Option<String>,
+}
+
+/// First `cwd` of a transcript, within its first `max` bytes.
+fn first_cwd(path: &Path, max: u64) -> Option<String> {
+    use std::io::{BufRead, Read};
+    #[derive(Deserialize)]
+    struct Line {
+        cwd: Option<String>,
+    }
+    let head = std::fs::File::open(path).ok()?.take(max);
+    let lines = std::io::BufReader::new(head).split(b'\n').map_while(Result::ok);
+    lines.filter_map(|line| serde_json::from_slice::<Line>(&line).ok()?.cwd).find(|cwd| !cwd.is_empty())
 }
 
 #[derive(Deserialize)]
@@ -222,6 +245,7 @@ impl Session {
                     }
                 }
                 self.on_event(agent, &ev, now);
+                self.note_turn(agent, &ev, now);
             }
             last_timed = timed;
         }
@@ -258,6 +282,35 @@ impl Session {
             }
         }
         self.resolve(now);
+    }
+
+    /// The turns of the session: a request of the user that a model answered.
+    fn note_turn(&mut self, agent: &str, ev: &LineEvent, now: i64) {
+        let main = agent == "main";
+        if main && matches!(ev, LineEvent::QuotaRejected { .. }) {
+            self.blocked = true;
+        }
+        let Some(at) = event_ts(ev).filter(|ts| *ts > 0).map(|ts| ts.min(now)) else { return };
+        match ev {
+            LineEvent::UserPrompt { .. } if main => self.turns.ask(at),
+            LineEvent::AssistantMsg { model, .. } if main => {
+                if model.as_deref() != Some(NO_MODEL) {
+                    self.turns.answer(at, model.as_deref().and_then(clean_model).as_deref());
+                    self.blocked = false;
+                }
+            }
+            _ => self.turns.touch(at),
+        }
+        if main && self.main.turn_ended_at.is_some() {
+            self.turns.end();
+        }
+    }
+
+    /// Where the session started: what the registry says, or else the first folder of its transcript.
+    fn folder(&self) -> Option<Folder> {
+        let registry = self.reg.as_ref().map(|r| r.cwd.as_str()).filter(|cwd| !cwd.is_empty());
+        let read = if self.tl_truncated { self.head_cwd.as_deref() } else { Some(self.cwd.as_str()) };
+        Folder::new(registry.or(read)?)
     }
 
     /// Counted tokens (whole units) of one agent so far.
@@ -1111,6 +1164,7 @@ impl Session {
             role_totals: totals.into_values().collect(),
             context: crate::context::context_view(self.main.tokens.context, self.main.model.as_deref()),
             tool: claude_tool(),
+            place_id: None,
             provider: None,
         };
         (header, agents)
@@ -1329,6 +1383,10 @@ impl Office {
         (&self.cfg, &mut self.dismissals)
     }
 
+    pub fn dismissals(&self) -> &Dismissals {
+        &self.dismissals
+    }
+
     pub fn parse_stats(&self) -> ParseStats {
         let mut t = ParseStats::default();
         for s in self.sessions.values() {
@@ -1475,6 +1533,9 @@ impl Office {
         let (keep, max_initial) = (self.cfg.max_done_shown as usize, self.cfg.max_initial_read_bytes);
         if let Some(s) = self.sessions.get_mut(id) {
             s.hydrate_finished(keep, max_initial, now);
+            if s.tl_truncated && s.reg.as_ref().map_or(true, |r| r.cwd.is_empty()) {
+                s.head_cwd = first_cwd(&s.main_path, HEAD_CWD_BYTES);
+            }
         }
     }
 
@@ -1545,8 +1606,12 @@ impl Office {
             tasks: TaskBoard::new(),
             content_at: 0,
             story: StoryLog::new(&files.session_id),
+            turns: Turns::default(),
+            blocked: false,
+            head_cwd: None,
         };
         if s.tl_truncated {
+            s.turns.set_partial();
             s.tasks.set_partial();
             s.story.set_partial();
         }
@@ -2014,7 +2079,7 @@ impl Office {
             })
             .collect();
         sessions.sort_by(|a, b| a.started_at.cmp(&b.started_at).then_with(|| a.id.cmp(&b.id)));
-        Snapshot { generated_at, sessions, error: self.error.clone() }
+        Snapshot { generated_at, sessions, places: Vec::new(), error: self.error.clone() }
     }
 
     pub fn tracked_paths(&self) -> Vec<PathBuf> {
@@ -2035,20 +2100,25 @@ impl Office {
         })
     }
 
+    /// What `dismiss` would answer now, without hiding anything.
+    pub fn can_dismiss(&self, id: &str, now_ms: i64) -> DismissResult {
+        let Some(s) = self.sessions.get(id).filter(|s| !self.is_hidden(s)) else { return DismissResult::NotFound };
+        let wait = s.wait(now_ms, self.cfg.finished_max_ms());
+        let asks = matches!(&wait, Some(w) if w.reason != WaitReason::Finished);
+        if asks || s.status(&wait) == SessionStatus::Working {
+            return DismissResult::Busy;
+        }
+        DismissResult::Dismissed
+    }
+
     /// «Dar por terminada»: hides a session that is not working and waits on no question or permission.
     /// It stays hidden until it shows new activity; the list is written to `dismissed.json` by the host.
     pub fn dismiss(&mut self, id: &str, now_ms: i64) -> (DismissResult, Option<Delta>) {
-        let fm = self.cfg.finished_max_ms();
-        let Some(s) = self.sessions.get(id) else { return (DismissResult::NotFound, None) };
-        if self.is_hidden(s) {
-            return (DismissResult::NotFound, None);
-        }
-        let wait = s.wait(now_ms, fm);
-        let asks = matches!(&wait, Some(w) if w.reason != WaitReason::Finished);
-        if asks || s.status(&wait) == SessionStatus::Working {
-            return (DismissResult::Busy, None);
-        }
-        let mark = s.last_seen();
+        let answer = self.can_dismiss(id, now_ms);
+        let mark = match self.sessions.get(id) {
+            Some(s) if answer == DismissResult::Dismissed => s.last_seen(),
+            _ => return (answer, None),
+        };
         self.dismissals.insert(id, now_ms, mark);
         let touched: HashSet<String> = std::iter::once(id.to_string()).collect();
         (DismissResult::Dismissed, self.finish(now_ms, Some(&touched)))
@@ -2057,6 +2127,20 @@ impl Office {
     /// The story of one session (ids and numbers, oldest first), rebuilt from the transcripts after a restart.
     pub fn story(&self, id: &str) -> Option<StoryView> {
         self.sessions.get(id).filter(|s| !self.is_hidden(s)).map(|s| s.story.view())
+    }
+}
+
+impl Readers for Office {
+    fn folder(&self, id: &str) -> Option<Folder> {
+        self.sessions.get(id)?.folder()
+    }
+
+    fn trace(&self, id: &str) -> Trace {
+        self.sessions.get(id).map_or_else(Trace::default, |s| Trace {
+            turns: Some(s.turns.clone()),
+            branch: s.git_branch.clone(),
+            blocked: s.blocked,
+        })
     }
 }
 
