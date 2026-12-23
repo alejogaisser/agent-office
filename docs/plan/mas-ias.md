@@ -126,7 +126,7 @@ Los de la tabla de [Slices](#slices). Ninguno de `ui/src/scene/`, `view-models.t
 | AC13 | El estado de OpenCode 1 es correcto | Casos: último mensaje del usuario; respuesta abierta; `finish` `tool-calls`; `stop`; cortada con error; abierta y sin señales por 10 min; sin archivo `-wal` | Trabaja, trabaja, trabaja, terminó, terminó, en reposo, en reposo |
 | AC14 | Los subagentes de OpenCode cuelgan de quien los lanzó | Datos inventados con hija y nieta, un padre ausente y un ciclo | Cada uno bajo su padre. Con el padre ausente, `parentKnown: false`. El ciclo no cuelga la app |
 | AC15 | Tokens de OpenCode 1 | Suma por mensaje contra las columnas `tokens_*` de la sesión | Iguales |
-| AC16 | OpenCode 1 real | Con el OK de la pregunta 1: una charla inventada en una carpeta de prueba, con un modelo local, un comando y un subagente. Se anotan solo campos, estados, horas y modelos | Se ve trabajando y después terminada, en su tarea y con su modelo, sin reiniciar la app |
+| AC16 | OpenCode 1 real | Con el OK de la pregunta 1: una charla inventada en una carpeta de prueba, con un modelo local, un comando y un subagente. Se anotan solo campos, estados, horas y modelos | Se ve trabajando y después terminada, en su tarea y con su modelo, sin reiniciar la app. Con OpenCode cerrado, la lista de archivos de su carpeta, con tamaño y hora, es igual antes y después de que la app la lea |
 | AC17 | OpenCode 2 y 1 en la misma base | Datos inventados con las dos formas y una sesión repetida | Cada sesión una sola vez, la de actividad más nueva |
 | AC18 | Copilot solo muestra conversaciones | Una carpeta con `workspace.yaml` sola, otra con `events.jsonl` sin mensaje del usuario y otra con uno | Se muestra solo la tercera |
 | AC19 | Copilot no se da por bueno sin datos reales | [Lista de Copilot](#copilot-qué-falta-para-darlo-por-bueno) completa en el PR | Cada punto con sí o no y cómo se vio. Lo que dio no, no figura en `informs` |
@@ -351,3 +351,4 @@ Un solo coder y en orden. **No recomiendo varios a la vez:** todos registran su 
 ## Revisions
 - 2026-12-23: primera versión.
 - 2026-12-23: orden nuevo (OpenCode 1, Antigravity, Copilot, OpenCode 2). Aprobado por Alejo a través de la sesión de coordinación. OK a la charla inventada en OpenCode; la de Copilot la hace él. No se pasa a OpenCode 2 hasta cerrar el tramo 5 ni se usa la lista de Orca.
+- 2026-12-23: AC16 comprueba también en la carpeta real que leer no deja archivos. La investigación había dejado 12 `-shm` y `-wal` por abrir con `mode=ro`. Ese método no se usa más sobre bases reales, tampoco en guiones de prueba. Vale igual para Antigravity (tramo 3).
