@@ -231,12 +231,17 @@ function bareKey(role: RoleInfo): string {
 // The title the session gave an agent (`description`). An AI writes it and it can name a project: it goes on signs,
 // the chat and the card, as one clean line, and nowhere else (not to the arrows, notices, «Pausa», the corner or logs).
 /** Role keys that name nobody: an agent of one of them is called by its title. */
-const UNNAMED_KEYS = ["subagent", "general-purpose", "claude"];
+const UNNAMED_KEYS = ["subagent", "general-purpose", "claude", "default", "worker"];
+/**
+ * A whole path (`C:\x`, `\\server`, `~/x`, `/home/x`): it can name a person or a project, so a title with one is not
+ * shown. «and/or», `src/ui` and a lone `/compact` are not paths of this kind.
+ */
+const FULL_PATH = /(?<![\p{L}\p{N}])[a-z]:[\\/]|\\\\[^\s\\]|(?<![\p{L}\p{N}])~[\\/]|(?<![\p{L}\p{N}\p{M}/:.)\]}*_-])\/{1,2}[^\s/]+\/[^\s/]/iu;
 /** Characters that draw nothing or reorder what is around them: controls, bidi, fillers, variation selectors. */
 const UNSEEN = /[\p{C}\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\ufe00-\ufe0f\uffa0\u{e0000}-\u{e0fff}]/gu;
 const bare = (text: string): string => text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
 
-/** The title ready to be drawn; null on Main, without one, or when it only says the agent's name again. */
+/** The title ready to be drawn; null on Main, without one, with a path in it, or when it only says the agent's name again. */
 function titleOf(a: AgentView): string | null {
   if (a.id === "main" || !a.description) return null;
   const line = a.description
@@ -247,7 +252,7 @@ function titleOf(a: AgentView): string | null {
     .trim();
   const said = bare(line);
   const names = [a.role.label, a.role.label.replace(/ \([^)]*\)$/, ""), bareKey(a.role)];
-  return said && !names.some((n) => bare(n) === said) ? clip(line, NAME_MAX) : null;
+  return said && !FULL_PATH.test(line) && !names.some((n) => bare(n) === said) ? clip(line, NAME_MAX) : null;
 }
 
 /** What one agent is called: the title when its role names nobody, else the role's name. */

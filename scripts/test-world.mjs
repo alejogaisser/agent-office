@@ -906,7 +906,7 @@ try {
 
   check("t4-title-unnamed", () => {
     const { chatLine, waitDialog } = vm;
-    for (const [key, label] of [["subagent", "Subagent"], ["general-purpose", "General"], ["claude", "Claude (agente)"]]) {
+    for (const [key, label] of [["subagent", "Subagent"], ["general-purpose", "General"], ["claude", "Claude (agente)"], ["default", "Default"], ["worker", "Worker"]]) {
       const role = nobody(key, label);
       const s = session([{ ...untyped("u1", "Revisar el login", { activity: "running" }), role }]);
       // one alone: the sign and the card are called by the title, which the row does not say again
@@ -977,6 +977,22 @@ try {
     const m = session([]);
     m.agents[0].description = "SECRET-MAIN";
     ok(!JSON.stringify([worldModel(m, NOW), islandCard(m, "main", NOW)]).includes("SECRET"), "Main's description");
+  });
+
+  check("t4-title-path", () => {
+    const named = (d) => only(session([untyped("u1", d)])).name;
+    const paths = [
+      String.raw`C:\Users\PRIV-x`, String.raw`Revisar (c:\dev\PRIV-x)`, "Revisar D:/PRIV-x/a.ts", String.raw`Leer \\PRIV-srv\c`, "Leer //PRIV-srv/c",
+      "Revisar /home/PRIV-x/app", "Revisar `/Users/PRIV-x`", "ruta=/c/dev/PRIV-x", "Revisar ~/PRIV-x", "C:\u200b\\PRIV-x",
+      `${"Revisar uno por uno ".repeat(4)}/home/PRIV-x/app`, // the cut must not hide that there was one
+    ];
+    for (const d of paths) {
+      eq(named(d), "Subagent", d);
+      const s = session([tester("a", { description: d })]);
+      eq(testerCard(s).agents[0].task, null, d);
+      ok(!JSON.stringify([worldModel(s, NOW), testerCard(s)]).includes("PRIV"), d);
+    }
+    for (const d of ["Leer y/o escribir", "Revisar src/ui/main.ts", "Probar /compact", "Tramo 2: carteles", "Ver ./a/b", "Medir 3/4/5"]) eq(named(d), d);
   });
 
   check("t4-title-unsafe", () => {
