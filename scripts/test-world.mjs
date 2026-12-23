@@ -722,6 +722,64 @@ try {
     eq(worldModel({ ...s, agents: [] }, NOW).main.tokensText, "sin dato de tokens");
   });
 
+  // ---- an agent the core never read: nothing says «0 tokens» nor «recién» of it ----
+  const unreadAgent = (id, o = {}) => agent(id, "tester", { countedTenths: 0, startedAt: NOW - 30 * MIN, lastActivityAt: NOW - 30 * MIN, tokens: { partial: true }, ...o });
+  const read = (id, o = {}) => agent(id, "tester", { model: "claude-opus-5-5", ...o });
+  const short = (calls, doneWorkedMs, countedTenths) => ({ ...rt("software-test-engineer", calls, doneWorkedMs, countedTenths), tokensPartial: true });
+  const said = (i) => `${i.timeText} | ${i.tokensText}`;
+  const sign = (agents, roleTotals) => said(sub(worldModel(session(agents, { roleTotals }), NOW), "tester"));
+
+  check("unread-sign", () => {
+    eq(sign([unreadAgent("t1")]), "sin leer | sin dato de tokens");
+    eq(sign([unreadAgent("t1")], [short(1, 0, 0)]), "sin leer | sin dato de tokens");
+    eq(sign([unreadAgent("t1"), unreadAgent("t2")], [short(5, 0, 0)]), "sin leer | sin dato de tokens");
+    const main = agent("main", "main", { activity: "sleeping", countedTenths: 0, tokens: { partial: true } });
+    eq(said(worldModel(session([], { agents: [main] }), NOW).main), "sin leer | sin dato de tokens");
+  });
+
+  check("unread-not", () => {
+    // read in part: it keeps its numbers, alone or as a role
+    const half = unreadAgent("t1", { countedTenths: 20_000, model: "claude-opus-5-5", startedAt: NOW - 30 * MIN, lastActivityAt: NOW - 10 * MIN });
+    eq(sign([half]), "20 m | 2k tokens\nopus-5-5");
+    eq(sign([half], [short(1, 20 * MIN, 20_000)]), "20 m | 2k tokens\nopus-5-5");
+    // just launched and at work
+    const born = { countedTenths: 0, activity: "thinking", startedAt: NOW, lastActivityAt: NOW };
+    eq(sign([agent("t1", "tester", born)]), "recién | 0 tokens");
+    eq(sign([unreadAgent("t1", born)]), "recién | 0 tokens");
+    // with a model or without the mark it is a read one with nothing to count
+    ok(sign([unreadAgent("t1", { model: "claude-opus-5-5" })]).endsWith("| 0 tokens\nopus-5-5"), "with a model");
+    ok(sign([agent("t1", "tester", { countedTenths: 0 })]).endsWith("| 0 tokens"), "without the mark");
+    // a tool without tokens keeps saying that
+    const mute = session([unreadAgent("t1")], { tool: { id: "x", label: "X", informs: ["status"] } });
+    eq(sub(worldModel(mute, NOW), "tester").tokensText, "sin dato de tokens");
+    ok(sub(worldModel(mute, NOW), "tester").timeText !== "sin leer");
+  });
+
+  check("unread-some", () => {
+    // one read and one not: the sums stay, said as short
+    const both = [read("t1", { countedTenths: 120_000, startedAt: NOW - 20 * MIN, lastActivityAt: NOW - 3 * MIN }), unreadAgent("t2")];
+    const want = "al menos 17 m | al menos 12k tokens\nopus-5-5";
+    eq(sign(both), want);
+    eq(sign(both, [short(2, 17 * MIN, 120_000)]), want);
+    // the ones that left the list, with the role's total partial
+    eq(sign([both[0]], [short(3, 17 * MIN, 120_000)]), want);
+    eq(sign([both[0]], [rt("software-test-engineer", 3, 17 * MIN, 120_000)]), "17 m | 12k tokens\nopus-5-5", "all of them read");
+    eq(sign([unreadAgent("t2")], [short(3, 17 * MIN, 120_000)]), "al menos 17 m | al menos 12k tokens", "only the ones that left were read");
+    // a new one at work beside one never read: what it has is its own, and nothing of the other one
+    const born = agent("t1", "tester", { countedTenths: 0, activity: "thinking", startedAt: NOW, lastActivityAt: NOW });
+    eq(sign([born, unreadAgent("t2")], [short(2, 0, 0)]), "recién | sin dato de tokens");
+  });
+
+  check("unread-card", () => {
+    const s = session([read("t1", { startedAt: NOW - 20 * MIN }), unreadAgent("t2")], { roleTotals: [short(2, 10 * MIN, 10_000)] });
+    const card = islandCard(s, `role:${ROLES.tester.key}`, NOW);
+    eq(said(card), "al menos 10 m | al menos 1k tokens\nopus-5-5");
+    eq(card.agents.map((a) => a.head).join(" / "), `${hhmmOf(NOW - 20 * MIN)} · Terminó / sin leer · Terminó`, "its start is not told either");
+    eq(card.agents[1].model, "sin dato de modelo");
+    const alone = islandCard(session([unreadAgent("t2")]), `role:${ROLES.tester.key}`, NOW);
+    eq(said(alone), "sin leer | sin dato de tokens");
+  });
+
   // ---- ADR 0040 (AC35-AC38): the model on the signs, and who launched each agent ----
   const foreign = (plugin, name, o = {}) => ({
     key: `${plugin}:${name}`, label: `${name[0].toUpperCase()}${name.slice(1)} (${plugin})`, color: "#abc",

@@ -367,16 +367,29 @@ function agentOf(s: SessionView, id: string | null | undefined): AgentView | und
   return id ? s.agents.find((a) => a.id === id) : undefined;
 }
 
+/** What a sign says instead of the time and the tokens of an agent that the core never read. */
+const UNREAD_TIME = "sin leer";
+const UNREAD_TOKENS = "sin dato de tokens";
+
+/**
+ * An agent the core never read: partial, with nothing counted and no model, and not at work (a new one has nothing yet
+ * either). One read in part has tokens and keeps them.
+ */
+function unread(s: SessionView, a: AgentView): boolean {
+  return informs(s, "tokens") && a.tokens.partial && !a.countedTenths && !a.model && !WORKING.has(a.activity);
+}
+
 function islandOf(s: SessionView, a: AgentView, now: number): IslandModel {
   const end = a.activity === "done" ? a.lastActivityAt : now;
+  const lost = unread(s, a);
   return {
     agentId: a.id,
     parentId: a.id === "main" ? null : (a.parentId ?? "main"),
     roleKey: a.role.key,
     name: agentName(a, toolLabel(s)),
     ...stateOf(s, markOf(a.activity), a.activity),
-    timeText: clock(end - a.startedAt),
-    tokensText: tokensOf(s, a.countedTenths ?? 0),
+    timeText: lost ? UNREAD_TIME : clock(end - a.startedAt),
+    tokensText: lost ? UNREAD_TOKENS : tokensOf(s, a.countedTenths ?? 0),
     startedAt: a.startedAt,
     team: a.id === "main" ? null : (a.role.team ?? "general"),
   };
@@ -440,12 +453,25 @@ function roleIsland(s: SessionView, key: string, group: AgentView[], rt: RoleTot
   const visibleTenths = group.reduce((acc, a) => acc + (a.countedTenths ?? 0), 0);
   const tenths = rt ? Math.max(rt.countedTenths, visibleTenths) : visibleTenths;
   const open = group.filter((a) => a.activity !== "done").reduce((acc, a) => acc + Math.max(0, now - a.startedAt), 0);
+  const lost = group.filter((a) => unread(s, a));
   const doneWorked = rt
     ? rt.doneWorkedMs
-    : group.filter((a) => a.activity === "done").reduce((acc, a) => acc + Math.max(0, a.lastActivityAt - a.startedAt), 0);
+    : group.filter((a) => a.activity === "done" && !lost.includes(a)).reduce((acc, a) => acc + Math.max(0, a.lastActivityAt - a.startedAt), 0);
   const mark: Mark = group.some((a) => WORKING.has(a.activity)) ? "work" : group.some((a) => a.activity !== "done") ? "wait" : "done";
   const model = signModel(group);
   const calls = callsOf(group, rt);
+  const worked = doneWorked + open;
+  let timeText = clock(worked);
+  let tokensText = tokensOf(s, tenths);
+  if (lost.length === group.length && tenths === 0 && !doneWorked) {
+    timeText = UNREAD_TIME; // nothing of the role was read
+    tokensText = UNREAD_TOKENS;
+  } else if (lost.length > 0 || (informs(s, "tokens") && rt?.tokensPartial && rt.calls > group.length)) {
+    // some of its agents were not read, or may not have been (the ones that left the list): the sums fall short
+    if (worked >= 60_000) timeText = `al menos ${timeText}`;
+    else if (mark !== "work") timeText = UNREAD_TIME;
+    tokensText = tenths > 0 ? `al menos ${tokensText}` : UNREAD_TOKENS;
+  }
   return {
     agentId: `role:${key}`,
     parentId: islandIdOf(s, rep.parentId ?? "main"),
@@ -453,8 +479,8 @@ function roleIsland(s: SessionView, key: string, group: AgentView[], rt: RoleTot
     roleKey: bareKey(rep.role),
     name: counted(clipLabel(roleName(s, rep, calls, others), NAME_MAX), calls),
     ...stateOf(s, mark, rep.activity),
-    timeText: clock(doneWorked + open),
-    tokensText: model ? `${tokensOf(s, tenths)}\n${model}` : tokensOf(s, tenths),
+    timeText,
+    tokensText: model ? `${tokensText}\n${model}` : tokensText,
     startedAt: Math.min(...group.map((a) => a.startedAt)),
     team: rep.role.team ?? "general",
   };
@@ -669,7 +695,8 @@ function cardAgents(s: SessionView, listed: AgentView[], more: number, header: s
     return {
       mark,
       task: title === header ? null : title,
-      head: `${when(a.startedAt, now)} · ${statusText}`,
+      // without having read it, its start may be the date of its file
+      head: `${unread(s, a) ? UNREAD_TIME : when(a.startedAt, now)} · ${statusText}`,
       model: warnModel ? `Pidió ${asked}, usó ${used}` : (used ?? unused),
       warnModel,
       launcher: common !== null && by === common ? null : text,
@@ -992,7 +1019,8 @@ export function chatLine(ev: StoryEvent, s: SessionView, others: readonly string
       speakerAgentId = ev.fromAgentId;
       const v = voiceFor(speakerAgentId);
       const [head, tail] = pick(HANDBACK[v === "main" ? "general" : v], ev);
-      body = ev.workedMs != null ? `${head} ${fill(tail, { d: humanDur(ev.workedMs) })}` : head;
+      const from = agentOf(s, ev.fromAgentId);
+      body = ev.workedMs != null && !(from && unread(s, from)) ? `${head} ${fill(tail, { d: humanDur(ev.workedMs) })}` : head;
       break;
     }
     case "milestone":
