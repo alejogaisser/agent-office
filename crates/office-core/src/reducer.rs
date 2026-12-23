@@ -180,6 +180,15 @@ impl AgentTracker {
         self.activity_since = t;
     }
 
+    /// Works again since `t`. Nothing before counts as its time: the gap was not work.
+    pub fn resume_at(&mut self, t: i64) {
+        self.pending.clear();
+        self.set(Activity::Thinking, None, None, t);
+        self.activity_since = t;
+        self.started_at = t;
+        self.last_activity_at = t;
+    }
+
     /// Applies one event; returns true when visible state may have changed.
     pub fn apply(&mut self, ev: &LineEvent, now_ms: i64) -> bool {
         if self.activity == Activity::Done {

@@ -81,7 +81,7 @@ try {
   const VOICE_ROLE = { main: "main", architect: "software-architect", forge: "software-engineer", lab: "software-test-engineer", debugger: "software-debugger", review: "software-code-reviewer", docs: "software-docs-writer", explore: "Explore", devops: "software-devops", db: "software-db-engineer", diagrammer: "software-diagrammer", general: "general-purpose" };
   const mkAgent = (id, role, label) => ({ id, parentId: id === "main" ? null : "main", role: { key: role, label, color: "#000", team: null, room: "r" },
     // a role that names nobody is called by its title; every other description must never reach a line
-    description: role === "general-purpose" ? "Titulo propio" : "Plan the change", activity: "working", startedAt: 0, lastActivityAt: 0 });
+    description: role === "general-purpose" ? "Titulo propio" : "Plan the change", activity: "working", startedAt: 0, lastActivityAt: 0, tokens: { partial: false }, model: null });
   const session = (id, label = "Network Engineer") => ({
     id, title: "simulated SUBJ-123 Plan the change", displayName: null, project: "p", cwd: "c", startedAt: 0, lastActivityAt: 0, status: "working", wait: null, waitDetail: null, agents: [
       mkAgent("main", "main", "Main"), ...Object.entries(VOICE_ROLE).filter(([v]) => v !== "main").map(([v, r]) => mkAgent(`SUBJ-123-${v}`, r, label)),
@@ -155,6 +155,35 @@ try {
       ok(/^sess-A:\d+$/.test(line.key), `key ${line.key}`);
       ok(s.id === "sess-A");
     }
+  });
+
+  await check("unread-handback", () => {
+    const ev = { sessionId: "sess-A", seq: 1, atMs: T0, kind: "handback", fromAgentId: "SUBJ-123-lab", toAgentId: "main", workedMs: 0 };
+    const as = (change) => {
+      const s = session("sess-A");
+      s.agents = s.agents.map((a) => (a.id === "SUBJ-123-lab" ? { ...a, ...change } : a));
+      return chatLine(ev, s).text;
+    };
+    const never = { activity: "done", countedTenths: 0, tokens: { partial: true } };
+    ok(/menos de un minuto/.test(as({ activity: "done" })), `read: ${as({ activity: "done" })}`);
+    const half = { ...never, countedTenths: 100 };
+    ok(!/menos de un minuto/.test(as(half)), `read in part: the span has its pauses: ${as(half)}`);
+    ok(!/menos de un minuto/.test(as(never)), `never read: ${as(never)}`);
+    ok(as({ activity: "done" }).startsWith(as(never)), "the same line without its time");
+  });
+
+  await check("partial-milestone", () => {
+    const ev = { sessionId: "sess-A", seq: 1, atMs: T0, kind: "milestone", agentId: "SUBJ-123-lab", countedTokens: 120_000, elapsedMs: 17 * MIN };
+    const as = (change) => {
+      const s = session("sess-A");
+      s.agents = s.agents.map((a) => (a.id === "SUBJ-123-lab" ? { ...a, countedTenths: 100, ...change } : a));
+      const line = chatLine(ev, s);
+      return line.text.slice(line.speaker.length + 2);
+    };
+    eq(as({ activity: "done", tokens: { partial: true } }), "Llevo al menos 120k tokens.");
+    const whole = as({ activity: "done" });
+    ok(/17 minutos/.test(whole) && !/al menos/.test(whole), whole);
+    eq(as({ activity: "running", tokens: { partial: true } }), "Llevo al menos 120k tokens.", "at work too");
   });
 
   await check("determinism", () => {

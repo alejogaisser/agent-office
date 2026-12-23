@@ -160,7 +160,7 @@ function rowMeta(t: Task): string {
     ?? shortModel(t.place.legs.filter((l) => l.sessionId === t.holder.id).at(-1)?.model);
   // one launched through Orca is an agent, and so are its own
   const agents = t.sessions.reduce((n, s) => n + s.agents.filter((a) => a.id !== "main").length + Number(t.launched.has(s.id)), 0);
-  return [trail, model && !trail.endsWith(model) ? model : null, agents > 0 ? `${agents} ${agents === 1 ? "agente" : "agentes"}` : null]
+  return [trail, model, agents > 0 ? `${agents} ${agents === 1 ? "agente" : "agentes"}` : null]
     .filter(Boolean).join(" · ");
 }
 

@@ -713,7 +713,7 @@ export interface ChatApi { say(line: ChatLine): void; setHistory(lines: ChatLine
 - Lectura al arrancar, por sesión que se queda:
   - se parsean como mucho `max_done_shown` subagentes viejos;
   - cada uno lee como mucho `max_initial_read_bytes`;
-  - entre todos suman como mucho `4 × max_initial_read_bytes` (32 MiB con los valores por defecto);
+  - entre todos suman como mucho `4 × max_initial_read_bytes` (32 MiB con los valores por defecto): los cortos toman lo que necesitan y los largos se dividen el resto en partes iguales;
   - se leen de a uno.
 - Ningún subagente sin parsear tiene `started_at = now`.
 - El contrato `WorldModel` / `IslandModel` / `RelayEvent` / `WorldApi` no cambia de forma. `ChatLine` sigue siendo por instancia.
@@ -769,8 +769,8 @@ export interface ChatApi { say(line: ChatLine): void; setHistory(lines: ChatLine
 - **F11-AC4 Tope de bytes y respaldo**
   - Comprobar: los tests `done_parse_respects_byte_budget` y `unparsed_start_falls_back_never_now`.
   - Pasa:
-    - con `max_initial_read_bytes = 4096` se parsean solo los subagentes que entran en 16 KiB;
-    - los demás que se muestran tienen tokens en 0, `tokensPartial` y `startedAt` igual a su primera marca de tiempo;
+    - con `max_initial_read_bytes = 4096` se leen todos los subagentes que se muestran, y entre todos no pasan de 16 KiB: el corto entero y los largos en partes iguales, con `tokensPartial`;
+    - uno cuya última línea no entra en su parte queda sin leer: tokens en 0, `tokensPartial` y `startedAt` igual a su primera marca de tiempo;
     - un archivo sin una línea completa en los primeros 16 KiB nunca da `startedAt > mtime` ni `now`.
 - **F11-AC5 Costo de arranque**
   - Comprobar:
@@ -820,6 +820,9 @@ export interface ChatApi { say(line: ChatLine): void; setHistory(lines: ChatLine
 
 ### Design decisions and trade-offs (Fase 1.1)
 - **Hidratar después de decidir, no al leer.** `add_session` crea los subagentes viejos sin parsear (`Skip`), con tiempos provisorios iguales al `mtime`. Solo cuando la sesión se queda (`add_if_alive` o `try_add_waiting` con `keep == true`), `hydrate_finished` parsea los `max_done_shown` más recientes por `mtime`. Así una sesión que se descarta no lee nada de más.
+  - El tope se reparte entre todos ellos: los cortos toman lo que necesitan y los largos se dividen el resto en partes iguales. Antes se gastaba del más nuevo al más viejo, y el que no entraba se mostraba con 0 tokens.
+  - Si ya hay terminados recientes leídos, ocupan lugares: el tope va primero a los viejos que entran en los lugares libres, y lo que sobra a los que quedan archivados.
+  - `views()` muestra con el mismo orden con que se lee (`finished_order`): primero los leídos, después por `mtime` descendente y por id. Un agente que se retomó cuenta por su último `mtime`, no por su primer cierre.
   - Rechazado: parsear dentro de `add_sub`. Leería hasta 64 MiB por cada sesión sondeada y descartada en el escaneo de 240 min.
 - **Modo explícito** `enum SubRead { Live, Finished, Skip }` en lugar del `cutoff`:
   - `Live` es lo de hoy cuando `parse = true`;
@@ -853,7 +856,7 @@ export function islandRelay(s: SessionView, ev: RelayEvent): RelayEvent | null  
 
 ### Risks and edge cases (Fase 1.1)
 - **Tokens de instancias archivadas sin parsear.** Si al arrancar hay más de 8 terminados viejos, la suma de tokens del rol no los incluye. `tokensPartial` lo marca. El contador y el tiempo sí son completos, porque el tiempo usa el inicio barato y el `mtime`. Mientras la app corre, todo sub nuevo se parsea (`Live`).
-- **Costo:** como mucho 32 MiB por sesión que se queda, de a un archivo por vez. El pico transitorio es de unos 8 MiB más el parseo. Lo mide F11-AC5. Si se pasa, se baja el factor de 4 a 2.
+- **Costo:** como mucho 32 MiB por sesión que se queda, de a un archivo por vez. Con más de 4 transcripts largos, cada uno lee menos de 8 MiB (con 8, 4 MiB): sus tokens y su tiempo son los de esa parte y `tokensPartial` lo marca. El pico transitorio es de unos 8 MiB más el parseo. Lo mide F11-AC5. Si se pasa, se baja el factor de 4 a 2.
 - **El padre de una isla cambia entre llamadas** (tester lanzado por Main y después por el coder). La ruta se rearma y el centro queda donde estaba. Una vuelta de una instancia vieja cuyo padre ya no es el de la isla se descarta en la escena, así que no sale ese paquete. Se acepta.
 - **Ciclos:** coder→tester→coder entre representantes, o coder→coder. La vista rompe el ciclo (U2) y un relevo que cae en la misma isla se descarta (`null`).
 - **Padre archivado:** si la instancia padre no está en `s.agents`, la isla cuelga de `main`.
@@ -877,8 +880,9 @@ export function islandRelay(s: SessionView, ev: RelayEvent): RelayEvent | null  
     - `Skip`: `StartAt::End`, `finish_at(sf.mtime_ms)`, `partial = true`, `skipped = true` y `resolve(now)`.
   - `fn cheap_start(&mut self, id: &str)`: `started_at = first_ts(path, HEAD_TS_BYTES).or_else(|| created_ms(path)).filter(|t| *t > 0 && *t <= mtime).unwrap_or(mtime)`.
   - `fn hydrate_finished(&mut self, keep: usize, max_initial: u64, now: i64)`:
-    - toma los subs con `skipped`, ordenados por `mtime` descendente y después por id;
-    - para los primeros `keep`, el costo es `min(len del archivo, max_initial)`. Si cabe en el presupuesto (`max_initial × DONE_PARSE_BUDGET_FACTOR`), saca el `Sub`, arma su `SubFiles` (`agent_id`, `tail.path`, `meta_path`, `mtime`) y llama `add_sub(…, Finished, …, announced: true)`. Si no cabe, sigue con el próximo;
+    - toma los subs con `skipped`, ordenados por `mtime` descendente y después por id (`finished_order`, el mismo orden de `views()`);
+    - elige los primeros `keep` que se pueden abrir. Cada uno necesita `min(len del archivo, max_initial)`, y `split_bytes` reparte el presupuesto (`max_initial × DONE_PARSE_BUDGET_FACTOR`): los cortos toman lo que necesitan y los largos se dividen el resto en partes iguales. Se reparte primero entre los que entran en los lugares que dejan los terminados ya leídos, y lo que sobra entre los demás;
+    - de a uno, saca el `Sub`, arma su `SubFiles` (`agent_id`, `tail.path`, `meta_path`, `mtime`) y llama `add_sub(…, Finished, …)` con su parte como tope. Si en su parte no hay ninguna línea completa, vuelve a quedar `skipped`;
     - a todos los que quedan con `skipped`, les aplica `cheap_start`.
   - Llamadas:
     - `add_session`: `Live` si `mtime >= cutoff` y `Skip` si no;

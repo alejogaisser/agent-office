@@ -186,11 +186,15 @@ export function sameAsked(a: Asked, b: Asked): boolean {
   return a.since === b.since;
 }
 
-/** Whether nobody was told of this request yet; `seen` keeps it, with every name it ever had: a solved hold is still that one. */
+/** `asked` with the names that the same request had `before`: a solved hold is still that one. */
+export const alsoNamed = (asked: Asked, before: Asked): Asked =>
+  ({ ...asked, holdId: asked.holdId ?? before.holdId, toolUseId: asked.toolUseId ?? before.toolUseId });
+
+/** Whether nobody was told of this request yet; `seen` keeps it, with every name it ever had. */
 export function isNews(seen: Asked[], asked: Asked): boolean {
   const at = seen.findIndex((x) => sameAsked(x, asked));
   if (at < 0) seen.push(asked);
-  else seen[at] = { ...asked, holdId: asked.holdId ?? seen[at].holdId, toolUseId: asked.toolUseId ?? seen[at].toolUseId };
+  else seen[at] = alsoNamed(asked, seen[at]);
   return at < 0;
 }
 
@@ -236,7 +240,9 @@ export function taskDialog(t: Task, s: SessionView, control: ControlUi, now: num
   if (!d) return null;
   const speakerAgentId = speakerRef(s.id, d.speakerAgentId);
   if (t.sessions.length === 1) return { ...d, speakerAgentId };
-  const agent = d.speakerAgentId !== "main" && agentCalled(s, d.speakerAgentId) !== null ? ` · ${d.speaker}` : "";
+  // which session it is already says Main, unless it was opened with another agent
+  const main = agentCalled(s, "main", t.toolNames) ?? toolLabel(s);
+  const agent = d.speakerAgentId !== "main" || d.speaker !== main ? ` · ${d.speaker}` : "";
   return { ...d, speaker: `${whichSession(t, member(t, s.id) ?? s, now)}${agent}`, speakerAgentId, several: true };
 }
 
@@ -330,7 +336,7 @@ export function taskCard(t: Task | null, id: string, now: number): IslandCardMod
 /** The part of a session in the task, for its card: the whole way in the middle, its own legs on the others. */
 function cardPlace(t: Task, s: SessionView, now: number): CardPlace | undefined {
   if (t.launched.has(s.id)) return { legs: [], moreLegs: 0, launched: launchedText(t, s) };
-  if (!isShared(t)) return undefined;
+  if (!changedTool(t)) return undefined;
   // the core counts the legs it left out for the whole task, so only the whole way can say how many
   return s === t.center ? { legs: trailRows(t, now), moreLegs: t.place.moreLegs, launched: null } : { legs: trailRows(t, now, s.id), moreLegs: 0, launched: null };
 }
@@ -374,15 +380,15 @@ function launcherName(t: Task, by: LaunchedBy, name: typeof agentCalled): string
 
 export type LegMark = "ahora" | "a la vez";
 
-/** One leg as text; no id reaches the screen. */
+/** A step of the way as text (the legs in a row of one AI); no id reaches the screen. */
 export interface TrailRow {
   tool: string;
-  /** Without the date nor the `claude-`; «sin dato» without one. */
+  /** Without the date nor the `claude-`, each one it used; «sin dato» without any. */
   model: string;
   /** «19:32 – 19:45», «desde 19:32» while it goes on. */
   hours: string;
   mark: LegMark | null;
-  /** Recovered without its start: it does not show the comings and goings inside it. */
+  /** Some leg was recovered without its start: it does not show the comings and goings inside it. */
   partial: boolean;
 }
 
@@ -439,39 +445,93 @@ function sessionTag(t: Task, s: SessionView, now: number): string | null {
   return sessionMark(t, s) ?? when(t.place.legs.filter((l) => l.sessionId === s.id).at(-1)?.startedAt ?? s.startedAt, now);
 }
 
-/** The legs, oldest first: all of them, or the ones of one session. An hour that is not of today says its day. */
+/** Whether another AI had part in the task: only then there is a way to tell. Other sessions and models do not count. */
+const changedTool = (t: Task): boolean => new Set(t.place.legs.map(legTool)).size > 1;
+
+/** The legs in a row of one AI. `along`: it ran along while another one had the task. */
+interface Run {
+  tool: string;
+  along: boolean;
+  legs: LegView[];
+}
+
+/** The legs as the steps of the way, oldest first: the ones that ran along do not cut a step of the others. */
+function runs(t: Task): Run[] {
+  const marks = legMarks(t);
+  const out: Run[] = [];
+  const along = new Map<string, Run>(); // the ones of the step that goes on
+  let step: Run | undefined;
+  t.place.legs.forEach((leg, i) => {
+    const tool = legTool(leg);
+    const aside = marks[i] === "a la vez";
+    let run = aside ? along.get(tool) : step?.tool === tool ? step : undefined;
+    if (!run) {
+      run = { tool, along: aside, legs: [] };
+      out.push(run);
+      if (aside) along.set(tool, run);
+      else {
+        step = run;
+        along.clear();
+      }
+    }
+    run.legs.push(leg);
+  });
+  return out;
+}
+
+/** The steps, oldest first: all of them, or what one session had of them. An hour that is not of today says its day. */
 export function trailRows(t: Task, now: number, sessionId?: string): TrailRow[] {
   const marks = legMarks(t);
-  return t.place.legs.flatMap((l, i) => sessionId !== undefined && l.sessionId !== sessionId ? [] : [{
-    tool: legTool(l),
-    model: shortModel(l.model) ?? NO_DATA,
-    hours: l.endedAt === null ? `desde ${when(l.startedAt, now)}` : `${when(l.startedAt, now)} – ${when(l.endedAt, l.startedAt)}`,
-    mark: marks[i] ?? null,
-    partial: l.partial,
-  }]);
+  const holds = t.place.legs.filter((_, i) => marks[i] === "ahora");
+  const groups = runs(t).flatMap((run) => {
+    if (sessionId === undefined) return [{ run, legs: run.legs }];
+    // what one session had of a step: apart where another session worked in between, whose hours are not its own
+    return run.legs
+      .reduce<LegView[][]>((all, l, i) => {
+        if (i > 0 && run.legs[i - 1]!.sessionId === l.sessionId) all.at(-1)!.push(l);
+        else all.push([l]);
+        return all;
+      }, [])
+      .filter((legs) => legs[0]!.sessionId === sessionId)
+      .map((legs) => ({ run, legs }));
+  });
+  return groups.map(({ run, legs }) => {
+    const start = legs[0]!.startedAt;
+    const ends = legs.map((l) => l.endedAt);
+    const end = ends.includes(null) ? null : Math.max(...(ends as number[]));
+    const models = new Set(legs.map((l) => shortModel(l.model)).filter((m): m is string => m !== null));
+    return {
+      tool: run.tool,
+      model: [...models].join(", ") || NO_DATA,
+      hours: end === null ? `desde ${when(start, now)}` : `${when(start, now)} – ${when(end, start)}`,
+      mark: run.along ? "a la vez" : legs.some((l) => holds.includes(l)) ? "ahora" : null,
+      partial: legs.some((l) => l.partial),
+    };
+  });
 }
 
 /**
- * «Codex → Claude», «Codex, con Claude a la vez»; the model only where the tool alone would say the same twice. At most
- * the last `max` steps, after a «…» that also stands for the legs the core left out. «sin dato» without legs.
+ * «Codex → Claude», «Codex, con Claude a la vez»: the AIs, each step once. At most the last `max` steps, after a «…»
+ * that also stands for the legs the core left out. One AI alone is just its name. «sin dato» without legs.
  */
 export function trailText(t: Task, max = Infinity): string {
-  const marks = legMarks(t);
-  const steps = t.place.legs.filter((_, i) => marks[i] !== "a la vez");
-  const along = [...new Set(t.place.legs.filter((_, i) => marks[i] === "a la vez").map(legTool))];
-  if (steps.length === 0) return NO_DATA;
-  const twin = (a: LegView, b: LegView | undefined): boolean => b !== undefined && legTool(a) === legTool(b) && shortModel(a.model) !== shortModel(b.model);
-  const names = steps.map((l, i) => {
-    const model = twin(l, steps[i - 1]) || twin(l, steps[i + 1]) ? shortModel(l.model) : null;
-    return model ? `${legTool(l)} ${model}` : legTool(l);
-  });
+  const all = runs(t);
+  const names = all.filter((r) => !r.along).map((r) => r.tool);
+  if (names.length === 0) return NO_DATA;
+  // «a la vez» names another AI than the one that had the task then: two chats of one AI are not that
+  const along = new Set<string>();
+  let had = names[0]!;
+  for (const run of all) {
+    if (!run.along) had = run.tool;
+    else if (run.tool !== had) along.add(run.tool);
+  }
   const shown = names.slice(-Math.max(1, max));
-  if (shown.length < names.length || t.place.moreLegs > 0) shown.unshift("…");
-  return `${shown.join(" → ")}${along.length > 0 ? `, con ${along.join(" y ")} a la vez` : ""}`;
+  if (shown.length < names.length || (changedTool(t) && t.place.moreLegs > 0)) shown.unshift("…");
+  return `${shown.join(" → ")}${along.size > 0 ? `, con ${[...along].join(" y ")} a la vez` : ""}`;
 }
 
-/** The line of the corner block; null for a session that shares its task with nobody. */
-export const trailLine = (t: Task, max?: number): string | null => (isShared(t) ? `Recorrido: ${trailText(t, max)}` : null);
+/** The line of the corner block; null while the task stayed in one AI. */
+export const trailLine = (t: Task, max?: number): string | null => (changedTool(t) ? `Recorrido: ${trailText(t, max)}` : null);
 
 /** What fits in the two lines of the corner block in the narrowest window. */
 const CORNER_CHARS = 42;

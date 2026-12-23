@@ -91,9 +91,14 @@ form.wform legend { padding: 0 var(--space-2); color: var(--text); }
 label.wopt { display: flex; align-items: flex-start; gap: var(--space-3); min-height: 28px; padding: var(--space-2) 0; cursor: pointer; }
 label.wopt input { margin-top: 3px; accent-color: var(--accent); }
 .wbtn:disabled, .obtn:disabled { opacity: .5; cursor: default; }
+/* click-guard.ts drops every press in the dialog while it is new: what would take one does not look ready */
+#chat[data-waits] .voxel-dialog--wait :is(button, label.wopt) { opacity: .5; cursor: default; }
 div.wperm pre { max-height: 16em; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; margin: var(--space-2) 0; padding: var(--space-3); background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); font: inherit; font-size: 12px; }
 div.wperm p.wlabel { margin: var(--space-3) 0 var(--space-1); color: var(--muted); font-size: var(--fs-label); text-transform: uppercase; letter-spacing: .06em; }
-div.wperm code.wpath { display: block; margin: var(--space-2) 0; overflow-wrap: anywhere; }
+div.wperm p.wdanger { margin: var(--space-2) 0; padding-left: var(--space-3); border-left: 3px solid var(--ctx-warn); color: var(--ctx-warn); font-size: 12px; }
+div.wperm p.wsaid { margin: var(--space-2) 0; padding-left: var(--space-3); border-left: 3px solid var(--line-strong); color: var(--text-2); font-size: 12px; overflow-wrap: anywhere; }
+div.wperm .wsaid__who { color: var(--text); }
+div.wperm code.wpath { display: block; margin: var(--space-2) 0; overflow-wrap: anywhere; white-space: pre-wrap; }
 .wagent { color: var(--text-2); }
 .wcountdown time { color: var(--accent-strong); }
 .wneed { color: var(--text-2); }
@@ -707,6 +712,8 @@ body:has(.voxel-canvas) dialog.odialog .oactions::before {
 .voxel-corner__ctxfill { display: block; height: 100%; background: var(--ctx-ok); }
 .voxel-corner__ctx[data-level="warn"] > .voxel-corner__ctxbar > .voxel-corner__ctxfill { background: var(--ctx-warn); }
 .voxel-corner__ctx[data-level="high"] > .voxel-corner__ctxbar > .voxel-corner__ctxfill { background: var(--ctx-high); }
+/* «al menos 999k tokens», the longest it says, fits one line of the narrow corner with its spaces drawn closer. */
+.voxel-corner__tokens { word-spacing: -3px; }
 .voxel-corner__res { display: grid; gap: var(--space-1); border-top: var(--hair) solid var(--line-strong); padding-top: var(--space-1); margin-top: var(--space-1); color: var(--text-2); font-size: var(--fs-label); }
 
 /* N2: the island card, a plate in the style of the corner block and the island signs (top left, the one free corner). */

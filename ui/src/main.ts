@@ -28,7 +28,7 @@ import {
   usageMark,
 } from "./ipc";
 import { createChat } from "./chat";
-import { ClickGuard } from "./click-guard";
+import { ClickGuard, follow, placed, type Placed } from "./click-guard";
 import { createEdges } from "./edge-arrows"; // N7
 import { createHud } from "./hud";
 import { IslandCard } from "./island-card"; // N2
@@ -42,7 +42,7 @@ import { sessionNames } from "./session-name"; // codex: use display names in th
 import { Store } from "./store";
 import { StoryFeed } from "./story-feed";
 import {
-  arrivals, cornerTrail, isNews, isShared, RelayWatch, speakerIsland, speakerRef, taskBar, taskCard, taskDialog, taskRelay, taskWorld, waitOf, type Asked, type Task,
+  alsoNamed, arrivals, cornerTrail, isNews, isShared, RelayWatch, sameAsked, speakerIsland, speakerRef, taskBar, taskCard, taskDialog, taskRelay, taskWorld, waitOf, type Asked, type Task,
 } from "./task-place";
 import type { CodexLimits, Delta, QuotaSnapshot, QuotaUpdate, ResourceUsage, SessionView } from "./types";
 import { el } from "./ui-kit";
@@ -222,12 +222,60 @@ function renderHud(): void {
   hud.render(corner, bar, hudHandlers);
 }
 
-/** The buttons of a request that takes the place of another one ignore a click that was meant for the one before. */
-const guard = new ClickGuard((then) => requestAnimationFrame(() => requestAnimationFrame(then)), () => performance.now());
+/** The buttons of a request that has just come on screen ignore a click that was on its way. */
+const guard = new ClickGuard(
+  (then) => requestAnimationFrame(() => requestAnimationFrame(then)),
+  () => performance.now(),
+  (waits) => mount("chat").toggleAttribute("data-waits", waits), // out of the dialog, which is drawn again
+  (then, ms) => window.setTimeout(then, ms),
+);
 guard.watch(document, ".voxel-dialog--wait");
+/** Where the buttons have to be: the last time they were in sight, without the small moves that did not count. */
+let buttons: Placed | null = null;
+/** A layer covers the whole window, the dialog too; without the focus, another window may. */
+const outOfSight = (): boolean => isHidden() || layerKey !== null || !document.hasFocus();
+function syncGuard(): void {
+  const covered = outOfSight();
+  guard.cover(covered);
+  if (!covered) syncButtons();
+}
+/** `own`: what the user did moved them. */
+function syncButtons(own = false): void {
+  if (outOfSight()) return; // compared once it is back
+  const dialog = document.querySelector<HTMLElement>(".voxel-dialog--wait");
+  const now = dialog && placed(dialog);
+  if (own || !buttons || !now) {
+    buttons = now;
+    return;
+  }
+  const { moved, base } = follow(buttons, now);
+  buttons = base;
+  if (moved) guard.moved();
+}
+const inDialog = (e: Event): boolean => e.target instanceof Element && e.target.closest(".voxel-dialog--wait") !== null;
+/** What moves them without a redraw: the size of the window, or of what is inside of the dialog. */
+const sizes = new ResizeObserver(() => {
+  panel.fitHints();
+  syncButtons();
+});
+window.addEventListener("resize", () => {
+  panel.fitHints();
+  syncButtons();
+});
+document.addEventListener("scroll", (e) => {
+  if (inDialog(e)) syncButtons();
+}, { capture: true, passive: true });
+document.addEventListener("change", (e) => {
+  if (inDialog(e)) syncButtons(true); // choosing an answer changes the text next to the buttons
+});
+for (const type of ["focus", "blur"]) window.addEventListener(type, syncGuard, { passive: true });
+// in case one of those was missed: the press is dropped all the same, and the next one is good
+for (const type of ["pointerdown", "keydown"]) document.addEventListener(type, syncGuard, { capture: true, passive: true });
 let dialogSig = "";
 /** The request on screen: it keeps its place until it is solved, or can only be read and another one can be answered. */
 let shownWait: Asked | null = null;
+/** The same, with every name it had: held, and then only to be read, it is one request. */
+let toldWait: Asked | null = null;
 /**
  * One wait of the task on screen as a dialog; the options come from the panel. Redraws only when it changed. The answer
  * goes to `waiting`, the session that asked, which may not be the one that has the task (ADR 0038).
@@ -237,12 +285,20 @@ function syncDialog(force = false): void {
   const waiting = waitOf(task, panel.cards(), shownWait, (s) => panel.asked(s), (s) => panel.answers(s));
   shownWait = waiting ? panel.asked(waiting) : null;
   const dialog = task && waiting ? taskDialog(task, waiting, control, Date.now()) : null;
-  guard.show(dialog && waiting ? panel.requestKey(waiting) : null);
-  const sig = JSON.stringify([dialog, dialog ? waiting?.waitDetail : null, waiting?.wait?.since, panel.choicesSignature()]);
+  const request = dialog && waiting ? panel.requestKey(waiting) : null;
+  syncGuard();
+  guard.show(request);
+  const sig = JSON.stringify([request, dialog, dialog ? waiting?.waitDetail : null, waiting?.wait?.since, panel.choicesSignature()]);
   if (!force && sig === dialogSig) return;
   dialogSig = sig;
+  const news = !toldWait || !shownWait || !sameAsked(shownWait, toldWait);
+  toldWait = dialog && shownWait && (news || !toldWait ? shownWait : alsoNamed(shownWait, toldWait));
+  syncButtons();
   // a tool that does not answer from the app gets the question, without buttons
-  chat.setWait(dialog, dialog && waiting && informs(waiting, "answers") ? (host) => panel.renderChoices(host, dialog.sessionId) : () => {});
+  chat.setWait(dialog, dialog && waiting && informs(waiting, "answers") ? (host) => panel.renderChoices(host, dialog.sessionId) : () => {}, request, news);
+  sizes.disconnect();
+  for (const e of document.querySelectorAll(".voxel-dialog--wait, .voxel-dialog--wait > .voxel-dialog__body")) sizes.observe(e);
+  syncButtons();
 }
 
 function refreshWaits(): void {
@@ -408,7 +464,6 @@ function selectTask(id: string): void {
   void usageMark("card", task.holder.id);
   card.close();
   store.select(id);
-  guard.screenChanged();
   refreshAll();
   relayWatch.see(store.selectedTask()); // whoever takes it from now on is news
   drawHistory();
@@ -461,6 +516,7 @@ function openLayer(k: LayerKey): void {
   void usageMark("tab", null, k);
   layerKey = k;
   layerSig = "";
+  syncGuard();
   viewEl.hidden = false;
   viewEl.dataset.view = k;
   drawLayer();
@@ -472,6 +528,7 @@ function closeLayer(): void {
   if (layerKey === null) return;
   layerKey = null;
   layerSig = "";
+  syncGuard();
   viewEl.hidden = true;
   viewEl.replaceChildren();
   layerOpener?.focus();
@@ -516,9 +573,7 @@ function onDeltaMsg(d: Delta): void {
     store.pendingHandoffs = [];
     return;
   }
-  const shown = store.selectedTaskId;
   store.apply(d);
-  if (store.selectedTaskId !== shown) guard.screenChanged(); // another one opened by itself
   store.pendingHandoffs = [];
   feed.forget(d.sessionsRemoved);
   feed.meet(d.sessionsUpserted);
@@ -546,9 +601,7 @@ function onDeltaMsg(d: Delta): void {
 
 async function reloadSnapshot(): Promise<void> {
   const snap = await getSnapshot();
-  const shown = store.selectedTaskId;
   store.load(snap);
-  if (store.selectedTaskId !== shown) guard.screenChanged(); // also when the app opens
   feed.invalidate();
   feed.meet(store.sessions.values());
   for (const s of store.sessions.values()) sayPermission(null, s); // what already waits is not news
@@ -589,6 +642,7 @@ document.addEventListener("keydown", wakeIfStuck, { capture: true, passive: true
 
 document.addEventListener("visibilitychange", () => {
   void setVisible(!document.hidden);
+  syncGuard();
   if (document.hidden) {
     store.pendingHandoffs = [];
     syncWaitClock(false);
@@ -621,6 +675,7 @@ async function start(): Promise<void> {
   await onMinimized((m) => {
     minimized = m;
     setWaitsMinimized(m);
+    syncGuard();
     world.setMinimized(m);
     if (m) syncWaitClock(false);
     updateAmbient();

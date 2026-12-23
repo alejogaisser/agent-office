@@ -159,7 +159,7 @@ export interface TaskListModel {
 export interface CornerModel {
   sessionText: string;
   activeText: string | null;
-  /** ADR 0038: «Recorrido: Codex → Claude»; null for a session that shares its task with nobody. */
+  /** ADR 0038: «Recorrido: Codex → Claude»; null while the task stayed in one AI. */
   trailText: string | null;
   /** Null when the session's tool does not inform tokens: the line is left out. */
   tokensText: string | null;
@@ -300,6 +300,18 @@ const FULL_PATH = new RegExp(
  * selectors. The one list of the app: perm-card.ts uses it too.
  */
 export const UNSEEN = /[\p{C}\u2028\u2029\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\ufe00-\ufe0f\uffa0\u{e0000}-\u{e0fff}]/gu;
+/** `s` with those characters spelled out, and how many there were. A tab and a line feed stay, unless it is a `name`. */
+export function visible(s: string, name = false): { text: string; hidden: number } {
+  let hidden = 0;
+  const text = s.replace(UNSEEN, (c) => {
+    if (!name && (c === "\t" || c === "\n")) return c;
+    hidden++;
+    return `⟨U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}⟩`;
+  });
+  return { text, hidden };
+}
+/** A name that the app did not give, between quotes that it cannot close: a whole sentence in it does not pass for one of the app. */
+export const quoted = (name: string): string => `«${visible(name, true).text.replace(/[«»]/g, (c) => (c === "«" ? "⟨U+00AB⟩" : "⟨U+00BB⟩"))}»`;
 const bare = (text: string): string => text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
 
 /** The title ready to be drawn; null on Main, without one, with a path in it, or when it only says the agent's name again. */
@@ -367,16 +379,44 @@ function agentOf(s: SessionView, id: string | null | undefined): AgentView | und
   return id ? s.agents.find((a) => a.id === id) : undefined;
 }
 
+/** What a sign says instead of the time and the tokens of an agent that the core never read. */
+const UNREAD_TIME = "sin leer";
+const UNREAD_TOKENS = "sin datos";
+
+/**
+ * An agent the core never read: finished, partial, with nothing counted and no model. The core leaves unread only
+ * finished ones, and Codex marks `partial` while it has no total yet. One read in part has tokens and keeps them.
+ */
+function unread(s: SessionView, a: AgentView): boolean {
+  return a.activity === "done" && informs(s, "tokens") && a.tokens.partial && !a.countedTenths && !a.model;
+}
+
+/** An agent read in part: it has more tokens than the counted ones, also while it works. */
+const countsShort = (s: SessionView, a: AgentView): boolean => informs(s, "tokens") && a.tokens.partial && !!a.countedTenths;
+
+/** One read in part and not at work: the span from its start to its end can hold pauses, so it is no time of work. */
+const readInPart = (s: SessionView, a: AgentView): boolean => countsShort(s, a) && !WORKING.has(a.activity);
+
+/** What stands for the time of work of one read in part: when it started. */
+const startedText = (at: number, now: number): string => `empezó ${when(at, now)}`;
+
+const atLeast = (text: string): string => `al menos ${text}`;
+
 function islandOf(s: SessionView, a: AgentView, now: number): IslandModel {
   const end = a.activity === "done" ? a.lastActivityAt : now;
+  const lost = unread(s, a);
+  const part = readInPart(s, a);
+  const tokens = tokensOf(s, a.countedTenths ?? 0);
+  // the core looks for the real start of a subagent; the one of Main is the first line that was read
+  const partTime = a.id === "main" ? "leído en parte" : startedText(a.startedAt, now);
   return {
     agentId: a.id,
     parentId: a.id === "main" ? null : (a.parentId ?? "main"),
     roleKey: a.role.key,
     name: agentName(a, toolLabel(s)),
     ...stateOf(s, markOf(a.activity), a.activity),
-    timeText: clock(end - a.startedAt),
-    tokensText: tokensOf(s, a.countedTenths ?? 0),
+    timeText: lost ? UNREAD_TIME : part ? partTime : clock(end - a.startedAt),
+    tokensText: lost ? UNREAD_TOKENS : countsShort(s, a) ? atLeast(tokens) : tokens,
     startedAt: a.startedAt,
     team: a.id === "main" ? null : (a.role.team ?? "general"),
   };
@@ -440,12 +480,29 @@ function roleIsland(s: SessionView, key: string, group: AgentView[], rt: RoleTot
   const visibleTenths = group.reduce((acc, a) => acc + (a.countedTenths ?? 0), 0);
   const tenths = rt ? Math.max(rt.countedTenths, visibleTenths) : visibleTenths;
   const open = group.filter((a) => a.activity !== "done").reduce((acc, a) => acc + Math.max(0, now - a.startedAt), 0);
+  const lost = group.filter((a) => unread(s, a));
   const doneWorked = rt
     ? rt.doneWorkedMs
-    : group.filter((a) => a.activity === "done").reduce((acc, a) => acc + Math.max(0, a.lastActivityAt - a.startedAt), 0);
+    : group.filter((a) => a.activity === "done" && !lost.includes(a)).reduce((acc, a) => acc + Math.max(0, a.lastActivityAt - a.startedAt), 0);
   const mark: Mark = group.some((a) => WORKING.has(a.activity)) ? "work" : group.some((a) => a.activity !== "done") ? "wait" : "done";
   const model = signModel(group);
   const calls = callsOf(group, rt);
+  const part = group.filter((a) => readInPart(s, a));
+  // some of its agents were not read whole, or may not have been (the ones that left the list): the sums fall short
+  const short = lost.length > 0 || part.length > 0 || (informs(s, "tokens") && rt?.tokensPartial === true && rt.calls > group.length);
+  // the spans of the ones read in part may hold pauses: they are no time of work. The core's total has only what it read
+  const spans = part.filter((a) => !rt || a.activity !== "done").reduce((acc, a) => acc + Math.max(0, (a.activity === "done" ? a.lastActivityAt : now) - a.startedAt), 0);
+  const worked = Math.max(0, doneWorked + open - spans);
+  let timeText = clock(worked);
+  let tokensText = tokensOf(s, tenths);
+  if (short) {
+    if (worked >= 60_000) timeText = atLeast(timeText);
+    else if (mark !== "work") {
+      if (part.length > 0) timeText = startedText(Math.min(...part.map((a) => a.startedAt)), now);
+      else if (worked === 0 && tenths === 0) timeText = UNREAD_TIME; // nothing of the role was read
+    }
+    tokensText = tenths > 0 ? atLeast(tokensText) : UNREAD_TOKENS;
+  } else if (group.some((a) => countsShort(s, a))) tokensText = atLeast(tokensText);
   return {
     agentId: `role:${key}`,
     parentId: islandIdOf(s, rep.parentId ?? "main"),
@@ -453,8 +510,8 @@ function roleIsland(s: SessionView, key: string, group: AgentView[], rt: RoleTot
     roleKey: bareKey(rep.role),
     name: counted(clipLabel(roleName(s, rep, calls, others), NAME_MAX), calls),
     ...stateOf(s, mark, rep.activity),
-    timeText: clock(doneWorked + open),
-    tokensText: model ? `${tokensOf(s, tenths)}\n${model}` : tokensOf(s, tenths),
+    timeText,
+    tokensText: model ? `${tokensText}\n${model}` : tokensText,
     startedAt: Math.min(...group.map((a) => a.startedAt)),
     team: rep.role.team ?? "general",
   };
@@ -669,7 +726,8 @@ function cardAgents(s: SessionView, listed: AgentView[], more: number, header: s
     return {
       mark,
       task: title === header ? null : title,
-      head: `${when(a.startedAt, now)} · ${statusText}`,
+      // without having read it, its start may be the date of its file
+      head: `${unread(s, a) ? UNREAD_TIME : when(a.startedAt, now)} · ${statusText}`,
       model: warnModel ? `Pidió ${asked}, usó ${used}` : (used ?? unused),
       warnModel,
       launcher: common !== null && by === common ? null : text,
@@ -992,13 +1050,19 @@ export function chatLine(ev: StoryEvent, s: SessionView, others: readonly string
       speakerAgentId = ev.fromAgentId;
       const v = voiceFor(speakerAgentId);
       const [head, tail] = pick(HANDBACK[v === "main" ? "general" : v], ev);
-      body = ev.workedMs != null ? `${head} ${fill(tail, { d: humanDur(ev.workedMs) })}` : head;
+      // not read whole: the span since its start is not its time of work, or is not known at all
+      const whole = !(informs(s, "tokens") && agentOf(s, ev.fromAgentId)?.tokens.partial);
+      body = ev.workedMs != null && whole ? `${head} ${fill(tail, { d: humanDur(ev.workedMs) })}` : head;
       break;
     }
-    case "milestone":
+    case "milestone": {
       speakerAgentId = ev.agentId;
-      body = fill(pick(MILESTONE[voiceFor(ev.agentId)], ev), { t: tokensShort(ev.countedTokens), d: humanDur(ev.elapsedMs) });
+      const from = agentOf(s, ev.agentId);
+      body = from && countsShort(s, from)
+        ? `Llevo ${atLeast(tokensShort(ev.countedTokens))} tokens.`
+        : fill(pick(MILESTONE[voiceFor(ev.agentId)], ev), { t: tokensShort(ev.countedTokens), d: humanDur(ev.elapsedMs) });
       break;
+    }
     case "turnEnded":
       speakerAgentId = "main";
       body = fill(pick(TURN_ENDED, ev), { d: humanDur(ev.sessionElapsedMs) });
@@ -1079,11 +1143,12 @@ export function cornerModel(s: SessionView | null, quota: QuotaSnapshot | null, 
   const active = activeAgent(s);
   const tool = toolLabel(s);
   const age = now - s.startedAt < 60_000 ? "Sesión recién iniciada" : `Sesión ${clock(now - s.startedAt)}`;
+  const total = `${tokensShort((s.countedTenths ?? 0) / 10)} tokens`;
   return {
     sessionText: `${tool} · ${age}`,
     activeText: active ? `${clipLabel(agentName(active, tool), CORNER_NAME_MAX)} ${clock(now - active.startedAt)}` : null,
     trailText,
-    tokensText: informs(s, "tokens") ? `${tokensShort((s.countedTenths ?? 0) / 10)} tokens` : null,
+    tokensText: !informs(s, "tokens") ? null : s.tokensPartial && s.countedTenths ? atLeast(total) : total,
     windowText,
     codexLines: codexLines(codex, now),
     resourceLines: resourceLines(res),
@@ -1096,6 +1161,7 @@ export function waitDialog(s: SessionView, control: ControlUi, others: readonly 
   const reason = s.wait?.reason;
   if (reason !== "question" && reason !== "permission") return null;
   let speakerAgentId = "main";
+  let unknown: string | null = null; // one that is not in the session, or Main with the name of `--agent`
   let text: string;
   if (reason === "question") {
     const d = s.waitDetail;
@@ -1103,18 +1169,23 @@ export function waitDialog(s: SessionView, control: ControlUi, others: readonly 
   } else {
     const m = control.permModeFor(s);
     const hold = m.kind === "interactive" ? m.hold : null;
-    if (hold?.agentId) speakerAgentId = hold.agentId;
+    if (hold?.agentId || hold?.agentType) {
+      // a type alone is what the main thread of a session opened with `--agent` sends: it is Main, with another name
+      speakerAgentId = hold.agentId ?? "main";
+      if (!hold.agentId || !agentOf(s, hold.agentId)) unknown = `${hold.agentId ? "Subagente" : "Agente"}${hold.agentType ? ` ${quoted(hold.agentType)}` : ""}`;
+    }
     const d = s.waitDetail;
     // what gets the answer is the permission held, and the core may still tell of another one
-    text = permissionText(`${s.id}:${s.wait?.since ?? 0}`, hold?.toolName ?? (d?.kind === "tool" ? d.tool : null));
+    const tool = hold?.toolName ?? (d?.kind === "tool" ? d.tool : null);
+    text = permissionText(`${s.id}:${s.wait?.since ?? 0}`, tool && visible(tool, true).text);
   }
   const a = agentOf(s, speakerAgentId);
   const who = a ?? agentOf(s, "main");
   return {
     sessionId: s.id,
     speakerAgentId,
-    roleKey: a?.role.key ?? "main",
-    speaker: who ? calledName(who, toolLabel(s), others) : toolLabel(s), // a session may come without its Main
+    roleKey: a?.role.key ?? (speakerAgentId === "main" ? "main" : "subagent"),
+    speaker: unknown ?? (who ? calledName(who, toolLabel(s), others) : toolLabel(s)), // a session may come without its Main
     kind: reason,
     text,
   };

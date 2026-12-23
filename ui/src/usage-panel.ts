@@ -172,7 +172,10 @@ class UsagePanel {
     m.body.append(total);
     this.rankElement.replaceChildren(m.root);
     if (!ranks || ranks.sessions.length === 0) {
-      m.body.append(el("p", "phelp", "Todavía no hay consumo para mostrar en esta ventana."));
+      const none = this.countedTokens > 0
+        ? "Hay consumo, pero todavía falta el detalle de quién lo usó."
+        : "Todavía no hay consumo para mostrar en esta ventana.";
+      m.body.append(el("p", "phelp", none));
       return;
     }
     m.body.append(

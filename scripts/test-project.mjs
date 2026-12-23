@@ -302,6 +302,10 @@ await check("project.list", () => {
   const none = { ...plain, place: { ...plain.place, legs: [] } };
   const two = opened([main, none]);
   eq([listOf(two).rows[1].name, listOf(two).rows[1].meta], ["sin-rama", "Claude \u00b7 opus-5-5"]);
+  // one AI alone is no way: not with another model, another session nor the legs the core left out
+  const same = [{ ...legs[1], sessionId: "antes", model: "claude-sonnet-5-5", startedAt: NOW - 90 * MIN, endedAt: NOW - 61 * MIN }, legs[1]];
+  const one = opened([{ ...shared, place: { ...shared.place, legs: same, moreLegs: 3 } }, third]);
+  eq(listOf(one).rows[0].meta, "Claude \u00b7 opus-5-5 \u00b7 2 agentes");
   // four rows and «+N»: the one on screen is always one of them, and «+N» has every row, also while another one waits
   const seven = Array.from({ length: 7 }, (_, i) => task(`r${i}`, { from: 70 - i }));
   const big = opened(seven);

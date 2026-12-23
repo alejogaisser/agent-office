@@ -82,7 +82,11 @@ export interface ChatApi {
   /** Another session is on screen: drops the box and the lines still queued from the previous one, except the urgent ones. */
   hush(): void;
   toggleHistory(open?: boolean): void;
-  setWait(d: WaitDialog | null, choices: (host: HTMLElement) => void): void;
+  /**
+   * `request` tells apart what is asked: drawn again it keeps the focus and the scroll, and another one takes neither.
+   * `news`: it is another one for the user too, and not the same that can be answered no more.
+   */
+  setWait(d: WaitDialog | null, choices: (host: HTMLElement) => void, request: string | null, news: boolean): void;
   onSpeaker(cb: (agentId: string) => void): void;
 }
 export type CreateChat = (root: HTMLElement) => ChatApi;

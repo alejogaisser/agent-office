@@ -1,0 +1,6 @@
+# 0043. El relevo deducido se dibuja solo con evidencia
+- Date: 2026-12-23
+- Status: accepted (Alejo, 23/12)
+- Decision: el relevo «A → B» se dibuja cuando Main le escribe a B y ese mensaje nombra al menos 3 datos distintivos (rutas, identificadores, números de línea) del reporte de A. El reporte tiene que haber llegado en el mismo turno, después del último mensaje de Main a B, y esos datos no pueden estar ya en un reporte del propio B. Pueden ser hasta 3 orígenes. Se dibuja punteado, sin ave, y el chat dice «deducido». La comparación se hace en memoria con huellas (hashes): ni el texto ni las huellas se guardan, se envían a la UI o se registran.
+- Alcance: solo mensajes. Los lanzamientos no: ahí la coincidencia por azar es alta.
+- Reason: Alejo pidió el relevo «después del reporte de otro» y también «nunca inventar vínculos». Con la hora sola se dibujarían 108 relevos de 267 mensajes reales y en la mitad nada los respalda. Con la huella quedan 56. Un reporte ajeno al turno de la misma sesión pasa la regla el 11 % de las veces, y uno de otra sesión, 0 %. En lanzamientos el azar es 43 %. Descartado: la hora sola, y el `relay_from_agent_id` actual, que solo mira la hora y exige equipos distintos.

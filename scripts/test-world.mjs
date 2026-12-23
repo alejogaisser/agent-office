@@ -664,7 +664,8 @@ try {
     eq(place.taskCard(task, `role:${key}`, NOW).agents.length, 2);
     // the corner speaks of who has the task, and never adds the tokens of the other one
     const corner = cornerModel({ ...task.holder, countedTenths: 510_000 }, null, NOW, null, null, place.trailLine(task));
-    eq([corner.tokensText, corner.trailText].join("|"), "51k tokens|Recorrido: sin dato");
+    eq(corner.tokensText, "51k tokens");
+    eq(corner.trailText, null, "two AIs without legs: nothing says which one followed which");
     eq(cornerModel(a, null, NOW).trailText, null);
   });
 
@@ -719,6 +720,129 @@ try {
     eq(w.main.tokensText, "sin dato de tokens");
     eq(w.islands[0].tokensText, "sin dato de tokens\ndeepseek-chat"); // AC35: the sign adds the model, on its own line
     eq(worldModel({ ...s, agents: [] }, NOW).main.tokensText, "sin dato de tokens");
+  });
+
+  // ---- an agent the core never read: nothing says «0 tokens» nor «recién» of it ----
+  const unreadAgent = (id, o = {}) => agent(id, "tester", { countedTenths: 0, startedAt: NOW - 30 * MIN, lastActivityAt: NOW - 30 * MIN, tokens: { partial: true }, ...o });
+  const read = (id, o = {}) => agent(id, "tester", { model: "claude-opus-5-5", ...o });
+  const short = (calls, doneWorkedMs, countedTenths) => ({ ...rt("software-test-engineer", calls, doneWorkedMs, countedTenths), tokensPartial: true });
+  const said = (i) => `${i.timeText} | ${i.tokensText}`;
+  const sign = (agents, roleTotals) => said(sub(worldModel(session(agents, { roleTotals }), NOW), "tester"));
+
+  check("unread-sign", () => {
+    eq(sign([unreadAgent("t1")]), "sin leer | sin datos");
+    eq(sign([unreadAgent("t1")], [short(1, 0, 0)]), "sin leer | sin datos");
+    eq(sign([unreadAgent("t1"), unreadAgent("t2")], [short(5, 0, 0)]), "sin leer | sin datos");
+    const main = agent("main", "main", { countedTenths: 0, tokens: { partial: true } });
+    eq(said(worldModel(session([], { agents: [main] }), NOW).main), "sin leer | sin datos");
+  });
+
+  check("unread-not", () => {
+    // just launched and at work
+    const born = { countedTenths: 0, activity: "thinking", startedAt: NOW, lastActivityAt: NOW };
+    eq(sign([agent("t1", "tester", born)]), "recién | 0 tokens");
+    eq(sign([unreadAgent("t1", born)]), "recién | 0 tokens");
+    // with a model or without the mark it is a read one with nothing to count
+    ok(sign([unreadAgent("t1", { model: "claude-opus-5-5" })]).endsWith("| 0 tokens\nopus-5-5"), "with a model");
+    ok(sign([agent("t1", "tester", { countedTenths: 0 })]).endsWith("| 0 tokens"), "without the mark");
+    // a tool without tokens keeps saying that
+    const mute = session([unreadAgent("t1")], { tool: { id: "x", label: "X", informs: ["status"] } });
+    eq(sub(worldModel(mute, NOW), "tester").tokensText, "sin dato de tokens");
+    ok(sub(worldModel(mute, NOW), "tester").timeText !== "sin leer");
+  });
+
+  // Codex marks `partial` until it has a total: a chat just opened, without turns, is not one that was not read
+  check("unread-codex-quiet", () => {
+    for (const activity of ["waiting", "sleeping"]) {
+      const o = { activity, countedTenths: 0, tokens: { partial: true }, startedAt: NOW - 5 * MIN, lastActivityAt: NOW - 5 * MIN };
+      const s = session([], { tool: CODEX, agents: [agent("main", "main", o), agent("t1", "tester", o)] });
+      const w = worldModel(s, NOW);
+      eq(said(w.main), "5 m | 0 tokens", `Main ${activity}`);
+      eq(said(sub(w, "tester")), "5 m | 0 tokens", `subagent ${activity}`);
+      eq(islandCard(s, `role:${ROLES.tester.key}`, NOW).agents[0].head, `${hhmmOf(NOW - 5 * MIN)} · ${activity === "sleeping" ? "Inactivo" : "En espera"}`);
+    }
+  });
+
+  check("unread-some", () => {
+    // one read and one not: the sums stay, said as short
+    const both = [read("t1", { countedTenths: 120_000, startedAt: NOW - 20 * MIN, lastActivityAt: NOW - 3 * MIN }), unreadAgent("t2")];
+    const want = "al menos 17 m | al menos 12k tokens\nopus-5-5";
+    eq(sign(both), want);
+    eq(sign(both, [short(2, 17 * MIN, 120_000)]), want);
+    // the ones that left the list, with the role's total partial
+    eq(sign([both[0]], [short(3, 17 * MIN, 120_000)]), want);
+    eq(sign([both[0]], [rt("software-test-engineer", 3, 17 * MIN, 120_000)]), "17 m | 12k tokens\nopus-5-5", "all of them read");
+    eq(sign([unreadAgent("t2")], [short(3, 17 * MIN, 120_000)]), "al menos 17 m | al menos 12k tokens", "only the ones that left were read");
+    // a new one at work beside one never read: what it has is its own, and nothing of the other one
+    const born = agent("t1", "tester", { countedTenths: 0, activity: "thinking", startedAt: NOW, lastActivityAt: NOW });
+    eq(sign([born, unreadAgent("t2")], [short(2, 0, 0)]), "recién | sin datos");
+  });
+
+  // read in part: its tokens fall short, and from its start to its end there may be pauses: no time of work
+  check("partial-agent", () => {
+    const half = unreadAgent("t1", { countedTenths: 20_000, model: "claude-opus-5-5", startedAt: NOW - 300 * MIN, lastActivityAt: NOW - 10 * MIN });
+    const want = `empezó ${hhmmOf(NOW - 300 * MIN)} | al menos 2k tokens\nopus-5-5`;
+    eq(sign([half]), want);
+    // the core adds up only the time that it read
+    const known = "al menos 8 m | al menos 2k tokens\nopus-5-5";
+    eq(sign([half], [short(1, 8 * MIN, 20_000)]), known);
+    eq(sign([half], [short(1, 0, 20_000)]), want);
+    const s = session([half], { roleTotals: [short(1, 8 * MIN, 20_000)] });
+    eq(said(islandCard(s, `role:${ROLES.tester.key}`, NOW)), known);
+    const main = agent("main", "main", { activity: "sleeping", countedTenths: 20_000, tokens: { partial: true }, startedAt: NOW - 300 * MIN });
+    const idle = session([], { agents: [main] });
+    // its start is the first line that was read, not the one of the session
+    eq(said(worldModel(idle, NOW).main), "leído en parte | al menos 2k tokens");
+    eq(said(islandCard(idle, "main", NOW)), said(worldModel(idle, NOW).main));
+    // at work its time is followed as always, and its tokens still fall short
+    const live = { ...half, activity: "running", startedAt: NOW - 3 * MIN, lastActivityAt: NOW };
+    eq(sign([live], [short(1, 0, 20_000)]), "3 m | al menos 2k tokens\nopus-5-5");
+    eq(said(worldModel(session([], { agents: [{ ...main, activity: "thinking" }] }), NOW).main), "5 h 0 m | al menos 2k tokens");
+  });
+
+  check("partial-role", () => {
+    const half = unreadAgent("t2", { countedTenths: 20_000, model: "claude-opus-5-5", startedAt: NOW - 300 * MIN, lastActivityAt: NOW - 10 * MIN });
+    const full = read("t1", { countedTenths: 100_000, startedAt: NOW - 30 * MIN, lastActivityAt: NOW - 13 * MIN });
+    // the time of the role is that of the ones read whole, without the span of the other
+    const want = "al menos 17 m | al menos 12k tokens\nopus-5-5";
+    eq(sign([full, half]), want);
+    // 17 of the whole one and 8 that were read of the other
+    const total = "al menos 25 m | al menos 12k tokens\nopus-5-5";
+    eq(sign([full, half], [short(2, 25 * MIN, 120_000)]), total);
+    eq(sign([full, half], [short(6, 25 * MIN, 120_000)]), total, "with archived ones");
+    // one read in part that waits is not in the total: its span may hold pauses
+    eq(sign([full, { ...half, activity: "waiting" }], [short(2, 17 * MIN, 120_000)]), want);
+    // only read in part, and more that left the list
+    eq(sign([half], [short(4, 0, 20_000)]), `empezó ${hhmmOf(NOW - 300 * MIN)} | al menos 2k tokens\nopus-5-5`);
+    // one at work beside it: what is at work counts as always
+    const busy = read("t3", { activity: "running", countedTenths: 0, startedAt: NOW - 4 * MIN, lastActivityAt: NOW });
+    eq(sign([busy, half], [short(2, 8 * MIN, 20_000)]), "al menos 12 m | al menos 2k tokens\nopus-5-5");
+  });
+
+  // «sin leer» only when nothing was read: with tokens, the time that was read goes with them
+  check("unread-never-with-tokens", () => {
+    const quick = read("t1", { countedTenths: 50_000, startedAt: NOW - 10 * MIN, lastActivityAt: NOW - 10 * MIN + 30_000 });
+    eq(sign([quick, unreadAgent("t2")], [short(2, 30_000, 50_000)]), "recién | al menos 5k tokens\nopus-5-5");
+    eq(sign([quick], [short(9, 30_000, 50_000)]), "recién | al menos 5k tokens\nopus-5-5");
+    eq(sign([unreadAgent("t2")], [short(3, 0, 50_000)]), "recién | al menos 5k tokens");
+    eq(sign([unreadAgent("t2")], [short(3, 5 * MIN, 0)]), "al menos 5 m | sin datos");
+  });
+
+  check("partial-corner", () => {
+    const corner = (o) => cornerModel(session([], o), null, NOW).tokensText;
+    eq(corner({ countedTenths: 1_220_000, tokensPartial: true }), "al menos 122k tokens");
+    eq(corner({ countedTenths: 1_220_000 }), "122k tokens");
+    eq(corner({ countedTenths: 0, tokensPartial: true }), "0 tokens", "a Codex chat without turns");
+  });
+
+  check("unread-card", () => {
+    const s = session([read("t1", { startedAt: NOW - 20 * MIN }), unreadAgent("t2")], { roleTotals: [short(2, 10 * MIN, 10_000)] });
+    const card = islandCard(s, `role:${ROLES.tester.key}`, NOW);
+    eq(said(card), "al menos 10 m | al menos 1k tokens\nopus-5-5");
+    eq(card.agents.map((a) => a.head).join(" / "), `${hhmmOf(NOW - 20 * MIN)} · Terminó / sin leer · Terminó`, "its start is not told either");
+    eq(card.agents[1].model, "sin dato de modelo");
+    const alone = islandCard(session([unreadAgent("t2")]), `role:${ROLES.tester.key}`, NOW);
+    eq(said(alone), "sin leer | sin datos");
   });
 
   // ---- ADR 0040 (AC35-AC38): the model on the signs, and who launched each agent ----
