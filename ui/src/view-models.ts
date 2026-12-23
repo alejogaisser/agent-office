@@ -233,13 +233,14 @@ function bareKey(role: RoleInfo): string {
 /** Role keys that name nobody: an agent of one of them is called by its title. */
 const UNNAMED_KEYS = ["subagent", "general-purpose", "claude", "default", "worker"];
 /**
- * A whole path (`C:\x`, `\\server`, `~/x`, `/home/x`, `/c/x`): it can name a person or a project, so a title with one is
+ * A whole path (`C:\x`, `\\server\x`, `$HOME/x`, `~/x`, `/home/x`, `/c/x`): it can name a person or a project, so a title with one is
  * not shown. A Unix one counts by its first folder: `/api/users`, `src/ui` and `/compact` are part of ordinary titles.
  */
 const FULL_PATH = new RegExp(
   [
     String.raw`(?<![\p{L}\p{N}])[a-z]:[\\/]+[^\s\\/]`,
-    String.raw`\\\\[^\s\\]`,
+    String.raw`\\\\[^\s\\]+\\[^\s\\]`,
+    String.raw`(?:\$\{?\w+\}?|%\w+%)[\\/][^\s\\/]`,
     String.raw`(?<![\p{L}\p{N}:/])//[^\s/]+/[^\s/]`,
     String.raw`(?<![\p{L}\p{N}])~[\\/]`,
     String.raw`(?<![\p{L}\p{N}.@])[\\/](?:home|users|root|mnt|media|volumes|srv|opt|var|tmp|private|[a-z])[\\/]+[^\s\\/]`,
@@ -281,13 +282,20 @@ function shortModel(id: string | null | undefined): string | null {
   return modelLabel(id)?.replace(/^claude-/, "") ?? null;
 }
 
+/** Whether the card can say «Pidió X, usó Y» of an agent: they differ, both are known and they do not read the same. */
+function differs(a: AgentView): boolean {
+  const asked = shortModel(a.askedModel);
+  const used = shortModel(a.model);
+  return a.modelDiffers === true && asked !== null && used !== null && asked !== used;
+}
+
 /** What a role's sign adds: its model, «2 modelos», and a mark when one of them is not the one that was asked. */
 function signModel(group: AgentView[]): string | null {
   const used = new Set(group.map((a) => shortModel(a.model)).filter((m): m is string => m !== null));
   const [first] = used;
   if (first === undefined) return null;
   const text = used.size > 1 ? `${used.size} modelos` : clip(first, MODEL_MAX);
-  return group.some((a) => a.modelDiffers) ? `${text} ≠ pedido` : text;
+  return group.some(differs) ? `${text} ≠ pedido` : text;
 }
 
 /** Mark and status of an island; a tool that does not inform its state is never shown working, nor done. */
@@ -575,7 +583,7 @@ function cardAgents(s: SessionView, listed: AgentView[], more: number, header: s
     const { mark, statusText } = stateOf(s, markOf(a.activity), a.activity);
     const used = shortModel(a.model);
     const asked = shortModel(a.askedModel);
-    const warnModel = a.modelDiffers === true && asked !== null && used !== null;
+    const warnModel = differs(a);
     const unused = asked === null ? "sin dato de modelo" : `sin dato de modelo (pidió ${asked})`;
     const { by, text } = launchers[i]!;
     const title = titleOf(a);
@@ -618,7 +626,11 @@ export function islandCard(s: SessionView | null, islandId: string, now: number)
   const plugin = defs ? (rep.role.plugin ?? null) : null;
   // the plugin goes apart: the core takes no name with a `:`
   const name = bareKey(rep.role);
-  const newest = [...group].sort((a, b) => b.startedAt - a.startedAt || a.id.localeCompare(b.id)).slice(0, CARD_AGENTS_MAX);
+  const byAge = [...group].sort((a, b) => b.startedAt - a.startedAt || a.id.localeCompare(b.id));
+  const newest = byAge.slice(0, CARD_AGENTS_MAX);
+  // the sign's «≠ pedido» is always explained: if no listed agent does it, the newest one that does takes the last line
+  const why = newest.some(differs) ? undefined : byAge.find(differs);
+  if (why) newest.splice(-1, 1, why);
   const calls = callsOf(group, rt);
   const header = roleName(s, rep, calls);
   // one of each model as the sign tells them apart, so the card never says other than its own header
