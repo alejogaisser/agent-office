@@ -1,0 +1,621 @@
+//! OpenCode 1 (docs/plan/mas-ias.md). It keeps every session in one SQLite base, next to its credentials and to the
+//! text of the talks: only the columns and the JSON fields named here leave it. It does not say when it waits for a
+//! permission or for an answer, so then it is seen working. The sessions of OpenCode 2 are in other tables of the same
+//! file and are not read yet.
+use super::sqlite::{self, Allowed, Base, Files, Row};
+use super::{agent, gone_ms, newest, role, session, Failure, Found, Reader};
+use crate::model::{Activity, AgentView, SessionStatus, SessionView, Tokens, WaitInfo, WaitReason};
+use crate::place::{Folder, Trace, Turns};
+use crate::roles::role_for;
+use crate::tool::{clean_model, clean_model_via, Informs, ToolView};
+use crate::Config;
+use serde_json::Value;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ffi::OsString;
+use std::path::PathBuf;
+use std::time::Instant;
+
+/// Id of the tool, the prefix of its session ids.
+pub const TOOL_ID: &str = "opencode";
+const LABEL: &str = "OpenCode";
+
+/// How often its files are looked at. The base is read only if they changed.
+const LOOK_MS: i64 = 2_000;
+/// The base is read after this long even if its files look the same.
+const AGAIN_MS: i64 = 15_000;
+/// Without a sign for this long, an open turn is one that was cut: OpenCode ended before it could write it down.
+const QUIET_MS: i64 = 10 * 60_000;
+const MAX_SESSIONS: usize = 64;
+/// More than the agents a session can show.
+const MAX_CHILDREN: usize = 256;
+/// How far up the parents that did nothing lately are looked for.
+const MAX_UP: usize = 8;
+const MAX_MESSAGES: usize = 256;
+const MAX_PARTS: usize = 64;
+
+const ALLOWED: Allowed = &[
+    ("sqlite_master", &["type", "name"]),
+    (
+        "session",
+        &[
+            "id", "parent_id", "directory", "agent", "time_created", "time_updated", "time_archived", "tokens_input",
+            "tokens_output", "tokens_reasoning", "tokens_cache_read", "tokens_cache_write",
+        ],
+    ),
+    ("message", &["id", "session_id", "time_created", "time_updated", "data"]),
+    ("part", &["message_id", "time_created", "time_updated", "data"]),
+];
+
+macro_rules! of_session {
+    ($which:literal) => {
+        concat!(
+            "select s.id, s.parent_id, s.directory, s.agent, s.time_created, s.time_updated, s.time_archived,
+                s.tokens_input, s.tokens_output, s.tokens_reasoning, s.tokens_cache_read, s.tokens_cache_write
+             from session s where ",
+            $which
+        )
+    };
+}
+
+/// The fields of `data` that are named, as a list. A row that is too big or is no JSON gives nothing: it would stop the
+/// whole query.
+macro_rules! fields {
+    ($($path:literal),+) => {
+        concat!(
+            "case when octet_length(data) <= 1048576 and json_valid(data) then json_extract(data",
+            $(", '$.", $path, "'",)+
+            ") end"
+        )
+    };
+}
+
+const VERSION_2: &str = "select name from sqlite_master where type = 'table' and name = 'session_v2'";
+const ROOTS: &str = of_session!(
+    "s.time_archived is null and s.parent_id is null and s.time_updated between ?1 and ?2 order by s.time_updated desc limit ?3"
+);
+const CHILDREN: &str = of_session!(
+    "s.time_archived is null and s.parent_id is not null and s.time_updated between ?1 and ?2 order by s.time_updated desc limit ?3"
+);
+/// The ones whose own hour is old, or wrong, and that have a message of now.
+const BY_MESSAGE: &str = of_session!(
+    "s.time_archived is null and s.time_updated not between ?1 and ?2 and exists
+        (select 1 from message m where m.session_id = s.id and m.time_created between ?1 and ?2) limit ?3"
+);
+const BY_ID: &str = of_session!("s.id = ?1");
+/// A subagent from before, which is not read: what its session consumed is known to be short.
+const OLD_CHILD: &str = "select id from session where parent_id = ?1 and time_updated < ?2 limit 1";
+const MESSAGES: &str = concat!(
+    "select id, time_created, time_updated, ",
+    fields!(
+        "role", "modelID", "providerID", "agent", "finish", "error.name", "time.completed", "tokens.input", "tokens.output",
+        "tokens.reasoning", "tokens.cache.read", "tokens.cache.write"
+    ),
+    " from message where session_id = ?1 order by time_created desc, id desc limit ?2"
+);
+const PARTS: &str = concat!(
+    "select time_created, time_updated, ",
+    fields!("type", "tool", "state.status", "state.time.start", "state.time.end"),
+    " from part where message_id = ?1 order by time_created desc limit ?2"
+);
+
+/// A session of the base. It has no `Debug` on purpose, and neither has what it is made of: it has a folder.
+struct Chat {
+    id: String,
+    parent: Option<String>,
+    directory: Option<String>,
+    agent: Option<String>,
+    created: i64,
+    updated: i64,
+    archived: bool,
+    /// What the session says it consumed.
+    totals: Tokens,
+    /// Oldest first.
+    messages: Vec<Message>,
+    /// The ones of its last message, if its turn is open. Newest first.
+    parts: Vec<Part>,
+    /// Some of its messages were not read.
+    cut: bool,
+    /// Some subagent of it was not read, as far as it is known.
+    fewer: bool,
+}
+
+struct Message {
+    id: String,
+    at: i64,
+    updated: i64,
+    user: bool,
+    agent: Option<String>,
+    model: Option<String>,
+    via: Option<String>,
+    tokens: Tokens,
+    completed: Option<i64>,
+    end: End,
+}
+
+/// How an answer ended.
+#[derive(Clone, Copy, PartialEq)]
+enum End {
+    /// It goes on: it has no end, or it ended to use a tool.
+    Open,
+    Done,
+    /// The user cut it.
+    Aborted,
+    Failed,
+}
+
+struct Part {
+    at: i64,
+    updated: i64,
+    start: Option<i64>,
+    end: Option<i64>,
+    /// The tool it runs now.
+    running: Option<String>,
+}
+
+/// What was given the last time, to know if there is something new.
+#[derive(PartialEq)]
+struct Given {
+    sessions: Vec<SessionView>,
+    /// In the order of the sessions.
+    more: Vec<(Option<Turns>, Option<String>)>,
+}
+
+pub struct OpenCode {
+    path: Option<PathBuf>,
+    chats: Vec<Chat>,
+    /// How the files were in the last read, and when it was.
+    read: Option<(Files, i64)>,
+    given: Option<Given>,
+}
+
+impl OpenCode {
+    /// The base of this user. It looks at no disk.
+    pub fn local() -> Self {
+        let var = |name| std::env::var_os(name);
+        Self::at(base_path(var("OPENCODE_DB"), var("XDG_DATA_HOME"), var("USERPROFILE").or_else(|| var("HOME"))))
+    }
+
+    /// The one at `path`, or none.
+    pub fn at(path: Option<PathBuf>) -> Self {
+        Self { path, chats: Vec::new(), read: None, given: None }
+    }
+
+    fn advance(&mut self, now: i64, until: Instant, limit: i64, cfg: &Config) -> Result<Option<Found>, Failure> {
+        let path = self.path.as_deref().ok_or(Failure::Absent)?;
+        let mut files = sqlite::look(path)?;
+        let same = self.read.is_some_and(|(before, at)| before == files && (at..at + AGAIN_MS).contains(&now));
+        if !same || self.given.is_none() {
+            let since = now - gone_ms(cfg);
+            (self.chats, files) = sqlite::read(path, ALLOWED, until, |base| chats(base, since, limit))?;
+            self.read = Some((files, now));
+        }
+        let given = views(&self.chats, now, limit, cfg, files.has_wal());
+        if self.given.as_ref() == Some(&given) {
+            return Ok(None);
+        }
+        let mut found = Found { sessions: given.sessions.clone(), ..Found::default() };
+        for (view, (turns, folder)) in given.sessions.iter().zip(&given.more) {
+            found.traces.insert(view.id.clone(), Trace { turns: turns.clone(), ..Trace::default() });
+            if let Some(folder) = folder.as_deref().and_then(Folder::new) {
+                found.folders.insert(view.id.clone(), folder);
+            }
+        }
+        self.given = Some(given);
+        Ok(Some(found))
+    }
+}
+
+impl Reader for OpenCode {
+    fn tool(&self) -> &'static str {
+        TOOL_ID
+    }
+
+    fn label(&self) -> &'static str {
+        LABEL
+    }
+
+    fn read(&mut self, now: i64, until: Instant, limit: i64, cfg: &Config) -> Result<Option<Found>, Failure> {
+        let found = self.advance(now, until, limit, cfg);
+        if found.is_err() {
+            // the next one gives everything
+            self.given = None;
+        }
+        found
+    }
+
+    fn pause_ms(&self) -> i64 {
+        LOOK_MS
+    }
+}
+
+/// Where OpenCode 1 keeps its base, by the variables that the app sees.
+fn base_path(own: Option<OsString>, data: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
+    let path = |value: Option<OsString>| value.filter(|value| !value.is_empty()).map(PathBuf::from);
+    if let Some(own) = path(own).filter(|own| own.is_absolute()) {
+        return Some(own);
+    }
+    let data = path(data).or_else(|| Some(path(home)?.join(".local").join("share")))?;
+    Some(data.join("opencode").join("opencode.db")).filter(|path| path.is_absolute())
+}
+
+// ---- what is read ----------------------------------------------------------------
+
+fn chats(base: &mut Base, since: i64, limit: i64) -> Result<Vec<Chat>, Failure> {
+    // if it is not the shape this knows, nothing of it is read
+    for sql in [VERSION_2, ROOTS, CHILDREN, BY_MESSAGE, BY_ID, OLD_CHILD, MESSAGES, PARTS] {
+        base.check(sql)?;
+    }
+    let mut chats: Vec<Chat> = Vec::new();
+    let mut ids = HashSet::new();
+    let mut fewer = false;
+    for (sql, most) in [(ROOTS, MAX_SESSIONS), (CHILDREN, MAX_CHILDREN), (BY_MESSAGE, MAX_SESSIONS)] {
+        let found = base.rows(sql, (since, limit, most as i64), chat)?;
+        fewer |= sql != ROOTS && found.len() == most;
+        chats.extend(found.into_iter().flatten().filter(|chat| ids.insert(chat.id.clone())));
+    }
+    if chats.is_empty() && !base.rows(VERSION_2, (), |_| ())?.is_empty() {
+        // only OpenCode 2 is used here
+        return Err(Failure::Unknown);
+    }
+    let mut new = 0;
+    for _ in 0..MAX_UP {
+        let parents: Vec<String> = chats[new..].iter().filter_map(|chat| chat.parent.clone()).collect();
+        new = chats.len();
+        for parent in parents {
+            // also one that is not there, so it is not asked for twice
+            if ids.insert(parent.clone()) {
+                chats.extend(base.rows(BY_ID, (parent,), chat)?.into_iter().flatten());
+            }
+        }
+    }
+    for chat in &mut chats {
+        let mut messages = base.rows(MESSAGES, (&chat.id, MAX_MESSAGES as i64), message)?;
+        chat.cut = messages.len() == MAX_MESSAGES || messages.iter().any(Option::is_none);
+        messages.reverse();
+        chat.messages = messages.into_iter().flatten().collect();
+        if let Some(last) = chat.last(limit).filter(|last| last.is_open()) {
+            chat.parts = base.rows(PARTS, (&last.id, MAX_PARTS as i64), part)?.into_iter().flatten().collect();
+        }
+        chat.fewer = fewer || !base.rows(OLD_CHILD, (&chat.id, since), |_| ())?.is_empty();
+    }
+    Ok(chats)
+}
+
+fn chat(row: Row<'_>) -> Option<Chat> {
+    let count = |at| u64::try_from(row.int(at).unwrap_or(0)).unwrap_or(0);
+    let text = |at| row.text(at).map(str::to_owned);
+    Some(Chat {
+        id: text(0)?,
+        parent: text(1),
+        directory: text(2),
+        agent: text(3),
+        created: row.int(4)?,
+        updated: row.int(5)?,
+        archived: row.int(6).is_some(),
+        totals: consumed([7, 8, 9, 10, 11].map(count)),
+        messages: Vec::new(),
+        parts: Vec::new(),
+        cut: false,
+        fewer: false,
+    })
+}
+
+/// What went in, came out, was thought, and was read from and written to the cache. What goes in has none of the cache.
+fn consumed([input, output, reasoning, cache_read, cache_write]: [u64; 5]) -> Tokens {
+    Tokens { input, output: output.saturating_add(reasoning), cache_read, cache_write, ..Tokens::default() }
+}
+
+/// The fields that a query named, in its order.
+struct Fields(Vec<Value>);
+
+impl Fields {
+    fn of(row: &Row<'_>, at: usize) -> Option<Self> {
+        serde_json::from_str(row.text(at)?).ok().map(Self)
+    }
+
+    fn text(&self, at: usize) -> Option<&str> {
+        self.0.get(at)?.as_str()
+    }
+
+    /// A number without a sign: an hour or a count.
+    fn number(&self, at: usize) -> Option<u64> {
+        let value = self.0.get(at)?;
+        // a float that does not fit stays at the edge
+        value.as_u64().or_else(|| value.as_f64().filter(|value| *value >= 0.0).map(|value| value as u64))
+    }
+
+    fn hour(&self, at: usize) -> Option<i64> {
+        self.number(at).map(|at| i64::try_from(at).unwrap_or(i64::MAX))
+    }
+}
+
+fn message(row: Row<'_>) -> Option<Message> {
+    let fields = Fields::of(&row, 3)?;
+    let user = match fields.text(0)? {
+        "user" => true,
+        "assistant" => false,
+        _ => return None,
+    };
+    let completed = fields.hour(6);
+    let end = match (completed, fields.text(5), fields.text(4)) {
+        _ if user => End::Open,
+        (None, ..) => End::Open,
+        (_, Some("MessageAbortedError"), _) => End::Aborted,
+        (_, Some(_), _) => End::Failed,
+        (_, None, Some("tool-calls" | "unknown")) => End::Open,
+        _ => End::Done,
+    };
+    Some(Message {
+        id: row.text(0)?.to_owned(),
+        at: row.int(1)?,
+        updated: row.int(2)?,
+        user,
+        agent: fields.text(3).map(str::to_owned),
+        model: fields.text(1).and_then(clean_model),
+        via: fields.text(2).and_then(clean_model_via),
+        tokens: consumed([7, 8, 9, 10, 11].map(|at| fields.number(at).unwrap_or(0))),
+        completed,
+        end,
+    })
+}
+
+fn part(row: Row<'_>) -> Option<Part> {
+    let fields = Fields::of(&row, 2)?;
+    let running = fields.text(0) == Some("tool") && matches!(fields.text(2), Some("running" | "pending"));
+    Some(Part {
+        at: row.int(0)?,
+        updated: row.int(1)?,
+        start: fields.hour(3),
+        end: fields.hour(4),
+        running: running.then(|| fields.text(1).unwrap_or_default().to_owned()),
+    })
+}
+
+// ---- what it means ---------------------------------------------------------------
+
+impl Message {
+    fn is_open(&self) -> bool {
+        self.end == End::Open
+    }
+
+    fn hours(&self) -> impl Iterator<Item = i64> {
+        [self.at, self.updated].into_iter().chain(self.completed)
+    }
+}
+
+impl Chat {
+    /// Its last message, as far as the hours are right.
+    fn last(&self, limit: i64) -> Option<&Message> {
+        self.messages.iter().rev().find(|message| message.at <= limit)
+    }
+
+    fn sum(&self) -> Tokens {
+        self.messages.iter().fold(Tokens::default(), |sum, message| Tokens {
+            input: sum.input.saturating_add(message.tokens.input),
+            output: sum.output.saturating_add(message.tokens.output),
+            cache_read: sum.cache_read.saturating_add(message.tokens.cache_read),
+            cache_write: sum.cache_write.saturating_add(message.tokens.cache_write),
+            ..sum
+        })
+    }
+
+    /// Whether its own totals have at least what its messages say. The ones of an older OpenCode are zero.
+    fn says_all(&self) -> bool {
+        let (says, sum) = (&self.totals, self.sum());
+        says.counted_tenths() > 0
+            && says.input >= sum.input
+            && says.output >= sum.output
+            && says.cache_read >= sum.cache_read
+            && says.cache_write >= sum.cache_write
+    }
+
+    fn tokens(&self) -> Tokens {
+        let says = self.says_all();
+        let total = if says { self.totals } else { self.sum() };
+        let asked = |tokens: Tokens| tokens.input.saturating_add(tokens.cache_read).saturating_add(tokens.cache_write);
+        let context = self.messages.iter().rev().map(|message| asked(message.tokens)).find(|asked| *asked > 0);
+        Tokens { context: context.unwrap_or(0), partial: self.cut && !says, ..total }
+    }
+
+    /// When something of it happened for the last time. Its own hour also changes with its name, so it only counts
+    /// without any other.
+    fn active(&self, limit: i64) -> i64 {
+        let parts = self.parts.iter().flat_map(|part| [Some(part.at), Some(part.updated), part.start, part.end]);
+        newest(self.messages.iter().flat_map(Message::hours).chain(parts.flatten()), limit)
+            .or_else(|| newest([self.updated, self.created], limit))
+            .unwrap_or(self.created)
+    }
+
+    /// Its turn is open and gave a sign not long ago. That it is alive is not known yet.
+    fn at_work(&self, now: i64, limit: i64) -> bool {
+        let sign = newest([self.active(limit), self.updated], limit);
+        self.last(limit).is_some_and(Message::is_open) && sign.is_some_and(|sign| now.saturating_sub(sign) < QUIET_MS)
+    }
+
+    /// What it does while its turn is open, with which tool, and since when.
+    fn doing(&self, limit: i64) -> (Activity, Option<String>, i64) {
+        if let Some((part, tool)) = self.parts.iter().find_map(|part| Some((part, part.running.as_ref()?))) {
+            return (activity(tool), Some(tool.clone()), part.start.unwrap_or(part.at));
+        }
+        let since = self.parts.iter().filter_map(|part| part.end).chain(self.last(limit).map(|last| last.at));
+        (Activity::Thinking, None, newest(since, limit).unwrap_or(self.created))
+    }
+
+    /// When it finished, if it did.
+    fn finished(&self, limit: i64) -> Option<i64> {
+        let last = self.last(limit).filter(|last| !last.is_open())?;
+        newest([last.at].into_iter().chain(last.completed), limit)
+    }
+
+    fn view(&self, main: bool, limit: i64, live: bool) -> AgentView {
+        let answers = || self.messages.iter().rev().filter(|message| !message.user);
+        let kind = self.agent.as_deref().or_else(|| answers().find_map(|message| message.agent.as_deref()));
+        let (id, role) = if main { ("main", role_for(None, true)) } else { (self.id.as_str(), role(kind)) };
+        let mut view = agent(id, role, self.created, self.active(limit));
+        view.tokens = self.tokens();
+        view.counted_tenths = view.tokens.counted_tenths();
+        if let Some(last) = answers().find(|message| message.model.is_some()) {
+            view.model.clone_from(&last.model);
+            view.model_via.clone_from(&last.via);
+        }
+        if live {
+            (view.activity, view.tool_name, view.activity_since) = self.doing(limit);
+        } else if let Some(at) = self.finished(limit) {
+            view.activity = if main { Activity::Waiting } else { Activity::Done };
+            view.activity_since = at;
+        }
+        view
+    }
+
+    fn turns(&self, limit: i64) -> Turns {
+        let mut turns = Turns::default();
+        if self.cut {
+            turns.set_partial();
+        }
+        let mut before = None;
+        for message in &self.messages {
+            let Some(at) = newest([message.at].into_iter().chain(before), limit) else { continue };
+            before = Some(at);
+            if message.user {
+                turns.ask(at);
+                continue;
+            }
+            let end = newest([at].into_iter().chain(message.completed), limit).unwrap_or(at);
+            before = Some(end);
+            // one that failed at once has no answer of anybody
+            if matches!(message.end, End::Open | End::Done) || message.tokens.output > 0 {
+                turns.answer(at, message.model.as_deref());
+                turns.touch(end);
+            }
+            match message.end {
+                End::Open => {}
+                End::Done => turns.end(),
+                End::Aborted => turns.interrupt(end),
+                End::Failed => turns.cut(),
+            }
+        }
+        turns
+    }
+}
+
+/// What an agent does with each tool. One that is not here has no name on screen either.
+fn activity(tool: &str) -> Activity {
+    match tool {
+        "bash" => Activity::Running,
+        "edit" | "write" | "patch" | "apply_patch" => Activity::Writing,
+        "read" | "glob" | "grep" | "list" | "codesearch" | "lsp" => Activity::Reading,
+        "webfetch" | "websearch" => Activity::Browsing,
+        "task" => Activity::Delegating,
+        "todowrite" | "todoread" => Activity::Planning,
+        _ => Activity::Tool,
+    }
+}
+
+/// The session each one belongs to: the first one up that has no parent. It can also be one that is not in the base,
+/// or the first by id of a loop.
+fn top<'a>(chat: &'a Chat, by_id: &HashMap<&str, &'a Chat>) -> &'a str {
+    let mut seen = HashSet::new();
+    let mut at = chat;
+    while seen.insert(at.id.as_str()) {
+        let Some(parent) = &at.parent else { return &at.id };
+        let Some(above) = by_id.get(parent.as_str()) else { return parent };
+        at = above;
+    }
+    let (first, mut least) = (at, at.id.as_str());
+    while let Some(above) = at.parent.as_deref().and_then(|parent| by_id.get(parent)) {
+        at = above;
+        if at.id == first.id {
+            break;
+        }
+        least = least.min(&at.id);
+    }
+    least
+}
+
+fn views(chats: &[Chat], now: i64, limit: i64, cfg: &Config, has_wal: bool) -> Given {
+    let by_id: HashMap<&str, &Chat> = chats.iter().map(|chat| (chat.id.as_str(), chat)).collect();
+    // Who works. Whoever waits for one that works is not quiet: its own rows do not change until that one ends.
+    let mut live = HashSet::new();
+    for chat in chats.iter().filter(|chat| has_wal && chat.at_work(now, limit)) {
+        let mut at = Some(chat);
+        while let Some(one) = at.filter(|one| one.last(limit).is_some_and(Message::is_open) && live.insert(one.id.as_str())) {
+            at = one.parent.as_deref().and_then(|parent| by_id.get(parent)).copied();
+        }
+    }
+    let mut groups: BTreeMap<&str, Vec<&Chat>> = BTreeMap::new();
+    for chat in chats {
+        groups.entry(top(chat, &by_id)).or_default().push(chat);
+    }
+    let mut given = Given { sessions: Vec::new(), more: Vec::new() };
+    for (native, group) in groups {
+        // without it nobody knows who launched the others: its place stays empty and they say so
+        let main = by_id.get(native).copied().filter(|chat| chat.parent.is_none());
+        // a session begins with a message of the user, which may be before the ones that were read
+        let shown = match main {
+            Some(main) => !main.archived && (main.cut || main.messages.iter().any(|message| message.user)),
+            None => group.iter().any(|chat| !chat.messages.is_empty()),
+        };
+        if !shown {
+            continue;
+        }
+        let agents = group.iter().map(|chat| {
+            let is_main = chat.parent.is_none();
+            let mut view = chat.view(is_main, limit, live.contains(chat.id.as_str()));
+            if let Some(parent) = &chat.parent {
+                view.parent_id = Some(if main.is_some_and(|main| main.id == *parent) { "main".into() } else { parent.clone() });
+            }
+            view
+        });
+        let mut view = session(tool(), native, agents.collect());
+        view.tokens_partial = group.iter().any(|chat| chat.fewer);
+        let done = view.agents.iter().filter(|agent| agent.activity == Activity::Done).map(|agent| agent.activity_since);
+        let since = main.and_then(|main| main.finished(limit)).map(|at| done.fold(at, i64::max));
+        if let Some(since) = since.filter(|since| {
+            view.status != SessionStatus::Working && now.saturating_sub(*since) < cfg.finished_max_ms()
+        }) {
+            view.status = SessionStatus::Waiting;
+            view.wait = Some(WaitInfo { reason: WaitReason::Finished, since });
+        }
+        let turns = main.map(|main| {
+            let mut turns = main.turns(limit);
+            let children = group.iter().filter(|chat| chat.parent.is_some());
+            if let Some(at) = newest(children.map(|chat| chat.active(limit)), limit) {
+                turns.work(at);
+            }
+            turns
+        });
+        let folder = main.or(group.first().copied()).and_then(|chat| chat.directory.clone());
+        given.sessions.push(view);
+        given.more.push((turns, folder));
+    }
+    given
+}
+
+/// Permits and questions that wait are only in its memory, so it does not inform them.
+fn tool() -> ToolView {
+    use Informs::*;
+    ToolView::new(TOOL_ID, LABEL, &[Status, Subagents, Tokens, Model])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The variables are given: the ones of this computer are not looked at.
+    #[test]
+    fn its_base_is_where_the_variables_say() {
+        let root = if cfg!(windows) { r"C:\inventado" } else { "/inventado" };
+        let at = |name: &str| Some(PathBuf::from(root).join(name).into_os_string());
+        let under = |name: &str| Some(PathBuf::from(root).join(name).join("opencode").join("opencode.db"));
+        assert_eq!(base_path(at("own.db"), at("data"), at("home")), at("own.db").map(PathBuf::from));
+        assert_eq!(base_path(None, at("data"), at("home")), under("data"));
+        let home = PathBuf::from("home").join(".local").join("share");
+        assert_eq!(base_path(None, None, at("home")), under(home.to_str().unwrap()));
+        // one that is not a full path, or is empty, says nothing
+        for own in ["", ":memory:", "own.db"] {
+            assert_eq!(base_path(Some(own.into()), Some("".into()), at("home")), under(home.to_str().unwrap()), "{own}");
+        }
+        assert_eq!(base_path(None, Some("data".into()), at("home")), None);
+        assert_eq!(base_path(None, None, None), None);
+    }
+}

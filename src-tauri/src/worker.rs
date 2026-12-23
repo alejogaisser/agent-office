@@ -1,7 +1,5 @@
 //! One thread owns the Office. It blocks on `recv_timeout` until the nearest
 //! deadline, so there is no fixed tick. Emits are coalesced to one per 100 ms.
-// Nobody registers a reader until the second slice of docs/plan/mas-ias.md: this line goes away with it.
-#[cfg_attr(not(test), expect(dead_code))]
 mod apart;
 mod codex;
 mod host;
@@ -13,6 +11,7 @@ use office_core::codex::IncrementalReader;
 use office_core::notify::{Flush, Notifier};
 use office_core::office::ClaudeShelf;
 use office_core::place::{Book, Folder, History, Readers, Trace};
+use office_core::readers::opencode::OpenCode;
 use office_core::story::StoryView;
 use office_core::{Config, DismissResult, Dismissals, Delta, Office, Snapshot, SystemProbe};
 use std::collections::HashSet;
@@ -162,17 +161,30 @@ fn dismiss(office: &mut Office, sources: &mut host::Sources, id: &str, now: i64)
     }
 }
 
-/// Every tool besides Claude. A new one is a `Reader` added here with `apart::Apart::start`.
-fn sources(app: &AppHandle) -> host::Sources {
+/// Every tool besides Claude, each one whether the others are here or not.
+fn sources(app: &AppHandle, cfg: &Config) -> host::Sources {
+    let state = tauri::Manager::try_state::<crate::commands::AppState>(app);
+    let Some(tx) = state.map(|state| state.tx.clone()) else { return host::Sources::default() };
+    tools(tx, crate::watcher::codex::sessions_root(), OpenCode::local, cfg, now_ms())
+}
+
+/// A new tool is a `Reader` added here with `apart::Apart::start`.
+fn tools(
+    tx: Sender<WorkerMsg>,
+    codex_root: Option<PathBuf>,
+    opencode: impl Fn() -> OpenCode + Send + 'static,
+    cfg: &Config,
+    now: i64,
+) -> host::Sources {
     let mut list = host::Sources::default();
-    let tx = tauri::Manager::try_state::<crate::commands::AppState>(app).map(|state| state.tx.clone());
-    if let (Some(root), Some(tx)) = (crate::watcher::codex::sessions_root(), tx) {
-        let now = now_ms();
+    if let Some(root) = codex_root {
+        let tx = tx.clone();
         let source = codex::CodexSource::new(root, now, move |change| {
             let _ = tx.send(WorkerMsg::Source { tool: office_core::codex::TOOL_ID, hint: Hint::Files(change) });
         });
         list.add(source, now);
     }
+    list.add(apart::Apart::start(opencode, cfg.clone(), tx), now);
     list
 }
 
@@ -195,7 +207,7 @@ pub fn run(app: AppHandle, cfg: Config, rx: Receiver<WorkerMsg>, mut watcher: Op
         office.set_dismissals(Dismissals::load(&p, now_ms(), true));
     }
     let snap = office.initial_scan(now_ms());
-    let mut sources = sources(&app);
+    let mut sources = sources(&app, office.config());
     log(&format!("initial scan sessions={}", snap.sessions.len()));
     let mut book = Book::local();
     let mut history = history(&office.config().claude_dir);
@@ -494,6 +506,24 @@ mod tests {
         .unwrap();
         view.status = status;
         view
+    }
+
+    /// Neither base nor folder is there: what counts is who is asked.
+    #[test]
+    fn every_tool_is_listed_with_codex_or_without_it() {
+        let nowhere = std::env::temp_dir().join(format!("agent-office-nowhere-{}", std::process::id()));
+        for (root, tools_there) in [(None, vec!["opencode"]), (Some(nowhere.join("codex")), vec!["codex", "opencode"])] {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let base = nowhere.join("opencode.db");
+            let cfg = Config::default();
+            let mut sources = tools(tx, root, move || OpenCode::at(Some(base.clone())), &cfg, NOW);
+            assert_eq!(sources.tools(), tools_there);
+            sources.advance(NOW, &cfg, &mut Dismissals::default());
+            // its own thread answers, and wakes the worker up
+            let answered = std::iter::from_fn(|| rx.recv_timeout(Duration::from_secs(60)).ok())
+                .any(|msg| matches!(msg, WorkerMsg::Source { tool: "opencode", hint: Hint::Ready }));
+            assert!(answered && !nowhere.exists());
+        }
     }
 
     #[test]

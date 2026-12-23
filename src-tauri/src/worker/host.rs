@@ -204,6 +204,11 @@ impl Sources {
         self.0.push(Box::new(Host::new(source, now)));
     }
 
+    #[cfg(test)]
+    pub(super) fn tools(&self) -> Vec<&'static str> {
+        self.0.iter().map(|host| host.source.tool()).collect()
+    }
+
     pub(super) fn deadline(&self) -> Option<i64> {
         self.0.iter().map(|host| host.deadline()).min()
     }
