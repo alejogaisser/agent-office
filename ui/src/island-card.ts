@@ -217,7 +217,6 @@ export class IslandCard {
     // the head, the meta line and the footnotes stay put; only the body scrolls
     const body = el("div", "voxel-card__body");
     body.append(
-      placeSec,
       agentsSec,
       this.section("Qué hace", what),
       this.section("Modelo", model),
@@ -270,15 +269,18 @@ export class IslandCard {
     this.paintPrompt(card);
   }
 
-  /** The way of the task, or who launched the session. Rebuilt only when it changes: the hours move with a turn. */
+  /** The way of the task, or who launched the session; a session alone has no such section. Rebuilt only when it changes. */
   private paintPlace(place: CardPlace | undefined): void {
     const sec = this.parts.placeSec;
-    sec.hidden = place === undefined;
     const sig = JSON.stringify(place ?? null);
     if (sec.dataset.sig === sig) return;
     sec.dataset.sig = sig;
+    if (!place) {
+      sec.remove();
+      return;
+    }
     sec.replaceChildren();
-    if (!place) return;
+    if (!sec.isConnected) this.parts.agentsSec.before(sec);
     if (place.launched !== null) {
       sec.append(el("h3", "voxel-card__label", "Origen"), el("p", "voxel-card__text", place.launched));
       return;

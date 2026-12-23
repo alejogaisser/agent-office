@@ -812,7 +812,7 @@ body:has(.voxel-canvas) dialog.odialog .oactions::before {
   -webkit-line-clamp: 2;
 }
 /* The card ends above the corner block, which is two lines taller with the trail. */
-body:has(.voxel-corner__trail:not([hidden])) .voxel-card { max-height: calc(100vh - 236px); }
+body:has(.voxel-corner__trail:not([hidden])) .voxel-card { max-height: calc(100vh - 240px); }
 
 .voxel-card__summary { color: var(--text); cursor: pointer; }
 .voxel-card__prompt {
@@ -913,7 +913,7 @@ body:has(.voxel-history:not([hidden])) .voxel-edges--right { right: calc(16px + 
    starts at the top and never leaves the window. */
 @media (max-height: 743px) {
   .voxel-edges { top: 16px; height: calc(100vh - 279px); transform: none; justify-content: safe flex-end; }
-  body:has(.voxel-corner__trail:not([hidden])) .voxel-edges { height: calc(100vh - 315px); } /* two lines more */
+  body:has(.voxel-corner__trail:not([hidden])) .voxel-edges { height: calc(100vh - 319px); } /* two lines more */
 }
 @media (max-width: 660px) {
   .voxel-edges { --edge-w: 132px; }
