@@ -180,8 +180,119 @@ const signOf = (page, id) => page.evaluate((i) => {
   const e = document.querySelector(`.voxel-label[data-agent-id="${i}"]`);
   return { figures: [...e.querySelectorAll(".voxel-label-people i")].map((x) => x.dataset.state), more: e.querySelector(".voxel-label-more")?.textContent ?? "", aria: e.getAttribute("aria-label") };
 }, id);
+/** Changes the invented session (with `&codex=1`): `agents`, a list of what each new or changed agent has of its own. */
+const change = (page, sessionId, agents, more = {}) => page.evaluate(([id, list, rest]) => {
+  const at = Date.now();
+  window.__aoDelta({
+    sessionsUpserted: [], sessionsRemoved: [], agentsRemoved: [], spawned: [], handoffs: [], ...rest,
+    agentsUpserted: list.map(({ key, label, team, ...own }) => [id, {
+      parentId: "main", role: { key, label, color: "#888", team, room: key, plugin: null }, description: null, activity: "writing", toolName: null, target: null,
+      activitySince: at, startedAt: at, lastActivityAt: at, tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, context: 0, partial: false }, model: null,
+      skills: [], spawnDepth: 1, countedTenths: 100, ...own,
+    }]),
+  });
+}, [sessionId, agents, more]);
+const helpers = (n, own) => Array.from({ length: n }, (_, i) => ({ id: `ay-${i}`, key: "general-purpose", label: "General purpose", team: "general", ...own(i) }));
 
 const cases = {
+  // ADR 0044: who asks for something has its sign at once, on an island whose state does not change (another one works).
+  async "people.ask"(browser) {
+    const { context, page } = await open(browser, "fixture=islas&codex=1&qa-ambient=0", { size: [900, 600], at: 76000 });
+    try {
+      const pair = (i, activity) => [0, 1].map((k) => ({ id: `r${i}-${k}`, key: `rol-${i}`, label: `Rol de prueba con un nombre largo ${i}`, team: ["general", "software", "content", "product"][i % 4], activity: k ? activity : "writing", activitySince: 1000 + i })); // the active one stays the same
+      await change(page, "fx-islas", Array.from({ length: 30 }, (_, i) => pair(i, "done")).flat().concat(helpers(1, () => ({}))));
+      await page.clock.runFor(6000);
+      const level = (s, id) => s.signs.find((x) => x.id === id)?.level ?? "oculto";
+      let s = await stats(page);
+      const ids = s.screens.filter(({ id }) => id.startsWith("role:rol-")).map(({ id }) => id), box = (id) => s.screens.find((x) => x.id === id).box;
+      const small = ids.filter((id) => ["oculto", "mark"].includes(level(s, id)) && box(id)[0] < 0.95 && box(id)[1] > 0.1 && box(id)[3] < 0.75);
+      expect(small.length > 0, `ninguna isla a la vista sin cartel: ${ids.map((id) => `${level(s, id)} ${box(id).map((v) => v.toFixed(2))}`)}`);
+      const camera = JSON.stringify(s.camera.position);
+      let grew = null;
+      for (const id of small) {
+        const was = level(s, id);
+        await change(page, "fx-islas", pair(Number(id.slice("role:rol-".length)), "waiting"));
+        await page.clock.runFor(1000);
+        s = await stats(page);
+        const now = level(s, id), { figures } = await signOf(page, id);
+        expect(figures.join() === "work,ask", `en ${id}: ${figures}`);
+        // the same as when everything settles: it does not wait for the camera
+        await page.evaluate(() => window.dispatchEvent(new Event("resize")));
+        await page.clock.runFor(500);
+        s = await stats(page);
+        expect(JSON.stringify(s.camera.position) === camera, "se movió la cámara");
+        expect(level(s, id) === now, `${id} pide algo y su cartel sigue ${now} hasta que algo lo reacomoda (${level(s, id)})`);
+        // some have no room at all among 31 islands
+        if (["full", "short"].includes(now)) { grew = `${id}: ${was} → ${now}`; break; }
+      }
+      expect(grew, `ningún cartel creció al pedir algo: ${small}`);
+      return `${ids.length} islas; ${grew}`;
+    } finally { await context.close(); }
+  },
+  // ADR 0044: the dialog of the permission opens over the island that asks, and it has its sign all the same (900×600).
+  async "people.dialog"(browser) {
+    const out = [];
+    for (const long of [false, true]) {
+      const { context, page } = await open(browser, "fixture=islas&proyecto=lista&qa-ambient=0", { size: [900, 600], at: 76000 });
+      try {
+        const role = (i, activity) => ({ id: `rol-${i}`, key: `rol-${i}`, label: long ? `Rol de prueba con un nombre largo ${i}` : `Rol ${i}`, team: ["general", "software", "content", "product"][i % 4], activity, activitySince: 1000 + i });
+        await change(page, "fx-islas", Array.from({ length: 9 }, (_, i) => role(i, "writing")));
+        await page.clock.runFor(6000);
+        // the one in front of Main, at the foot of the screen: the dialog opens right there
+        const n = 6, asking = `role:rol-${n}`;
+        await change(page, "fx-islas", [role(n, "waiting")]);
+        await page.evaluate((agentId) => window.__aoHold("fx-islas", "perm-d", "npm test", { agentId }), `rol-${n}`);
+        await page.clock.runFor(3000);
+        const s = await stats(page), sign = s.signs.find(({ id }) => id === asking);
+        if (process.env.SHOTS) await page.screenshot({ path: path.join(process.env.SHOTS, `permiso${long ? "-largo" : ""}-900.png`) });
+        const dialog = await page.evaluate(() => { const r = document.querySelector(".voxel-dialog--wait")?.getBoundingClientRect(); return r && { left: r.left, top: r.top, right: r.right, bottom: r.bottom }; });
+        expect(dialog, "no se abrió el diálogo del permiso");
+        const [left, top, right, bottom] = s.screens.find(({ id }) => id === asking).box;
+        const under = (Math.min(bottom * 600, dialog.bottom) - Math.max(top * 600, dialog.top)) / ((bottom - top) * 600);
+        expect(left * 900 > dialog.left && right * 900 < dialog.right && under > 0.5, `el diálogo no tapa la isla de quien pide: ${s.screens.map(({ id, box }) => `${id} ${box}`).join("; ")}`);
+        out.push(`${long ? "largo" : "corto"}: ${asking.slice(5)} con ${Math.round(under * 100)} % bajo el diálogo, cartel ${sign?.level ?? "oculto"}`);
+        expect(sign && ["short", "full"].includes(sign.level), out.at(-1));
+        const meets = (b) => b.left < sign.box.right && b.right > sign.box.left && b.top < sign.box.bottom && b.bottom > sign.box.top;
+        expect(!meets(dialog), "tapa el diálogo");
+        expect(!s.signs.some(({ id, box }) => id !== asking && meets(box)), "pisa otro cartel");
+      } finally { await context.close(); }
+    }
+    return out.join("; ");
+  },
+  // More agents than places: the sign says how many, and the figures and the places go first to who works or asks.
+  async "people.full"(browser) {
+    const { context, page } = await open(browser, "fixture=islas&codex=1", { at: 76000 });
+    try {
+      const n = 170;
+      await change(page, "fx-islas", helpers(n, (i) => ({ activity: i === 160 ? "waiting" : i === 165 ? "writing" : "done", startedAt: 1000 + i })));
+      await page.clock.runFor(4000);
+      const s = await stats(page), id = "role:general-purpose", bodies = at(s.agents, id), sign = await signOf(page, id), without = n - bodies.length;
+      expect(bodies.length > 100 && without > 0, `${bodies.length} cuerpos para ${n}`);
+      expect(sign.more === `y ${n - 24} más · ${without} sin lugar` && sign.aria.includes(`${without} sin lugar en la isla`), `«${sign.more}», «${sign.aria}»`);
+      expect(sign.figures.length === 24 && sign.figures.slice(-2).join() === "ask,work", `figuritas: ${sign.figures}`);
+      const there = new Set(bodies.map((b) => b.person));
+      expect(["ay-160", "ay-165"].every((who) => there.has(who)), "quien trabaja o pide quedó sin lugar");
+      return `${bodies.length} de ${n} en la isla; «${sign.more}»`;
+    } finally { await context.close(); }
+  },
+  // ADR 0032: an island that leaves with a bird on its way does not keep the scene awake.
+  async "message.gone"(browser) {
+    const { context, page } = await open(browser, "fixture=islas&codex=1", { at: 76000 });
+    try {
+      await change(page, "fx-islas", helpers(1, () => ({})));
+      await page.clock.runFor(4000);
+      expect((await stats(page)).settled, "no estaba en reposo");
+      await page.evaluate(() => window.__aoScene.relay({ kind: "message", fromAgentId: "main", fromPersonId: "main", toAgentId: "role:general-purpose", toPersonId: "ay-0", atMs: Date.now() }));
+      await page.clock.runFor(200);
+      expect((await stats(page)).events.birds.length === 1, "no salió el ave");
+      await change(page, "fx-islas", [], { agentsRemoved: [["fx-islas", "ay-0"]] });
+      await page.clock.runFor(6000);
+      const s = await stats(page);
+      expect(!(await worldPeople(page)).some(([id]) => id === "role:general-purpose"), "la isla sigue");
+      expect(s.settled && s.activeRelay === null, "la escena espera un ave que no llega");
+      return "la isla se va con el ave en camino y la escena vuelve al reposo";
+    } finally { await context.close(); }
+  },
   // AC13 and AC17: a body for each agent and a figure for each in the sign, up to 24; then «y N más».
   async "people.count"(browser) {
     const notes = [];
@@ -486,14 +597,31 @@ const cases = {
   },
   // AC21 (scene): Codex shows one person per agent and no packet.
   async "people.codex"(browser) {
-    const { context, page } = await open(browser, "fixture=islas&tarea=lanzados", { at: 20000 });
+    const CX = "codex:00000000-0000-4000-8000-000000000001";
+    const { context, page } = await open(browser, "fixture=islas&codex=1", { at: 76000 });
     try {
-      const s = await stats(page), people = await worldPeople(page);
-      const codex = people.filter(([id]) => id.startsWith("@codex:"));
-      expect(codex.length >= 2, `sin personas de Codex: ${JSON.stringify(people)}`);
-      expect(JSON.stringify(s.agents.map((a) => a.person).sort()) === JSON.stringify(people.map(([, id]) => id).sort()), `${s.agents.length} cuerpos para ${people.length} agentes`);
-      expect(s.events.messengers === 0 && s.activeRelay === null, "un paquete sin que nadie lo informe");
-      return `${codex.length} personas de Codex, 0 paquetes`;
+      await page.evaluate((id) => document.querySelector(`[data-fid="voxel-edge:${id}"]`).click(), CX);
+      for (let i = 0; i < 20 && (await page.evaluate(() => window.__ao.world().sessionId)) !== CX; i++) await page.clock.runFor(500);
+      await page.clock.runFor(6000);
+      const engineers = (activities) => activities.map((activity, i) => ({ id: `cx-${i}`, key: "software-engineer", label: "Engineer", team: "software", activity }));
+      await change(page, CX, engineers(["writing", "done", "reading", "waiting"]));
+      await page.clock.runFor(4000);
+      const first = await stats(page), people = await worldPeople(page);
+      expect(people.filter(([id]) => id === ENGINEER).length === 5 && people.length === 8, `personas de Codex: ${JSON.stringify(people)}`);
+      expect(JSON.stringify(first.agents.map((a) => a.person).sort()) === JSON.stringify(people.map(([, id]) => id).sort()), `${first.agents.length} cuerpos para ${people.length} agentes`);
+      // they finish, go back to work and wait, and one more arrives: nobody says that they wrote to each other
+      for (const next of [["done", "writing", "done", "writing"], ["writing", "done", "writing", "done"], ["done", "done", "writing", "waiting", "writing"]]) {
+        await change(page, CX, engineers(next));
+        for (let i = 0; i < 12; i++) {
+          await page.clock.runFor(250);
+          const s = await stats(page);
+          expect(s.events.messengers === 0 && s.activeRelay === null, "un paquete sin que nadie lo informe");
+        }
+      }
+      const s = await stats(page);
+      expect(at(s.agents, ENGINEER).length === 6, `${at(s.agents, ENGINEER).length} cuerpos`);
+      expect(s.events.total.messenger === first.events.total.messenger && s.events.total.dotted === first.events.total.dotted, `paquetes inventados: ${JSON.stringify(first.events.total)} -> ${JSON.stringify(s.events.total)}`);
+      return `${people.length} personas de Codex, y una más; ${s.events.total.messenger - first.events.total.messenger} paquetes en 3 cambios`;
     } finally { await context.close(); }
   },
   // the case of Alejo: Claude and two Codex launched through Orca

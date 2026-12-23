@@ -5,7 +5,8 @@
 // A sign never covers another sign, a panel, more than OTHER_COVER of another island nor more than OWN_COVER of its own.
 // When there is no room it says less: full -> short (name and figures) -> mark (the state sign alone) -> hidden. The
 // finished ones give way first, then the ones that wait for nothing, then the ones at work; Main, the chosen one and the
-// one that asks for something stay at short.
+// one that asks for something stay at short. The one that asks has its sign while any part of its island is on screen, even
+// under a panel: with no other place it may cover islands, never a panel or a sign.
 //
 // A sign keeps its place while the place still serves; a new one is only taken with some room to spare, so that two
 // frames in a row do not disagree.
@@ -211,6 +212,8 @@ export interface IslandShape { id: string; hull: Point[]; parts: () => Point[][]
 export interface Sign {
   id: string;
   group: SignGroup;
+  /** It asks the user for something: a sign for sure while any part of its island is on screen. */
+  asks?: boolean;
   /** Where its island is anchored, in pixels: a sign over it is centered here. */
   x: number;
   sizes: { full: Size; short: Size };
@@ -331,6 +334,7 @@ export function placeSigns(input: SignsInput): SignsResult {
   const signs = input.signs.filter((sign) => {
     const shape = byId.get(sign.id);
     if (!shape) return false;
+    if (sign.asks) return true; // the dialog with its question may be what covers it
     const known = previous.signs.has(sign.id) || previous.hidden.has(sign.id);
     if (known && input.mode === "still") return true; // nothing moved: it is as much in sight as before
     return shareOf(shape, fronts ??= frontsOf(input.islands), panels) >= (known ? KEEP_SHARE : SHOW_SHARE);
@@ -360,11 +364,15 @@ export function placeSigns(input: SignsInput): SignsResult {
     const edge = span(shape.seen, top, top + size.height, true);
     return edge && boxAt(side === LEFT ? edge[0] - gap - size.width : edge[1] + gap, top, size);
   }
-  /** Whether a box is a place for the sign, whatever the other signs do. */
-  function serves(i: number, box: Rect, fresh: boolean): boolean {
+  /** On screen and off the panels. */
+  function clear(box: Rect, fresh: boolean): boolean {
     if (box.left < EDGE || box.top < EDGE || box.right > width - EDGE || box.bottom > height - EDGE) return false;
     const room = ROOM + (fresh ? NEW_ROOM : 0);
-    for (const panel of panels) if (overlaps(box, panel, room)) return false;
+    return !panels.some((panel) => overlaps(box, panel, room));
+  }
+  /** Whether a box is a place for the sign, whatever the other signs do. */
+  function serves(i: number, box: Rect, fresh: boolean): boolean {
+    if (!clear(box, fresh)) return false;
     for (const shape of others[i]) if (coverOf(shape, box) > (fresh ? NEW_OTHER_COVER : OTHER_COVER)) return false;
     return coverOf(own[i], box) <= (fresh ? NEW_OWN_COVER : OWN_COVER);
   }
@@ -395,12 +403,30 @@ export function placeSigns(input: SignsInput): SignsResult {
     return anywhere[i] = all.sort((a, b) => a.far - b.far);
   }
 
+  /** The last resort of the one that asks: any place off the panels, close and with the least of the islands under it. */
+  const overIslands = signs.map((): Found[] | null => null);
+  function lookOver(i: number): Found[] {
+    if (overIslands[i]) return overIslands[i]!;
+    const size = sizeAt(i, SHORT), shape = own[i];
+    const x = (shape.box.left + shape.box.right) / 2, y = (shape.box.top + shape.box.bottom) / 2;
+    const all: (Found & { cost: number })[] = [];
+    for (let top = EDGE; top <= height - size.height - EDGE; top += 14) for (let left = EDGE; left <= width - size.width - EDGE; left += 20) {
+      const box = boxAt(left, top, size), dx = (box.left + box.right) / 2 - x, dy = (box.top + box.bottom) / 2 - y;
+      if (!clear(box, true)) continue;
+      const covered = others[i].reduce((sum, other) => sum + coverOf(other, box), 0);
+      all.push({ slot: -1, dx, dy, box, cost: Math.hypot(dx, dy) + covered * 1000 + coverOf(shape, box) * 300 });
+    }
+    return overIslands[i] = all.sort((a, b) => a.cost - b.cost);
+  }
+
   const before = signs.map((sign) => previous.signs.get(sign.id));
   const level0 = before.map((p) => p ? LEVELS.indexOf(p.level) : NONE);
   /** Where the sign was, if that place still serves at the level it had. */
   const kept = signs.map((_, i): Found | null => {
     const p = before[i], box = p && slotBox(i, p, level0[i]);
-    return p && box && serves(i, box, false) ? { slot: p.slot, dx: p.dx, dy: p.dy, box } : null;
+    // a place over islands (lookOver) holds until everything settles, so it does not jump with the float
+    const holds = box && (serves(i, box, false) || (signs[i].asks && p.slot < 0 && input.mode !== "settle" && clear(box, false)));
+    return p && box && holds ? { slot: p.slot, dx: p.dx, dy: p.dy, box } : null;
   });
   const free = (box: Rect, taken: readonly (Rect | null)[], room: number, except = -1) =>
     taken.every((other, k) => k === except || other === null || !overlaps(box, other, room));
@@ -416,7 +442,7 @@ export function placeSigns(input: SignsInput): SignsResult {
   }
 
   // Everything still serves: nobody moves. A sign without room waits for the camera or for the signs to change.
-  if (input.mode !== "settle" && signs.every((sign, i) => kept[i] !== null || (input.mode === "still" && previous.hidden.has(sign.id)))
+  if (input.mode !== "settle" && signs.every((sign, i) => kept[i] !== null || (input.mode === "still" && !sign.asks && previous.hidden.has(sign.id)))
     && signs.every((_, i) => kept[i] === null || free(kept[i]!.box, kept.map((k) => k && k.box), ROOM, i))) {
     return done(kept, level0);
   }
@@ -432,7 +458,7 @@ export function placeSigns(input: SignsInput): SignsResult {
   const same = signs.map((_, i) => LEVELS.map((_l, level) => sameSlot(i, level)));
   /** A sign whose place serves does not leave it to say more, but when everything settles. */
   const stays = (i: number, level: number) => kept[i] !== null && input.mode !== "settle" && level > level0[i];
-  function look(i: number, level: number, taken: readonly (Rect | null)[], soft: readonly (Rect | null)[]): Found | null {
+  function look(i: number, level: number, taken: readonly (Rect | null)[], soft: readonly (Rect | null)[], over = false): Found | null {
     const here = same[i][level];
     if (here && free(here.box, taken, ROOM + (level > level0[i] ? NEW_ROOM : 0), i)) return here;
     if (stays(i, level)) return null;
@@ -444,11 +470,15 @@ export function placeSigns(input: SignsInput): SignsResult {
       second ??= place;
     }
     if (second || level !== SHORT || signs[i].group !== SIGN_KEEP) return second;
-    return lookAround(i).find((place) => free(place.box, taken, ROOM + NEW_ROOM, i)) ?? null;
+    const room = (place: Found) => free(place.box, taken, ROOM + NEW_ROOM, i);
+    return lookAround(i).find(room) ?? (over ? lookOver(i).find(room) : null) ?? null;
   }
   const nobody: Rect[] = [];
   /** The most each sign could say if it were alone: what it lacks for its own reasons takes nothing from the others. */
   const best = signs.map((_, i) => [FULL, SHORT, MARK].find((level) => look(i, level, nobody, nobody) !== null) ?? NONE);
+  /** The ones that ask and have no place that respects the islands, not even alone. */
+  const over = signs.map((sign, i) => !!sign.asks && best[i] < SHORT);
+  over.forEach((yes, i) => { if (yes && look(i, SHORT, nobody, nobody, true)) best[i] = SHORT; });
   const where = kept.map((k) => k && k.box);
 
   function attempt(caps: readonly number[], whatever: boolean): { found: (Found | null)[]; levels: number[] } | null {
@@ -457,7 +487,7 @@ export function placeSigns(input: SignsInput): SignsResult {
       const cap = Math.min(caps[signs[i].group], best[i]);
       for (let level = cap; level > NONE && !found[i]; level--) {
         // the ones still to come keep their places if they can
-        found[i] = look(i, level, taken, where.map((box, k) => (k > i ? box : null)));
+        found[i] = look(i, level, taken, where.map((box, k) => (k > i ? box : null)), over[i] || (whatever && !!signs[i].asks));
         if (found[i]) levels[i] = level;
         else if (!whatever) return null;
       }

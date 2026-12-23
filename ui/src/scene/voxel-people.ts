@@ -39,6 +39,8 @@ const ZONE_PAUSE: [number, number] = [1, 1];
 /** Cells a stretch of ground needs to count as room to walk, and the most places of an island (the core sends 200 agents). */
 const ROOM = 12;
 const MOST_PLACES = 200;
+/** What a frame gives to the places of an island. */
+export const LAYOUT_STEP_MS = 6;
 /** The ground is what is at most this much over the level of the island, and what one can walk up to from there: a hill, not a roof. */
 const LEDGE = 2;
 
@@ -103,11 +105,33 @@ const placeCache = new WeakMap<object, Layout>();
  */
 export const peoplePlaces = (recipe: Ground): Place[] => layOut(recipe).places;
 
+/** The layouts that were started and are not done: 15–75 ms each with the PC idle, so whoever can wait goes in steps. */
+const layoutWork = new WeakMap<object, Generator<void, Layout>>();
+const workOf = (recipe: Ground) => layoutWork.get(recipe) ?? layoutWork.set(recipe, layingOut(recipe)).get(recipe)!;
 function layOut(recipe: Ground): Layout {
   const known = placeCache.get(recipe);
   if (known) return known;
+  const work = workOf(recipe);
+  for (;;) {
+    const step = work.next();
+    if (step.done) return step.value;
+  }
+}
+/** Works out the places of an island for about `ms`, a step at least; true when they are known. */
+export function layOutStep(recipe: Ground, ms: number): boolean {
+  const work = placeCache.has(recipe) ? null : workOf(recipe), until = performance.now() + ms;
+  while (work && !work.next().done) if (performance.now() >= until) return false;
+  return true;
+}
+
+function* layingOut(recipe: Ground): Generator<void, Layout> {
   const { cells } = agentSpots(recipe);
-  const heights = columns(recipe), free = tops(recipe, heights);
+  yield;
+  topAt(recipe, 0, 0);
+  const heights = heightCache.get(recipe)!;
+  yield;
+  const free = tops(recipe, heights);
+  yield;
   const height = (x: number, z: number) => heights[slot(x, z)] ?? -Infinity;
   const seen = (cell: Cell, turn = 0, most = 1): boolean => {
     const toX = FRONT.x * Math.cos(turn) - FRONT.z * Math.sin(turn), toZ = FRONT.x * Math.sin(turn) + FRONT.z * Math.cos(turn);
@@ -128,23 +152,25 @@ function layOut(recipe: Ground): Layout {
   const ground = new Map<string, Cell>([...free].filter(([, top]) => top.natural));
   for (const [key, cell] of cells) ground.set(key, cell);
   // Room to walk: ground, not a roof, in a stretch of ROOM cells or more.
-  const roomy = new Set<string>(), looked = new Set<string>();
+  const roomy = new Set<string>();
   const solid = new Map([...ground].filter(([key]) => cells.has(key) || free.get(key)!.deep));
   const level = [...solid.values()].map(({ y }) => y).sort((a, b) => a - b)[solid.size >> 1] ?? Infinity;
   const roof = ({ y }: Cell) => y > level + LEDGE;
   const deep = new Map<string, Cell>();
-  for (const [key, cell] of solid) if (!deep.has(key) && !roof(cell)) for (const [k, c] of reachable(solid, cell)) deep.set(k, c);
-  for (const [key, cell] of deep) {
-    if (looked.has(key)) continue;
-    const stretch = [...reachable(deep, cell).keys()];
-    for (const one of stretch) {
-      looked.add(one);
-      if (stretch.length >= ROOM) roomy.add(one);
+  for (const [key, cell] of solid) {
+    if (deep.has(key) || roof(cell)) continue;
+    const stretch = reachable(solid, cell);
+    for (const [k, c] of stretch) {
+      deep.set(k, c);
+      if (stretch.size >= ROOM) roomy.add(k);
     }
+    yield;
   }
   // ground that shows from everywhere, from the front, ledges that show, ground that does not, and up on the buildings
   const passes: Cell[][] = [[], [], [], [], [], []], sight = new Set<string>(), roofs = new Set<Cell>();
+  let looked = 0;
   for (const [key, cell] of new Map<string, Cell>([...free, ...ground])) {
+    if (++looked % 100 === 0) yield;
     if (seen(cell)) sight.add(key);
     if (roomy.has(key)) passes[!sight.has(key) ? 3 : seen(cell, 0, 0) && ASIDE.every((turn) => seen(cell, turn, 0)) ? 0 : 1].push(cell);
     else if (deep.has(key) || !roof(cell)) passes[sight.has(key) ? 2 : 3].push(cell);
@@ -175,9 +201,15 @@ function layOut(recipe: Ground): Layout {
     }
   };
   const [open, walk, ledge, hidden, ...above] = passes;
-  for (const list of [open, walk, ledge]) for (const apart of APART) fill(list, apart, true);
-  for (const apart of [3, 2]) for (const list of [open, walk, ledge]) fill(list, apart, false);
-  for (const list of [hidden, ...above]) for (const apart of [4, 3, 2]) fill(list, apart, false);
+  const turns: [readonly Cell[], number, boolean][] = [
+    ...[open, walk, ledge].flatMap((list) => APART.map((apart): [Cell[], number, boolean] => [list, apart, true])),
+    ...[3, 2].flatMap((apart) => [open, walk, ledge].map((list): [Cell[], number, boolean] => [list, apart, false])),
+    ...[hidden, ...above].flatMap((list) => [4, 3, 2].map((apart): [Cell[], number, boolean] => [list, apart, false])),
+  ];
+  for (const turn of turns) {
+    yield;
+    fill(...turn);
+  }
   const out = { places, ground, sight };
   placeCache.set(recipe, out);
   return out;
@@ -277,8 +309,11 @@ export interface Standing {
 interface Walk { cells: Map<string, Cell>; spots: Cell[]; loop: WalkLoop }
 interface Member {
   person: PersonModel;
+  /** Infinity without one: the island is full. */
   place: number;
   seed: number;
+  /** It is on the island: one that arrives waits while somebody walks back over its place. */
+  here: boolean;
   /** Going around since `since`, or walking back along `path` from `along` (blocks) at `since`; neither: at its place. */
   round: { size: number; since: number | null; walk: Walk } | null;
   back: { size: number; since: number; along: number; path: Cell[] } | null;
@@ -291,10 +326,14 @@ export interface CrewIsland { id: string; model: IslandModel; recipe: MeshedReci
 export const peopleOf = (model: IslandModel): PersonModel[] => model.people.length ? model.people
   : [{ id: model.agentId, mark: model.mark, statusText: model.statusText, name: model.name, title: null, model: null, startedAt: model.startedAt }];
 
+/** Who goes first where there is no room for all: who asks for something and who works, then who waits, then who finished. */
+const rank = (person: PersonModel) => person.mark === "work" || agentState(person).bang ? 0 : person.mark === "wait" ? 1 : 2;
+
 const seedOf = (id: string) => Math.floor(hash01(id) * 1e6);
 
 export function createCrews() {
   const crews = new Map<string, Crew>();
+  let pending = false;
   // fixes-d/fixes-e: the walk of a person that has the island for itself is a pure function of the island's id and recipe, kept
   // per recipe and worked out ahead (`prepare` at boot for Main, `prepareStep` one part per frame).
   const prepared = new WeakMap<MeshedRecipe, Map<string, Walk>>();
@@ -338,6 +377,8 @@ export function createCrews() {
     return { ...spot, heading: FRONT_HEADING, roof: false };
   };
 
+  const roomOf = ({ id, recipe }: Pick<CrewIsland, "id" | "recipe">): number => id === "main" ? 1 : peoplePlaces(recipe).length;
+
   function crewOf(island: CrewIsland): { crew: Crew; fresh: boolean } {
     let crew = crews.get(island.id), fresh = false;
     if (!crew || crew.recipe !== island.recipe) {
@@ -346,19 +387,23 @@ export function createCrews() {
     }
     const people = peopleOf(island.model), ids = new Set(people.map(({ id }) => id));
     for (const id of crew.members.keys()) if (!ids.has(id)) crew.members.delete(id);
+    const room = roomOf(island), arrived = people.filter(({ id }) => !crew.members.has(id));
+    if (crew.taken + arrived.length > room) arrived.sort((a, b) => rank(a) - rank(b));
     // A new one takes the first place nobody ever had: the one of an agent that left stays empty.
-    for (const person of people) {
-      const member = crew.members.get(person.id);
-      if (member) member.person = person;
-      else crew.members.set(person.id, { person, place: crew.taken++, seed: seedOf(person.id), round: null, back: null });
+    for (const person of people) crew.members.set(person.id, Object.assign(crew.members.get(person.id) ?? { place: Infinity, seed: seedOf(person.id), here: false, round: null, back: null }, { person }));
+    for (const { id } of arrived) if (crew.taken < room) crew.members.get(id)!.place = crew.taken++;
+    // On a full island, who has no place takes one that was left; nobody gives up its own.
+    const waiting = [...crew.members.values()].filter(({ place }) => place === Infinity).sort((a, b) => rank(a.person) - rank(b.person));
+    if (waiting.length) {
+      const used = new Set([...crew.members.values()].map(({ place }) => place));
+      for (let place = 0; place < room && waiting.length; place++) if (!used.has(place)) waiting.shift()!.place = place;
     }
     crew.size = CREW_SIZES.find((size) => size >= crew.taken)!;
     return { crew, fresh };
   }
 
   function step(id: string, crew: Crew, fresh: boolean, t: number, live: boolean): void {
-    const places = id === "main" ? 1 : peoplePlaces(crew.recipe).length;
-    const members = [...crew.members.values()].filter(({ place }) => place < places);
+    const members = [...crew.members.values()].filter(({ place }) => place < Infinity);
     const works = (member: Member) => member.person.mark === "work";
     if (!live) {
       for (const member of members) member.round = member.back = null;
@@ -391,6 +436,14 @@ export function createCrews() {
       if (works(member) && !member.round && !member.back) member.round = { size: crew.size, since: t, walk: walkOf(id, crew, member) };
     }
   }
+  /** The cells somebody still has to walk over to get back. */
+  function wayBack(crew: Crew, t: number): Set<string> {
+    const cells = new Set<string>();
+    for (const { back } of crew.members.values()) if (back) {
+      for (const { x, z } of back.path.slice(Math.floor(back.along + (t - back.since) * AGENT_SPEED))) cells.add(cellKey(x, z));
+    }
+    return cells;
+  }
   const loopSince = ({ since, walk: { loop } }: NonNullable<Member["round"]>): WalkLoop => since === null ? loop : { ...loop, offset: -since };
 
   function stand(islandId: string, crew: Crew, member: Member, t: number): Standing {
@@ -411,6 +464,7 @@ export function createCrews() {
     /** fixes-e: the same in two steps, so a frame pays for one. True when the walk is complete. */
     prepareStep(id: string, recipe: MeshedRecipe): boolean {
       if (known(recipe).has(id)) return true;
+      if (id !== "main" && !layOutStep(recipe, LAYOUT_STEP_MS)) return false;
       if (halves.get(id)?.recipe !== recipe) {
         halves.set(id, half(id, recipe));
         return false;
@@ -422,31 +476,53 @@ export function createCrews() {
     prepared: (id: string, recipe: MeshedRecipe): boolean => prepared.get(recipe)?.has(id) ?? false,
     /** fixes-e: the walkable ground of a recipe, ahead of any island that uses it (boot). */
     warm(recipe: MeshedRecipe): void { agentSpots(recipe); },
-    /** The places of a recipe and the zones of each crew size, one step each, for idle moments. */
-    placeSteps: (recipe: MeshedRecipe): (() => void)[] => [() => { peoplePlaces(recipe); }, ...CREW_SIZES.slice(1).map((size) => () => { peopleZones(recipe, size); })],
+    /** The places of a recipe, in steps of about `ms`, and the zones of each crew size, for idle moments: each is true when done. */
+    placeSteps: (recipe: MeshedRecipe): ((ms: number) => boolean)[] => [(ms) => layOutStep(recipe, ms),
+      ...CREW_SIZES.slice(1).map((size) => () => peopleZones(recipe, size).length > 0)],
+    /** How many of the agents of an island have no place on it, or null while its places are not known. */
+    without: (id: string, recipe: MeshedRecipe, people: number): number | null =>
+      id === "main" || placeCache.has(recipe) ? Math.max(0, people - roomOf({ id, recipe })) : null,
+    /** Some island on screen waits for its places: it needs one more frame. */
+    pending: (): boolean => pending,
     /** Another session: every place is free again. */
     clear(): void {
       crews.clear();
       walks.clear();
     },
-    /** Every person of the islands on screen at `t` (quantized seconds). `live` false: all still, at their places. */
-    update(islands: readonly CrewIsland[], t: number, live: boolean): Standing[] {
+    /**
+     * Every person of the islands on screen at `t` (quantized seconds). `live` false: all still, at their places. With
+     * `stepMs`, an island whose places are not known works them out for that long and shows its persons once it has them.
+     */
+    update(islands: readonly CrewIsland[], t: number, live: boolean, stepMs = Infinity): Standing[] {
       const ids = new Set(islands.map(({ id }) => id));
       for (const id of crews.keys()) if (!ids.has(id)) crews.delete(id);
       const out: Standing[] = [];
+      pending = false;
       for (const island of islands) {
         if (island.building !== null) continue;
+        if (island.id !== "main" && (pending ? !placeCache.has(island.recipe) : !layOutStep(island.recipe, stepMs))) {
+          pending = true;
+          continue;
+        }
         const { crew, fresh } = crewOf(island);
         step(island.id, crew, fresh, t, live);
-        const places = island.id === "main" ? 1 : peoplePlaces(crew.recipe).length;
-        for (const member of crew.members.values()) if (member.place < places) out.push(stand(island.id, crew, member, t));
+        const way = wayBack(crew, t);
+        for (const member of crew.members.values()) {
+          if (member.place === Infinity) continue;
+          if (!member.here && way.size) {
+            const { x, z } = seatOf(island.id, crew.recipe, member.place);
+            if (way.has(cellKey(x, z))) continue;
+          }
+          member.here = true;
+          out.push(stand(island.id, crew, member, t));
+        }
       }
       return out;
     },
     /** The place of a person of an island, or null without one. */
     seat(islandId: string, personId: string): Place | null {
       const crew = crews.get(islandId), member = crew?.members.get(personId);
-      if (!crew || !member || (islandId !== "main" && member.place >= peoplePlaces(crew.recipe).length)) return null;
+      if (!crew || !member || member.place === Infinity) return null;
       return seatOf(islandId, crew.recipe, member.place);
     },
   };

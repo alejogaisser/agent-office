@@ -31,6 +31,7 @@ const dir = mkdtempSync(join(tmpdir(), "test-labels-"));
 const entry = join(dir, "entry.ts"), out = join(dir, "labels.mjs");
 writeFileSync(entry, [
   `export * from ${src("voxel-labels.ts")};`,
+  `export { shownFigures } from ${src("voxel-signs.ts")};`,
   `export { buildRoleBatch } from ${src("voxel-mesh-batch.ts")};`,
   `export { voxelKinds } from ${src("voxel-materials.ts")};`,
   `export { FIELD_OF_VIEW, hitIsland } from ${src("voxel-camera.ts")};`,
@@ -221,6 +222,53 @@ check("labels.steps", () => {
   return steps.join(" ");
 });
 
+/** The dialog of the permission opens at the foot of the screen, over the island that asks. */
+const DIALOG = PANELS_900[3];
+check("labels.asks", () => {
+  const box = (result) => result.signs.get("pide")?.box;
+  const level = (result, id = "pide") => RANK[result.signs.get(id)?.level] ?? -1;
+  let over = 0, whole = 0;
+  for (let seed = 1; seed <= 150; seed++) {
+    const { input } = crowd(3000 + seed, 4 + seed % 27), r = random(seed);
+    // from all of it under the dialog to a corner of it on screen
+    const under = seed % 3 ? island("pide", 300 + r() * 300, 542, 34, 80) : island("pide", 300 + r() * 300, 600 + 40, 44, 80);
+    const long = { full: { width: 260, height: 74 }, short: { width: 195, height: 28 } };
+    // one in five has islands all over the screen: no place respects them
+    const wall = seed % 5 ? [] : Array.from({ length: 70 }, (_, i) => island(`w${i}`, (i % 10) * 100, Math.floor(i / 10) * 100, 62, 200));
+    const ask = (asks) => ({ ...input, islands: [...input.islands, ...wall, under], signs: [{ ...sign("pide", asks ? SIGN_KEEP : SIGN_WORK, 450, long), asks }, ...input.signs] });
+    ok(level(L.placeSigns(ask(false))) < 0, `semilla ${seed}: sin pedir nada tiene cartel bajo el diálogo`);
+    const wants = ask(true), result = L.placeSigns(wants);
+    ok(level(result) >= RANK.short, `semilla ${seed}: quien pide quedó ${result.signs.get("pide")?.level ?? "oculto"}`);
+    ok(!wants.panels.some((panel) => hits(box(result), panel)), `semilla ${seed}: tapa un panel`);
+    ok([...result.signs].every(([id, p]) => id === "pide" || !hits(p.box, box(result))), `semilla ${seed}: pisa otro cartel`);
+    if (level(result) === RANK.full) whole++;
+    if (wants.islands.some((i) => covered(i.hull, box(result), 900, 600) > (i.id === "pide" ? 0.102 : 0.022))) over++;
+    // the rest of the signs keep to their own rules
+    if (!wall.length) clean(wants, { signs: new Map([...result.signs].filter(([id]) => id !== "pide")) }, `semilla ${seed}:`);
+    // with the float of the islands it stays where it is
+    let previous = result;
+    for (const lift of [1, -1, 1, 0]) {
+      const next = L.placeSigns({ ...wants, mode: "still", previous, islands: wants.islands.map((i) => { const hull = i.hull.map((p) => ({ x: p.x, y: p.y + lift })); return { ...i, hull, parts: () => [hull] }; }) });
+      ok(next.signs.get("pide")?.slot === previous.signs.get("pide").slot && Math.abs(box(next).left - box(previous).left) <= 3 && Math.abs(box(next).top - box(previous).top) <= 3,
+        `semilla ${seed}: el cartel salta con la flotación`);
+      previous = next;
+    }
+  }
+  ok(over === 30, `${over} pantallas con el cartel sobre una isla, y son 30 las que no dejan otro lugar`);
+  // the dialog opens over an island that had its sign, with nothing else moving
+  const islands = [island("pide", 450, 542, 34)], signs = [{ ...sign("pide", SIGN_KEEP, 450), asks: true }];
+  const before = L.placeSigns(screen({ islands, signs }));
+  const opened = L.placeSigns(screen({ islands, signs, panels: [DIALOG], mode: "still", previous: before }));
+  ok(level(opened) >= RANK.short && !hits(box(opened), DIALOG), "al abrirse el diálogo se quedó sin cartel");
+  // a panel over everything leaves no room; when it closes, the sign is back without waiting for the camera
+  const none = L.placeSigns(screen({ islands, signs, panels: [{ left: 0, top: 0, right: 900, bottom: 600 }], mode: "still", previous: opened }));
+  ok(level(none) < 0, "entró donde no había lugar");
+  ok(level(L.placeSigns(screen({ islands, signs, mode: "still", previous: none }))) >= RANK.short, "no volvió al cerrarse el panel");
+  // out of the window: none, as anyone else
+  ok(level(L.placeSigns(screen({ islands: [island("pide", 450, 700, 34)], signs }))) < 0, "tiene cartel fuera de la ventana");
+  return `150 pantallas con la isla bajo el diálogo: ${whole} completos, ${150 - whole} cortos, ${over} sobre una isla por falta de lugar`;
+});
+
 // ---- AC26: signs that hold still ----
 const RING = ["taller", "estudio", "banco", "radar", "archivo", "puesto", "refugio", "taller", "estudio", "banco", "radar"];
 /** Main and eleven islands around, from one side of the camera. */
@@ -355,6 +403,16 @@ check("labels.tags", () => {
   const walked = (dx) => L.placeTags({ ...input, tags: input.tags.map((t) => ({ ...t, now: { ...t.person, left: t.person.left + dx, right: t.person.right + dx } })), previous: placed });
   for (const dx of [-6, 0, 6]) for (const [id, p] of walked(dx)) ok(JSON.stringify(p.box) === JSON.stringify(placed.get(id)?.box), `${id} se movió con un paso`);
   return `${placed.size} de 12 a 900x600; la pedida, siempre`;
+});
+
+// ADR 0041: with more persons than figures, nobody that asks or works stays behind «y N más».
+check("labels.figures", () => {
+  const people = Array.from({ length: 60 }, (_, i) => (i === 40 ? "ask" : i >= 50 ? "work" : i % 9 === 0 ? "idle" : "done")), shown = L.shownFigures(people);
+  ok(shown.length === 24 && shown.filter((s) => s === "work").length === 10 && shown.filter((s) => s === "ask").length === 1, shown.join());
+  ok(shown.join() === [...people.slice(0, 13), "ask", ...people.slice(50)].join(), `en otro orden: ${shown}`);
+  const few = ["done", "ask", "idle", "work"];
+  ok(L.shownFigures(few).join() === few.join(), "con pocas, cambia el orden");
+  ok(L.shownFigures(Array(30).fill("ask")).length === 24, "más de 24 que piden");
 });
 
 // ---- cost ----
