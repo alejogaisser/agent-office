@@ -188,6 +188,7 @@ impl AgentTracker {
     pub fn resume(&mut self, t: i64) {
         self.pending.clear();
         self.set(Activity::Thinking, None, None, t);
+        self.activity_since = t;
         self.round_started_at = Some(t);
     }
 

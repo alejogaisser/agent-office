@@ -16,7 +16,7 @@ use crate::place::{clean_branch, elsewhere, Folder, Listing, Past, Readers, Shel
 use crate::probe::ProcessProbe;
 use crate::reducer::{AgentTracker, ASK_TOOL};
 use crate::roles::{role_for, team_order};
-use crate::story::relay::{Author, People, Prints, Relays};
+use crate::story::relay::{Author, People, Relays, Said};
 use crate::story::{milestone_at, StoryKind, StoryLog, StoryView};
 use crate::tail::{StartAt, TailReader};
 use crate::tasks::{SubStep, TaskBoard};
@@ -35,6 +35,8 @@ const RESCAN_MS: i64 = 15_000;
 const MAX_SPAWNS: usize = 2048;
 /// Quiet time after a background subagent finishes before Main's closed turn counts as a wait.
 const BG_SETTLE_MS: i64 = 15_000;
+/// How long the first line of the answer to a message can take (ADR 0042): it was up to 31 s in 95 % of the real ones.
+const ANSWER_MS: i64 = 60_000;
 /// Tolerance between Main's turn end and a subagent's last write.
 const BG_EPS_MS: i64 = 1_000;
 /// Tail read for stale sessions probed for a wait.
@@ -102,6 +104,10 @@ struct Sub {
     asked: Option<i64>,
     /// Finished only because its file is old: nobody saw its end.
     aged: bool,
+    /// Its last sign before a message that found it quiet for `sleep_after`, and the tools it had open then: until it
+    /// does something, nobody knows if its round was over.
+    quiet: Option<i64>,
+    open: Vec<String>,
     /// The user stopped it: the hour of the file that says so.
     stopped_at: Option<i64>,
     /// When its file was created, read at its first launch.
@@ -168,37 +174,60 @@ impl Sub {
             round_whole: true,
             asked: None,
             aged: false,
+            quiet: None,
+            open: Vec::new(),
             stopped_at: None,
             born: OnceCell::new(),
         }
     }
 
-    /// The only rule that brings a finished agent back (ADR 0042), whether it was read or not: it got a message after
-    /// its end, and it answers. If nobody saw its end, what it does is still the same round. The gap is never its time.
-    fn hear(&mut self, ev: &LineEvent, line: &[u8], now: i64) {
-        if self.tracker.activity != Activity::Done {
-            return;
-        }
+    /// The only rule that begins a round (ADR 0042), whether the agent was read or not: it got a message after its end,
+    /// or after `sleep_ms` without a sign, and it answers. The hours of the lines say it and not the clock, so it is
+    /// the same live and when the app opens. If nobody saw its end and there is no message, what it does is still the
+    /// same round. The gap is never its time.
+    fn hear(&mut self, ev: &LineEvent, line: &[u8], now: i64, sleep_ms: i64) {
         let Some(ts) = event_ts(ev).filter(|ts| *ts > 0).map(|ts| ts.min(now)) else { return };
-        if ts <= self.tracker.last_activity_at || self.asked.is_some_and(|asked| ts < asked) {
+        let last = self.last_sign();
+        if self.tracker.activity != Activity::Done && self.quiet.is_none() {
+            if !matches!(ev, LineEvent::UserPrompt { .. }) || ts - last < sleep_ms {
+                return;
+            }
+            self.quiet = Some(last);
+            self.open = self.tracker.pending.iter().map(|tool| tool.id.clone()).collect();
+        }
+        if ts <= last || self.asked.is_some_and(|asked| ts < asked) {
             return; // a late line
+        }
+        if matches!(ev, LineEvent::ToolResult { tool_use_id, .. } if self.open.contains(&truncate(tool_use_id, MAX_STR))) {
+            // the message came in the middle of a long tool: it was at work all the time
+            (self.quiet, self.asked) = (None, None);
+            self.open.clear();
+            return;
         }
         if matches!(ev, LineEvent::UserPrompt { .. }) {
             // the last one: what passed since another that had no answer was not work
             self.asked = (prompt_kind(line) != Prompt::Cut).then_some(ts);
             return;
         }
-        if !shows_work(ev) || (self.asked.is_none() && !self.aged) {
+        let ended = !self.aged && self.quiet.is_none();
+        if !shows_work(ev) || (self.asked.is_none() && ended) {
             return;
         }
         self.worked_ms += self.stretch_ms();
+        // of a first round whose end nobody saw, nothing says how long it took
+        self.first_whole &= ended || self.round > 0;
         match self.asked {
             Some(_) => (self.round, self.round_whole) = (self.round + 1, true),
-            None if self.round == 0 => self.first_whole = false,
             None => self.round_whole = false,
         }
         self.tracker.resume(self.asked.unwrap_or(ts));
-        (self.asked, self.aged, self.skipped) = (None, false, false);
+        (self.asked, self.aged, self.quiet, self.skipped) = (None, false, None, false);
+        self.open.clear();
+    }
+
+    /// The last thing it did: a message that found it quiet is not one.
+    fn last_sign(&self) -> i64 {
+        self.quiet.unwrap_or(self.tracker.last_activity_at)
     }
 
     /// The time from the last time it went to work until its last sign.
@@ -208,7 +237,7 @@ impl Sub {
             return 0;
         }
         let from = self.tracker.round_started_at.unwrap_or(self.tracker.started_at.max(self.since));
-        (self.tracker.last_activity_at - from).max(0)
+        (self.last_sign() - from).max(0)
     }
 
     /// The time it worked in the rounds that are over.
@@ -227,7 +256,7 @@ impl Sub {
     fn close(&mut self) {
         self.aged = false;
         if self.tracker.activity != Activity::Done {
-            self.tracker.finish_at(self.tracker.last_activity_at);
+            self.tracker.finish_at(self.last_sign());
         }
     }
 
@@ -316,6 +345,8 @@ struct Session {
     launch_news: bool,
     /// When the file of Main was created, read at its first launch.
     born: OnceCell<Option<i64>>,
+    /// Without a sign for this long, an agent is asleep.
+    sleep_ms: i64,
 }
 
 /// First `cwd` of a transcript, within its first `max` bytes.
@@ -441,12 +472,13 @@ impl Session {
         let any = !lines.is_empty();
         for l in lines {
             let mut timed = false;
+            let mut said = Said::new(&l);
             for ev in parse_into(&l, &mut self.stats) {
                 if event_ts(&ev).map_or(false, |t| t > 0) {
                     timed = true;
                 }
                 if let Some(s) = self.subs.get_mut(agent) {
-                    s.hear(&ev, &l, now);
+                    s.hear(&ev, &l, now, self.sleep_ms);
                 }
                 if let Some(ts) = event_ts(&ev).filter(|t| *t > 0 && *t <= now) {
                     self.first_ts = Some(self.first_ts.map_or(ts, |f| f.min(ts)));
@@ -480,7 +512,7 @@ impl Session {
                     }
                 }
                 self.on_event(agent, &ev, now);
-                self.note_message(agent, &ev, &l, now);
+                self.note_message(agent, &ev, &l, &mut said, now);
                 self.note_turn(agent, &ev, &l, now);
             }
             last_timed = timed;
@@ -521,7 +553,7 @@ impl Session {
     }
 
     /// The messages between agents, and the reports they may carry. The texts are looked at here, in the line.
-    fn note_message(&mut self, agent: &str, ev: &LineEvent, line: &[u8], now: i64) {
+    fn note_message(&mut self, agent: &str, ev: &LineEvent, line: &[u8], said: &mut Said, now: i64) {
         let clamp = |ts: i64| if ts <= 0 || ts > now { now } else { ts };
         let main = agent == "main";
         if let Some(ts) = event_ts(ev).filter(|ts| main && *ts > 0) {
@@ -530,25 +562,23 @@ impl Session {
         match ev {
             LineEvent::UserPrompt { ts } if main && *ts > 0 && is_typed(line) => self.relays.turn(clamp(*ts)),
             LineEvent::MessageCall { tool_use_id, to, ts } => {
-                let prints = Prints::of_call(line, "SendMessage", Some(tool_use_id));
-                self.relays.call(agent, tool_use_id, to, clamp(*ts), prints);
+                self.relays.call(agent, tool_use_id, to, clamp(*ts), said.message(tool_use_id));
             }
             LineEvent::MessageAnswer { tool_use_id, delivered, agent_id } => {
                 self.relays.answer(agent, tool_use_id, *delivered, agent_id.as_deref())
             }
             LineEvent::ToolResult { tool_use_id, is_error, ts } => {
-                self.relays.result(agent, tool_use_id, *is_error, clamp(*ts))
+                self.relays.result(agent, tool_use_id, *is_error, clamp(*ts), said)
             }
             LineEvent::Handback { ts, .. } if !main => {
-                let prints = Prints::of_call(line, "SubagentHandback", None);
-                self.relays.report(Author::Agent(agent.to_string()), clamp(*ts), prints);
+                self.relays.report(Author::Agent(agent.to_string()), clamp(*ts), said.handback());
             }
             LineEvent::ResultText { tool_use_id, ts, .. }
                 if self.spawns.get(tool_use_id.as_str()).is_some_and(|rec| rec.owner == agent)
                     && !self.is_background(tool_use_id) =>
             {
                 let by = Author::Launch(truncate(tool_use_id, 200));
-                self.relays.report(by, clamp(*ts), Prints::of_result(line, tool_use_id));
+                self.relays.report(by, clamp(*ts), said.result(tool_use_id));
             }
             _ => {}
         }
@@ -706,16 +736,26 @@ impl Session {
                 self.queue_report(aid, to, clamp(*ts), worked, Some(truncate(tool_use_id, 200)));
             }
             LineEvent::Handback { first_line, ts } if agent != "main" => {
-                let Some(sub) = self.subs.get(agent) else { return };
-                let key = match sub.tool_use_id.as_deref() {
-                    Some(t) => {
-                        if sub.round == 0 && self.spawns.contains_key(t) && !self.is_background(t) {
-                            return; // the foreground result reports it
-                        }
-                        t.to_string()
+                let launch = self.subs.get(agent).and_then(|s| s.tool_use_id.clone());
+                let foreground = launch.as_deref().filter(|t| self.spawns.contains_key(*t) && !self.is_background(t));
+                let result = foreground.map(|t| self.results.get(t).copied());
+                let Some(sub) = self.subs.get_mut(agent) else { return };
+                if let Some(result) = result {
+                    // the result of the launch reports the round it was given in
+                    let told = result.map_or(true, |at| match sub.tracker.round_started_at {
+                        Some(began) if sub.round > 0 => began < at,
+                        _ => sub.round == 0 && (sub.first_whole || clamp(*ts) <= at + BG_EPS_MS),
+                    });
+                    if told {
+                        return;
                     }
-                    None => format!("agent:{agent}"),
-                };
+                    if sub.round == 0 {
+                        // that round is over, so the start of this one is before the part that was read
+                        (sub.round, sub.round_whole) = (1, false);
+                    }
+                }
+                let sub = &*sub;
+                let key = launch.unwrap_or_else(|| format!("agent:{agent}"));
                 if !self.timeline.mark_reported(&key, sub.round) {
                     return;
                 }
@@ -960,8 +1000,11 @@ impl Session {
             if sub.tracker.description.is_none() && !rec.info.description.is_empty() {
                 sub.tracker.description = Some(rec.info.description.clone());
             }
-            // it ends the first round and no other, also when the start of the one in course was not read
-            let ended = results.get(t).is_some_and(|at| sub.round == 0 && (sub.first_whole || sub.quiet_since(*at)));
+            // it ends the round it was given in and no later one, also when the start of the one in course was not read
+            let ended = results.get(t).is_some_and(|at| match sub.tracker.round_started_at {
+                Some(began) if sub.round > 0 => began < *at && sub.quiet_since(*at),
+                _ => sub.round == 0 && (sub.first_whole || sub.quiet_since(*at)),
+            });
             if ended && !sub.bg_shape {
                 sub.aged = false;
                 sub.tracker.mark_done(now);
@@ -1015,7 +1058,7 @@ impl Session {
                     s.skipped = !any && s.tail.offset > 0;
                     s.tracker.tokens.partial |= s.skipped;
                     s.aged = s.tracker.activity != Activity::Done;
-                    s.tracker.finish_at(s.tracker.last_activity_at);
+                    s.tracker.finish_at(s.last_sign());
                 }
             }
         } else {
@@ -1049,7 +1092,7 @@ impl Session {
         let mut end = Sub::new(AgentTracker::new(id, false, s.mtime), tail, s.mtime, true);
         for line in lines {
             for ev in parse_into(&line, &mut ParseStats::default()) {
-                end.hear(&ev, &line, s.mtime);
+                end.hear(&ev, &line, s.mtime, self.sleep_ms);
                 end.tracker.apply(&ev, s.mtime);
             }
         }
@@ -1209,7 +1252,7 @@ impl Session {
 
     /// A message to a finished subagent holds Main's closed turn for a moment: until then its answer may be on its way.
     fn unanswered_until(&self) -> Option<i64> {
-        self.subs.values().filter_map(|s| s.asked).max().map(|asked| asked + BG_SETTLE_MS)
+        self.subs.values().filter_map(|s| s.asked).max().map(|asked| asked + ANSWER_MS)
     }
 
     /// What the session is waiting on the user for, in precedence order.
@@ -1832,6 +1875,7 @@ impl Office {
         self.last_scan_ms = now_ms;
         self.error = None;
         self.launchers.expire(now_ms);
+        self.launchers.save(now_ms);
         if !self.cfg.claude_dir.is_dir() {
             self.error = Some(format!("claude dir not found: {}", self.cfg.claude_dir.display()));
             return self.snapshot_at(now_ms);
@@ -1999,6 +2043,7 @@ impl Office {
             recalled_parents: BTreeMap::new(),
             launch_news: false,
             born: OnceCell::new(),
+            sleep_ms: self.cfg.sleep_after_seconds as i64 * 1000,
         };
         if let Some(known) = self.launchers.recall(&files.session_id) {
             let is_here = |agent: &str| agent == "main" || files.subagents.iter().any(|sub| sub.agent_id == agent);

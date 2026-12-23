@@ -250,9 +250,9 @@ fn the_notice_waits_for_the_round_and_comes_once() {
     env.main_live(&mut office, &[prompt(now + 1_000)], now + 1_000);
     env.sub_live(&mut office, "a", &[prompt(now + 20_000)], now + 20_000);
     env.main_live(&mut office, &[end(now + 20_500, "m2")], now + 20_500);
-    assert_eq!(look(&mut office, now + 20_500, now + 30_000), 0, "its answer is on its way");
-    env.sub_live(&mut office, "a", &[step(now + 30_000, "m3")], now + 30_000);
-    assert_eq!(look(&mut office, now + 30_000, now + 4 * MIN), 0, "it works");
+    assert_eq!(look(&mut office, now + 20_500, now + 60_000), 0, "its answer takes 40 seconds");
+    env.sub_live(&mut office, "a", &[step(now + 60_000, "m3")], now + 60_000);
+    assert_eq!(look(&mut office, now + 60_000, now + 4 * MIN), 0, "it works");
     env.sub_live(&mut office, "a", &[end(now + 4 * MIN, "m4")], now + 4 * MIN);
     assert_eq!(look(&mut office, now + 4 * MIN, now + 10 * MIN), 1, "it came back");
     assert_eq!(BATCH_MS, 3_500, "shorter than the wait for the answer");
@@ -272,7 +272,7 @@ fn one_that_went_quiet_does_not_hold_the_notice() {
         }
         env.sub_live(&mut office, "a", &lines, now + 2_000);
         assert_eq!(session(&office).wait, None);
-        let due = if answers { now + 2_000 + 5 * MIN } else { now + 2_000 + 15_000 };
+        let due = if answers { now + 2_000 + 5 * MIN } else { now + 1_000 + 60_000 };
         while let Some(at) = office.next_deadline_ms().filter(|at| *at <= due) {
             office.tick(at);
         }
@@ -305,4 +305,121 @@ fn one_the_user_stopped_is_not_at_work() {
     env.sub_live(&mut office, "a", &[prompt(now + MIN), step(now + 2 * MIN, "m2")], now + 2 * MIN);
     assert_eq!(agent(&office, "a").activity, Activity::Thinking);
     assert_eq!(agent(&env.office(now + 2 * MIN), "a").activity, Activity::Thinking);
+}
+
+/// The line of Claude Code in place of an answer: a limit.
+fn limit(at: i64) -> String {
+    json!({"type": "assistant", "timestamp": iso(at), "message": {"id": "m_limit", "model": "<synthetic>",
+        "stop_reason": "stop_sequence", "content": [{"type": "text", "text": "x"}]}})
+    .to_string()
+}
+
+/// ADR 0042: a round that went quiet without an end is over when a message comes and it answers. It is the same whether
+/// it was seen live or the app was opened in the gap or afterwards.
+#[test]
+fn a_round_without_an_end_is_over_when_a_message_comes_after_a_long_silence() {
+    let now = now_ms();
+    // a gap in which the file is old at the end, and one in which it is not
+    for gap in [3 * HOUR, 12 * MIN] {
+        for (name, last) in [
+            ("a step", step(now + 10 * MIN, "m1")),
+            ("a limit", limit(now + 10 * MIN)),
+            ("a tool without its result", call(now + 10 * MIN, "t", "Bash", json!({"command": "x"}))),
+        ] {
+            let (stop, again) = (now + 10 * MIN, now + 10 * MIN + gap);
+            let first = [prompt(now), step(now + MIN, "m0"), last];
+            let second = [prompt(again), step(again + MIN, "m2"), handback(again + 5 * MIN, "h", "x")];
+            let seen = |office: &Office| {
+                let a = agent(office, "a");
+                (a.activity, a.started_at, a.round_started_at, role(office, CODER).done_worked_ms / MIN, reports(office, "a"))
+            };
+            let env = |lines: &[String], at: i64| {
+                let env = Env::with_main(now);
+                env.sub("a", CODER, 1, lines, at);
+                env
+            };
+            let finish = |env: &Env, office: &mut Office| {
+                env.main_live(office, &[prompt(again - 1)], again - 1);
+                env.sub_live(office, "a", &second[..1], again);
+                env.sub_live(office, "a", &second[1..2], again + MIN);
+                assert_eq!(agent(office, "a").activity, Activity::Thinking);
+                env.sub_live(office, "a", &second[2..], again + 5 * MIN);
+                seen(office)
+            };
+
+            let live = env(&first[..1], now);
+            let mut office = live.office(now);
+            live.sub_live(&mut office, "a", &first[1..], stop);
+            for at in (stop..again).step_by(10 * MIN as usize) {
+                live.main_live(&mut office, &[step(at, &format!("k{at}"))], at);
+                office.tick(at);
+            }
+            let live = finish(&live, &mut office);
+
+            let during = env(&first, stop);
+            during.main(&[step(again - MIN, "k")]);
+            set_mtime(&during.main_path(), again - MIN);
+            let mut office = during.office(again - MIN);
+            let during = finish(&during, &mut office);
+
+            let all = [&first[..], &second[..]].concat();
+            let after = env(&all, again + 5 * MIN);
+            after.main(&[prompt(again + 5 * MIN)]);
+            set_mtime(&after.main_path(), again + 5 * MIN);
+            let after = seen(&after.office(again + 6 * MIN));
+
+            let expected = (DONE, now, Some(again), 15, vec![Some(5)]);
+            assert_eq!([live, during, after], [expected.clone(), expected.clone(), expected], "{name}, {} min", gap / MIN);
+        }
+    }
+}
+
+/// The silence of a tool is work: its result comes after the message, so it was at work all the time.
+#[test]
+fn a_message_in_the_middle_of_a_long_tool_is_not_a_round() {
+    let now = now_ms();
+    let env = Env::with_main(now);
+    env.sub("a", CODER, 1, &[prompt(now)], now);
+    let mut office = env.office(now);
+    let at = now + 20 * MIN;
+    env.sub_live(&mut office, "a", &[call(now + MIN, "t", "Bash", json!({"command": "x"}))], now + MIN);
+    env.sub_live(&mut office, "a", &[prompt(at), result(at + MIN, "t", "x"), step(at + 2 * MIN, "m2")], at + 2 * MIN);
+    env.sub_live(&mut office, "a", &[handback(at + 3 * MIN, "h", "x")], at + 3 * MIN);
+    assert_eq!(agent(&office, "a").round_started_at, None);
+    assert_eq!((role(&office, CODER).done_worked_ms, reports(&office, "a")), (23 * MIN, vec![Some(23)]));
+}
+
+/// The launch in the foreground of one that went quiet gives its result in the second round: one report, with no time.
+#[test]
+fn the_result_of_the_launch_can_come_in_a_later_round() {
+    let now = now_ms();
+    let env = Env::new();
+    env.main(&[prompt(now), launch(now, "tu_a", CODER, false)]);
+    env.sub("a", CODER, 1, &[prompt(now), step(now + MIN, "m1")], now + MIN);
+    let mut office = env.office(now + MIN);
+    let at = now + 20 * MIN;
+    let mut told = env.sub_live(&mut office, "a", &[prompt(at), step(at + MIN, "m2"), handback(at + 2 * MIN, "h", "x")], at + 2 * MIN).reports.len();
+    told += env.main_live(&mut office, &[result(at + 2 * MIN, "tu_a", "x")], at + 2 * MIN).reports.len();
+    assert_eq!((told, reports(&office, "a")), (1, vec![None]));
+    assert_eq!(reports(&env.office(at + 3 * MIN), "a"), [None]);
+}
+
+/// Opened when the start of the second round is not in the part that is read: its report is told once, without a time
+/// that nobody knows, and the one of the first round is not told again. The third one is another.
+#[test]
+fn a_round_read_in_part_gives_its_report() {
+    let now = now_ms();
+    let start = now - 20 * MIN;
+    let env = Env::new();
+    env.main(&[prompt(start), launch(start, "tu_a", CODER, false), result(start + 5 * MIN, "tu_a", "x"), end(now - 3 * MIN, "m")]);
+    let pad = vec![json!({"type": "attachment", "pad": "x".repeat(KIB)}).to_string(); 40];
+    let first = [prompt(start), handback(start + 5 * MIN, "h1", "x"), prompt(now - 2 * MIN)];
+    env.sub("a", CODER, 1, &[&first[..], &pad, &[step(now - MIN, "m2")]].concat(), now - MIN);
+    let mut office = env.office_with(now, |cfg| cfg.max_initial_read_bytes = 16 * KIB as u64);
+    let mut tell = |lines: &[String], at: i64| env.sub_live(&mut office, "a", lines, at).reports.len();
+    assert_eq!(tell(&[handback(now + MIN, "h2", "x")], now + MIN), 1);
+    assert_eq!(tell(&[handback(now + MIN + 1, "h2b", "x")], now + MIN + 1), 0, "the same one");
+    assert_eq!(tell(&[prompt(now + 9 * MIN), step(now + 10 * MIN, "m3"), handback(now + 11 * MIN, "h3", "x")], now + 11 * MIN), 1);
+    assert_eq!(reports(&office, "a"), [None, None, Some(2)]);
+    assert_eq!(role(&office, CODER).done_worked_ms, 4 * MIN, "two minutes that were read of the second, and the third");
 }

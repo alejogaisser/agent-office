@@ -132,6 +132,11 @@ fn activity(s: &SessionView, id: &str) -> Activity {
     s.agents.iter().find(|a| a.id == id).unwrap().activity
 }
 
+/// When its last round began, if it went back to work.
+fn round(s: &SessionView, id: &str) -> Option<i64> {
+    s.agents.iter().find(|a| a.id == id).unwrap().round_started_at
+}
+
 /// Adds lines to a transcript, as Claude Code does at the hour `at`, and tells the office.
 fn write_live(env: &Env, office: &mut Office, id: &str, lines: &[String], at: i64) -> SessionView {
     use std::io::Write;
@@ -197,8 +202,11 @@ fn a_late_hook_summary_does_not_resume_it() {
     let real = now_ms();
     let (env, mut office) = one_unread(real);
     let hook = json!({"type":"system","subtype":"stop_hook_summary","timestamp":iso(real + MIN)}).to_string();
-    let s = write_live(&env, &mut office, "old", &[hook], real + MIN);
+    let s = write_live(&env, &mut office, "old", &[hook.clone()], real + MIN);
     assert_eq!(activity(&s, "old"), Activity::Done);
+    // nor when somebody wrote to it before
+    let s = write_live(&env, &mut office, "old", &[prompt(real + MIN), hook], real + MIN);
+    assert_eq!((activity(&s, "old"), round(&s, "old")), (Activity::Done, None));
 }
 
 /// Nor is the notice that it was interrupted, an answer that Claude Code writes by itself or a late result.
@@ -214,9 +222,19 @@ fn what_is_not_work_does_not_resume_it() {
         json!({"type":"assistant","timestamp":ts,"message":{"id":"m_s","model":"<synthetic>","stop_reason":"end_turn","content":[]}}),
         json!({"type":"system","subtype":"api_error","timestamp":ts}),
     ];
+    let cut = lines[0].to_string();
     for line in lines {
         let s = write_live(&env, &mut office, "old", &[line.to_string()], real + MIN);
         assert_eq!(activity(&s, "old"), Activity::Done, "{line}");
+        let s = write_live(&env, &mut office, "old", &[prompt(real + MIN), line.to_string()], real + MIN);
+        assert_eq!((activity(&s, "old"), round(&s, "old")), (Activity::Done, None), "a message and {line}");
+    }
+    // the last line of an answer that was cut, also when the message to it was
+    for before in [vec![], vec![prompt(real + MIN)]] {
+        let (env, mut office) = one_unread(real);
+        let lines = [before, vec![cut.clone(), step(real + 2 * MIN)]].concat();
+        let s = write_live(&env, &mut office, "old", &lines, real + 2 * MIN);
+        assert_eq!(activity(&s, "old"), Activity::Done, "{} lines", lines.len());
     }
 }
 
