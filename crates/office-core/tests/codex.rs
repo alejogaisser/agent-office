@@ -483,7 +483,7 @@ fn subagents_keep_their_tree_and_own_usage_across_finishes() {
     let grandchild = codex.put(
         "01",
         GRANDCHILD,
-        child_meta(GRANDCHILD, CHILD, "PRIV-ROL-W") + &child_event(17, 2, "task_started", "nieto"),
+        child_meta(GRANDCHILD, CHILD, "rol-nuevo") + &child_event(17, 2, "task_started", "nieto"),
     );
     append(
         &root,
@@ -519,7 +519,7 @@ fn subagents_keep_their_tree_and_own_usage_across_finishes() {
     assert_eq!(first.agents[1].tokens.input, 15);
     assert_eq!(first.agents[2].parent_id.as_deref(), Some(CHILD));
     assert_eq!(first.agents[2].spawn_depth, 2);
-    assert_eq!(first.agents[2].role.key, "subagent");
+    assert_eq!(first.agents[2].role.key, "rol-nuevo");
     assert_eq!(first.counted_tenths, 1125);
 
     append(&child, child_event(18, 13, "task_complete", "hijo"));
@@ -617,7 +617,7 @@ fn privacy_discards_transcript_values_and_preserves_input_bytes() {
         record(
             13,
             "turn_context",
-            json!({"turn_id":"uno","model":"PRIV-MODELO-Y"}),
+            json!({"turn_id":"uno","model":"PRIV-A/PRIV-B/PRIV-MODELO-Y"}),
         ),
     );
     append(
@@ -648,11 +648,13 @@ fn privacy_discards_transcript_values_and_preserves_input_bytes() {
     assert!(s.git_branch.is_none());
     assert!(s.display_name.is_none());
     assert!(s.wait_detail.is_none());
-    assert_eq!(s.agents[0].model.as_deref(), Some("gpt-5-codex"));
-    assert!(s
-        .agents
-        .iter()
-        .all(|agent| agent.description.is_none() && agent.target.is_none()));
+    // the last model reported cannot be shown, and the one before is no longer true
+    assert!(s.agents[0].model.is_none());
+    assert!(s.agents.iter().all(|agent| agent.target.is_none()));
+    // the plain name of the work of a subagent, and never its path (`/PRIV-PATH-S`)
+    let named = |agent: &office_core::model::AgentView| agent.description.clone();
+    let names: Vec<_> = s.agents.iter().filter_map(named).collect();
+    assert_eq!(names, ["PRIV PATH S"]);
     assert_eq!(before, (fs::read(root).unwrap(), fs::read(child).unwrap()));
 }
 
@@ -949,16 +951,15 @@ fn compaction_uses_thread_and_current_turn_when_identified() {
 }
 
 #[test]
-fn open_model_prefixes_require_a_suffix() {
+fn a_model_of_any_family_is_shown() {
     let codex = Rollouts::new();
     let root = codex.put("01", ROOT, meta(ROOT));
     let model = || session(&codex.read().0, ROOT).agents[0].model.clone();
-    for family in ["gpt-", "codex-"] {
-        append(&root, record(1, "turn_context", json!({"model":family})));
-        assert!(model().is_none());
+    assert!(model().is_none());
+    for (sec, name) in ["o3", "deepseek-chat", "qwen/qwen3-coder"].into_iter().enumerate() {
+        append(&root, record(1 + sec as u8, "turn_context", json!({"model":name})));
+        assert_eq!(model().as_deref(), Some(name));
     }
-    append(&root, record(2, "turn_context", json!({"model":"o3"})));
-    assert_eq!(model().as_deref(), Some("o3"));
 }
 
 fn folder_meta(id: &str, cwd: Value) -> String {
@@ -1080,9 +1081,14 @@ fn retired_agents_keep_their_role_in_every_spelling() {
             [name.to_string(), format!("gaisser-agents:{name}"), name.replace('-', "_")].map(|role| (role, *name))
         })
         .collect();
-    for invented in ["software-inventado", "gaisser-agents:content-inventado", "game_inventado", "content-other"] {
-        cases.push((invented.to_string(), "subagent"));
-    }
+    // docs/decisions/0040 changed this: a name outside the catalog is kept, in the general team.
+    let invented = [
+        ("software-inventado", "software-inventado"),
+        ("gaisser-agents:content-inventado", "content-inventado"),
+        ("game_inventado", "game_inventado"),
+        ("content-other", "content-other"),
+    ];
+    cases.extend(invented.map(|(role, key)| (role.to_string(), key)));
 
     for (role, key) in cases {
         let codex = Rollouts::new();
@@ -1091,10 +1097,69 @@ fn retired_agents_keep_their_role_in_every_spelling() {
         let (snapshot, _) = codex.read();
         let agent = &session(&snapshot, ROOT).agents[1];
         assert_eq!(agent.role.key, key, "{role}");
-        if key != "subagent" {
+        if RETIRED.contains(&key) {
             let team = key.split('-').next().unwrap();
             assert_eq!(agent.role.team.as_deref(), Some(team), "{role}");
             assert_eq!(agent.role.room, format!("{team}-other"), "{role}");
+        } else {
+            assert_eq!(agent.role.team.as_deref(), Some("general"), "{role}");
         }
     }
+}
+
+#[test]
+fn a_role_outside_the_catalog_keeps_its_name() {
+    let longest = "a".repeat(64);
+    let too_long = "a".repeat(65);
+    // (the role of the rollout, the key and the label it shows)
+    let cases = [
+        ("frontend", "frontend", "Frontend"),
+        ("my_Agent-2", "my_Agent-2", "My Agent 2"),
+        (longest.as_str(), longest.as_str(), ""),
+        ("otro-plugin:tester", "otro-plugin:tester", "Tester (otro-plugin)"),
+        ("otro-plugin:software_engineer", "otro-plugin:software_engineer", "Software Engineer (otro-plugin)"),
+        ("dev-team:tester", "tester", "Test engineer"),
+        (too_long.as_str(), "subagent", "Subagent"),
+        ("con espacios", "subagent", "Subagent"),
+        ("../x", "subagent", "Subagent"),
+        ("C:\\x", "subagent", "Subagent"),
+        ("otro/x:tester", "subagent", "Subagent"),
+        ("otro:con espacios", "subagent", "Subagent"),
+        ("tester\n", "subagent", "Subagent"),
+        ("", "subagent", "Subagent"),
+        ("_", "subagent", "Subagent"),
+        ("---", "subagent", "Subagent"),
+        ("Test-Engineer", "Test-Engineer", "Test Engineer (rol externo)"),
+        ("explorer", "explorer", "Explorer"),
+        ("main", "main/externo", "Main (rol externo)"),
+    ];
+    for (role, key, label) in cases {
+        let codex = Rollouts::new();
+        codex.put("01", ROOT, meta(ROOT));
+        codex.put("01", CHILD, child_meta(CHILD, ROOT, role) + &child_event(17, 2, "task_started", "hijo"));
+        let (snapshot, _) = codex.read();
+        let agent = &session(&snapshot, ROOT).agents[1];
+        assert_eq!(agent.role.key, key, "{role:?}");
+        if !label.is_empty() {
+            assert_eq!(agent.role.label, label, "{role:?}");
+        }
+        if key != "tester" {
+            assert_eq!(agent.role.team.as_deref(), Some("general"), "{role:?}");
+            assert_eq!(agent.role.room, "general-other", "{role:?}");
+        }
+    }
+}
+
+#[test]
+fn automatic_reviews_stay_hidden() {
+    let codex = Rollouts::new();
+    codex.put("01", ROOT, meta(ROOT));
+    codex.put(
+        "01",
+        CHILD,
+        record(1, "session_meta", json!({"id":CHILD,"parent_thread_id":ROOT,"source":{"subagent":{"other":"guardian"}}})),
+    );
+    let (snapshot, _) = codex.read();
+    assert_eq!(snapshot.sessions.len(), 1);
+    assert_eq!(session(&snapshot, ROOT).agents.len(), 1);
 }

@@ -87,7 +87,7 @@ fn subagent_spawn_and_done() {
 
     let snap = office.snapshot();
     let a1 = snap.sessions.iter().find(|s| s.id == "sess-a").unwrap().agents.iter().find(|a| a.id == "a1").unwrap();
-    assert_eq!(a1.role.label, "Tester");
+    assert_eq!(a1.role.label, "Test engineer");
     assert_eq!(a1.parent_id.as_deref(), Some("main"));
     assert_eq!(a1.description.as_deref(), Some("Run the checks"));
     assert!(a1.activity != Activity::Done);

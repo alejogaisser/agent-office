@@ -6,14 +6,15 @@
 // resetsAt, generatedAt) is an offset in ms from the script start (the same basis as `t`); it becomes epoch ms here.
 // Durations (workedMs, elapsedMs, sessionElapsedMs) are not shifted.
 //
-// Query: `fixture=islas`, `loop=1` (repeat), `speed=2` (play faster), `sessions=N` (N7: 2-8, extra static sessions), `codex=1` (N8B-B2: two Codex sessions), `roles=1` (Fase 1.1: after the first run, each role
+// Query: `fixture=islas`, `flujo=1|largo` (ADR 0040: models, asked models and agents of other plugins), `loop=1` (repeat), `speed=2` (play faster), `sessions=N` (N7: 2-8, extra static sessions), `codex=1` (N8B-B2: two Codex sessions), `roles=1` (Fase 1.1: after the first run, each role
 // is called a second time: `islas-roles.ndjson`, offsets from the same script start; 6 relays). The script is the one
 // `simulate.mjs --scenario islas` plays (phases 1-6; `--repeat` plays the roles tail), plus `fixtureOnly` sibling legs
 // the real data never has.
 import raw from "./islas.ndjson?raw";
 import rolesRaw from "./islas-roles.ndjson?raw";
+import { informs } from "../session-presentation";
 import { Store } from "../store";
-import type { AgentCard, AgentView, CodexLimits, Delta, QuotaUpdate, Snapshot, StoryEvent, StoryView } from "../types";
+import type { AgentCard, AgentView, CodexLimits, Delta, QuotaUpdate, Snapshot, StoryEvent, StoryView, ToolInfo } from "../types";
 
 interface Msg {
   t: number;
@@ -27,6 +28,12 @@ const TIME_KEYS = new Set([
 /** Quiet time after the last message before a `loop=1` run starts over. */
 const LOOP_GAP_MS = 6000;
 const SESSION_IDS = ["fx-islas", "fx-pausa"];
+// ADR 0039: `tool` as the contract has it. The script is Claude's and its .ndjson stays as it is.
+const CLAUDE_TOOL: ToolInfo = {
+  id: "claude", label: "Claude",
+  informs: ["status", "model", "subagents", "tokens", "contextLimit", "steps", "waits", "story", "skills", "agentDefs", "answers"],
+};
+const CODEX_TOOL: ToolInfo = { id: "codex", label: "Codex", informs: ["status", "subagents", "tokens", "model"] };
 /** N2: the skill that Architect calls at this offset (ms from the script start); the card shows it live. */
 const LIVE_SKILL_AT = 50_000;
 const LIVE_SKILL = "fixture-agents:n2-live";
@@ -62,14 +69,87 @@ let timers: number[] = [];
 let base = 0;
 let started = false;
 
-// N2: the script has no plugins or skills (the .ndjson stays as it is). Architect and Coder come from a made-up plugin;
-// Tester stays without one, so the card has a built-in to show. Skills are fixed names, never text.
+// N2: the script has no plugins or skills (the .ndjson has none). Architect and Engineer come from a made-up plugin;
+// Test engineer stays without one, so the card has a built-in to show. Skills are fixed names, never text.
 let liveSkill = false;
 function decorate(a: AgentView): AgentView {
   if (a.role.key === "software-architect" || a.role.key === "software-engineer") a.role.plugin = "fixture-agents";
   if (a.id === "main") a.skills = ["gaisser-agents:software-team", "claude-api"];
   if (a.role.key === "software-architect") a.skills = ["fixture-agents:diseno", "adr", ...(liveSkill ? [LIVE_SKILL] : [])];
+  if (flow !== null) Object.assign(a, FLOW_MODELS[a.id]);
   return a;
+}
+
+// ADR 0040: `&flujo=1` gives the script's agents made-up titles and models (one asked alias that resolves, one that does
+// not) and adds to fx-islas a second Architect launched by Engineer (a tie), two more Test engineers launched by Main (a
+// majority; one titled like its name), agents whose role names nobody (one alone with a title, three General ones, one of
+// them untitled, and one «claude» without a title) and agents of other plugins: ten calls of one (one without launcher,
+// one whose launcher left, one without title, one with hidden characters and one with a very long title), one without
+// model and one named like a retired agent. `&flujo=largo` uses the longest names and titles.
+const flow = query.get("flujo");
+const LONG_MODEL = `claude-${"opus-muy-largo-".repeat(3)}version-99`.padEnd(64, "9").slice(0, 64);
+const LONG_PLUGIN = "un-plugin-con-un-nombre-larguisimo-".padEnd(64, "x");
+const LONG_NAME = "revisor-de-todo-lo-que-se-pueda-".padEnd(64, "y");
+const LONG_TITLE = "Revisar-uno-por-uno-todos-los-modulos-".padEnd(200, "z");
+const FLOW_MODELS: Record<string, Partial<AgentView>> = flow === "largo"
+  ? {
+    main: { model: LONG_MODEL },
+    arch1: { model: LONG_MODEL },
+    coder1: { model: LONG_MODEL, askedModel: "opus", modelDiffers: true },
+    tester1: { model: LONG_MODEL },
+  }
+  : {
+    main: { model: "claude-opus-5-5-20261201" },
+    arch1: { model: "claude-opus-5-5-20261201", askedModel: "opus", description: "Diseñar la ficha de agentes" },
+    coder1: { model: "claude-sonnet-5-5-20261201", askedModel: "opus", modelDiffers: true, description: "Arreglar la flecha de los bordes" },
+    tester1: { model: "claude-haiku-4-5", description: "Probar la ficha en 900x600" },
+  };
+function flowAgents(main: AgentView): AgentView[] {
+  if (flow === null) return [];
+  const long = flow === "largo";
+  const agent = (id: string, key: string, label: string, plugin: string | null, n: number, over: Partial<AgentView> = {}): AgentView => ({
+    ...structuredClone(main), id, parentId: "main", skills: [], activity: "done", spawnDepth: 1, model: null, description: null,
+    startedAt: main.startedAt + n * 60_000, lastActivityAt: main.startedAt + n * 60_000 + 30_000,
+    role: plugin === null
+      ? { ...main.role, key, label, team: "software", room: key }
+      : { ...main.role, key, label, team: "general", room: "general-other", plugin },
+    ...over,
+  });
+  const foreign = (id: string, plugin: string, name: string, n: number, over: Partial<AgentView> = {}): AgentView => {
+    const title = name.split(/[-_]/).filter(Boolean).map((w) => w[0].toUpperCase() + w.slice(1)).join(" ");
+    return agent(id, `${plugin}:${name}`, `${title} (${plugin})`, plugin, n, over);
+  };
+  /** A role that names nobody: the core's key and label, in the general team. */
+  const unnamed = (id: string, key: string, label: string, n: number, description: string | null): AgentView => agent(id, key, label, null, n, {
+    role: { ...main.role, key, label, team: "general", room: "general-other", plugin: null }, model: "claude-sonnet-5-5", description,
+  });
+  if (long) {
+    return [
+      foreign("fl-long", LONG_PLUGIN, LONG_NAME, 3, { model: LONG_MODEL, askedModel: "haiku", modelDiffers: true, activity: "running", description: LONG_TITLE }),
+      unnamed("fl-long-solo", "subagent", "Subagent", 4, LONG_TITLE),
+    ];
+  }
+  const ext = Array.from({ length: 10 }, (_, i) => foreign(`fl-ext-${i}`, "otro-plugin", "tester", i + 1, { model: "deepseek-chat", description: `Revisar el módulo ${i + 1}` }));
+  ext[3].description = "Revisar\u202e el\u200b\u0007  módulo\n4";
+  ext[4].description = null;
+  ext[5].description = "Revisar uno por uno todos los módulos que todavía dependen del formato anterior de eventos";
+  ext[9] = { ...ext[9], model: null, askedModel: "haiku", activity: "running", description: "Resumir los cambios del tramo" };
+  ext[8] = { ...ext[8], parentKnown: false };
+  ext[7] = { ...ext[7], parentId: "fl-gone" };
+  ext[6] = { ...ext[6], parentId: "coder1", spawnDepth: 2 };
+  return [
+    agent("fl-arch-2", "software-architect", "Architect", null, 0, { parentId: "coder1", spawnDepth: 2, model: "claude-opus-5-5", description: "Revisar el contrato de datos" }),
+    agent("fl-tester-2", "software-test-engineer", "Test engineer", null, 2, { model: "claude-sonnet-5-5", description: "Romper el recorte de nombres" }),
+    agent("fl-tester-3", "software-test-engineer", "Test engineer", null, 1, { model: "claude-haiku-4-5", description: "test engineer" }),
+    unnamed("fl-solo", "subagent", "Subagent", 6, "Buscar dónde se arma el cartel"),
+    unnamed("fl-gen-1", "general-purpose", "General", 7, "Revisar las dependencias"),
+    unnamed("fl-gen-2", "general-purpose", "General", 8, "Medir el arranque de la app"),
+    unnamed("fl-gen-3", "general-purpose", "General", 9, null),
+    unnamed("fl-claude", "claude", "Claude (agente)", 10, null),
+    ...ext,
+    foreign("fl-helper", "qa-tools", "helper", 4, { parentKnown: false }),
+    foreign("fl-devops", "otro-plugin", "software-devops", 5, { model: "qwen3:8b", modelVia: "ollama" }),
+  ];
 }
 // `&retirados=1|instalados|ajeno` adds to fx-islas one idle agent per role gaisser-agents 5.0.0 retired, plus one it never
 // had (`software-nuevo`), all from the plugin `gaisser-agents` (`ajeno`: from another one). With `instalados` the stub
@@ -93,6 +173,7 @@ function retiredAgents(main: AgentView): AgentView[] {
 }
 
 function decorated(d: Delta): Delta {
+  for (const s of d.sessionsUpserted) s.tool ??= CLAUDE_TOOL;
   for (const [, a] of d.agentsUpserted) decorate(a);
   return d;
 }
@@ -107,9 +188,12 @@ let cardCalls = 0;
 /** N2: the definition of an agent in a made-up plugin. Counts the calls (`__aoFixture.cardCalls`). */
 function agentCard(plugin: unknown, name: unknown): AgentCard {
   cardCalls++;
-  (window as unknown as { __aoFixture?: unknown }).__aoFixture = { cardCalls };
+  (window as unknown as { __aoFixture?: unknown }).__aoFixture = { cardCalls, lastCard: [plugin, name] };
   const empty = { description: null, model: null, prompt: null, promptBytes: 0, promptTruncated: false, plugin: null, version: null };
   if (plugin == null) return { ...empty, status: "builtin" };
+  if (plugin === "otro-plugin" && name === "tester") {
+    return { ...empty, status: "ok", description: "Definicion de prueba del tester de otro plugin.", plugin: "otro-plugin", version: "0.1.0" };
+  }
   if (retiredCase === "instalados" && RETIRED_KEYS.includes(String(name))) {
     return { ...empty, status: "ok", description: "Definicion de prueba de un agente retirado.", plugin: "gaisser-agents", version: "4.0.0" };
   }
@@ -121,9 +205,9 @@ function agentCard(plugin: unknown, name: unknown): AgentCard {
     };
   }
   if (name === "software-engineer") {
-    const prompt = cardPrompt("N2-PLUGIN-SENTINEL coder", 5300);
+    const prompt = cardPrompt("N2-PLUGIN-SENTINEL engineer", 5300);
     return {
-      status: "ok", description: "Definicion de prueba del coder del plugin de prueba.", model: "sonnet",
+      status: "ok", description: "Definicion de prueba del engineer del plugin de prueba.", model: "sonnet",
       prompt, promptBytes: prompt.length, promptTruncated: false, plugin: "fixture-agents", version: "1.0.0",
     };
   }
@@ -181,6 +265,7 @@ function extraSessions(sessions: Snapshot["sessions"]): Snapshot["sessions"] {
 // story; context without a limit): one working, in a folder named like the Claude one, and one paused. With it, the tests
 // get `__aoDelta(delta)`, `__aoCalls()` (invocations by command) and `__aoRefuse` (ids `dismiss_session` refuses).
 const withCodex = query.get("codex") === "1";
+const CODEX_TITLES: Record<string, string> = { "cx-coder": "Revisar el importador", "cx-writer": "Escribir la guía", "cx-unknown": "Buscar la fuga de memoria" };
 const CODEX_IDS = ["codex:00000000-0000-4000-8000-000000000001", "codex:00000000-0000-4000-8000-000000000002"];
 const calls: Record<string, number> = {};
 if (withCodex) {
@@ -200,7 +285,8 @@ function codexSessions(sessions: Snapshot["sessions"]): Snapshot["sessions"] {
     id,
     parentId: id === "main" ? null : "main",
     role: { ...main.role, key, label, team, room: key },
-    description: "SECRET-CODEX-AGENT",
+    // a subagent's description is its title (signs, chat and card only); Main has none that may be shown
+    description: CODEX_TITLES[id] ?? "SECRET-CODEX-AGENT",
     target: "SECRET-CODEX-TARGET",
     activity,
     model,
@@ -218,7 +304,7 @@ function codexSessions(sessions: Snapshot["sessions"]): Snapshot["sessions"] {
     wait: null,
     waitDetail: null,
     source: "mtime",
-    provider: "codex",
+    tool: CODEX_TOOL,
     startedAt,
     lastActivityAt: from.lastActivityAt - 5000,
     agents,
@@ -230,9 +316,9 @@ function codexSessions(sessions: Snapshot["sessions"]): Snapshot["sessions"] {
   });
   const working = session(CODEX_IDS[0], "islas", from.startedAt + 60_000, [
     agent("main", "main", "Main", null, "delegating", "gpt-5.1-codex"),
-    agent("cx-coder", "software-engineer", "Coder", "software", "writing", "gpt-5.1-codex-mini"),
+    agent("cx-coder", "software-engineer", "Engineer", "software", "writing", "gpt-5.1-codex-mini"),
     agent("cx-writer", "content-writer", "Writer", "content", "reading", "o4-mini"),
-    agent("cx-unknown", "subagent", "Subagente", null, "thinking", null),
+    agent("cx-unknown", "subagent", "Subagent", null, "thinking", null),
   ]);
   const paused = session(CODEX_IDS[1], "taller-demo", from.startedAt - 30 * 60_000, [agent("main", "main", "Main", null, "waiting", "gpt-5.1-codex")]);
   paused.status = "waiting";
@@ -246,11 +332,14 @@ function play(first: boolean): void {
   const [head, ...rest] = script;
   liveSkill = false;
   const snap = shift(head.snapshot!, base);
-  for (const s of snap.sessions) for (const a of s.agents) decorate(a);
+  for (const s of snap.sessions) {
+    s.tool ??= CLAUDE_TOOL;
+    for (const a of s.agents) decorate(a);
+  }
   if (first) {
     const islas = snap.sessions.find((x) => x.id === "fx-islas");
     const main = islas?.agents.find((a) => a.id === "main");
-    if (islas && main) islas.agents.push(...retiredAgents(main));
+    if (islas && main) islas.agents.push(...retiredAgents(main), ...flowAgents(main));
     snap.sessions.push(...extraSessions(snap.sessions), ...codexSessions(snap.sessions));
     state.load(snap);
   } else emit(snapshotAsDelta(snap));
@@ -263,7 +352,7 @@ function play(first: boolean): void {
   timers.push(window.setTimeout(() => {
     liveSkill = true;
     for (const s of state.sessions.values()) {
-      if (s.provider === "codex") continue; // N8B-B2: Codex reports no skills
+      if (!informs(s, "skills")) continue;
       const a = s.agents.find((x) => x.role.key === "software-architect");
       if (a) emit(decorated({ sessionsUpserted: [], sessionsRemoved: [], agentsUpserted: [[s.id, structuredClone(a)]], agentsRemoved: [], spawned: [], handoffs: [] }));
     }

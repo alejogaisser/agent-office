@@ -78,7 +78,9 @@ try {
   });
 
   const VOICE_ROLE = { main: "main", architect: "software-architect", forge: "software-engineer", lab: "software-test-engineer", debugger: "software-debugger", review: "software-code-reviewer", docs: "software-docs-writer", explore: "Explore", devops: "software-devops", db: "software-db-engineer", diagrammer: "software-diagrammer", general: "general-purpose" };
-  const mkAgent = (id, role, label) => ({ id, parentId: id === "main" ? null : "main", role: { key: role, label, color: "#000", team: null, room: "r" }, description: "Plan the change", activity: "working", startedAt: 0, lastActivityAt: 0 });
+  const mkAgent = (id, role, label) => ({ id, parentId: id === "main" ? null : "main", role: { key: role, label, color: "#000", team: null, room: "r" },
+    // a role that names nobody is called by its title; every other description must never reach a line
+    description: role === "general-purpose" ? "Titulo propio" : "Plan the change", activity: "working", startedAt: 0, lastActivityAt: 0 });
   const session = (id, label = "Network Engineer") => ({
     id, title: "simulated SUBJ-123 Plan the change", displayName: null, project: "p", cwd: "c", startedAt: 0, lastActivityAt: 0, status: "working", wait: null, waitDetail: null, agents: [
       mkAgent("main", "main", "Main"), ...Object.entries(VOICE_ROLE).filter(([v]) => v !== "main").map(([v, r]) => mkAgent(`SUBJ-123-${v}`, r, label)),
@@ -102,7 +104,7 @@ try {
     ];
   };
   const all = [];
-  for (const label of ["Network Engineer", "Coder"]) {
+  for (const label of ["Network Engineer", "Engineer"]) {
     const s = session("sess-A", label);
     for (let seq = 1; seq <= 12; seq++)
       for (const a of agentIds)
@@ -202,6 +204,7 @@ try {
     for (const { line, s: ss, ev } of all) {
       ok(!/SUBJ-|Plan the change|simulated/.test(line.text), `leak: ${line.text}`);
       ok(!line.text.includes(ss.title), "title leak");
+      ok(line.text.includes("Titulo propio") === (line.speakerAgentId === "SUBJ-123-general"), `agent title: ${line.text}`);
       if (ev.kind === "handback") ok(!/arregl|resuelt|pasaron|aprob|encontr|atrap|éxito/i.test(line.text), `claim: ${line.text}`);
     }
     const ctl = (id) => ({ permModeFor: () => ({ kind: "other", hold: { agentId: id } }) });
@@ -215,6 +218,28 @@ try {
     const q = { ...s, wait: { reason: "question", since: 5 }, waitDetail: { kind: "questions", questions: [{ question: "¿Sigo con A?", header: null, multiSelect: false, options: [] }] } };
     eq(waitDialog(q, ctl(null)).text, "¿Sigo con A?");
     eq(waitDialog({ ...q, waitDetail: null }, ctl(null)).text, "Antes de seguir necesito tu palabra.");
+  });
+
+  const feedOut = join(dir, "story-feed.mjs");
+  await esbuild.build({ entryPoints: [join(root, "ui/src/story-feed.ts")], bundle: true, format: "esm", platform: "node", outfile: feedOut, define: { "import.meta.env.DEV": "false" }, loader: { ".ndjson": "empty" }, logLevel: "silent" });
+  const { StoryFeed } = await import(pathToFileURL(feedOut).href);
+  // a launch that came without its agent is completed when the history names it, and it is not said twice
+  const spawn = (toAgentId, o = {}) => ({ sessionId: "s", seq: 1, atMs: T0, kind: "delegated", fromAgentId: "main", toAgentId, toRole: "general-purpose", ...o });
+  let entries = [spawn("a1")];
+  const feed = new StoryFeed(async () => ({ entries }));
+  const live = feed.push([spawn(null)]).length;
+  const again = feed.push([spawn(null)]).length;
+  const changed = await feed.load({ id: "s", storyRev: 1 });
+  const same = await feed.load({ id: "s", storyRev: 2 });
+  entries = [spawn(null)];
+  const back = await feed.load({ id: "s", storyRev: 3 });
+  check("feed-completed", () => {
+    eq(live, 1, "said once");
+    eq(again, 0, "not said again");
+    eq(changed, true, "the history changed");
+    eq(same, false, "nothing new");
+    eq(back, false, "a known agent is not lost");
+    eq(feed.push([spawn("a1")]).length, 0, "naming it later is not a new event");
   });
 } finally {
   rmSync(dir, { recursive: true, force: true });

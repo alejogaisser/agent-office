@@ -1,21 +1,20 @@
-// N2: the island card. A plate (same look as the corner block and the island signs) with what an agent does,
-// its model, the skills it used and its prompt, folded. The description, the model and the prompt come from
+// N2: the island card. A plate (same look as the corner block and the island signs) with the agents of a role and
+// their titles and who launched them (ADR 0040), what an agent does, its model, the skills it used and its prompt, folded. The description, the model and the prompt come from
 // the agent's definition in the installed plugin (`get_agent_card`, read once per opening, never per delta);
 // the state, the used model and the skill names come from the session model. Only `textContent`: nothing here
 // is ever parsed as markup, and no path reaches the screen.
 import type { AgentCard } from "./types";
 import { el } from "./ui-kit";
-import type { IslandCardModel, RetiredInto } from "./view-models";
+import type { CardAgent, IslandCardModel, RetiredInto } from "./view-models";
 
 const MARKS = { work: "●", wait: "○", done: "✓" } as const;
 
 const TEXT = {
   loading: "Leyendo el plugin…",
   main: "El agente principal de la sesión. No tiene definición en un plugin.",
-  codexMain: "El agente principal de la sesión.",
-  codex: "Codex no trae la definición de sus agentes.",
-  codexSkills: "Codex no informa skills",
+  nodefMain: "El agente principal de la sesión.",
   builtin: "No viene de un plugin: es un agente integrado de Claude Code o uno de usuario o de proyecto.",
+  unknownBuiltin: "No viene de un plugin: es un agente integrado o uno de usuario o de proyecto.",
   missing: "No encontré su definición en los plugins instalados.",
   unreadable: "No pude leer su definición.",
   notInstalled: "Su plugin no está instalado.",
@@ -43,6 +42,26 @@ export interface CardTimings {
 type Fetcher = (plugin: string | null, name: string) => Promise<AgentCard>;
 type Def = AgentCard | "loading";
 
+/**
+ * One agent: its mark, then its title (when it has one) over the time, state and model, and under them the launcher
+ * only when the note does not cover it. The spaces are not drawn (grid and flex), they keep the text readable when it
+ * is copied or read aloud. No separators: a wrapped part would leave one loose.
+ */
+function agentRow(a: CardAgent): HTMLElement {
+  const mark = el("span", "voxel-card__mark", MARKS[a.mark]);
+  mark.setAttribute("aria-hidden", "true");
+  const body = el("span", "voxel-card__agent-body");
+  if (a.task !== null) body.append(el("span", "voxel-card__agent-title", a.task), " ");
+  const line = el("span", "voxel-card__agent-line");
+  line.append(el("span", "voxel-card__agent-head", a.head), " ", el("span", a.warnModel ? "voxel-card__agent-model voxel-card__warn" : "voxel-card__agent-model", a.model));
+  body.append(line);
+  if (a.launcher !== null) body.append(" ", el("span", `voxel-card__launcher ${a.warnLauncher ? "voxel-card__warn" : "voxel-card__none"}`, a.launcher));
+  const row = el("li", "voxel-card__agent");
+  row.dataset.mark = a.mark;
+  row.append(mark, " ", body);
+  return row;
+}
+
 const kb = (bytes: number): string => `${(bytes / 1024).toFixed(1).replace(".", ",")} KB`;
 
 /** Writes only what changed: setting the same text again still dirties the layout of the whole card. */
@@ -64,6 +83,7 @@ export class IslandCard {
   private parts!: {
     mark: HTMLElement; title: HTMLElement; meta: HTMLElement; what: HTMLElement; model: HTMLElement;
     skills: HTMLElement; skillsNote: HTMLElement; prompt: HTMLElement; foot: HTMLElement;
+    agentsSec: HTMLElement; agentsNote: HTMLElement; agents: HTMLElement; more: HTMLElement;
   };
 
   constructor(private readonly root: HTMLElement, private readonly fetchDef: Fetcher) {}
@@ -108,10 +128,10 @@ export class IslandCard {
     if (import.meta.env.DEV) this.box?.getBoundingClientRect();
     const started = performance.now();
     this.sig = sig;
-    // N8B-B2: the selected session closed and the open card now shows one of the other tool: drop or ask again
-    const otherTool = (m.kind === "codex") !== (this.model.kind === "codex");
+    // N8B-B2: the selected session closed and the open card now shows one of another tool: drop or ask again
+    const otherDefs = (m.kind === "nodef") !== (this.model.kind === "nodef");
     this.model = m;
-    if (otherTool) this.load(m, ++this.token);
+    if (otherDefs) this.load(m, ++this.token);
     this.paint();
     this.measure(this.t.updateMs, started);
   }
@@ -127,11 +147,11 @@ export class IslandCard {
     for (const cb of this.closers) cb();
   }
 
-  /** The definition of the island shown: asked for once, and never for Main or for a Codex island. */
+  /** The definition of the island shown: asked for once, never for Main nor for a tool that does not inform them. */
   private load(m: IslandCardModel, token: number): void {
     this.promptOpen = false;
     this.promptFilled = false;
-    if (m.kind === "main" || m.kind === "codex") {
+    if (m.kind === "main" || m.kind === "nodef") {
       this.def = null;
       return;
     }
@@ -173,11 +193,16 @@ export class IslandCard {
     const skills = el("div", "voxel-card__skills");
     const skillsNote = el("p", "voxel-card__note");
     const prompt = el("div", "voxel-card__sec");
+    const agentsNote = el("p", "voxel-card__note");
+    const agents = el("ul", "voxel-card__agents");
+    const more = el("p", "voxel-card__note");
+    const agentsSec = this.section("Agentes", agentsNote, agents, more);
     const foot = el("div", "voxel-card__foot");
     foot.hidden = true;
     // the head, the meta line and the footnotes stay put; only the body scrolls
     const body = el("div", "voxel-card__body");
     body.append(
+      agentsSec,
       this.section("Qué hace", what),
       this.section("Modelo", model),
       this.section("Skills usadas", skills, skillsNote),
@@ -191,7 +216,7 @@ export class IslandCard {
       head, meta, body, foot,
     );
     this.box = box;
-    this.parts = { mark, title, meta, what, model, skills, skillsNote, prompt, foot };
+    this.parts = { mark, title, meta, what, model, skills, skillsNote, prompt, foot, agentsSec, agentsNote, agents, more };
     this.root.replaceChildren(box);
   }
 
@@ -210,29 +235,44 @@ export class IslandCard {
     setText(p.mark, MARKS[m.mark]);
     setText(p.title, m.title);
     setText(p.meta, `${m.statusText} · ${m.timeText} · ${m.tokensText}`);
+    this.paintAgents(m);
     const def = this.def;
     const card = def && def !== "loading" ? def : null;
-    const codex = m.kind === "codex";
-    const codexWhat = m.islandId === "main" ? TEXT.codexMain : TEXT.codex;
-    setText(p.what, codex ? codexWhat : m.kind === "main" ? TEXT.main : this.whatText(def, m.retired));
+    const nodefWhat = m.islandId === "main" ? TEXT.nodefMain : `${m.toolLabel} no trae la definición de sus agentes.`;
+    setText(p.what, m.kind === "nodef" ? nodefWhat : m.kind === "main" ? TEXT.main : this.whatText(def, m));
     const models = [card?.model ? `${card.model} en el plugin` : null, m.usedModel ? `${m.usedModel} en uso` : null].filter(Boolean);
     setText(p.model, models.length ? models.join(" · ") : "Sin dato todavía");
-    const skills = JSON.stringify([codex, m.skills]);
+    const noSkills = m.skillsInformed ? TEXT.noSkills : `${m.toolLabel} no informa skills`;
+    const skills = JSON.stringify([noSkills, m.skills]);
     if (p.skills.dataset.sig !== skills) {
       p.skills.dataset.sig = skills;
-      p.skills.replaceChildren(...(m.skills.length ? m.skills.map((s) => el("span", "voxel-card__skill", s)) : [el("span", "voxel-card__none", codex ? TEXT.codexSkills : TEXT.noSkills)]));
+      p.skills.replaceChildren(...(m.skills.length ? m.skills.map((s) => el("span", "voxel-card__skill", s)) : [el("span", "voxel-card__none", noSkills)]));
     }
     setText(p.skillsNote, m.skillsPartial ? TEXT.partial : "");
     p.skillsNote.hidden = !m.skillsPartial;
     this.paintPrompt(card);
   }
 
-  private whatText(def: Def | null, retired: RetiredInto | null): string {
+  /** Main has no list: it is not one of the agents. Rebuilt only when a row changes. */
+  private paintAgents(m: IslandCardModel): void {
+    const p = this.parts;
+    p.agentsSec.hidden = m.agents.length === 0;
+    setText(p.agentsNote, m.agentsNote);
+    const sig = JSON.stringify(m.agents);
+    if (p.agents.dataset.sig !== sig) {
+      p.agents.dataset.sig = sig;
+      p.agents.replaceChildren(...m.agents.map(agentRow));
+    }
+    setText(p.more, m.moreAgents > 0 ? `y ${m.moreAgents} más` : "");
+    p.more.hidden = m.moreAgents <= 0;
+  }
+
+  private whatText(def: Def | null, m: IslandCardModel): string {
     if (!def || def === "loading") return TEXT.loading;
     switch (def.status) {
       case "ok": return def.description || TEXT.noDescription;
-      case "builtin": return TEXT.builtin;
-      case "missing": return retired ? RETIRED_TEXT[retired] : TEXT.missing;
+      case "builtin": return m.toolDeclared ? TEXT.builtin : TEXT.unknownBuiltin;
+      case "missing": return m.retired ? RETIRED_TEXT[m.retired] : TEXT.missing;
       case "unreadable": return TEXT.unreadable;
       case "notInstalled": return TEXT.notInstalled;
       case "outside": return TEXT.outside;

@@ -37,10 +37,13 @@ const MIN = 60_000;
 const NOW = 1_800_000_000_000;
 const ROLES = {
   main: { key: "main", label: "Main", color: "#fff", team: null, room: "boss" },
-  coder: { key: "software-engineer", label: "Coder", color: "#0f0", team: "software", room: "software-engineer" },
-  tester: { key: "software-test-engineer", label: "Tester", color: "#ff0", team: "software", room: "software-test-engineer" },
+  coder: { key: "software-engineer", label: "Engineer", color: "#0f0", team: "software", room: "software-engineer" },
+  tester: { key: "software-test-engineer", label: "Test engineer", color: "#ff0", team: "software", room: "software-test-engineer" },
   arch: { key: "software-architect", label: "Architect", color: "#00f", team: "software", room: "software-architect" },
 };
+// `tool` as the contract has it (ADR 0039)
+const CLAUDE = { id: "claude", label: "Claude", informs: ["status", "model", "subagents", "tokens", "contextLimit", "steps", "waits", "story", "skills", "agentDefs", "answers"] };
+const CODEX = { id: "codex", label: "Codex", informs: ["status", "subagents", "tokens", "model"] };
 const agent = (id, role, o = {}) => ({
   id,
   parentId: id === "main" ? null : "main",
@@ -69,6 +72,7 @@ const session = (agents, o = {}) => ({
   wait: null,
   waitDetail: null,
   source: "mtime",
+  tool: CLAUDE,
   startedAt: NOW - 60 * MIN,
   lastActivityAt: NOW,
   agents: [agent("main", "main", { activity: "thinking", startedAt: NOW - 60 * MIN, countedTenths: 0 }), ...agents],
@@ -81,7 +85,9 @@ const sub = (w, key) => w.islands.find((i) => i.agentId === `role:${ROLES[key].k
 
 try {
   await esbuild.build({ entryPoints: [join(root, "ui/src/view-models.ts")], bundle: true, format: "esm", platform: "node", outfile: out, logLevel: "silent" });
-  const { worldModel, islandIdOf, islandRelay, resourceLines, cornerModel, codexWindow, contextLine, contextTitle, islandCard, modelLabel, skillLabel } = await import(pathToFileURL(out).href);
+  const vm = await import(pathToFileURL(out).href);
+  const { worldModel, islandIdOf, islandRelay, resourceLines, cornerModel, codexWindow, contextLine, contextTitle, islandCard, modelLabel, skillLabel, hotbarModel } = vm;
+  const hhmmOf = vm.hhmm;
 
   check("merge", () => {
     const one = session([agent("t1", "tester")]);
@@ -117,17 +123,17 @@ try {
   check("totals", () => {
     const base = [agent("t1", "tester", { startedAt: NOW - 40 * MIN, lastActivityAt: NOW - 30 * MIN }), agent("t2", "tester", { startedAt: NOW - 20 * MIN, lastActivityAt: NOW - 10 * MIN })];
     const noRt = sub(worldModel(session(base), NOW), "tester");
-    eq(noRt.name, "Tester x2");
+    eq(noRt.name, "Test engineer x2");
     eq(noRt.timeText, "20 m");
     eq(noRt.tokensText, "2k tokens");
     const withRt = sub(worldModel(session(base, { roleTotals: [rt("software-test-engineer", 12, 90 * MIN, 120_000)] }), NOW), "tester");
-    eq(withRt.name, "Tester x12");
+    eq(withRt.name, "Test engineer x12");
     eq(withRt.timeText, "1 h 30 m");
     eq(withRt.tokensText, "12k tokens");
     const live = [agent("t1", "tester", { startedAt: NOW - 40 * MIN, lastActivityAt: NOW - 30 * MIN }), agent("t2", "tester", { activity: "running", startedAt: NOW - 5 * MIN, lastActivityAt: NOW })];
     eq(sub(worldModel(session(live), NOW), "tester").timeText, "15 m", "done 10 m + live 5 m");
-    eq(sub(worldModel(session([agent("t1", "tester")]), NOW), "tester").name, "Tester", "no counter with one call");
-    eq(sub(worldModel(session([agent("t1", "tester")], { roleTotals: [rt("software-test-engineer", 1, 10 * MIN, 10_000)] }), NOW), "tester").name, "Tester");
+    eq(sub(worldModel(session([agent("t1", "tester")]), NOW), "tester").name, "Test engineer", "no counter with one call");
+    eq(sub(worldModel(session([agent("t1", "tester")], { roleTotals: [rt("software-test-engineer", 1, 10 * MIN, 10_000)] }), NOW), "tester").name, "Test engineer");
   });
 
   check("parent", () => {
@@ -307,7 +313,7 @@ try {
     eq(r.timeText, isl.timeText);
     eq(r.tokensText, isl.tokensText);
     eq(r.mark, "work");
-    eq(r.usedModel, null, "the representative is the working one, with a synthetic model");
+    eq(r.usedModel, "claude-sonnet-5-5", "what the sign says, though the representative informed no model");
     eq(r.skills.join(","), "old,x,y,z");
     eq(r.skillsPartial, false);
     // a built-in: no plugin
@@ -328,13 +334,11 @@ try {
   check("n2-model-label", () => {
     eq(modelLabel("claude-opus-5-5-20261201"), "claude-opus-5-5");
     eq(modelLabel("claude-opus-5-5"), "claude-opus-5-5");
-    eq(modelLabel("<synthetic>"), null);
-    eq(modelLabel("gpt-x"), null);
-    eq(modelLabel(""), null);
-    eq(modelLabel(null), null);
-    eq(modelLabel("claude"), null);
-    eq(modelLabel("claude-Opus"), null);
-    eq(modelLabel("claude-" + "a".repeat(41)), null);
+    // one rule for every tool (ADR 0039): the model as it arrives
+    for (const id of ["gpt-6.2-sol", "o4-mini", "deepseek-chat", "qwen3:8b", "qwen/qwen3-coder", "a".repeat(64)]) eq(modelLabel(id), id);
+    for (const id of [null, undefined, "", "<synthetic>", "C:\\m\\x.gguf", "/m/x.gguf", "C:/m/x.gguf", "a b", "a\nb", "a".repeat(65)]) {
+      eq(modelLabel(id), null, JSON.stringify(id));
+    }
   });
 
   check("n2-skill-label", () => {
@@ -347,8 +351,11 @@ try {
     const secret = { description: "SECRET-DESC", target: "C:\\x", toolName: "SECRET-TOOL" };
     const s = session([agent("a1", "arch", { ...secret, role: plug("arch", "gaisser-agents"), skills: ["p:q"] })], { title: "SECRET-TITLE", displayName: "SECRET-TITLE" });
     s.agents[0] = { ...s.agents[0], ...secret };
+    eq(islandCard(s, "role:software-architect", NOW).agents[0].task, "SECRET-DESC", "the title of the agent, in its row");
     for (const id of ["main", "role:software-architect"]) {
-      const json = JSON.stringify(islandCard(s, id, NOW));
+      const card = islandCard(s, id, NOW);
+      for (const row of card.agents) delete row.task; // the one place of the card where a title may be
+      const json = JSON.stringify(card);
       for (const bad of ["SECRET-DESC", "SECRET-TOOL", "C:\\x", "SECRET-TITLE"]) ok(!json.includes(bad), `${id} leaks ${bad}`);
     }
   });
@@ -357,7 +364,7 @@ try {
   const outEdges = join(dir, "session-edges.mjs");
   await esbuild.build({ entryPoints: [join(root, "ui/src/session-edges.ts")], bundle: true, format: "esm", platform: "node", outfile: outEdges, logLevel: "silent" });
   const { edgeInputs, edgeModel, travelDir, adjacent, neighbors, EDGE_MAX_PER_SIDE } = await import(pathToFileURL(outEdges).href);
-  const inp = (id, startedAt, state = "working") => ({ id, title: `T-${id}`, detail: "", startedAt, state, source: "claude" });
+  const inp = (id, startedAt, state = "working") => ({ id, title: `T-${id}`, detail: "", startedAt, state, source: "claude", toolLabel: "Claude" });
   const ids = (list) => list.map((a) => a.sessionId).join(",");
   const sv = (id, startedAt, o = {}) => session([], { id, displayName: `Nombre ${id}`, project: `p-${id}`, startedAt, ...o });
 
@@ -532,7 +539,7 @@ try {
   const CX2 = "codex:00000000-0000-4000-8000-000000000002";
   // shaped like the core's: no displayName, cwd, skills or story; the folder name in `project`
   const cx = (id, project, startedAt, o = {}) =>
-    session([], { id, title: "SECRET-TITLE", displayName: null, project, cwd: "", provider: "codex", startedAt, ...o });
+    session([], { id, title: "SECRET-TITLE", displayName: null, project, cwd: "", tool: CODEX, startedAt, ...o });
 
   check("b2-names", () => {
     const names = sessionNames([cx(CX1, "demo", NOW - 5 * MIN)]);
@@ -585,9 +592,12 @@ try {
       } else if (typeof v === "string") out.push(v);
       return out;
     };
+    const role = b2Vm.islandCard(s, `role:${ROLES.coder.key}`, NOW);
+    eq(role.agents[0].task, "SECRET-AGENT", "a subagent's title is in its row");
+    delete role.agents[0].task; // and only there: not on the sign of a role with a name, not in the arrows nor «Pausa»
     const shown = texts([
       edgeModel(edgeInputs([s, other]), "me"), worldModel(s, NOW), b2Vm.islandCard(s, "main", NOW),
-      b2Vm.islandCard(s, `role:${ROLES.coder.key}`, NOW), b2Vm.hotbarModel([{ ...s, status: "waiting", wait: { reason: "finished", since: NOW } }], null, NOW),
+      role, b2Vm.hotbarModel([{ ...s, status: "waiting", wait: { reason: "finished", since: NOW } }], null, NOW),
     ]).join(" | ");
     ok(!shown.includes("SECRET"), `leaks: ${shown}`);
     ok(!shown.includes("00000000-0000-4000"), `shows the uuid: ${shown}`);
@@ -605,8 +615,8 @@ try {
     for (const k of ["roleTotals", "tasks", "context", "skills", "countedTenths", "displayName"]) delete s[k];
     const card = b2Vm.islandCard(s, `role:${ROLES.coder.key}`, NOW);
     const main = b2Vm.islandCard(s, "main", NOW);
-    eq(card.kind, "codex");
-    eq(main.kind, "codex");
+    eq(card.kind, "nodef"); // Codex does not inform agent definitions
+    eq(main.kind, "nodef");
     eq(main.title, "Codex");
     eq(card.plugin, null);
     eq(card.usedModel, null);
@@ -619,10 +629,475 @@ try {
       else if (v) Object.values(v).forEach(walk);
     };
     walk([worldModel(s, NOW), card, main, b2Vm.cornerModel(s, null, NOW)]);
-    for (const id of ["gpt-5.1-codex", "gpt-5", "codex-mini-latest", "o3", "o4-mini"]) eq(b2Vm.codexModelLabel(id), id);
-    for (const id of [null, undefined, "", "claude-opus-5-5", "gpt-", "o", "opus", "C:\\gpt-5", "gpt-5/x", "gpt 5", `gpt-${"x".repeat(40)}`]) {
-      eq(b2Vm.codexModelLabel(id), null, String(id));
+  });
+
+  // ---- AC5 and AC8: tools nobody knows ----
+  const tool = (label, informs = []) => ({ id: label.toLowerCase(), label, informs });
+  const busy = (o) => session([agent("t1", "tester", { activity: "running", model: "deepseek-chat" })], { id: "q", status: "working", ...o });
+
+  check("tool-no-status", () => {
+    for (const s of [busy({ tool: tool("OpenCode", ["subagents", "tokens"]) }), busy({ tool: tool("OpenCode"), stale: null })]) {
+      const [arrow] = edgeModel(edgeInputs([s, sv("me", NOW)]), "me").left;
+      ok(arrow, "a session without status keeps its arrow");
+      eq(arrow.state, "unknown");
+      eq(arrow.stateText, "sin dato de estado");
+      eq(arrow.toolLabel, "OpenCode");
+      eq(arrow.blink, false);
+      const w = worldModel(s, NOW);
+      for (const i of [w.main, ...w.islands]) {
+        eq(i.statusText, "Sin dato de estado");
+        eq(i.mark, "wait");
+      }
+      eq(w.activeAgentId, null);
+      eq(cornerModel(s, null, NOW).activeText, null);
+      eq(worldModel({ ...s, agents: [] }, NOW).main.statusText, "Sin dato de estado");
+      eq(hotbarModel([s], "q", NOW).active.length, 0, "not listed as working");
+      ok(!/trabajando|En ejecución|Terminó/i.test(JSON.stringify([arrow, w, hotbarModel([s], "q", NOW)])), "says a state");
     }
+    // a stale or closed one has no arrow, as any other
+    for (const o of [{ stale: "quiet" }, { status: "closed" }]) {
+      eq(edgeModel(edgeInputs([busy({ tool: tool("OpenCode"), ...o }), sv("me", NOW)]), "me").left.length, 0);
+    }
+  });
+
+  check("tool-label", () => {
+    for (const [o, label] of [[{ tool: tool("OpenCode", ["status"]) }, "OpenCode"], [{ tool: undefined }, "Herramienta sin identificar"]]) {
+      const s = busy(o);
+      eq(worldModel(s, NOW).main.name, label);
+      eq(worldModel({ ...s, agents: [] }, NOW).main.name, label);
+      ok(cornerModel(s, null, NOW).sessionText.startsWith(`${label} · `), "corner");
+      eq(edgeInputs([s])[0].toolLabel, label);
+      eq(islandCard(s, "main", NOW).title, label);
+      eq(islandCard(s, "main", NOW).usedModel, null);
+      eq(islandCard(s, `role:${ROLES.tester.key}`, NOW).usedModel, "deepseek-chat", "any model, as it arrives");
+      const paused = hotbarModel([{ ...s, status: "waiting", wait: { reason: "finished", since: NOW } }], null, NOW).paused;
+      eq(paused[0].meta, `${label} · en pausa recién`);
+    }
+  });
+
+  check("tool-no-tokens", () => {
+    const s = busy({ tool: tool("OpenCode", ["status"]) });
+    eq(cornerModel(s, null, NOW).tokensText, null, "the corner leaves the line out");
+    const w = worldModel(s, NOW);
+    eq(w.main.tokensText, "sin dato de tokens");
+    eq(w.islands[0].tokensText, "sin dato de tokens\ndeepseek-chat"); // AC35: the sign adds the model, on its own line
+    eq(worldModel({ ...s, agents: [] }, NOW).main.tokensText, "sin dato de tokens");
+  });
+
+  // ---- ADR 0040 (AC35-AC38): the model on the signs, and who launched each agent ----
+  const foreign = (plugin, name, o = {}) => ({
+    key: `${plugin}:${name}`, label: `${name[0].toUpperCase()}${name.slice(1)} (${plugin})`, color: "#abc",
+    team: "general", room: "general-other", plugin, ...o,
+  });
+  const tester = (id, o = {}) => agent(id, "tester", o);
+  const testerCard = (s, now = NOW) => islandCard(s, `role:${ROLES.tester.key}`, now);
+  const testerSign = (s) => sub(worldModel(s, NOW), "tester").tokensText;
+
+  check("t4-sign-model", () => {
+    eq(testerSign(session([tester("t1", { model: "claude-sonnet-5-5-20261201" })])), "1k tokens\nsonnet-5-5");
+    eq(testerSign(session([tester("t1", { model: "deepseek-chat" })])), "1k tokens\ndeepseek-chat");
+    eq(testerSign(session([tester("t1")])), "1k tokens", "without data the sign is the one of before");
+    eq(testerSign(session([tester("t1", { model: "<synthetic>" })])), "1k tokens");
+    // the same model with and without date is one; two different ones are counted; an unknown one does not count
+    const two = (a, b) => testerSign(session([tester("t1", { model: a }), tester("t2", { model: b })]));
+    eq(two("claude-sonnet-5-5", "claude-sonnet-5-5-20261201"), "2k tokens\nsonnet-5-5");
+    eq(two("claude-sonnet-5-5", "claude-haiku-4-5"), "2k tokens\n2 modelos");
+    eq(two("claude-sonnet-5-5", null), "2k tokens\nsonnet-5-5");
+    // the central sign: tool, Main's model and the age; the title stays the session's
+    const s = session([]);
+    eq(worldModel(s, NOW).elapsedText, "Claude\n1 h 0 m");
+    s.agents[0].model = "claude-opus-5-5-20261201";
+    eq(worldModel(s, NOW).elapsedText, "Claude · opus-5-5\n1 h 0 m");
+    eq(worldModel({ ...s, tool: CODEX }, NOW).elapsedText, "Codex · opus-5-5\n1 h 0 m");
+    eq(worldModel({ ...s, tool: undefined, agents: [] }, NOW).elapsedText, "Herramienta sin identificar\n1 h 0 m");
+    eq(worldModel(s, NOW).title, "Sesion");
+  });
+
+  check("t4-differs", () => {
+    const rows = [
+      // asked, used, modelDiffers, sign, model on the card line, warning
+      ["sonnet", "claude-sonnet-5-5", undefined, "sonnet-5-5", "sonnet-5-5", false],
+      [undefined, "claude-sonnet-5-5", undefined, "sonnet-5-5", "sonnet-5-5", false],
+      [undefined, null, undefined, null, "sin dato de modelo", false],
+      ["haiku", null, undefined, null, "sin dato de modelo (pidió haiku)", false],
+      ["claude-opus-5-5", "claude-opus-5-5-20261201", undefined, "opus-5-5", "opus-5-5", false],
+      ["opus", "claude-sonnet-5-5", true, "sonnet-5-5 ≠ pedido", "Pidió opus, usó sonnet-5-5", true],
+      ["gpt-6.1-sol", "gpt-6.2-sol", true, "gpt-6.2-sol ≠ pedido", "Pidió gpt-6.1-sol, usó gpt-6.2-sol", true],
+    ];
+    for (const [askedModel, model, modelDiffers, sign, line, warn] of rows) {
+      const s = session([tester("t1", { askedModel, model, modelDiffers })]);
+      eq(testerSign(s), sign === null ? "1k tokens" : `1k tokens\n${sign}`, `sign ${askedModel}/${model}`);
+      const [row] = testerCard(s).agents;
+      eq(row.model, line, `card ${askedModel}/${model}`);
+      eq(row.warnModel, warn, `warn ${askedModel}/${model}`);
+    }
+    // one agent that differs marks the sign of the whole island, and only its row warns
+    const mixed = session([
+      tester("t1", { model: "claude-haiku-4-5", startedAt: NOW - 30 * MIN }),
+      tester("t2", { askedModel: "opus", model: "claude-sonnet-5-5", modelDiffers: true }),
+    ]);
+    eq(testerSign(mixed), "2k tokens\n2 modelos ≠ pedido");
+    eq(testerCard(mixed).agents.map((a) => a.warnModel).join(), "true,false");
+  });
+
+  check("t4-card-agents", () => {
+    const s = session([
+      tester("a", { startedAt: NOW - 30 * MIN, model: "claude-haiku-4-5" }),
+      tester("b", { startedAt: NOW - 10 * MIN, activity: "running", activitySince: NOW - MIN }),
+      tester("c", { startedAt: NOW - 20 * MIN, parentId: "c1" }),
+      agent("c1", "coder", { startedAt: NOW - 40 * MIN }),
+    ]);
+    const c = testerCard(s);
+    eq(c.agents.length, 3);
+    eq(c.moreAgents, 0);
+    eq(c.agents[0].head, `${hhmmOf(NOW - 10 * MIN)} · En ejecución`, "newest first");
+    eq(c.agents[0].mark, "work");
+    eq(c.agents.map((a) => a.model).join("|"), "sin dato de modelo|sin dato de modelo|haiku-4-5");
+    // the tool of the session, whatever it is; without `status` no state is claimed
+    const other = testerCard({ ...s, tool: { id: "opencode", label: "OpenCode", informs: [] } });
+    ok(other.agentsNote.startsWith("OpenCode · "), other.agentsNote);
+    ok(other.agents.every((a) => a.head.endsWith(" · Sin dato de estado") && a.mark === "wait"), "no state");
+    // at most 8, and how many are missing, counting the ones that already left the snapshot
+    const many = session(Array.from({ length: 11 }, (_, i) => tester(`t${i}`, { startedAt: NOW - (20 - i) * MIN })));
+    eq(testerCard(many).agents.length, 8);
+    eq(testerCard(many).moreAgents, 3);
+    eq(testerCard(many).agents[0].head.slice(0, 5), hhmmOf(NOW - 10 * MIN), "the newest is first");
+    eq(testerCard(session([tester("t1")], { roleTotals: [rt("software-test-engineer", 12, 0, 0)] })).moreAgents, 11);
+    eq(testerCard(session([tester("t1")], { roleTotals: [rt("software-test-engineer", 12, 0, 0)] })).title, "Test engineer x12");
+    // Main has no list
+    eq(islandCard(s, "main", NOW).agents.length, 0);
+    eq(islandCard(s, "main", NOW).agentsNote, "");
+    // no id reaches the card
+    ok(!/"(c1|t0|role:)/.test(JSON.stringify(c.agents)), "an id in the rows");
+  });
+
+  // who launched: said once above the list when most of the listed ones share it; the exceptions say their own
+  const coder = agent("c1", "coder", { startedAt: NOW - 90 * MIN });
+  /** Testers, newest first, each launched by `main`, `c1`, an id that is gone (`x`) or nobody known (`?`). */
+  const launched = (by, o = {}) => testerCard(session([coder, ...by.map((p, i) =>
+    tester(`t${i}`, { startedAt: NOW - (i + 1) * MIN, ...(p === "?" ? { parentKnown: false } : { parentId: p }) }))], o));
+  const who = (c) => [c.agentsNote, ...c.agents.map((a) => (a.launcher === null ? "-" : `${a.launcher}${a.warnLauncher ? "!" : ""}`))].join("|");
+  const UNKNOWN = "No sé quién lo lanzó!";
+  const GONE = "Lo lanzó un agente que ya no está!";
+
+  check("t4-launcher-majority", () => {
+    eq(who(launched(["main", "main", "main"])), "Claude · Los lanzó Main|-|-|-");
+    eq(who(launched(["main", "c1", "main"])), "Claude · Los lanzó Main, salvo donde se aclara|-|Lo lanzó Engineer|-");
+    eq(who(launched(["c1", "c1", "main"])), "Claude · Los lanzó Engineer, salvo donde se aclara|-|-|Lo lanzó Main");
+    eq(who(launched(["main", "?", "main", "x", "main"])), `Claude · Los lanzó Main, salvo donde se aclara|-|${UNKNOWN}|-|${GONE}|-`);
+  });
+
+  check("t4-launcher-tie", () => {
+    eq(who(launched(["main", "c1"])), "Claude|Lo lanzó Main|Lo lanzó Engineer");
+    eq(who(launched(["main", "main", "c1", "c1"])), "Claude|Lo lanzó Main|Lo lanzó Main|Lo lanzó Engineer|Lo lanzó Engineer");
+    // half is not most
+    eq(who(launched(["main", "main", "?", "x"])), `Claude|Lo lanzó Main|Lo lanzó Main|${UNKNOWN}|${GONE}`);
+    // most of them unknown or gone: there is nobody to name above
+    eq(who(launched(["?", "?", "main"])), `Claude|${UNKNOWN}|${UNKNOWN}|Lo lanzó Main`);
+    eq(who(launched(["x", "x"])), `Claude|${GONE}|${GONE}`);
+  });
+
+  check("t4-launcher-one", () => {
+    eq(who(launched(["main"])), "Claude · Lo lanzó Main|-");
+    eq(who(launched(["c1"])), "Claude · Lo lanzó Engineer|-");
+    eq(who(launched(["?"])), `Claude|${UNKNOWN}`);
+    eq(who(launched(["x"])), `Claude|${GONE}`);
+  });
+
+  check("t4-launcher-unknown", () => {
+    const one = (o, ...more) => who(testerCard(session([tester("t1", o), ...more])));
+    eq(one({ parentKnown: false }), `Claude|${UNKNOWN}`);
+    eq(one({ parentKnown: false, parentId: "c1" }, coder), `Claude|${UNKNOWN}`, "parentKnown wins");
+    eq(one({ parentId: null }), `Claude|${UNKNOWN}`);
+    eq(one({ parentId: "t1" }), `Claude|${UNKNOWN}`, "its own parent");
+    // bad data with a loop: it ends, and nothing in it is trusted, above the list or on a line
+    const loop = [tester("t1", { parentId: "c1" }), agent("c1", "coder", { parentId: "a1" }), agent("a1", "arch", { parentId: "t1" })];
+    for (const id of ["role:software-test-engineer", "role:software-engineer", "role:software-architect"]) {
+      eq(who(islandCard(session(loop), id, NOW)), `Claude|${UNKNOWN}`, id);
+    }
+    // hanging from a loop is not being in it: its own link stands
+    eq(who(testerCard(session([tester("t9", { parentId: "c1" }), agent("c1", "coder", { parentId: "a1" }), agent("a1", "arch", { parentId: "c1" })]))),
+      "Claude · Lo lanzó Engineer|-");
+    ok(worldModel(session(loop), NOW).islands.some((i) => i.parentId === "main"), "the scene gets a tree");
+  });
+
+  check("t4-launcher-more", () => {
+    // the note above speaks only for the lines shown
+    const nine = (p) => Array.from({ length: 11 }, () => p);
+    eq(launched(nine("main")).agentsNote, "Claude · A estos los lanzó Main");
+    eq(launched(["c1", ...nine("main")]).agentsNote, "Claude · A estos los lanzó Main, salvo donde se aclara");
+    eq(launched(["main"], { roleTotals: [rt("software-test-engineer", 5, 0, 0)] }).agentsNote, "Claude · A este lo lanzó Main");
+    // the majority is of the 8 listed, whatever the ones left out did
+    eq(launched([...Array(8).fill("main"), ...Array(9).fill("c1")]).agentsNote, "Claude · A estos los lanzó Main");
+  });
+
+  const outRecipes = join(dir, "voxel-recipes.mjs");
+  await esbuild.build({ entryPoints: [join(root, "ui/src/scene/voxel-recipes.ts")], bundle: true, format: "esm", platform: "node", outfile: outRecipes, logLevel: "silent" });
+  const { recipeId } = await import(pathToFileURL(outRecipes).href);
+
+  check("t4-differs-listed", () => {
+    // the only one that differs is the oldest of 9 or more: the sign warns, so the card has to say of whom
+    for (const n of [8, 9, 12]) {
+      const s = session(Array.from({ length: n }, (_, i) => tester(`t${i}`, {
+        startedAt: NOW - (i + 1) * MIN, model: "claude-sonnet-5-5", ...(i === n - 1 ? { askedModel: "opus", modelDiffers: true } : {}),
+      })));
+      ok(worldModel(s, NOW).islands[0].tokensText.endsWith("≠ pedido"), `sign with ${n}`);
+      const card = testerCard(s);
+      eq(card.agents.length, 8);
+      eq(card.agents.map((a) => a.model).join("|"), [...Array(7).fill("sonnet-5-5"), "Pidió opus, usó sonnet-5-5"].join("|"), `card with ${n}`);
+      eq(card.moreAgents, n - 8);
+    }
+    // two names that read the same are no warning anywhere
+    const same = session([tester("a", { model: "claude-sonnet-5-5", askedModel: "sonnet-5-5", modelDiffers: true })]);
+    ok(!JSON.stringify([worldModel(same, NOW), testerCard(same)]).includes("≠"), "sign");
+    eq(testerCard(same).agents[0].warnModel, false);
+  });
+
+  check("t4-foreign", () => {
+    const at = (id, role, o = {}) => ({ ...agent(id, "tester", o), role });
+    // the plugin's name never picks the island's shape, and two plugins keep two islands
+    for (const plugin of ["qa-tools", "docs-kit", "security-pack", "coder-hub"]) {
+      const w = worldModel(session([at("h1", foreign(plugin, "helper"))]), NOW);
+      eq(w.islands[0].roleKey, "helper", plugin);
+      eq(recipeId(w.islands[0].roleKey, false), "refugio", plugin);
+      eq(w.islands[0].agentId, `role:${plugin}:helper`, "identity");
+      eq(w.islands[0].name, `Helper (${plugin})`);
+    }
+    const w = worldModel(session([at("a", foreign("uno", "tester")), at("b", foreign("dos", "tester")), tester("c")]), NOW);
+    eq(w.islands.map((i) => i.agentId).sort().join(), "role:dos:tester,role:software-test-engineer,role:uno:tester");
+    eq(w.islands.filter((i) => i.roleKey === "tester").length, 2);
+    // the card asks for the definition by the bare name and its plugin, also for a nested one
+    const s = session([
+      at("a", foreign("otro-plugin", "tester")),
+      at("n", foreign("otro", "x", { key: "otro:revision:tester" })),
+      at("d", foreign("otro-plugin", "software-devops")),
+    ]);
+    const card = (key) => islandCard(s, `role:${key}`, NOW);
+    eq([card("otro-plugin:tester").plugin, card("otro-plugin:tester").agentName].join(" "), "otro-plugin tester");
+    eq([card("otro:revision:tester").plugin, card("otro:revision:tester").agentName].join(" "), "otro tester");
+    eq(card("otro-plugin:software-devops").retired, null, "another plugin's agent is never retired");
+    eq(card("otro-plugin:tester").kind, "plugin");
+  });
+
+  check("t4-chat-foreign", () => {
+    const { roleKeyLabel, chatLine } = vm;
+    eq(roleKeyLabel("otro-plugin:tester"), "Tester (otro-plugin)");
+    eq(roleKeyLabel("otro:revision:software-tester"), "Software Tester (otro)");
+    eq(roleKeyLabel("gaisser-agents:software-test-engineer"), "Test engineer");
+    eq(roleKeyLabel("dev-team:tester"), "Test engineer");
+    eq(roleKeyLabel("software-test-engineer"), "Test engineer");
+    const ev = { sessionId: "s1", seq: 1, atMs: NOW, kind: "delegated", fromAgentId: "main", toAgentId: null, toRole: "otro-plugin:tester" };
+    const text = chatLine(ev, session([])).text;
+    ok(text.includes("Tester (otro-plugin)"), text);
+    // the core's own labels (roles.rs at 3353046): a key never reaches the screen raw
+    eq(roleKeyLabel("main/externo"), "Main (rol externo)");
+    eq(roleKeyLabel("claude"), "Claude (agente)");
+    eq(roleKeyLabel("explorer"), "Explorer");
+    eq(roleKeyLabel("otro:claude"), "Claude (otro)");
+    ok(chatLine({ ...ev, toRole: "main/externo" }, session([])).text.includes("Main (rol externo)"), "main/externo");
+    // an earlier agent of the role already carries the core's label
+    const role = { key: "Tester", label: "Tester (rol externo)", color: "#abc", team: "general", room: "general-other", plugin: null };
+    const known = session([{ ...tester("old", { startedAt: NOW - 30 * MIN }), role }]);
+    const line = chatLine({ ...ev, toRole: "Tester" }, known).text;
+    ok(line.includes("Tester (rol externo)"), line);
+  });
+
+  check("t4-core-labels", () => {
+    // sign and card with the labels and keys the core sends; a long one keeps «(rol externo)» whole
+    const ext = (key, label) => ({ key, label, color: "#abc", team: "general", room: "general-other", plugin: null });
+    const roles = [ext("main/externo", "Main (rol externo)"), ext("claude", "Claude (agente)"), ext("explorer", "Explorer"),
+      ext("Tester", "Tester (rol externo)")];
+    const s = session(roles.map((role, i) => ({ ...tester(`e${i}`), role })));
+    const w = worldModel(s, NOW);
+    eq(w.islands.map((i) => i.name).sort().join("|"), "Claude (agente)|Explorer|Main (rol externo)|Tester (rol externo)");
+    eq(islandCard(s, "role:main/externo", NOW).title, "Main (rol externo)");
+    ok(w.main.agentId === "main" && w.islands.every((i) => i.agentId !== "main"), "Main keeps its island");
+    const long = worldModel(session([{ ...tester("l"), role: ext("x", `${"Revisor ".repeat(8)}(rol externo)`) }]), NOW).islands[0].name;
+    ok(long.length <= 40 && long.endsWith(" (rol externo)"), long);
+  });
+
+  /** A role that names nobody, as the core sends it. */
+  const nobody = (key = "subagent", label = "Subagent") => ({ key, label, color: "#abc", team: "general", room: "general-other", plugin: null });
+  const untyped = (id, description, o = {}) => ({ ...agent(id, "tester", { description, ...o }), role: nobody() });
+  const only = (s) => worldModel(s, NOW).islands[0];
+  const cardOf = (s, key = "subagent") => islandCard(s, `role:${key}`, NOW);
+
+  check("t4-title-unnamed", () => {
+    const { chatLine, waitDialog } = vm;
+    for (const [key, label] of [["subagent", "Subagent"], ["general-purpose", "General"], ["claude", "Claude (agente)"], ["default", "Default"], ["worker", "Worker"]]) {
+      const role = nobody(key, label);
+      const s = session([{ ...untyped("u1", "Revisar el login", { activity: "running" }), role }]);
+      // one alone: the sign and the card are called by the title, which the row does not say again
+      eq(only(s).name, "Revisar el login", key);
+      eq(only(s).roleKey, key, "the island keeps its key");
+      eq(cardOf(s, key).title, "Revisar el login", key);
+      eq(cardOf(s, key).agents[0].task, null, key);
+      // without a title it is as before
+      const bare = session([{ ...untyped("u1", null), role }]);
+      eq(only(bare).name, label);
+      eq(cardOf(bare, key).title, label);
+      eq(cardOf(bare, key).agents[0].task, null);
+    }
+    // the chat speaks of it by its title, the corner does not
+    const s = session([untyped("u1", "Revisar el login", { activity: "running", startedAt: NOW - MIN })], { status: "waiting", wait: { reason: "question", since: NOW } });
+    const ev = { sessionId: "s1", seq: 1, atMs: NOW - MIN, kind: "delegated", fromAgentId: "main", toAgentId: "u1", toRole: "subagent" };
+    ok(chatLine(ev, s).text.includes("Revisar el login"), chatLine(ev, s).text);
+    // the event does not say which: a lone candidate can be a later one (the launched one left the view)
+    for (const toAgentId of [null, "gone"]) {
+      const line = chatLine({ ...ev, toAgentId }, s).text;
+      ok(line.includes("Subagent") && !line.includes("Revisar el login"), line);
+    }
+    const back = chatLine({ sessionId: "s1", seq: 2, atMs: NOW, kind: "handback", fromAgentId: "u1", workedMs: MIN }, s);
+    eq(back.speaker, "Revisar el login");
+    ok(back.text.startsWith("Revisar el login: "), back.text);
+    eq(waitDialog(s, { permModeFor: () => ({ kind: "none" }) }).speaker, "Claude", "Main asks");
+    eq(cornerModel(s, null, NOW).activeText, "Subagent 1 m", "the corner block keeps the general name");
+    // two spawned at once and not known which: no title is put on the wrong one
+    const two = session([untyped("u1", "Uno", { startedAt: NOW - MIN }), untyped("u2", "Dos", { startedAt: NOW - MIN })]);
+    const line = chatLine({ ...ev, toAgentId: null }, two).text;
+    ok(line.includes("Subagent") && !/Uno|Dos/.test(line), line);
+    // an unnamed one that launched others is named the same way
+    const chain = session([untyped("u1", "Repartir el trabajo"), tester("t1", { parentId: "u1" })]);
+    eq(testerCard(chain).agentsNote, "Claude · Lo lanzó Repartir el trabajo");
+  });
+
+  check("t4-title-several", () => {
+    const s = session([
+      untyped("u1", "Uno", { startedAt: NOW - 3 * MIN }),
+      untyped("u2", null, { startedAt: NOW - 2 * MIN }),
+      untyped("u3", "Tres", { startedAt: NOW - MIN }),
+    ]);
+    eq(only(s).name, "Subagent x3", "several: the general name and how many");
+    eq(cardOf(s).title, "Subagent x3");
+    eq(cardOf(s).agents.map((a) => a.task).join("|"), "Tres||Uno");
+    // one visible call of several: still not that agent's name
+    const gone = session([untyped("u1", "Uno")], { roleTotals: [rt("subagent", 4, 0, 0)] });
+    eq(only(gone).name, "Subagent x4");
+    eq(cardOf(gone).agents[0].task, "Uno");
+  });
+
+  check("t4-title-named", () => {
+    // a role with a name keeps it on the sign and the chat; in the card each line has its title
+    const s = session([tester("a", { description: "Probar la ficha", startedAt: NOW - MIN }), tester("b", { description: "Probar el cartel", startedAt: NOW - 2 * MIN })]);
+    eq(only(s).name, "Test engineer x2");
+    eq(testerCard(s).agents.map((a) => a.task).join("|"), "Probar la ficha|Probar el cartel");
+    const one = session([tester("a", { description: "Probar la ficha" })]);
+    eq(only(one).name, "Test engineer");
+    eq(testerCard(one).title, "Test engineer");
+    const back = vm.chatLine({ sessionId: "s1", seq: 2, atMs: NOW, kind: "handback", fromAgentId: "a", workedMs: MIN }, one);
+    eq(back.speaker, "Test engineer");
+    const ext = session([{ ...tester("x", { description: "Probar lo suyo" }), role: foreign("otro-plugin", "tester") }]);
+    eq(only(ext).name, "Tester (otro-plugin)");
+    eq(islandCard(ext, "role:otro-plugin:tester", NOW).agents[0].task, "Probar lo suyo");
+    // a title that only says the name again is left out, in any case and spacing
+    for (const same of ["Test engineer", "test-engineer", "  TEST   ENGINEER. ", "test_engineer"]) {
+      eq(testerCard(session([tester("a", { description: same })])).agents[0].task, null, same);
+    }
+    eq(islandCard(session([{ ...tester("x", { description: "tester" }), role: foreign("otro-plugin", "tester") }]), "role:otro-plugin:tester", NOW).agents[0].task, null, "the foreign name");
+    eq(only(session([untyped("u1", "subagent")])).name, "Subagent");
+    // Main has no title, whatever its description says
+    const m = session([]);
+    m.agents[0].description = "SECRET-MAIN";
+    ok(!JSON.stringify([worldModel(m, NOW), islandCard(m, "main", NOW)]).includes("SECRET"), "Main's description");
+  });
+
+  check("t4-title-taken", () => {
+    // as a name it would pass for Main, the tool or a role of ours; in its own line of the card it stays
+    for (const title of ["Main", "claude", "Test engineer", "test-engineer", "Architect", "Code reviewer"]) {
+      const s = session([untyped("u1", title), tester("t1", { parentId: "u1" })]);
+      eq(worldModel(s, NOW).islands.find((i) => i.agentId === "role:subagent").name, "Subagent", title);
+      eq(cardOf(s).title, "Subagent", title);
+      eq(cardOf(s).agents[0].task, title, title);
+      eq(testerCard(s).agentsNote, "Claude · Lo lanzó Subagent", title);
+    }
+  });
+
+  check("t4-title-path", () => {
+    const named = (d) => only(session([untyped("u1", d)])).name;
+    const paths = [
+      String.raw`C:\Users\PRIV-x`, String.raw`Revisar (c:\dev\PRIV-x)`, "Revisar D:/PRIV-x/a.ts", String.raw`Leer \\PRIV-srv\c`, "Leer //PRIV-srv/c",
+      "Revisar /home/PRIV-x/app", "Revisar `/Users/PRIV-x`", "ruta=/c/dev/PRIV-x", "Revisar ~/PRIV-x", "C:\u200b\\PRIV-x",
+      "file:///home/PRIV-x/app", "Revisar:/home/PRIV-x/x", "**/home/PRIV-x/x**", "_/home/PRIV-x/x_", String.raw`\Users\PRIV-x\app`, "cwd:/c/dev/PRIV-x", "Leer $HOME/PRIV-x", String.raw`Leer %USERPROFILE%\PRIV-x`, "/home//PRIV-x",
+      `${"Revisar uno por uno ".repeat(4)}/home/PRIV-x/app`, // the cut must not hide that there was one
+    ];
+    for (const d of paths) {
+      eq(named(d), "Subagent", d);
+      const s = session([tester("a", { description: d })]);
+      eq(testerCard(s).agents[0].task, null, d);
+      ok(!JSON.stringify([worldModel(s, NOW), testerCard(s)]).includes("PRIV"), d);
+    }
+    for (const d of ["Leer y/o escribir", "Revisar src/ui/main.ts", "Probar /compact", "Tramo 2: carteles", "Ver ./a/b", "Medir 3/4/5", "Probar GET /api/users", "Endpoint /api/v1/login", "Migrar rutas /admin/x", "Usar @/components/x", "Unidad C:/ llena", String.raw`Regex \\d+ en el parser`, "Subir un 5%/mes"]) eq(named(d), d);
+  });
+
+  check("t4-title-unsafe", () => {
+    const clean = (d) => only(session([untyped("u1", d)])).name;
+    eq(clean("Revisar\u202e el\u200b\u0007 login\u2066\ufeff"), "Revisar el login");
+    eq(clean("  Revisar\n\nel\tlogin\r\n\u2028ya  "), "Revisar el login ya");
+    eq(clean("A\u{e0041}B\u00adC\u3164D\ufe0f"), "ABCD");
+    eq(clean(`Z${"\u0301".repeat(40)}algo`), `Z${"\u0301".repeat(2)}algo`, "piled-up accents");
+    // nothing left to read is no title
+    for (const empty of ["", "   ", "\u200b\u202e\u0007", "...!!", "\u2800\u2800"]) eq(clean(empty), "Subagent", JSON.stringify(empty));
+    // markup stays text
+    eq(clean("<img src=x onerror=a()>"), "<img src=x onerror=a()>");
+    // a long one is cut to one plate, by character
+    for (const long of ["x".repeat(400), "palabra ".repeat(60), "😀a".repeat(100), `Arreglar (${"y".repeat(90)})`]) {
+      const name = clean(long);
+      ok([...name].length <= 40 && name.includes("…"), name);
+      ok(!/\p{Cs}/u.test(name), "a character cut in two");
+      eq(cardOf(session([untyped("u1", long)])).title, name);
+    }
+  });
+
+  check("t4-model-section", () => {
+    // the newest one, which is the representative, informed no model: the card still says what the sign says
+    const s = session([tester("a", { model: "deepseek-chat", startedAt: NOW - 2 * MIN }), tester("b", { startedAt: NOW - MIN, activity: "running", activitySince: NOW })]);
+    eq(testerCard(s).usedModel, "deepseek-chat");
+    ok(testerCard(s).tokensText.endsWith("\ndeepseek-chat"), testerCard(s).tokensText);
+    const two = session([tester("a", { model: "claude-opus-5-5" }), tester("b", { model: "claude-haiku-4-5" }), tester("c")]);
+    eq(testerCard(two).usedModel, "2 modelos");
+    ok(testerCard(two).tokensText.endsWith("\n2 modelos"), testerCard(two).tokensText);
+    // the same model with and without its date is one
+    eq(testerCard(session([tester("a", { model: "claude-opus-5-5" }), tester("b", { model: "claude-opus-5-5-20261201" })])).usedModel, "claude-opus-5-5");
+    eq(testerCard(session([tester("a"), tester("b", { model: "<synthetic>" })])).usedModel, null);
+  });
+
+  check("t4-role-names", () => {
+    const { roleKeyLabel } = vm;
+    for (const [key, label] of [
+      ["software-engineer", "Engineer"], ["engineer", "Engineer"], ["coder", "Engineer"], ["gaisser-agents:software-engineer", "Engineer"],
+      ["software-test-engineer", "Test engineer"], ["tester", "Test engineer"], ["software-code-reviewer", "Code reviewer"],
+      ["software-security-reviewer", "Security"], ["software-db-engineer", "DB engineer"], ["software-devops", "DevOps"],
+      ["software-docs-writer", "Docs"], ["software-architect", "Architect"], ["software-debugger", "Debugger"],
+      ["general-purpose", "General"], ["Explore", "Explorer"], ["Plan", "Planner"], ["otro:coder", "Coder (otro)"],
+    ]) eq(roleKeyLabel(key), label, key);
+  });
+
+  check("t4-long", () => {
+    const plugin = "p".repeat(64);
+    const role = foreign(plugin, "n".repeat(64));
+    ok(role.label.length >= 130, "the label of the case");
+    const model = "m".repeat(64);
+    const s = session([{ ...tester("a", { model, askedModel: "opus", modelDiffers: true }), role }]);
+    const w = worldModel(s, NOW);
+    const [i] = w.islands;
+    // both parts survive the cut, with the brackets that say it is another plugin's
+    ok(i.name.length <= 40 && /^Nn+…n+ \(p+…p+\)$/.test(i.name), i.name);
+    const sign = i.tokensText.split("\n")[1];
+    ok(sign.length <= 24 + " ≠ pedido".length && sign.includes("…"), sign);
+    s.agents[0].model = model;
+    ok(worldModel(s, NOW).elapsedText.length <= "Claude · ".length + 24 + " · 1 h 0 m".length, "central sign");
+    // the card has room: everything whole
+    const card = islandCard(s, `role:${role.key}`, NOW);
+    eq(card.title, role.label);
+    eq(card.agents[0].model, `Pidió opus, usó ${model}`);
+    // the corner block is a plate too
+    s.agents[1] = { ...s.agents[1], activity: "running" };
+    ok(cornerModel(s, null, NOW).activeText.length <= 28 + " 20 m".length, cornerModel(s, null, NOW).activeText);
+    // a short name leaves its room to the plugin, and the other way round
+    const named = (r) => worldModel(session([{ ...tester("b"), role: r }]), NOW).islands[0].name;
+    eq(named(foreign("otro-plugin", "tester")), "Tester (otro-plugin)");
+    ok(/^Qa \(.{34,35}\)$/.test(named(foreign("q".repeat(64), "qa"))), named(foreign("q".repeat(64), "qa")));
+    ok(named(foreign("qa", "q".repeat(64))).endsWith(" (qa)"), named(foreign("qa", "q".repeat(64))));
   });
 } finally {
   rmSync(dir, { recursive: true, force: true });

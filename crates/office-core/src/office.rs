@@ -14,6 +14,7 @@ use crate::story::{milestone_at, StoryKind, StoryLog, StoryView};
 use crate::tail::{StartAt, TailReader};
 use crate::tasks::{SubStep, TaskBoard};
 use crate::timeline::{self, Timeline};
+use crate::tool::{Informs, ToolView, CLAUDE_ID};
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -38,9 +39,21 @@ const MAX_REJECTED: usize = 1024;
 /// Start of the result Claude Code gives a launch that went to the background.
 const ASYNC_ACK: &str = "Async agent launched";
 
+/// Claude reports everything the app can show.
+fn claude_tool() -> ToolView {
+    use Informs::*;
+    ToolView::new(
+        CLAUDE_ID,
+        "Claude",
+        &[Status, Subagents, Tokens, Model, ContextLimit, Steps, Waits, Story, Skills, AgentDefs, Answers],
+    )
+}
+
 struct SpawnRec {
     owner: String,
     info: SpawnInfo,
+    /// Another agent's transcript has a launch with this id too: it says neither who launched nor what was asked.
+    ambiguous: bool,
 }
 
 struct Sub {
@@ -151,6 +164,8 @@ fn apply_meta(sub: &mut Sub, path: &Path) {
     }
     if let Some(d) = m.spawn_depth {
         sub.tracker.spawn_depth = d.min(255) as u8;
+        // only Main launches at depth 1; deeper ones need the call that launched them
+        sub.tracker.parent_known |= d == 1;
     }
     if m.request_shape.as_deref() == Some("background") {
         sub.bg_shape = true;
@@ -310,10 +325,13 @@ impl Session {
                 let (aid, label) = self.agent_label(agent);
                 let ts = clamp(*ts);
                 if let Some(info) = spawn {
-                    let ty = timeline::strip_plugin(&info.subagent_type);
-                    let ty = if ty.is_empty() { "agent" } else { ty };
+                    // the validated name; another plugin's agent is named whole, so it does not read as one of ours
+                    let ty = match info.subagent_type.as_str() {
+                        "" => "agent".to_string(),
+                        raw => role_for(Some(raw), false).key,
+                    };
                     let sum = if info.description.is_empty() {
-                        ty.to_string()
+                        ty
                     } else {
                         format!("{ty} · {}", info.description)
                     };
@@ -464,11 +482,17 @@ impl Session {
             LineEvent::AgentName(t) if main => self.agent_name = Some(t.clone()),
             LineEvent::LastPrompt(t) if main => self.last_prompt = Some(t.clone()),
             LineEvent::ToolUse { id, spawn: Some(info), ts, .. } => {
-                if self.spawns.len() < MAX_SPAWNS {
-                    self.spawns.insert(
-                        truncate(id, 200),
-                        SpawnRec { owner: agent.to_string(), info: info.clone() },
-                    );
+                let key = truncate(id, 200);
+                let room = self.spawns.len() < MAX_SPAWNS;
+                match self.spawns.get_mut(&key) {
+                    // the same line read again
+                    Some(rec) if rec.owner == agent => rec.info = info.clone(),
+                    Some(rec) => rec.ambiguous = true,
+                    None if room => {
+                        let rec = SpawnRec { owner: agent.to_string(), info: info.clone(), ambiguous: false };
+                        self.spawns.insert(key, rec);
+                    }
+                    None => {}
                 }
                 let ty = if info.subagent_type.is_empty() { None } else { Some(info.subagent_type.as_str()) };
                 self.story.push_tool(
@@ -532,8 +556,16 @@ impl Session {
             let Some(t) = sub.tool_use_id.as_ref() else { continue };
             story.resolve_target(t, id);
             let Some(rec) = spawns.get(t) else { continue };
-            if rec.owner != *id && sub.tracker.parent_id.as_deref() != Some(rec.owner.as_str()) {
-                sub.tracker.parent_id = Some(rec.owner.clone());
+            if rec.ambiguous {
+                sub.tracker.parent_id = Some("main".to_string());
+                sub.tracker.parent_known = false;
+                sub.tracker.asked_model = None;
+            } else if rec.owner != *id {
+                if sub.tracker.parent_id.as_deref() != Some(rec.owner.as_str()) {
+                    sub.tracker.parent_id = Some(rec.owner.clone());
+                }
+                sub.tracker.parent_known = true;
+                sub.tracker.asked_model.clone_from(&rec.info.model);
             }
             if sub.tracker.description.is_none() && !rec.info.description.is_empty() {
                 sub.tracker.description = Some(rec.info.description.clone());
@@ -1078,6 +1110,7 @@ impl Session {
             story_rev: self.story.rev(),
             role_totals: totals.into_values().collect(),
             context: crate::context::context_view(self.main.tokens.context, self.main.model.as_deref()),
+            tool: claude_tool(),
             provider: None,
         };
         (header, agents)

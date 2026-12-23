@@ -10,22 +10,31 @@ pub use limits::{CodexLimits, CodexWindow};
 use crate::context::ContextView;
 use crate::line::ParseStats;
 use crate::model::{
-    Activity, AgentView, RoleTotal, SessionProvider, SessionSource, SessionStatus, SessionView,
-    Snapshot, Tokens, WaitInfo, WaitReason,
+    Activity, AgentView, RoleInfo, RoleTotal, SessionProvider, SessionSource, SessionStatus,
+    SessionView, Snapshot, Tokens, WaitInfo, WaitReason,
 };
-use crate::roles::{catalog, is_retired, role_for, team_order};
+use crate::roles::{
+    catalog, is_foreign, is_retired, outside_role, role_for, team_order, title_case, unlisted,
+};
 use crate::tail::MAX_LINE;
+use crate::tool::{model_differs, Informs, ToolView};
 use crate::Config;
-use line::{Event, Identity, Record, Tool};
+use line::{Event, Identity, Record, SpawnAsk, Tool};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File, Metadata, OpenOptions, ReadDir};
 use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-/// The UUID of a `codex:<uuid>` session id, or nothing for any other id.
-pub fn session_uuid(id: &str) -> Option<&str> {
-    id.strip_prefix("codex:").filter(|uuid| line::uuid(uuid))
+/// Id of the tool, the prefix of its session ids.
+pub const TOOL_ID: &str = "codex";
+
+/// Task names a thread remembers to join its subagents with the call that launched them.
+const MAX_SPAWN_ASKS: usize = 2048;
+
+fn tool() -> ToolView {
+    use Informs::*;
+    ToolView::new(TOOL_ID, "Codex", &[Status, Subagents, Tokens, Model])
 }
 
 /// Path-free diagnostics for a Codex scan.
@@ -505,6 +514,9 @@ struct Thread {
     last_ended: Option<i64>,
     finished: Option<i64>,
     notices: HashMap<String, ChildNotice>,
+    /// By task name, the call of `spawn_agent` that used it and the model it asked for; nothing once two calls used
+    /// the name. The model writes task names: they join threads in memory and are never shown nor logged.
+    spawn_asks: HashMap<String, Option<(String, Option<String>)>>,
 }
 
 impl Thread {
@@ -534,7 +546,35 @@ impl Thread {
             last_ended: None,
             finished: None,
             notices: HashMap::new(),
+            spawn_asks: HashMap::new(),
         }
+    }
+
+    fn record_spawn(&mut self, call: &str, ask: &SpawnAsk) {
+        let room = self.spawn_asks.len() < MAX_SPAWN_ASKS;
+        match self.spawn_asks.get_mut(&ask.task) {
+            Some(seen) => {
+                if seen.as_ref().is_some_and(|(first, _)| first != call) {
+                    *seen = None;
+                }
+            }
+            None if room => {
+                let asked = Some((call.to_owned(), ask.model.clone()));
+                self.spawn_asks.insert(ask.task.clone(), asked);
+            }
+            None => {}
+        }
+    }
+
+    /// The model this thread asked for when it launched `child`: only when the task name of the child names one
+    /// call and one child. `named` counts the children of this thread by task name.
+    fn asked_model(&self, child: &Thread, named: &HashMap<&str, usize>) -> Option<String> {
+        let task = child.identity.task.as_deref()?;
+        // with a partial history there may be a second call that was never seen
+        if self.history_partial || named.get(task) != Some(&1) {
+            return None;
+        }
+        self.spawn_asks.get(task)?.as_ref()?.1.clone()
     }
 
     fn accepts(&self, record: &Record) -> bool {
@@ -628,8 +668,12 @@ impl Thread {
                 };
                 self.set_activity(activity, None, at);
             }
-            Event::Call { id, turn, tool } if self.is_turn(turn.as_deref(), at) => {
-                if self.calls_seen.contains(id) {
+            Event::Call { id, turn, tool, spawn } => {
+                // a launch counts even outside a turn: missing it would make a repeated task name look unique
+                if let Some(ask) = spawn {
+                    self.record_spawn(id, ask);
+                }
+                if !self.is_turn(turn.as_deref(), at) || self.calls_seen.contains(id) {
                     return;
                 }
                 if !can_remember {
@@ -655,7 +699,7 @@ impl Thread {
                 }
                 self.record_child_notice(id.clone(), turn.clone(), *started, at);
             }
-            Event::Model { name, .. } => self.set_model(Some(name.clone()), at),
+            Event::Model { name, .. } => self.set_model(name, at),
             Event::Usage {
                 typed,
                 total,
@@ -672,8 +716,8 @@ impl Thread {
                 if matches!(update, UsageUpdate::Invalid) {
                     return;
                 }
-                if *typed {
-                    self.set_model(model.clone(), at);
+                if let (true, Some(name)) = (*typed, model) {
+                    self.set_model(name, at);
                 }
                 if let Some(value) = context {
                     if self.compacted_at.map_or(true, |boundary| at >= boundary)
@@ -744,12 +788,11 @@ impl Thread {
         );
     }
 
-    fn set_model(&mut self, model: Option<String>, at: i64) {
+    /// `None` is a reported model that cannot be shown: the previous one is no longer true.
+    fn set_model(&mut self, model: &Option<String>, at: i64) {
         if at >= self.model_at {
-            if let Some(model) = model {
-                self.model = Some(model);
-                self.model_at = at;
-            }
+            self.model.clone_from(model);
+            self.model_at = at;
         }
     }
 
@@ -786,7 +829,10 @@ impl Thread {
             ..ledger.total.unwrap_or_default()
         };
         let main = depth == 0;
-        let role = self.identity.role.as_deref();
+        let role = match &self.identity.role {
+            Some(role) if !main => role.clone(),
+            _ => role_for(None, main),
+        };
         AgentView {
             id: if main {
                 "main".into()
@@ -798,8 +844,8 @@ impl Thread {
                 .parent
                 .as_deref()
                 .map(|parent| if parent == root { "main" } else { parent }.to_owned()),
-            role: role_for(role, main),
-            description: None,
+            role,
+            description: self.identity.task.as_deref().filter(|_| !main).and_then(task_title),
             activity: self.activity,
             tool_name: self.tool_name.map(str::to_owned),
             target: None,
@@ -808,6 +854,11 @@ impl Thread {
             last_activity_at: self.last,
             tokens,
             model: self.model.clone(),
+            model_via: self.identity.model_via.clone(),
+            // set by `session`, which has the thread that launched it
+            asked_model: None,
+            model_differs: false,
+            parent_known: true,
             spawn_depth: depth,
             counted_tenths: tokens.counted_tenths(),
             skills: Vec::new(),
@@ -815,7 +866,24 @@ impl Thread {
     }
 }
 
-fn safe_role(role: &str) -> Option<String> {
+/// The name the session gave to the work of a subagent, to be read: `fix_tests` is «Fix tests». The model wrote it, so
+/// only a plain name counts: not an id, nor a path written with dashes (`C--Users-…`).
+fn task_title(task: &str) -> Option<String> {
+    let plain = task.len() <= 40
+        && !task.contains("--")
+        && task.split(['_', '-']).all(|word| word.len() <= 20)
+        && !line::uuid(task)
+        && task.bytes().any(|b| b.is_ascii_alphabetic())
+        && task.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'));
+    let text = task.replace(['_', '-'], " ");
+    let text = text.trim();
+    let first = text.chars().next().filter(|_| plain)?;
+    Some(first.to_ascii_uppercase().to_string() + &text[1..])
+}
+
+/// The role a subagent reports: one of ours when the catalog knows it, and otherwise its own name if it is a plain
+/// one. Another plugin's name is never read as ours.
+fn safe_role(role: &str) -> Option<RoleInfo> {
     static ROOMS: OnceLock<HashSet<String>> = OnceLock::new();
     let rooms = ROOMS.get_or_init(|| {
         catalog()
@@ -825,13 +893,30 @@ fn safe_role(role: &str) -> Option<String> {
             .filter(|key| !key.ends_with("-other"))
             .collect()
     });
-    let name = role.rsplit(':').next()?.replace('_', "-");
+    let plain = |name: &str| {
+        (1..=64).contains(&name.len())
+            && name.bytes().any(|b| b.is_ascii_alphanumeric())
+            && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    };
+    let name = role.rsplit(':').next()?;
+    if !plain(name) {
+        return None;
+    }
+    if is_foreign(role) {
+        let found = role_for(Some(role), false);
+        return found.plugin.is_some().then_some(found);
+    }
+    let ours = name.replace('_', "-");
     let known_alias = matches!(
-        name.as_str(),
+        ours.as_str(),
         "architect" | "coder" | "engineer" | "tester" | "Explore" | "Plan"
     );
     // a retired agent has no room, but old installs still run it
-    (known_alias || rooms.contains(&name) || is_retired(&name)).then_some(name)
+    Some(if known_alias || rooms.contains(&ours) || is_retired(&ours) {
+        role_for(Some(&ours), false)
+    } else {
+        unlisted(outside_role(name, title_case(name), None), role.contains(':'))
+    })
 }
 
 fn assemble<'a>(
@@ -869,13 +954,22 @@ fn session(
     let mut agents = vec![root.view(0, &root.identity.id)];
     let mut queue = vec![(root, 0u8)];
     while let Some((parent, depth)) = queue.pop() {
-        for &thread in children
+        let siblings = children
             .get(parent.identity.id.as_str())
-            .into_iter()
-            .flatten()
-        {
+            .map_or(&[][..], Vec::as_slice);
+        let mut named = HashMap::new();
+        for task in siblings.iter().filter_map(|s| s.identity.task.as_deref()) {
+            *named.entry(task).or_insert(0usize) += 1;
+        }
+        for &thread in siblings {
             let depth = depth.saturating_add(1);
             let mut agent = thread.view(depth, &root.identity.id);
+            agent.asked_model = parent.asked_model(thread, &named);
+            agent.model_differs = agent
+                .asked_model
+                .as_deref()
+                .zip(agent.model.as_deref())
+                .is_some_and(|(asked, used)| model_differs(asked, used));
             if let Some(notice) = parent.notices.get(&thread.identity.id) {
                 if let Some(activity) = thread.reconciled_activity(notice) {
                     agent.activity = activity;
@@ -934,7 +1028,7 @@ fn session(
         active_teams.push("general".into());
     }
     SessionView {
-        id: format!("codex:{}", root.identity.id),
+        id: format!("{TOOL_ID}:{}", root.identity.id),
         title: "Codex".into(),
         display_name: None,
         project: root
@@ -949,6 +1043,7 @@ fn session(
         wait_detail: None,
         wait_tool_use_id: None,
         source: SessionSource::Mtime,
+        tool: tool(),
         provider: Some(SessionProvider::Codex),
         started_at: root.started,
         last_activity_at,
@@ -1069,6 +1164,54 @@ mod tests {
         assert_eq!(threads.len(), 1);
         assert!(threads.contains_key(survivor));
         assert_eq!(stats, ReadStats::default());
+    }
+
+    #[test]
+    fn a_partial_history_names_no_asked_model() {
+        let parent = "11111111-1111-4111-8111-111111111111";
+        let child = "22222222-2222-4222-8222-222222222222";
+        let spawn = serde_json::json!({"subagent":{"thread_spawn":{"parent_thread_id":parent,"agent_path":"/root/uno"}}});
+        let line = |kind: &str, payload: serde_json::Value| {
+            serde_json::json!({"timestamp":"2026-12-01T11:00:00Z","type":kind,"payload":payload}).to_string()
+        };
+        let read = |id: &str, limit: usize, lines: &[String]| {
+            let mut rollout = Rollout::new(limit);
+            for l in lines {
+                rollout.apply_line(id, l.as_bytes(), i64::MAX, &mut ParseStats::default());
+            }
+            rollout.primary.unwrap().thread
+        };
+        let call = |call: &str, task: &str| {
+            let arguments = serde_json::json!({"task_name":task,"model":"gpt-6.2-sol"}).to_string();
+            line("response_item", serde_json::json!({"type":"function_call","name":"spawn_agent","call_id":call,"arguments":arguments}))
+        };
+        let lines = [
+            line("session_meta", serde_json::json!({"id":parent})),
+            line("event_msg", serde_json::json!({"type":"task_started","turn_id":"t"})),
+            call("c1", "uno"),
+            call("c2", "dos"),
+            // the one that no longer fits: it could have been a second «uno»
+            call("c3", "tres"),
+        ];
+        let one = read(child, usize::MAX, &[line("session_meta", serde_json::json!({"id":child,"source":spawn}))]);
+        let named = HashMap::from([("uno", 1)]);
+        let asked = |limit| read(parent, limit, &lines).asked_model(&one, &named);
+        assert_eq!(asked(usize::MAX).as_deref(), Some("gpt-6.2-sol"));
+        assert_eq!(asked(3), None);
+    }
+
+    #[test]
+    fn a_subagent_says_the_name_of_its_work_only_if_it_is_a_plain_one() {
+        let shown = [("arreglar_tests", "Arreglar tests"), ("fase-2b", "Fase 2b"), ("_x_", "X")];
+        for (task, title) in shown {
+            assert_eq!(task_title(task).as_deref(), Some(title), "{task}");
+        }
+        let long = "arreglar_".repeat(5);
+        let id = "a2222222-2222-4222-8222-222222222222";
+        let key = "k".repeat(21);
+        for task in ["", "___", "123", "con espacio", "C:\\Users", "a.b", "ñandú", "a\nb", "C--Users-x-dev", id, &key, &long] {
+            assert_eq!(task_title(task), None, "{task}");
+        }
     }
 
     #[test]

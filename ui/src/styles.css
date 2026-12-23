@@ -373,6 +373,7 @@ body:has(.voxel-canvas) #dash {
   grid-column: 2;
   color: var(--text-2);
   font-size: 11px;
+  white-space: pre-line; /* the model goes on a line of its own (view-models.ts), so it is never split */
 }
 
 .voxel-label-mark {
@@ -773,7 +774,7 @@ body:has(.voxel-canvas) dialog.odialog .oactions::before {
 .voxel-card__meta,
 .voxel-card__text,
 .voxel-card__note { margin: 0; }
-.voxel-card__meta { color: var(--text-2); font-size: var(--fs-label); }
+.voxel-card__meta { color: var(--text-2); font-size: var(--fs-label); white-space: pre-line; }
 .voxel-card__note { color: var(--text-2); font-size: var(--fs-label); }
 
 .voxel-card__sec { display: grid; gap: var(--space-1); border-top: var(--hair) solid var(--line-strong); padding-top: var(--space-2); }
@@ -782,6 +783,20 @@ body:has(.voxel-canvas) dialog.odialog .oactions::before {
 .voxel-card__skills { display: flex; flex-wrap: wrap; gap: var(--space-1); }
 .voxel-card__skill { padding: 0 6px; border: 1px solid var(--line); color: var(--text); font-size: var(--fs-label); }
 .voxel-card__none { color: var(--text-2); }
+
+/* The agents of a role: its title over time, state and model and, when it is not the common one, who launched it (ADR 0040). */
+.voxel-card__agents { display: grid; gap: var(--space-1); margin: 0; padding: 0; list-style: none; }
+.voxel-card__agent { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 6px; font-size: var(--fs-label); }
+.voxel-card__agent-title,
+.voxel-card__launcher { display: block; }
+.voxel-card__agent-title { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--text); }
+.voxel-card__agent-line { display: flex; flex-wrap: wrap; column-gap: var(--space-3); }
+.voxel-card__agent-head { color: var(--text-2); }
+/* its own state, whatever the mark of the card's head is */
+.voxel-card__agent[data-mark="wait"] .voxel-card__mark { color: var(--voxel-wait); }
+.voxel-card__agent[data-mark="work"] .voxel-card__mark { color: var(--accent-strong); }
+.voxel-card__agent[data-mark="done"] .voxel-card__mark { color: var(--text); }
+.voxel-card__warn { color: var(--ctx-warn); }
 
 .voxel-card__summary { color: var(--text); cursor: pointer; }
 .voxel-card__prompt {

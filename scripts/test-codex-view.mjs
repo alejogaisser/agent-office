@@ -5,7 +5,8 @@
 //
 //   node scripts/test-codex-view.mjs [case,case]        (or `npm run test:codex-view [case,case]` from ui/)
 //
-// Cases: b2.switch, b2.badge, b2.card, b2.actions, b2.edges, b2.layout, b2.low, b2.hush, b2.rest, b2.cost (run it on a quiet machine).
+// Cases: b2.switch, b2.badge, b2.card, b2.actions, b2.edges, b2.layout, b2.low, b2.hush, b2.rest, b2.cost (run it on a quiet
+// machine), tool.unknown (ADR 0039: a tool nobody knows and a session without one).
 // Output: `CHECK <name> ok` or `FAIL <name>: <why>`; exit 1 if any fails. `b2.layout` writes PNGs to target/qa-b2/ (or
 // TEST_CODEX_OUT). Port: TEST_CODEX_PORT (default 5173); it reuses a vite that answers there or starts one and stops
 // it on exit. Playwright comes from ui/ or from NODE_PATH.
@@ -87,6 +88,9 @@ const expect = (cond, why) => { if (!cond) throw new Check(why); };
 const CX = "codex:00000000-0000-4000-8000-000000000001";
 const CX_PAUSED = "codex:00000000-0000-4000-8000-000000000002";
 const CX_UUID = /00000000-0000-4000-8000/;
+// `tool` as the contract has it (ADR 0039)
+const CODEX = { id: "codex", label: "Codex", informs: ["status", "subagents", "tokens", "model"] };
+const CLAUDE = { id: "claude", label: "Claude", informs: ["status", "model", "subagents", "tokens", "contextLimit", "steps", "waits", "story", "skills", "agentDefs", "answers"] };
 const CODEX_AGENTS = "main,role:content-writer,role:software-engineer,role:subagent";
 
 const stats = (page) => page.evaluate(() => window.__aoScene.stats());
@@ -108,7 +112,7 @@ async function header(page, over = {}) {
   const now = await page.evaluate(() => Date.now());
   return {
     id: CX, title: "SECRET-CODEX-TITLE", displayName: null, project: "islas", cwd: "", gitBranch: null, status: "working",
-    wait: null, waitDetail: null, source: "mtime", provider: "codex", startedAt: now - 60_000, lastActivityAt: now - 80_000,
+    wait: null, waitDetail: null, source: "mtime", tool: CODEX, startedAt: now - 60_000, lastActivityAt: now - 80_000,
     agents: [], archivedDone: 0, activeTeams: [], storyRev: 0, countedTenths: 420_000,
     context: { usedTokens: 84_000, limitTokens: null, percent: null, level: null }, ...over,
   };
@@ -184,10 +188,17 @@ const readable = (page) => page.evaluate(() => [
   document.body.textContent,
   ...[...document.querySelectorAll("[title], [aria-label]")].flatMap((e) => [e.getAttribute("title"), e.getAttribute("aria-label")]),
 ].join("\n"));
+/** The titles of the fixture's Codex subagents (fixture.ts): signs, chat and card only. */
+const AGENT_TITLES = ["Revisar el importador", "Escribir la guía", "Buscar la fuga de memoria"];
 async function privacy(page, where) {
   const text = await readable(page);
   expect(!text.includes("SECRET"), `${where}: un texto secreto en pantalla`);
   expect(!CX_UUID.test(text), `${where}: un uuid en pantalla`);
+  const outside = await page.evaluate(() => [
+    ...[...document.querySelectorAll(".voxel-corner, #edges, .voxel-sessions, .voxel-slot, .voxel-paused")].map((e) => e.outerHTML),
+    ...[...document.querySelectorAll("[title], [aria-label]")].filter((e) => !e.closest(".voxel-label")).flatMap((e) => [e.getAttribute("title"), e.getAttribute("aria-label")]),
+  ].join("\n"));
+  expect(!AGENT_TITLES.some((t) => outside.includes(t)), `${where}: el título de un agente fuera del cartel, el chat o la ficha`);
 }
 
 const badges = (page) => page.evaluate(() => [...document.querySelectorAll(".voxel-edge:not(.voxel-edge--more)")].map((b) => {
@@ -325,6 +336,10 @@ const cases = {
         expect(s.texts[0] === what && s.texts[1] === model, `${id}: ${JSON.stringify(s)}`);
         expect(s.skills === "Codex no informa skills" && !s.prompt, `${id}: ${JSON.stringify(s)}`);
         expect(id !== "main" || s.title === "Codex", `título de Main: ${s.title}`);
+        // the unnamed one is called by its title; the Engineer keeps its name and says its title in the row
+        const task = await page.evaluate(() => document.querySelector(".voxel-card__agent-title")?.textContent ?? null);
+        if (id === "role:subagent") expect(s.title === "Buscar la fuga de memoria" && task === null, `${id}: ${s.title} / ${task}`);
+        if (id === "role:software-engineer") expect(s.title === "Engineer" && task === "Revisar el importador", `${id}: ${s.title} / ${task}`);
         const text = await cardText(page);
         expect(!/Claude Code|plugin|Ver prompt/i.test(text), `${id}: ${text}`);
         notes.push(`${id}: ${s.title}`);
@@ -571,6 +586,109 @@ const cases = {
       return `frames +${d} en 30 s`;
     } finally { await context.close(); }
   },
+  /** AC5 and AC8: the corner, the arrow, «Pausa», the central island, the card and the history say its label, never another. */
+  async "tool.unknown"(browser) {
+    fs.mkdirSync(OUT, { recursive: true });
+    const notes = [];
+    const agent = (id, key, label, model) => ({
+      id, parentId: id === "main" ? null : "main", role: { key, label, color: "", team: null, room: id === "main" ? "boss" : key },
+      description: null, activity: "writing", toolName: null, target: null, activitySince: T0, startedAt: T0, lastActivityAt: T0,
+      tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, context: 0, partial: false }, model, spawnDepth: id === "main" ? 0 : 1,
+    });
+    for (const size of [[1280, 800], [900, 600]]) {
+      for (const [id, tool, label, state] of [
+        ["opencode:qa", { id: "opencode", label: "OpenCode", informs: ["subagents", "model"] }, "OpenCode", "sin dato de estado"],
+        ["fx-sin-tool", undefined, "Herramienta sin identificar", "trabajando"],
+      ]) {
+        const { context, page, errors } = await open(browser, { size });
+        try {
+          const where = `${size.join("x")} ${label}`;
+          const shot = (name) => page.screenshot({ path: path.join(OUT, `tool-${tool?.id ?? "sin"}-${name}-${size.join("x")}.png`), animations: "disabled" });
+          const says = (text, what) => {
+            expect(text !== null && !/Claude|Codex/.test(text), `${where}, ${what}: «${text}»`);
+          };
+          const head = (over) => header(page, { id, tool, project: "otra-ia", storyRev: undefined, context: null, ...over });
+          await emit(page, {
+            sessionsUpserted: [await head()],
+            agentsUpserted: [[id, agent("main", "main", "Main", "deepseek-chat")], [id, agent("s1", "explore", "Explore", "qwen3:8b")]],
+          });
+          await page.clock.runFor(500);
+
+          const arrow = (await badges(page)).find((b) => b.id === id);
+          expect(arrow?.text === label && arrow.aria.endsWith(` · ${label}`), `${where}: flecha ${JSON.stringify(arrow)}`);
+          says(arrow.aria, "aria de la flecha");
+          expect(arrow.aria.includes(`: ${state} · `), `${where}: estado «${arrow.aria}»`);
+          await shot("flecha");
+          const boxes = await page.evaluate(() => [...document.querySelectorAll(".voxel-edge__tool")].filter((t) => {
+            const r = t.getBoundingClientRect(), o = t.closest("button").getBoundingClientRect();
+            return !r.width || r.left < o.left || r.right > o.right || r.bottom > o.bottom || o.left < 0 || o.right > innerWidth;
+          }).map((t) => t.textContent));
+          expect(!boxes.length, `${where}: distintivos fuera de su flecha: ${boxes}`);
+
+          await goArrow(page, id);
+          const line = await corner(page);
+          expect(line.startsWith(`${label} · `), `${where}: esquina «${line}»`);
+          const lines = await page.evaluate(() => [...document.querySelectorAll(".voxel-corner > :not([hidden])")].map((e) => e.textContent));
+          says(await page.evaluate(() => [document.querySelector(".voxel-corner__session"), document.querySelector(".voxel-corner__session").nextElementSibling]
+            .map((e) => e.textContent).join(" | ")), "esquina");
+          // without tokens the line is left out; nothing is filled in
+          expect(lines.some((t) => /tokens/.test(t)) === (tool === undefined), `${where}: esquina ${JSON.stringify(lines)}`);
+          expect((await mainName(page)) === label, `${where}: isla central ${await mainName(page)}`);
+          const signs = await page.evaluate(() => [...document.querySelectorAll(".voxel-label")].map((e) => e.getAttribute("aria-label")));
+          says(signs.join(" | "), "carteles");
+          if (tool) expect(signs.length > 0 && signs.every((t) => !/trabajando|En ejecución|Escribiendo/i.test(t)), `${where}: carteles ${signs}`);
+
+          const fetches = await page.evaluate(() => window.__aoCard.fetches());
+          for (const [island, model] of [["main", "deepseek-chat en uso"], ["role:explore", "qwen3:8b en uso"]]) {
+            await page.evaluate((i) => window.__aoCard.open(i), island);
+            await page.clock.runFor(500);
+            const text = await cardText(page);
+            says(text, `ficha de ${island}`);
+            expect(text.includes(model), `${where}: ficha de ${island} sin el modelo: ${text}`);
+            if (island === "main") expect((await page.evaluate(() => document.querySelector(".voxel-card__title").textContent)) === label, `${where}: título ${text}`);
+            if (tool) expect(text.includes(`${label} no informa skills`) && text.includes("sin dato de tokens"), `${where}: ${text}`);
+            if (tool && island !== "main") expect(text.includes(`${label} no trae la definición de sus agentes.`), `${where}: ${text}`);
+            await shot(`ficha-${island === "main" ? "main" : "agente"}`);
+            await closeCard(page);
+          }
+          if (tool) expect((await page.evaluate(() => window.__aoCard.fetches())) === fetches, `${where}: pidió una definición`);
+
+          await click(page, "#voxel-history-toggle");
+          const history = await page.evaluate(() => document.querySelector(".voxel-history:not([hidden])")?.textContent ?? null);
+          says(history, "historial");
+          if (tool) expect(history.includes(`${label} no informa historial`), `${where}: historial «${history}»`);
+          await shot("historial");
+          await click(page, "#voxel-history-toggle");
+
+          await emit(page, { sessionsUpserted: [await head({ status: "waiting", wait: { reason: "finished", since: T0 } })] });
+          await page.clock.runFor(500);
+          await click(page, '[data-fid="voxel-pause"]');
+          const meta = await page.evaluate((i) => document.querySelector(`[data-fid="voxel-paused-select:${i}"] small`)?.textContent ?? null, id);
+          expect(meta?.startsWith(`${label} · en pausa`), `${where}: «Pausa» «${meta}»`);
+          says(meta, "«Pausa»");
+          await shot("pausa");
+
+          // a tool that informs waits but does not answer from the app: the question, without buttons
+          if (tool) {
+            const waits = { ...tool, informs: ["status", "waits"] };
+            const waitDetail = { kind: "questions", questions: [{ question: "¿Sigo?", header: null, multiSelect: false, options: [{ label: "Sí", description: null }] }] };
+            await emit(page, { sessionsUpserted: [await head({ tool: waits, status: "waiting", wait: { reason: "question", since: T0 + 1 }, waitDetail })] });
+            await page.clock.runFor(1000);
+            const dialog = await page.evaluate(() => {
+              const d = document.querySelector(".voxel-dialog--wait");
+              return d && { text: d.textContent, buttons: [...d.querySelectorAll("button")].map((b) => b.textContent) };
+            });
+            expect(dialog?.text.includes("¿Sigo?") && !/Claude|Solo lectura/.test(dialog.text), `${where}: diálogo ${JSON.stringify(dialog)}`);
+            expect(!dialog.buttons.some((b) => /Claude|Aprobar|Rechazar|Sí/.test(b)), `${where}: botones ${dialog.buttons}`);
+            await shot("espera");
+          }
+          expect(!errors.length, errors.join("; "));
+          notes.push(where);
+        } finally { await context.close(); }
+      }
+    }
+    return notes.join(", ");
+  },
   /** Real clock: 6 sessions, a Claude one and a Codex one with the same agents, 3 alternated runs of 100 deltas. */
   async "b2.cost"(browser) {
     const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 });
@@ -580,7 +698,7 @@ const cases = {
       await ready(page);
       await sleep(AFTER_SCRIPT);
       const costCx = "codex:00000000-0000-4000-8000-000000000009";
-      const roles = [["main", "main", "Main", null], ["a1", "software-engineer", "Coder", "software"], ["a2", "content-writer", "Writer", "content"], ["a3", "subagent", "Subagente", null]];
+      const roles = [["main", "main", "Main", null], ["a1", "software-engineer", "Engineer", "software"], ["a2", "content-writer", "Writer", "content"], ["a3", "subagent", "Subagent", null]];
       const agent = ([id, k, label, team], activity, tenths) => ({
         id, parentId: id === "main" ? null : "main", role: { key: k, label, color: "", team, room: id === "main" ? "boss" : k },
         description: null, activity, toolName: null, target: null, activitySince: Date.now(), startedAt: Date.now() - 60_000,
@@ -590,7 +708,7 @@ const cases = {
       await emit(page, { sessionsRemoved: ["fx-extra-1", "fx-extra-2"] });
       const sessions = {};
       for (const [tool, id] of [["claude", "fx-cost"], ["codex", costCx]]) {
-        sessions[tool] = await header(page, { id, project: `costo-${tool}`, provider: tool === "codex" ? "codex" : undefined, startedAt: Date.now() + 3_600_000 });
+        sessions[tool] = await header(page, { id, project: `costo-${tool}`, tool: tool === "codex" ? CODEX : CLAUDE, startedAt: Date.now() + 3_600_000 });
         await emit(page, { sessionsUpserted: [sessions[tool]], agentsUpserted: roles.map((r) => [id, agent(r, "writing", 1000)]) });
       }
       const max = { claude: 0, codex: 0 };

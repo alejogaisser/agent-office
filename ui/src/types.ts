@@ -45,6 +45,14 @@ export interface AgentView {
   lastActivityAt: number;
   tokens: Tokens;
   model: string | null;
+  /** ADR 0039: who serves the model (`openai`, `ollama`), if the source says it. */
+  modelVia?: string;
+  /** ADR 0040: the model named by the call that launched the agent; absent if it named none. */
+  askedModel?: string;
+  /** ADR 0040: present (true) only if `askedModel` and `model` really differ. */
+  modelDiffers?: boolean;
+  /** ADR 0040: present (false) only if nothing says who launched it; `parentId` is «main» all the same. */
+  parentKnown?: boolean;
   spawnDepth: number;
   /** Counted tokens in tenths (5-hour formula): (input + cacheWrite + output) * 10 + cacheRead. */
   countedTenths?: number;
@@ -124,6 +132,27 @@ export interface RoleTotal {
   skills?: string[];
 }
 
+/** What a tool can inform (the contract's table); what is missing from `informs` is said or left out, never filled. */
+export type Capability =
+  | "status"
+  | "model"
+  | "subagents"
+  | "tokens"
+  | "contextLimit"
+  | "steps"
+  | "waits"
+  | "story"
+  | "skills"
+  | "agentDefs"
+  | "answers";
+
+/** Who runs and stores a session (ADR 0039). `informs` may bring words this version does not know. */
+export interface ToolInfo {
+  id: string;
+  label: string;
+  informs: string[];
+}
+
 export interface SessionView {
   id: string;
   title: string;
@@ -138,7 +167,8 @@ export interface SessionView {
   /** S13: `tool_use_id` of the oldest pending question (the hook's id); absent otherwise. */
   waitToolUseId?: string;
   source: "registry" | "mtime";
-  provider?: "claude" | "codex";
+  /** ADR 0039: the only thing the UI asks about the tool (session-presentation.ts). */
+  tool?: ToolInfo;
   startedAt: number;
   lastActivityAt: number;
   agents: AgentView[];

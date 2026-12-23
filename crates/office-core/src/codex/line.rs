@@ -1,9 +1,11 @@
 //! Decode only structural metadata from a Codex rollout.
 use super::limits::{self, CodexLimits, RawLimits};
 use crate::line::parse_ts;
-use crate::model::{Activity, Tokens};
+use crate::model::{Activity, RoleInfo, Tokens};
+use crate::tool::{clean_model, clean_model_via};
 use serde::de::{value::MapAccessDeserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
+use std::marker::PhantomData;
 
 #[derive(Deserialize)]
 struct Header<'a> {
@@ -26,18 +28,48 @@ struct Source {
     subagent: Option<Subagent>,
 }
 
-fn source<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Source>, D::Error> {
-    struct SourceVisitor;
+/// A value read only when it has the expected shape. Any other one is skipped without building it.
+trait Loose: Sized {
+    fn text(_: &str) -> Option<Self> {
+        None
+    }
 
-    impl<'de> Visitor<'de> for SourceVisitor {
-        type Value = Option<Source>;
+    fn object<'de, M: MapAccess<'de>>(mut map: M) -> Result<Option<Self>, M::Error> {
+        while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+        Ok(None)
+    }
+}
+
+impl Loose for String {
+    fn text(value: &str) -> Option<Self> {
+        Some(value.to_owned())
+    }
+}
+
+impl Loose for Source {
+    fn object<'de, M: MapAccess<'de>>(map: M) -> Result<Option<Self>, M::Error> {
+        Self::deserialize(MapAccessDeserializer::new(map)).map(Some)
+    }
+}
+
+impl Loose for RawLimits {
+    fn object<'de, M: MapAccess<'de>>(map: M) -> Result<Option<Self>, M::Error> {
+        Self::deserialize(MapAccessDeserializer::new(map)).map(Some)
+    }
+}
+
+fn loose<'de, D: Deserializer<'de>, T: Loose>(d: D) -> Result<Option<T>, D::Error> {
+    struct LooseVisitor<T>(PhantomData<T>);
+
+    impl<'de, T: Loose> Visitor<'de> for LooseVisitor<T> {
+        type Value = Option<T>;
 
         fn expecting(&self, fmt: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            fmt.write_str("a session origin")
+            fmt.write_str("any value")
         }
 
-        fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<Self::Value, E> {
-            Ok(None)
+        fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
+            Ok(T::text(value))
         }
 
         fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
@@ -66,11 +98,11 @@ fn source<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Source>, D::Error> {
         }
 
         fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<Self::Value, M::Error> {
-            Source::deserialize(MapAccessDeserializer::new(map)).map(Some)
+            T::object(map)
         }
     }
 
-    d.deserialize_any(SourceVisitor)
+    d.deserialize_any(LooseVisitor(PhantomData))
 }
 
 #[derive(Deserialize)]
@@ -83,6 +115,44 @@ struct Subagent {
 struct Spawn {
     parent_thread_id: String,
     agent_role: Option<String>,
+    #[serde(default, deserialize_with = "loose")]
+    agent_path: Option<String>,
+}
+
+/// The arguments of `spawn_agent`, a JSON text. Read only for that call; the message of the task is skipped.
+#[derive(Deserialize)]
+struct SpawnCall {
+    #[serde(default, deserialize_with = "loose")]
+    arguments: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct SpawnArgs {
+    #[serde(default, deserialize_with = "loose")]
+    task_name: Option<String>,
+    #[serde(default, deserialize_with = "loose")]
+    model: Option<String>,
+}
+
+/// What a launch says about its subagent. No `Debug`: the task name is text the model wrote.
+pub(super) struct SpawnAsk {
+    pub task: String,
+    pub model: Option<String>,
+}
+
+const MAX_TASK_NAME: usize = 200;
+
+fn task_name(name: &str) -> Option<String> {
+    (1..=MAX_TASK_NAME).contains(&name.len()).then(|| name.to_owned())
+}
+
+fn spawn_ask(bytes: &[u8]) -> Option<SpawnAsk> {
+    let call: SpawnCall = payload(bytes).ok()?;
+    let args: SpawnArgs = serde_json::from_str(&call.arguments?).ok()?;
+    Some(SpawnAsk {
+        task: task_name(&args.task_name?)?,
+        model: args.model.as_deref().and_then(clean_model),
+    })
 }
 
 #[derive(Deserialize)]
@@ -91,15 +161,19 @@ struct Meta {
     parent_thread_id: Option<String>,
     forked_from_id: Option<String>,
     agent_role: Option<String>,
-    #[serde(default, deserialize_with = "source")]
+    #[serde(default, deserialize_with = "loose")]
     source: Option<Source>,
     subagent_history_start_ordinal: Option<u64>,
 }
 
-/// Read apart from `Meta`: an unexpected `cwd` must not invalidate the header.
-#[derive(Deserialize)]
-struct Folder {
-    cwd: String,
+/// Read apart from `Meta`: an unexpected shape here must not invalidate the header.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Extras {
+    #[serde(deserialize_with = "loose")]
+    cwd: Option<String>,
+    #[serde(deserialize_with = "loose")]
+    model_provider: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -297,7 +371,8 @@ struct UsageEvent {
 
 #[derive(Deserialize)]
 struct LimitsEvent {
-    rate_limits: Option<serde_json::Value>,
+    #[serde(default, deserialize_with = "loose")]
+    rate_limits: Option<RawLimits>,
 }
 
 #[derive(Deserialize)]
@@ -334,9 +409,13 @@ pub(super) struct Identity {
     pub needs_attribution: bool,
     pub forked: bool,
     pub history_start: Option<u64>,
-    pub role: Option<String>,
+    pub role: Option<RoleInfo>,
+    /// End of `agent_path`: the task name its parent launched it with. Only joins the two, in memory.
+    pub task: Option<String>,
     /// Name of the working folder; the path itself is never kept.
     pub project: Option<String>,
+    /// Who serves the model, as the header says.
+    pub model_via: Option<String>,
 }
 
 pub(super) struct Record {
@@ -351,7 +430,8 @@ pub(super) struct Record {
 pub(super) enum Event {
     Identity(Identity),
     Model {
-        name: String,
+        /// Nothing when the reported name is not a valid one.
+        name: Option<String>,
         turn: Option<String>,
     },
     Start(String),
@@ -363,6 +443,8 @@ pub(super) enum Event {
         id: String,
         turn: Option<String>,
         tool: Tool,
+        /// Only for `spawn_agent`.
+        spawn: Option<SpawnAsk>,
     },
     Output {
         id: String,
@@ -378,7 +460,8 @@ pub(super) enum Event {
         total: Option<Tokens>,
         invalid_total: bool,
         context: Option<u64>,
-        model: Option<String>,
+        /// The outer `None`: the record names no model.
+        model: Option<Option<String>>,
     },
     Compacted {
         turn: Option<String>,
@@ -484,23 +567,6 @@ fn opaque(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
-fn model(value: String) -> Option<String> {
-    let known = ["gpt-", "codex-", "o1", "o3", "o4"]
-        .into_iter()
-        .any(|prefix| {
-            (value == prefix && !prefix.ends_with('-'))
-                || value.strip_prefix(prefix).is_some_and(|suffix| {
-                    !suffix.is_empty() && (prefix.ends_with('-') || suffix.starts_with('-'))
-                })
-        });
-    (known
-        && value.len() <= 80
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'.')))
-    .then_some(value)
-}
-
 fn payload<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, ()> {
     serde_json::from_slice::<Payload<T>>(bytes)
         .map(|value| value.payload)
@@ -522,6 +588,7 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Option<Record>, ()> {
             }
             let mut parent = None;
             let mut role = None;
+            let mut task = None;
             let mut inconsistent = false;
             if let Some(Source {
                 subagent: Some(sub),
@@ -538,10 +605,16 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Option<Record>, ()> {
                         .or(meta.agent_role)
                         .as_deref()
                         .and_then(super::safe_role);
+                    task = spawn
+                        .agent_path
+                        .as_deref()
+                        .and_then(|path| path.rsplit('/').next())
+                        .and_then(task_name);
                 } else {
                     inconsistent = sub.other.is_some();
                 }
             }
+            let extras: Extras = payload(bytes).unwrap_or_default();
             Some(Event::Identity(Identity {
                 id: meta.id,
                 needs_attribution: parent.is_some() || meta.forked_from_id.is_some(),
@@ -550,16 +623,16 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Option<Record>, ()> {
                 inconsistent,
                 history_start: meta.subagent_history_start_ordinal,
                 role,
-                project: payload::<Folder>(bytes)
-                    .ok()
-                    .and_then(|folder| super::project::project_leaf(&folder.cwd)),
+                task,
+                project: extras.cwd.as_deref().and_then(super::project::project_leaf),
+                model_via: extras.model_provider.as_deref().and_then(clean_model_via),
             }))
         }
         "turn_context" => {
             let fields: TurnContext = payload(bytes)?;
             owner = fields.thread_id;
-            fields.model.and_then(model).map(|name| Event::Model {
-                name,
+            fields.model.map(|name| Event::Model {
+                name: clean_model(&name),
                 turn: fields.turn_id.filter(|id| opaque(id)),
             })
         }
@@ -623,7 +696,7 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Option<Record>, ()> {
                 true,
                 usage.thread_token_usage,
                 usage.usage,
-                usage.model.and_then(model),
+                usage.model.map(|name| clean_model(&name)),
             ))
         }
         "response_item" => {
@@ -636,6 +709,9 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Option<Record>, ()> {
                     id,
                     turn,
                     tool: Tool::from_name(fields.name.as_deref()),
+                    spawn: (fields.name.as_deref() == Some("spawn_agent"))
+                        .then(|| spawn_ask(bytes))
+                        .flatten(),
                 }),
                 ToolKind::FunctionCallOutput | ToolKind::CustomToolCallOutput => {
                     id.map(|id| Event::Output { id, turn })
@@ -667,8 +743,7 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Option<Record>, ()> {
 /// A second, separate read: an unexpected shape is no sample, never a malformed line.
 fn rate_limits(bytes: &[u8], at: i64) -> Option<CodexLimits> {
     let event: LimitsEvent = payload(bytes).ok()?;
-    let raw = event.rate_limits.filter(serde_json::Value::is_object)?;
-    let sample = limits::sample(&RawLimits::deserialize(raw).ok()?, at);
+    let sample = limits::sample(&event.rate_limits?, at);
     (sample != CodexLimits::default()).then_some(sample)
 }
 
@@ -681,7 +756,7 @@ fn usage_event(
     typed: bool,
     totals: Option<Usage>,
     context: Option<Usage>,
-    model: Option<String>,
+    model: Option<Option<String>>,
 ) -> Event {
     let total = totals.as_ref().and_then(Usage::total);
     Event::Usage {
