@@ -13,7 +13,7 @@
 // project.names, project.hidden, project.resize, project.tall, project.full (ADR 0038, `&proyecto=`), perm.first, perm.params,
 // perm.focus (what is approved was in sight; the last two leave PNGs in TEST_CARD_OUT, if it is given), perm.touch, perm.random (
 // the same by finger, and with random orders of events: TEST_CARD_SEEDS=1,2,3 picks them), perm.shift, perm.resize, perm.blur, perm.same,
-// perm.lines (buttons that move by themselves, another window on top, one request that changes its state, and what does not fit in sight;
+// perm.lines, perm.moves (buttons that move by themselves, another window on top, one request that changes its state, and what does not fit in sight;
 // `project.full` uses the GPU and writes its PNGs to target/qa-t9/, or TEST_CARD_OUT). TEST_CARD_GPU=1: GPU in every case.
 // Output: `CHECK <name> ok` or `FAIL <name>: <why>`; exit 1 if any fails.
 // Port: TEST_CARD_PORT (default 5173); it reuses a vite that answers there or starts one and stops it on exit. Playwright is resolved with
@@ -1729,6 +1729,17 @@ Object.assign(cases, {
           await settle(press);
         },
         tab: async () => { await page.keyboard.press("Tab"); await look(); },
+        // another window on top; when it leaves, its event may not come
+        blur: async () => {
+          const on = !(await page.evaluate(() => document.hasFocus()));
+          await page.evaluate(([v, heard]) => {
+            Object.defineProperty(document, "hasFocus", { configurable: true, value: () => v });
+            if (heard) window.dispatchEvent(new Event(v ? "focus" : "blur"));
+          }, [on, !on || pick([true, false])]);
+          await look();
+        },
+        resize: async () => { await page.setViewportSize(pick([{ width: 1280, height: 800 }, { width: 900, height: 600 }, { width: 640, height: 600 }])); await look(); },
+        detail: async () => { await page.evaluate(() => document.querySelector(".voxel-dialog--wait [data-fid^='detail:']")?.click()); await look(); },
         focus: () => (layer ? undefined : page.evaluate(() => document.querySelector(".voxel-dialog--wait [data-fid^='perm-approve:']")?.focus())),
         wait: () => wait(pick([16, 100, 400, 690, 720, 3000])),
       };
@@ -1754,10 +1765,12 @@ Object.assign(cases, {
         await wait(1000);
         await ops.minimize();
         await wait(800);
-        if (!(await page.evaluate(() => document.hasFocus()))) {
-          await click(0); // it only gives the focus back
-          await wait(800);
-        }
+        await page.evaluate(() => { Object.defineProperty(document, "hasFocus", { configurable: true, value: () => true }); });
+        await wait(100);
+        await click(0); // without the event of the focus, or with buttons that have just moved, this one may only wake it up
+        await wait(800);
+        if (!holds.length) await ops.replace();
+        await wait(800);
         const sent = before;
         await click(0);
         if (before !== sent + 1) fail("al final no se pudo contestar");
@@ -1941,6 +1954,61 @@ Object.assign(cases, {
         expect(!errors.length, errors.join("; "));
       } finally { await context.close(); }
     }
+  },
+  async "perm.moves"(browser) {
+    // one already read, whatever moves its buttons: where another button was, a click never approves; and it can be answered after
+    const under = (page) => page.evaluate(() => {
+      const r = document.querySelector(".voxel-dialog--wait").getBoundingClientRect(), out = {};
+      for (let y = Math.ceil(r.top) + 2; y < r.bottom - 2; y += 4) for (let x = Math.ceil(r.left) + 2; x < r.right - 14; x += 8) {
+        out[`${x},${y}`] = document.elementFromPoint(x, y)?.closest(".voxel-dialog--wait button")?.textContent ?? "";
+      }
+      return out;
+    });
+    const detail = (page) => page.evaluate(() => document.querySelector("[data-fid^='detail:']")?.click());
+    const letters = (css) => (page) => page.evaluate((c) => {
+      document.getElementById("letters")?.remove();
+      document.head.append(Object.assign(document.createElement("style"), { id: "letters", textContent: c }));
+    }, css);
+    const size = (w, h) => (page, [width, height]) => page.setViewportSize({ width: width + w, height: height + h });
+    const STEPS = {
+      "llega otro": (page) => page.evaluate(() => window.__aoHold("fx-flechas", "p2", "echo dos")), "se va": (page) => page.evaluate(() => window.__aoHolds(["p1"])),
+      "ver detalle": detail, "ocultar detalle": detail,
+      // a font that comes late
+      "otra letra": letters(".voxel-dialog--wait, .voxel-dialog--wait * { font-family: serif !important; letter-spacing: 1px; }"), "la de antes": letters(""),
+      "más alta": size(0, 60), "alto de antes": size(0, 0), "más ancha": size(40, 0), "ancho de antes": size(0, 0),
+    };
+    let moves = 0;
+    for (const at of [[900, 600], [640, 600]]) for (const command of ["npm test", "echo 1\necho 2\necho 3\necho 4"]) {
+      const { context, page, errors } = await projectPage(browser, "lista", { size: at });
+      const sent = async () => (await sentOf(page, "control_decide")).length;
+      try {
+        await openStill(page);
+        await page.evaluate((c) => window.__aoHold("fx-flechas", "p1", c), command);
+        for (const bottom of [true, false]) for (const [name, go] of Object.entries(STEPS)) {
+          await page.evaluate((b) => { const d = document.querySelector(".voxel-dialog--wait"); d.scrollTop = b ? d.scrollHeight : 0; }, bottom);
+          await sleep(60); // the scroll and the sizes are of the browser, not of the clock
+          await page.clock.runFor(1000);
+          const was = await under(page);
+          await go(page, at);
+          await sleep(120);
+          const is = await under(page);
+          const bad = Object.keys(was).filter((k) => was[k] && was[k] !== is[k] && is[k] === "Aprobar");
+          if (!bad.length) continue;
+          moves++;
+          const spot = bad[bad.length >> 1];
+          await page.mouse.click(...spot.split(",").map(Number));
+          await page.clock.runFor(50);
+          expect((await sent()) === 0, `${at.join("x")} ${name}: donde estaba «${was[spot]}», un clic aprobó`);
+        }
+        await page.clock.runFor(1000);
+        await page.locator("[data-fid^='perm-approve:']").click();
+        await page.clock.runFor(50);
+        expect((await sent()) === 1, `${at.join("x")}: después no se pudo contestar`);
+        expect(!errors.length, errors.join("; "));
+      } finally { await context.close(); }
+    }
+    expect(moves > 0, "ningún botón se corrió: el caso no prueba nada");
+    return `${moves} corrimientos`;
   },
   async "project.names"(browser) {
     // AC60: two sessions of the main checkout are two rows that read apart, at both sizes, also in the tooltip
