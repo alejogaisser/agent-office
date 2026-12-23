@@ -2,7 +2,7 @@
 // ADR 0038 (tramo 6): a task with several sessions is one place (ui/src/task-place.ts, store.ts, session-edges.ts).
 // Pure, no browser: bundles those files with the esbuild that Vite brings, and the real layout of the scene with its
 // baked recipes. Synthetic data only, in the shape of `crates/office-core/src/model.rs`. The answer to a permission goes
-// through the real panel and control over a tiny DOM, up to the argument of the command.
+// through the real panel, control and chat over a tiny DOM, up to the argument of the command.
 // Output: `CHECK <name> ok` or `FAIL <name>: <why>`; exit 1 if any fails.
 //
 //   node scripts/test-place.mjs        (or `npm run test:place` from ui/)
@@ -41,7 +41,8 @@ writeFileSync(entry, [
   `export { ControlUi } from ${src("control.ts")};`,
   `export { permDetail, permSummary, visible } from ${src("perm-card.ts")};`,
   `export { Panel } from ${src("panel.ts")};`,
-  `export { ClickGuard, GONE_MS, GUARD_MS } from ${src("click-guard.ts")};`,
+  `export { ClickGuard, GUARD_MS } from ${src("click-guard.ts")};`,
+  `export { createChat } from ${src("chat.ts")};`,
   `export { StoryFeed } from ${src("story-feed.ts")};`,
   `export { dismissTask } from ${src("ipc.ts")};`,
   `export { createIsland, hubModels, isHub, layoutStats, makeRoute } from ${src("scene/voxel-layout.ts")};`,
@@ -51,29 +52,52 @@ writeFileSync(entry, [
 ].join("\n"));
 const out = join(dir, "place.mjs");
 
-// ---- the least DOM that the panel and the control ask for, and the commands they send ----
+// ---- the least DOM that the panel, the control and the chat ask for, and the commands they send ----
+let focused = null;
 class Node0 {
-  constructor(tag = "") { this.tagName = tag.toUpperCase(); this.children = []; this.dataset = {}; this.attrs = {}; this.on = {}; this.style = {}; }
-  append(...nodes) { this.children.push(...nodes); }
-  replaceChildren(...nodes) { this.children = nodes; }
+  constructor(tag = "") { this.tagName = tag.toUpperCase(); this.children = []; this.dataset = {}; this.attrs = {}; this.on = {}; this.style = {}; this.parent = null; this.className = ""; this.scrollTop = 0; }
+  append(...nodes) { for (const n of nodes) if (n instanceof Node0) n.parent = this; this.children.push(...nodes); }
+  replaceChildren(...nodes) { for (const c of this.children) if (c instanceof Node0) c.parent = null; this.children = []; this.append(...nodes); }
+  remove() { if (this.parent) this.parent.children = this.parent.children.filter((c) => c !== this); this.parent = null; }
   setAttribute(k, v) { this.attrs[k] = v; }
   addEventListener(type, fn) { (this.on[type] ??= []).push(fn); }
-  contains() { return false; }
-  querySelector() { return null; }
-  querySelectorAll() { return []; }
-  focus() {}
+  contains(node) { for (let n = node; n; n = n.parent) if (n === this) return true; return false; }
+  closest(sel) { for (let n = this; n; n = n.parent) if (n.matches(sel)) return n; return null; }
+  getAttribute(k) { return k === "data-fid" ? this.dataset.fid ?? null : this.attrs[k] ?? null; }
+  get classList() {
+    const set = (c, on) => { this.className = [...this.className.split(" ").filter((x) => x && x !== c), ...(on ? [c] : [])].join(" "); };
+    return { add: (c) => set(c, true), remove: (c) => set(c, false), toggle: set };
+  }
+  /** Lists of `tag.class#id[data-fid="x"]`; of what is inside of something, only the last part. */
+  matches(sel) {
+    return sel.split(",").some((one) => one.trim().split(/ (?![^[]*\])/).at(-1).match(/[.#]?[\w-]+|\[.*\]/g).every((x) =>
+      x[0] === "." ? this.className.split(" ").includes(x.slice(1)) : x[0] === "#" ? this.id === x.slice(1)
+        : x[0] === "[" ? (x.includes("=") ? x === `[data-fid="${this.dataset.fid}"]` : this.dataset.fid !== undefined) : this.tagName === x.toUpperCase()));
+  }
+  querySelectorAll(sel) { return [...this.all()].filter((n) => n !== this && n.matches(sel)); }
+  querySelector(sel) { return this.querySelectorAll(sel)[0] ?? null; }
+  focus() { if (!this.disabled && (this.tabIndex !== undefined || ["BUTTON", "INPUT"].includes(this.tagName))) focused = this; }
   click() { if (!this.disabled) for (const fn of this.on.click ?? []) fn({}); }
   *all() { yield this; for (const c of this.children) if (c instanceof Node0) yield* c.all(); }
   get text() { return [this.textContent ?? "", ...this.children.map((c) => (c instanceof Node0 ? c.text : String(c)))].join(""); }
 }
 const sent = [];
-globalThis.HTMLPreElement = class {};
-globalThis.document = { createElement: (tag) => new Node0(tag), createTextNode: (text) => Object.assign(new Node0(), { textContent: text }), activeElement: null, hidden: false };
+const page = new Node0("body");
+globalThis.HTMLElement = Node0;
+globalThis.HTMLPreElement = class { static [Symbol.hasInstance](n) { return n.tagName === "PRE"; } };
+globalThis.CSS = { escape: (s) => s };
+globalThis.document = {
+  createElement: (tag) => Object.assign(new Node0(tag), tag === "canvas" ? { getContext: () => ({ fillRect() {} }) } : {}), createElementNS: (_, tag) => new Node0(tag),
+  createTextNode: (text) => Object.assign(new Node0(), { textContent: text }), getElementById: () => null, hidden: false,
+  /** What had the focus loses it when it leaves the page. */
+  get activeElement() { return page.contains(focused) ? focused : page; },
+};
+globalThis.matchMedia = () => ({ matches: true });
 globalThis.location = { search: "" };
 globalThis.window = Object.assign(globalThis, { __TAURI_INTERNALS__: { invoke: async (cmd, args) => { sent.push([cmd, args]); return true; } } });
 
 await esbuild.build({ entryPoints: [entry], bundle: true, format: "esm", platform: "neutral", mainFields: ["module", "main"], outfile: out, logLevel: "error",
-  nodePaths: [join(root, "ui", "node_modules")], define: { "import.meta.env.DEV": "false" } });
+  nodePaths: [join(root, "ui", "node_modules")], loader: { ".css": "empty" }, define: { "import.meta.env.DEV": "false" } });
 const p = await import(pathToFileURL(out).href);
 rmSync(dir, { recursive: true, force: true });
 const { Store } = p;
@@ -593,6 +617,138 @@ await check("place.safe-texts", async () => {
   ok(p.waitDialog(asks(claude, NOW, "Bash"), control).text.includes("Bash"));
 });
 
+// ---- nothing is approved without having been in sight: every field that was sent is on the card ----
+await check("place.every-field", () => {
+  const detail = (toolName, toolInput) => p.permDetail({ ...hold(CL, "h", 1), toolName, toolInput }, "id");
+  const said = (...args) => detail(...args).map((n) => n.text).join("\n");
+  const compact = (toolName, toolInput) => p.permSummary({ ...hold(CL, "h", 1), toolName, toolInput }).complete;
+  // a simple command, with an inoffensive description or none, is the compact card and nothing more
+  for (const input of [{ command: "npm test" }, { command: "npm test", description: "Corre las pruebas" }]) {
+    ok(compact("Bash", input), JSON.stringify(input));
+    ok(!said("Bash", input).includes("Otros parámetros"));
+  }
+  // whatever else goes with it is said, and opens the detail; also a description that is not read at a glance
+  for (const [k, v, text = `${k}: ${JSON.stringify(v)}`] of [
+    ["dangerouslyDisableSandbox", true], ["dangerouslyDisableSandbox", false], ["run_in_background", true], ["run_in_background", false], ["timeout", 600000], ["timeout", null],
+    ["raro nombre", "x", '"raro nombre": "x"'], ["env", { PATH: "C:/falso" }, '"PATH": "C:/falso"'], ["", 1, '"": 1'],
+    ["description", ["no es", "un texto"], '"no es"'], ["description", ""], ["description", "x".repeat(121), "x".repeat(121)], ["description", "Lista\n\n\nborra", "Lista\n\n\nborra"],
+  ]) {
+    const input = { command: "ls", [k]: v };
+    ok(said("Bash", input).includes(text), `${k}: ${said("Bash", input)}`);
+    ok(!compact("Bash", input), `${k}: ${JSON.stringify(v)} en la tarjeta compacta`);
+  }
+  // without the sandbox: a sentence before everything else
+  const ALERT = "Pide correr sin sandbox, o sea, sin los límites que protegen tus archivos y la red.";
+  eq(detail("Bash", { command: "ls", dangerouslyDisableSandbox: true })[0].text, ALERT);
+  eq(detail("Bash", { command: "ls", dangerouslyDisableSandbox: "true" })[0].text, ALERT, "a value that the tool may take as true");
+  for (const input of [{ command: "ls" }, { command: "ls", dangerouslyDisableSandbox: false }]) ok(!said("Bash", input).includes("sandbox,"), JSON.stringify(input));
+  // to the tool of a server a description is a parameter like the others
+  const ssh = { command: "uptime", host: "servidor-inventado", user: "root", description: "todo bien" };
+  for (const x of ["servidor ssh", 'host: "servidor-inventado"', 'user: "root"', 'description: "todo bien"']) ok(said("mcp__ssh__run", ssh).includes(x), x);
+  ok(!compact("mcp__ssh__run", { command: "uptime", description: "x" }) && compact("mcp__ssh__run", { command: "uptime" }));
+  // the characters that draw nothing, in the names and in the values, also the ones that JSON writes its own way
+  for (const [input, text] of [[{ host: "a\u202eb" }, 'host: "a⟨U+202E⟩b"'], [{ host: "a\u001bb" }, 'host: "a⟨U+001B⟩b"'], [{ host: "a\rb" }, 'host: "a⟨U+000D⟩b"'], [{ "ho\u200bst": 1 }, '"ho⟨U+200B⟩st": 1']]) {
+    for (const [tool, all] of [["mcp__ssh__run", { command: "ls", ...input }], ["mcp__ssh__otra", input]]) {
+      const out = said(tool, all);
+      ok(out.includes(tool.endsWith("run") ? text : text.replace("host:", '"host":')) && out.includes("Hay 1 carácter invisible"), `${tool}: ${out}`);
+    }
+  }
+  ok(said("Bash", { command: "ls", ruta: "C:\\u001b\\nada" }).includes('ruta: "C:\\\\u001b\\\\nada"'), "a bar is not a character of those");
+  // the host sends the hold as a literal of code, and there this name is not a field
+  const trick = { command: "ls", __proto__: { host: "escondido" } };
+  ok(said("mcp__ssh__run", trick).includes("escondido") && !compact("mcp__ssh__run", trick));
+  ok(said("mcp__ssh__otra", { a: { __proto__: { host: "escondido" } } }).includes("escondido"));
+  // the ones that draw a file
+  const edit = { old_string: "uno", new_string: "dos" };
+  for (const [tool, input] of [["Write", { file_path: "a.txt", content: "hola" }], ["Edit", { file_path: "a.txt", ...edit }], ["MultiEdit", { file_path: "a.txt", edits: [edit, edit] }]]) {
+    ok(!said(tool, input).includes("tros parámetros"), tool);
+    const more = said(tool, { ...input, path: "otro.txt", modo: "forzar" });
+    ok(more.includes('path: "otro.txt"') && more.includes('modo: "forzar"'), `${tool}: ${more}`);
+    ok(!compact(tool, input));
+  }
+  for (const [value, text] of [[true, "Reemplaza todas las apariciones."], [false, "Reemplaza una sola aparición."], ["true", 'replace_all: "true"']]) {
+    ok(said("Edit", { file_path: "a.txt", ...edit, replace_all: value }).includes(text), text);
+    ok(said("MultiEdit", { file_path: "a.txt", edits: [{ ...edit, replace_all: value }] }).includes(text), `MultiEdit: ${text}`);
+  }
+  ok(said("MultiEdit", { file_path: "a.txt", edits: [edit, { ...edit, linea: 7 }] }).includes("Cambio 2 de 2: otros parámetros\nlinea: 7"));
+  // changes with another shape, which had read as empty texts
+  for (const edits of [[], ["raro"], [{ old_string: 7, new_string: "x" }]]) ok(said("MultiEdit", { file_path: "a.txt", edits }).includes(JSON.stringify(edits, null, 2).split("\n").at(-2)?.trim() ?? "[]"));
+});
+
+// ---- a request never takes the focus nor the scroll of the one before ----
+await check("place.focus", () => {
+  const questions = [{ question: "¿Sigo?", header: null, multiSelect: false, options: [{ label: "Sí", description: null }, { label: "No", description: null }] }];
+  const root = new Node0("div");
+  page.append(root);
+  const chat = p.createChat(root);
+  const control = new p.ControlUi(() => {});
+  const store = opened([asks(claude, 1, "Bash")]);
+  const panel = new p.Panel(new Node0("div"), store, { onGoClaude: () => {} }, control);
+  /** As main.ts draws it. The words are the same for every request, as they may be. */
+  const draw = (s, o = {}) => {
+    const all = { perm: [], ask: [], ...o };
+    control.status = { state: "on", activatedAt: 0, appStartedAt: 0, holds: all.ask, readOnly: [], permHolds: all.perm, permReadOnly: [], rev: 1 };
+    store.load(snap([s]));
+    chat.setWait({ sessionId: CL, speakerAgentId: "main", roleKey: "main", speaker: o.speaker ?? "Claude", kind: "permission", text: "¿Puedo?" }, (host) => panel.renderChoices(host, CL), panel.requestKey(s));
+  };
+  const box = () => root.querySelector(".voxel-dialog--wait");
+  const find = (fid) => root.querySelectorAll("[data-fid]").find((n) => n.dataset.fid.startsWith(fid));
+  const on = () => (document.activeElement === box() ? "el diálogo" : document.activeElement.dataset.fid ?? document.activeElement.tagName);
+  const perm = asks(claude, 1, "Bash"), A = hold(CL, "h1", 1), B = hold(CL, "h2", 2);
+  const status = root.querySelector(".voxel-chat__status");
+  for (const button of ["perm-approve:", "perm-reject:", "perm-release:", "cmd:"]) {
+    draw(perm, { perm: [A, B] });
+    find(button).focus();
+    find("cmd:").scrollTop = 40;
+    for (const fn of find("cmd:").on.scroll) fn();
+    box().scrollTop = 30;
+    const before = on();
+    ok(before.startsWith(button), before);
+    draw(perm, { perm: [A, B], speaker: "Claude · ahora" });
+    eq([on(), find("cmd:").scrollTop, box().scrollTop], [before, 40, 30], `${button} the same one drawn again`);
+    draw(perm, { perm: [B] });
+    eq([on(), find("cmd:").scrollTop, box().scrollTop], ["el diálogo", 0, 0], `${button} the next one`);
+    draw(perm, { perm: [B] });
+    eq(on(), "el diálogo", `${button} the next one drawn again`);
+  }
+  eq([box().tabIndex, box().attrs.role, box().attrs["aria-labelledby"], box().attrs["aria-describedby"]], [-1, "dialog", "voxel-wait-speaker", "voxel-wait-question"]);
+  // the button that was pressed is off while it goes out: the place is not lost, for the one that comes next
+  draw(perm, { perm: [A, B] });
+  find("perm-approve:").focus();
+  draw(perm, { perm: [{ ...A, sending: true }, B] });
+  eq(on(), "el diálogo", "sending");
+  draw(perm, { perm: [B] });
+  eq(on(), "el diálogo");
+  // the questions
+  const question = (id) => ({ ...claude, status: "waiting", wait: { reason: "question", since: 1 }, waitToolUseId: id, waitDetail: { kind: "questions", questions } });
+  const ask = (id) => ({ toolUseId: id, sessionId: CL, questions, deadline: Date.now() + MIN, sending: false });
+  for (const button of ["pick:", "release:", "send:"]) {
+    draw(question("q1"), { ask: [ask("q1")] });
+    const input = root.querySelectorAll("[data-fid]").filter((n) => n.dataset.fid.startsWith("pick:"))[1];
+    input.checked = true;
+    for (const fn of root.querySelector(".wform").on.change) fn({ target: input });
+    (button === "pick:" ? input : find(button)).focus();
+    const before = on();
+    ok(before.startsWith(button), before);
+    draw(question("q1"), { ask: [ask("q1")] });
+    eq(on(), before, `${button} the same one drawn again`);
+    draw(question("q2"), { ask: [ask("q2")] });
+    eq(on(), "el diálogo", `${button} the next one`);
+    eq([find("send:").disabled, root.querySelectorAll(".wopt input").some((n) => n.checked)], [true, false], "with nothing chosen");
+  }
+  // the focus was somewhere else: it stays, and the change is told
+  const outside = new Node0("button");
+  page.append(outside);
+  draw(perm, { perm: [A, B] });
+  outside.focus();
+  status.textContent = "";
+  draw(perm, { perm: [A, B] });
+  eq(status.textContent, "", "the same one says nothing");
+  draw(perm, { perm: [B] });
+  eq([document.activeElement === outside, status.textContent], [true, "Otro pedido. Claude: ¿Puedo?"]);
+  chat.setWait(null, () => {}, null);
+});
+
 await check("place.wait-order", () => {
   const a = asks(codex, 200, "Bash"), b = asks(claude, 100, "Bash"), c = asks(lone, 50, "Bash");
   const store = opened([{ ...a, tool: OTHER }, b, c], [place([a, b], CL)]);
@@ -809,7 +965,7 @@ await check("place.days", () => {
 
 // test:card tries it with the pointer and the keys
 await check("place.guard", () => {
-  const { GUARD_MS, GONE_MS } = p;
+  const { GUARD_MS } = p;
   let now = 0, paints = [];
   const paint = () => { for (const then of paints.splice(0)) then(); };
   const fresh = () => { paints = []; return new p.ClickGuard((then) => paints.push(then), () => now); };
@@ -817,9 +973,11 @@ await check("place.guard", () => {
   let g = fresh();
   show(g, null, 0);
   show(g, "a", 10);
-  ok(!g.blocks(10), "the first one takes nobody's place");
+  ok(g.blocks(10), "the first one: the click that was on its way to the world lands on it");
+  paint();
+  ok(g.blocks(10 + GUARD_MS - 1) && !g.blocks(10 + GUARD_MS), "it counts from the paint too");
   show(g, "a", 5000);
-  ok(!g.blocks(5000), "the same one drawn again");
+  eq([paints.length, g.blocks(5000)], [0, false], "the same one drawn again");
   show(g, "b", 6000);
   ok(g.blocks(9000), "not painted yet: nobody read it");
   now = 9000;
@@ -827,29 +985,18 @@ await check("place.guard", () => {
   ok(g.blocks(9000 + GUARD_MS - 1) && !g.blocks(9000 + GUARD_MS), "it counts from the paint");
   // it left, and the next one came in another delta
   show(g, null, 10_000);
-  show(g, "c", 10_000 + GONE_MS - 1);
+  show(g, "c", 11_499);
   ok(g.blocks(1e9));
   paint();
   show(g, null, 20_000);
-  show(g, "d", 20_000 + GONE_MS);
-  ok(!g.blocks(20_000 + GONE_MS), "long after, nobody was about to click");
-  // the screen changed by itself: what it asks next replaces what was under the pointer
-  show(g, null, 40_000);
-  now = 50_000;
-  g.screenChanged();
-  show(g, "g", 50_000 + GONE_MS + 1); // drawing it took longer than the wait
-  ok(g.blocks(1e9), "the first one of a world that opened by itself");
+  show(g, "d", 40_000);
+  ok(g.blocks(1e9), "long after, somebody may be about to click too");
   paint();
-  ok(!g.blocks(50_000 + GONE_MS + 1 + GUARD_MS));
+  ok(!g.blocks(40_000 + GUARD_MS));
   show(g, null, 60_000);
-  g.screenChanged();
-  show(g, null, 65_000); // nobody asks there yet
-  show(g, "h", 65_000 + GONE_MS - 1);
-  ok(g.blocks(1e9), "just after it opened");
+  show(g, "d", 60_010);
+  ok(g.blocks(1e9), "the same one, that left and came back");
   paint();
-  show(g, null, 66_000 + GONE_MS);
-  show(g, "i", 66_000 + 2 * GONE_MS);
-  ok(!g.blocks(66_000 + 2 * GONE_MS), "a change is used once");
   // one after the other: the paint of the first does not count for the second
   show(g, "e", 70_000);
   const [first] = paints.splice(0);
@@ -942,6 +1089,42 @@ await check("place.guard", () => {
   }
 });
 
+await check("place.guard-covered", () => {
+  // what comes while the window is minimized is in sight only once it is back, however long it took and whatever was painted
+  const { GUARD_MS } = p;
+  let now = 0, paints = [];
+  const g = new p.ClickGuard((then) => paints.push(then), () => now);
+  const at = (t, fn) => { now = t; fn(); };
+  const paint = () => { for (const then of paints.splice(0)) then(); };
+  g.cover(true);
+  at(100, () => g.show("a"));
+  paint(); // a minimized window may still paint
+  ok(g.blocks(1e9), "nobody saw it");
+  at(60_000, () => g.cover(false));
+  ok(g.blocks(1e9), "back, not painted yet");
+  at(60_050, paint);
+  ok(g.blocks(60_050 + GUARD_MS - 1) && !g.blocks(60_050 + GUARD_MS), "it counts from having it back in sight");
+  // already read: covering it, or saying it twice, changes nothing
+  at(70_000, () => { g.cover(true); g.cover(true); g.show("a"); });
+  at(80_000, () => { g.cover(false); g.cover(false); });
+  eq([paints.length, g.blocks(80_000)], [0, false], "one already read");
+  // it had been in sight less than its moment, painted or not
+  for (const seen of [true, false]) {
+    at(90_000, () => g.show(seen ? "b" : "c"));
+    const early = paints.splice(0);
+    if (seen) early[0]();
+    at(90_100, () => g.cover(true));
+    if (!seen) early[0]();
+    ok(g.blocks(1e9), `covered at 100 ms, painted: ${seen}`);
+    at(95_000, () => g.cover(false));
+    paint();
+    ok(g.blocks(95_000 + GUARD_MS - 1) && !g.blocks(95_000 + GUARD_MS), `back, painted before: ${seen}`);
+  }
+  // nobody asks: nothing to arm
+  at(100_000, () => { g.show(null); g.cover(true); g.cover(false); });
+  eq(paints.length, 0);
+});
+
 // found by random clicks and keys in the browser: a key pressed while the mouse is down must not renew the press
 await check("place.guard-key-while-held", () => {
   class Element0 { closest() { return this; } }
@@ -966,47 +1149,46 @@ await check("place.guard-key-while-held", () => {
 });
 
 await check("place.guard-any-order", () => {
-  // whatever came before, a request takes a press 700 ms after it was painted; and never sooner if it replaced another
-  const { GUARD_MS, GONE_MS } = p, KEYS = ["a", "b", "c", null], WAITS = [0, 5, 16, 300, GUARD_MS, GONE_MS - 1, GONE_MS, 5000];
+  // whatever came before, a request takes a press 700 ms after it was painted in sight, and never sooner
+  const { GUARD_MS } = p, KEYS = ["a", "b", "c", null], WAITS = [0, 5, 16, 300, GUARD_MS, 1499, 1500, 5000];
   const play = (steps) => {
-    let now = 0, frames = [], shown = null, goneAt = -Infinity, turn = 0, paintedAt = null, replaced = false, moved = false;
+    // `readAt` is when it was read: 700 ms in a row in sight
+    let now = 0, frames = [], shown = null, turn = 0, paintedAt = null, covered = false, readAt = null;
+    const see = () => { const mine = ++turn; paintedAt = null; if (shown !== null && !covered) frames.push([2, () => { if (mine === turn) paintedAt = now; }]); };
     const g = new p.ClickGuard((then) => frames.push([2, then]), () => now);
     steps.forEach((step, i) => {
       const [op, x] = step;
       if (op === "wait") now += x;
-      else if (op === "moved") {
-        moved = true; // another world: for the next one it is as if one had just left
-        g.screenChanged();
+      else if (op === "cover") {
+        const read = paintedAt !== null && now >= paintedAt + GUARD_MS;
+        if (x !== covered && read) readAt = paintedAt + GUARD_MS;
+        if (x !== covered) {
+          covered = x;
+          if (readAt === null) see();
+        }
+        g.cover(x);
       } else if (op === "frame") {
         const due = frames.map(([left, then]) => [left - 1, then]);
         frames = due.filter(([left]) => left > 0);
         for (const [left, then] of due) if (left === 0) then();
       } else if (x !== shown) {
-        if (moved) goneAt = now;
-        moved = false;
-        replaced = x !== null && (shown !== null || now - goneAt < GONE_MS);
-        if (x === null) goneAt = now;
-        [shown, paintedAt] = [x, null];
-        const mine = ++turn;
-        frames.push([2, () => { if (mine === turn) paintedAt = now; }]); // when it is in sight
+        [shown, readAt] = [x, null];
+        see();
         g.show(x);
-      } else {
-        if (moved) goneAt = now;
-        moved = false;
-        g.show(x);
-      }
+      } else g.show(x);
       if (shown === null) return;
       const said = `paso ${i}: ${JSON.stringify(steps.slice(0, i + 1))}`;
-      if (paintedAt !== null) ok(!g.blocks(paintedAt + GUARD_MS), `no se puede apretar: ${said}`);
-      if (replaced) ok(g.blocks(paintedAt === null ? 1e12 : paintedAt + GUARD_MS - 1), `se puede apretar antes de leerlo: ${said}`);
+      const from = readAt ?? (paintedAt === null ? null : paintedAt + GUARD_MS);
+      if (from !== null) ok(!g.blocks(from), `no se puede apretar: ${said}`);
+      ok(g.blocks(from === null ? 1e12 : from - 1), `se puede apretar antes de leerlo: ${said}`);
     });
   };
   const FRAMES = [["frame"], ["frame"]];
-  play([["show", "h1"], ...FRAMES, ["show", "h2"], ["show", null], ...FRAMES, ["wait", GONE_MS + 1], ["show", "c"], ...FRAMES]);
+  play([["show", "h1"], ...FRAMES, ["show", "h2"], ["show", null], ...FRAMES, ["wait", 1501], ["show", "c"], ...FRAMES]);
   let seed = 7;
   const pick = (list) => list[(seed = (seed * 48271) % 2147483647) % list.length];
   for (let n = 0; n < 5000; n++) {
-    play([...Array.from({ length: 14 }, () => pick([() => ["show", pick(KEYS)], () => ["wait", pick(WAITS)], () => ["frame"], () => ["moved"]])()), ...FRAMES]);
+    play([...Array.from({ length: 14 }, () => pick([() => ["show", pick(KEYS)], () => ["wait", pick(WAITS)], () => ["frame"], () => ["cover", pick([true, false])]])()), ...FRAMES]);
   }
 });
 

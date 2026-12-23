@@ -333,7 +333,7 @@ export class ControlUi {
     intro.append(el("strong", undefined, h.toolName), ":");
     box.append(intro);
     if (h.agentId || h.agentType) box.append(el("p", "wagent wintro", `Lo pide ${this.who(s, h)} (subagente).`));
-    for (const e of permDetail(h, s.id)) {
+    for (const e of permDetail(h, `${s.id}:${h.holdId}`)) {
       box.append(e);
       if (e instanceof HTMLPreElement) {
         const fid = e.dataset.fid ?? "";
@@ -354,19 +354,19 @@ export class ControlUi {
     }
     const approve = el("button", "wbtn btn btn--primary primary", sending ? "Enviando…" : "Aprobar");
     approve.type = "button";
-    approve.dataset.fid = `perm-approve:${s.id}`;
+    approve.dataset.fid = `perm-approve:${s.id}:${h.holdId}`;
     approve.dataset.holdId = h.holdId;
     approve.disabled = sending;
     approve.addEventListener("click", () => void this.decide(s, h, true));
     const reject = el("button", "wbtn btn btn--danger danger", "Rechazar");
     reject.type = "button";
-    reject.dataset.fid = `perm-reject:${s.id}`;
+    reject.dataset.fid = `perm-reject:${s.id}:${h.holdId}`;
     reject.dataset.holdId = h.holdId;
     reject.disabled = sending;
     reject.addEventListener("click", () => void this.decide(s, h, false));
     const release = el("button", "wbtn btn", "Decidir en Claude");
     release.type = "button";
-    release.dataset.fid = `perm-release:${s.id}`;
+    release.dataset.fid = `perm-release:${s.id}:${h.holdId}`;
     release.dataset.holdId = h.holdId;
     release.disabled = sending;
     release.addEventListener("click", () => void this.releasePerm(s, h));
@@ -467,10 +467,10 @@ export class ControlUi {
 
     const send = el("button", "wbtn btn btn--primary primary", sending ? "Enviando…" : "Enviar respuesta");
     send.type = "submit";
-    send.dataset.fid = `send:${s.id}`;
+    send.dataset.fid = `send:${tu}`;
     const release = el("button", "wbtn btn", "Contestar en Claude");
     release.type = "button";
-    release.dataset.fid = `release:${s.id}`;
+    release.dataset.fid = `release:${tu}`;
     release.disabled = sending;
     release.addEventListener("click", () => void this.release(s));
     const row = el("div", "wrow");
