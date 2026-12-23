@@ -2,7 +2,7 @@
 mod incremental;
 mod limits;
 mod line;
-mod project;
+pub(crate) mod project;
 
 pub use incremental::{IncrementalReader, UpdateStats, UPDATE_BYTES};
 pub use limits::{CodexLimits, CodexWindow};
@@ -932,7 +932,7 @@ fn task_title(task: &str) -> Option<String> {
 
 /// The role a subagent reports: one of ours when the catalog knows it, and otherwise its own name if it is a plain
 /// one. Another plugin's name is never read as ours.
-fn safe_role(role: &str) -> Option<RoleInfo> {
+pub(crate) fn safe_role(role: &str) -> Option<RoleInfo> {
     static ROOMS: OnceLock<HashSet<String>> = OnceLock::new();
     let rooms = ROOMS.get_or_init(|| {
         catalog()

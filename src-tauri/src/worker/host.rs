@@ -19,6 +19,12 @@ pub(super) trait Source {
     /// Id of its tool, the prefix of its session ids. Never `claude`.
     fn tool(&self) -> &'static str;
 
+    /// The hour of each cycle, before anything else is asked. Returns how far the clock went back since the last
+    /// one, for its host to follow. Zero for a source that does not look at that.
+    fn clock(&mut self, _now: i64) -> i64 {
+        0
+    }
+
     /// When it wants to run again (epoch ms).
     fn deadline(&self) -> i64;
 
@@ -84,6 +90,7 @@ impl<S: Source + ?Sized> Host<S> {
         cfg: &Config,
         dismissals: &mut Dismissals,
     ) -> Option<Delta> {
+        self.next_emit -= self.source.clock(now);
         if now < self.deadline() {
             return None;
         }

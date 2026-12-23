@@ -4,7 +4,7 @@ const MAX_NAME: usize = 80;
 
 /// The last folder of `cwd`, or nothing when it names no folder. A drive, a volume, a UNC
 /// server and the filesystem root are not folders.
-pub(super) fn project_leaf(cwd: &str) -> Option<String> {
+pub(crate) fn project_leaf(cwd: &str) -> Option<String> {
     if cwd.chars().any(char::is_control) {
         return None;
     }
