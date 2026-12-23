@@ -303,6 +303,32 @@ await check("place.trail", () => {
   eq(p.trailText(both([leg(codex, NOW - 60 * MIN, NOW - 40 * MIN, { tool: { id: "x", label: " " } })], CX)), "Herramienta sin identificar");
 });
 
+await check("place.trail-own-hours", () => {
+  const h = (min) => p.hhmm(NOW - min * MIN);
+  const legs = [
+    leg(claude, NOW - 38 * MIN, NOW - 35 * MIN), // one session
+    leg(claude, NOW - 34 * MIN, NOW - 11 * MIN, { sessionId: CL2 }), // another of the same AI in between
+    leg(claude, NOW - 5 * MIN, NOW - 3 * MIN),
+    leg(codex, NOW - 2 * MIN, null),
+  ];
+  const t = opened([codex, claude], [place([codex, claude], CX, legs)]).tasks().get(T);
+  eq(p.trailRows(t, NOW, CL).map((r) => r.hours), [`${h(38)} – ${h(35)}`, `${h(5)} – ${h(3)}`]);
+  eq(p.trailRows(t, NOW, CL2).map((r) => r.hours), [`${h(34)} – ${h(11)}`]);
+  eq(p.trailRows(t, NOW).map((r) => r.hours), [`${h(38)} – ${h(3)}`, `desde ${h(2)}`], "the way of the task is still one step");
+});
+
+// «a la vez» names an AI other than the one that had the task then
+await check("place.trail-along", () => {
+  const both = (legs, holder) => opened([codex, claude], [place([codex, claude], holder, legs)]).tasks().get(T);
+  const chats = [leg(claude, NOW - 90 * MIN, NOW - 40 * MIN), leg(claude, NOW - 80 * MIN, NOW - 60 * MIN, { sessionId: CL2 })];
+  const then = both([...chats, leg(codex, NOW - 30 * MIN, null)], CX);
+  eq(p.trailRows(then, NOW).map((r) => r.mark), [null, "a la vez", "ahora"], "the two chats did run at once");
+  eq(p.trailText(then), "Claude → Codex");
+  // the same AI as a later step, while another one had the task
+  const beside = both([leg(codex, NOW - 90 * MIN, NOW - 40 * MIN), leg(claude, NOW - 80 * MIN, NOW - 60 * MIN), leg(claude, NOW - 30 * MIN, null)], CL);
+  eq(p.trailText(beside), "Codex → Claude, con Claude a la vez");
+});
+
 // AC19: what the card of each session's island gets; test:card looks at how it is drawn
 await check("place.card", () => {
   const h = (min) => p.hhmm(NOW - min * MIN);

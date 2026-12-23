@@ -477,20 +477,30 @@ function runs(t: Task): Run[] {
 export function trailRows(t: Task, now: number, sessionId?: string): TrailRow[] {
   const marks = legMarks(t);
   const holds = t.place.legs.filter((_, i) => marks[i] === "ahora");
-  return runs(t).flatMap((run) => {
-    const legs = run.legs.filter((l) => sessionId === undefined || l.sessionId === sessionId);
-    if (legs.length === 0) return [];
+  const groups = runs(t).flatMap((run) => {
+    if (sessionId === undefined) return [{ run, legs: run.legs }];
+    // what one session had of a step: apart where another session worked in between, whose hours are not its own
+    return run.legs
+      .reduce<LegView[][]>((all, l, i) => {
+        if (i > 0 && run.legs[i - 1]!.sessionId === l.sessionId) all.at(-1)!.push(l);
+        else all.push([l]);
+        return all;
+      }, [])
+      .filter((legs) => legs[0]!.sessionId === sessionId)
+      .map((legs) => ({ run, legs }));
+  });
+  return groups.map(({ run, legs }) => {
     const start = legs[0]!.startedAt;
     const ends = legs.map((l) => l.endedAt);
     const end = ends.includes(null) ? null : Math.max(...(ends as number[]));
     const models = new Set(legs.map((l) => shortModel(l.model)).filter((m): m is string => m !== null));
-    return [{
+    return {
       tool: run.tool,
       model: [...models].join(", ") || NO_DATA,
       hours: end === null ? `desde ${when(start, now)}` : `${when(start, now)} – ${when(end, start)}`,
       mark: run.along ? "a la vez" : legs.some((l) => holds.includes(l)) ? "ahora" : null,
       partial: legs.some((l) => l.partial),
-    }];
+    };
   });
 }
 
@@ -502,11 +512,16 @@ export function trailText(t: Task, max = Infinity): string {
   const all = runs(t);
   const names = all.filter((r) => !r.along).map((r) => r.tool);
   if (names.length === 0) return NO_DATA;
-  // two sessions of the only AI of the way are not another one at once
-  const along = [...new Set(all.filter((r) => r.along).map((r) => r.tool))].filter((tool) => names.length > 1 || tool !== names[0]);
+  // «a la vez» names another AI than the one that had the task then: two chats of one AI are not that
+  const along = new Set<string>();
+  let had = names[0]!;
+  for (const run of all) {
+    if (!run.along) had = run.tool;
+    else if (run.tool !== had) along.add(run.tool);
+  }
   const shown = names.slice(-Math.max(1, max));
   if (shown.length < names.length || (changedTool(t) && t.place.moreLegs > 0)) shown.unshift("…");
-  return `${shown.join(" → ")}${along.length > 0 ? `, con ${along.join(" y ")} a la vez` : ""}`;
+  return `${shown.join(" → ")}${along.size > 0 ? `, con ${[...along].join(" y ")} a la vez` : ""}`;
 }
 
 /** The line of the corner block; null while the task stayed in one AI. */
