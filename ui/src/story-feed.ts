@@ -24,7 +24,7 @@ interface Local {
 
 /** What an event says, whatever session tells it: a copied session brings the ones of its original at the same hours. */
 const saying = (ev: StoryEvent): string =>
-  [ev.kind, ev.atMs, "fromAgentId" in ev ? ev.fromAgentId : "agentId" in ev ? ev.agentId : "", "toRole" in ev ? ev.toRole : ""].join("|");
+  [ev.kind, ev.atMs, "fromAgentId" in ev ? ev.fromAgentId : "agentId" in ev ? ev.agentId : "", "toRole" in ev ? ev.toRole : ev.kind === "messaged" ? ev.toAgentId : ""].join("|");
 
 export class StoryFeed {
   private events = new Map<string, Map<number, StoryEvent>>();

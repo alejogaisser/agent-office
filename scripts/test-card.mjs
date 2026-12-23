@@ -732,8 +732,8 @@ Object.assign(cases, {
       expect(helper.rows[0][1] === "sin dato de modelo" && helper.more === "", `helper: ${JSON.stringify(helper)}`);
       // more than 8: the note speaks only for the lines shown
       const ext = await flowCard(page, "otro-plugin:tester");
-      expect(ext.title === "Tester (otro-plugin) x10", `título: ${ext.title}`);
-      expect(ext.rows.length === 8 && ext.more === "y 2 más", `filas ${ext.rows.length}, «${ext.more}»`);
+      expect(ext.title === "Tester (otro-plugin)", `título: ${ext.title}`);
+      expect(ext.rows.length === 10 && ext.more === "", `filas ${ext.rows.length}, «${ext.more}»`);
       expect(ext.note === "Claude · A estos los lanzó Main, salvo donde se aclara", `más de 8: ${ext.note}`);
       expect(launcher(ext) === "-|No sé quién lo lanzó|Lo lanzó un agente que ya no está|Lo lanzó Engineer|-|-|-|-", `excepciones: ${launcher(ext)}`);
       expect(ext.rows[0][1] === "sin dato de modelo (pidió haiku)" && ext.rows[1][1] === "deepseek-chat", `modelos: ${ext.rows[0][1]} / ${ext.rows[1][1]}`);
@@ -797,7 +797,7 @@ Object.assign(cases, {
     try {
       // the sign: an unnamed agent alone is called by its title, several keep the general name, the others their own
       const names = await page.evaluate(() => Object.fromEntries(window.__ao.world().islands.map((i) => [i.agentId.slice(5), i.name])));
-      const wanted = { subagent: "Buscar dónde se arma el cartel", "general-purpose": "General x3", claude: "Claude (agente)", "software-test-engineer": "Test engineer x3", "software-engineer": "Engineer", "otro-plugin:tester": "Tester (otro-plugin) x10" };
+      const wanted = { subagent: "Buscar dónde se arma el cartel", "general-purpose": "General", claude: "Claude (agente)", "software-test-engineer": "Test engineer", "software-engineer": "Engineer", "otro-plugin:tester": "Tester (otro-plugin)" };
       for (const [key, name] of Object.entries(wanted)) expect(names[key] === name, `cartel ${key}: ${names[key]}`);
       const solo = await flowCard(page, "subagent");
       expect(solo.title === "Buscar dónde se arma el cartel" && JSON.stringify(solo.tasks) === "[null]", `sin nombre: ${solo.title} ${JSON.stringify(solo.tasks)}`);

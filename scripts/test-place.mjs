@@ -287,6 +287,11 @@ await check("place.roles", () => {
   eq(p.taskRelay(t, CL, ev), { ...ev, fromAgentId: `@${CL}/role:software-engineer`, toAgentId: REL });
   eq(p.taskRelay(t, CX, { ...ev, fromAgentId: "a1" }), { ...ev, fromAgentId: "role:software-architect", toAgentId: "main" });
   eq(p.taskRelay(t, CL2, ev), null, "a session of another task");
+  // a message goes to a person: the one of that session, as `people` and the card name it
+  const eng = `@${CL}/role:software-engineer`;
+  const msg = { kind: "message", fromAgentId: "main", toAgentId: "b1", atMs: 1 };
+  eq(p.taskRelay(t, CL, msg), { ...msg, fromAgentId: REL, toAgentId: eng, fromPersonId: `@${CL}/main`, toPersonId: `@${CL}/b1` });
+  eq(p.taskCard(t, eng, NOW).agents.map((a) => a.id), island(w, eng).people.map((x) => x.id), "the card and the island say the same persons");
   eq(p.speakerIsland(t, p.speakerRef(CL, "main")), REL);
   eq(p.speakerIsland(t, p.speakerRef(CX, "main")), "main");
   eq(p.speakerIsland(t, p.speakerRef(CL, "b1")), `@${CL}/role:software-engineer`);
@@ -1751,7 +1756,7 @@ const CATALOGUE = [
   ...["architect", "engineer", "test-engineer", "code-reviewer", "debugger", "security-reviewer"].map((k) => role(`software-${k}`)),
   ...["Explore", "general-purpose", "Plan", "otro:tester"].map((k) => role(k, "general")), role("product-discovery", "product"), role("content-scout", "content"),
 ];
-/** With the team whose hub the sessions of a task share (`RELAY_TEAM`). */
+/** With games: they have a hub of their own, apart from the one of the sessions of a task (`RELAY_TEAM`, ADR 0047). */
 const WITH_GAME = [...CATALOGUE, role("game-designer", "game"), role("game-programmer", "game")];
 /** Sessions of `size` agents with different roles, taken at random. */
 function crowd(count, size, seed, catalogue = CATALOGUE) {
@@ -1763,6 +1768,10 @@ function crowd(count, size, seed, catalogue = CATALOGUE) {
   });
 }
 const SEEDS = 20;
+await check("place.relay-team", () => {
+  ok(!WITH_GAME.some((r) => r.team === p.RELAY_TEAM), "a team of agents shares the hub of the relay");
+});
+
 await check("place.layout", () => {
   for (const roles of [CATALOGUE, WITH_GAME]) for (const [count, size] of [[2, 3], [2, 5], [2, 8], [3, 3], [3, 5]]) for (let seed = 1; seed <= SEEDS; seed++) {
     const list = crowd(count, size, seed, roles);

@@ -24,6 +24,7 @@ const TEXT = {
   noSkills: "Ninguna por ahora",
   partial: "Puede faltar alguna: la sesión se leyó en parte.",
   truncated: "Recortado a 32 KB.",
+  noMessages: "no informa los mensajes entre agentes.",
   noLegs: "sin dato",
   partialLeg: "Parcial: no leí ese tramo entero, puede faltar algún cambio.",
 } as const;
@@ -60,6 +61,7 @@ function agentRow(a: CardAgent): HTMLElement {
   body.append(line);
   if (a.launcher !== null) body.append(" ", el("span", `voxel-card__launcher ${a.warnLauncher ? "voxel-card__warn" : "voxel-card__none"}`, a.launcher));
   const row = el("li", "voxel-card__agent");
+  row.setAttribute("role", "option");
   row.dataset.mark = a.mark;
   row.append(mark, " ", body);
   return row;
@@ -91,13 +93,17 @@ export class IslandCard {
   private closers: Array<() => void> = [];
   private promptOpen = false;
   private promptFilled = false;
+  /** ADR 0041: the person that is marked (`CardAgent.id`), while it is in the list. */
+  private person: string | null = null;
+  /** The row of each agent and what it shows: only the ones that change are built again. */
+  private rows = new Map<string, { sig: string; row: HTMLElement }>();
   private readonly t: CardTimings = { openMs: [], updateMs: [], promptMs: [], arriveMs: [] };
 
   private box: HTMLElement | null = null;
   private parts!: {
     mark: HTMLElement; title: HTMLElement; meta: HTMLElement; what: HTMLElement; model: HTMLElement;
     skills: HTMLElement; skillsNote: HTMLElement; prompt: HTMLElement; foot: HTMLElement;
-    placeSec: HTMLElement; agentsSec: HTMLElement; agentsNote: HTMLElement; agents: HTMLElement; more: HTMLElement;
+    placeSec: HTMLElement; agentsSec: HTMLElement; agentsNote: HTMLElement; agents: HTMLElement; more: HTMLElement; noMessages: HTMLElement;
   };
 
   constructor(private readonly root: HTMLElement, private readonly fetchDef: Fetcher) {}
@@ -115,9 +121,11 @@ export class IslandCard {
     return { openMs: [...this.t.openMs], updateMs: [...this.t.updateMs], promptMs: [...this.t.promptMs], arriveMs: [...this.t.arriveMs] };
   }
 
-  open(m: IslandCardModel): void {
+  /** With `personId`, that agent is marked and brought into sight; without it, none is. */
+  open(m: IslandCardModel, personId: string | null = null): void {
     if (this.model?.islandId === m.islandId) {
       this.update(m);
+      this.pick(personId);
       return;
     }
     const started = performance.now();
@@ -127,6 +135,7 @@ export class IslandCard {
     this.build();
     this.load(m, token);
     this.paint();
+    this.pick(personId);
     this.measure(this.t.openMs, started);
   }
 
@@ -157,6 +166,8 @@ export class IslandCard {
     this.def = null;
     this.sig = "";
     this.box = null;
+    this.person = null;
+    this.rows.clear();
     this.root.replaceChildren();
     for (const cb of this.closers) cb();
   }
@@ -190,7 +201,40 @@ export class IslandCard {
     this.measure(this.t.arriveMs, started);
   }
 
+  /** Marks one agent of the list, or none, and leaves it in sight. */
+  private pick(personId: string | null): void {
+    this.person = personId;
+    this.syncPerson();
+    if (personId !== null) this.rows.get(personId)?.row.scrollIntoView({ block: "nearest" });
+  }
+
+  /** Says which row is the marked one; the one of an agent that left marks nobody. */
+  private syncPerson(): void {
+    const list = this.parts.agents;
+    let marked: string | null = null;
+    for (const [id, { row }] of this.rows) {
+      const on = id === this.person;
+      if (row.getAttribute("aria-selected") !== String(on)) row.setAttribute("aria-selected", String(on));
+      if (on) marked = row.id;
+    }
+    if (marked === null) list.removeAttribute("aria-activedescendant");
+    else list.setAttribute("aria-activedescendant", marked);
+  }
+
+  /** The list with the keyboard: the arrows go from one agent to the next. */
+  private step(e: KeyboardEvent): void {
+    if (e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
+    const ids = this.model?.agents.map((a) => a.id) ?? [];
+    const at = this.person === null ? -1 : ids.indexOf(this.person);
+    const last = ids.length - 1;
+    const to = { ArrowDown: Math.min(at + 1, last), ArrowUp: at < 0 ? last : Math.max(at - 1, 0), Home: 0, End: last }[e.key];
+    if (to === undefined || last < 0) return;
+    e.preventDefault();
+    this.pick(ids[to]!);
+  }
+
   private build(): void {
+    this.rows.clear();
     const mark = el("span", "voxel-card__mark");
     mark.setAttribute("aria-hidden", "true");
     const title = el("h2", "voxel-card__title");
@@ -209,9 +253,18 @@ export class IslandCard {
     const prompt = el("div", "voxel-card__sec");
     const placeSec = el("div", "voxel-card__sec");
     const agentsNote = el("p", "voxel-card__note");
-    const agents = el("ul", "voxel-card__agents");
+    const agents = el("ul", "voxel-card__agents voxel-card__persons");
+    agents.tabIndex = 0;
+    agents.setAttribute("role", "listbox");
+    agents.setAttribute("aria-label", "Agentes");
+    agents.addEventListener("keydown", (e) => this.step(e));
+    agents.addEventListener("click", (e) => {
+      const row = (e.target as HTMLElement).closest(".voxel-card__agent");
+      for (const [id, r] of this.rows) if (r.row === row) this.pick(id);
+    });
     const more = el("p", "voxel-card__note");
-    const agentsSec = this.section("Agentes", agentsNote, agents, more);
+    const noMessages = el("p", "voxel-card__note");
+    const agentsSec = this.section("Agentes", agentsNote, agents, more, noMessages);
     const foot = el("div", "voxel-card__foot");
     foot.hidden = true;
     // the head, the meta line and the footnotes stay put; only the body scrolls
@@ -231,7 +284,7 @@ export class IslandCard {
       head, meta, body, foot,
     );
     this.box = box;
-    this.parts = { mark, title, meta, what, model, skills, skillsNote, prompt, foot, placeSec, agentsSec, agentsNote, agents, more };
+    this.parts = { mark, title, meta, what, model, skills, skillsNote, prompt, foot, placeSec, agentsSec, agentsNote, agents, more, noMessages };
     this.root.replaceChildren(box);
   }
 
@@ -292,7 +345,7 @@ export class IslandCard {
     if (place.legs.some((l) => l.partial)) sec.append(el("p", "voxel-card__note", TEXT.partialLeg));
   }
 
-  /** Main has no list: it is not one of the agents. Rebuilt only when a row changes. */
+  /** Main has no list: it is not one of the agents. A row is built again only when it changes, and keeps its mark. */
   private paintAgents(m: IslandCardModel): void {
     const p = this.parts;
     p.agentsSec.hidden = m.agents.length === 0;
@@ -300,10 +353,21 @@ export class IslandCard {
     const sig = JSON.stringify(m.agents);
     if (p.agents.dataset.sig !== sig) {
       p.agents.dataset.sig = sig;
-      p.agents.replaceChildren(...m.agents.map(agentRow));
+      const before = this.rows;
+      this.rows = new Map(m.agents.map((a, i) => {
+        const sig = JSON.stringify(a);
+        const was = before.get(a.id);
+        const row = was?.sig === sig ? was.row : agentRow(a);
+        row.id = `voxel-card-agent-${i}`; // by its place: the id of an agent does not reach the page
+        return [a.id, { sig, row }];
+      }));
+      p.agents.replaceChildren(...[...this.rows.values()].map((r) => r.row));
+      this.syncPerson();
     }
     setText(p.more, m.moreAgents > 0 ? `y ${m.moreAgents} más` : "");
     p.more.hidden = m.moreAgents <= 0;
+    setText(p.noMessages, m.messagesInformed ? "" : `${m.toolLabel} ${TEXT.noMessages}`);
+    p.noMessages.hidden = m.messagesInformed;
   }
 
   private whatText(def: Def | null, m: IslandCardModel): string {
