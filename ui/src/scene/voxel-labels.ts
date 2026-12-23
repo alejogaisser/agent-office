@@ -508,16 +508,20 @@ export function expandBox(from: Rect, { width: w, height: h }: Size, panels: rea
 
 // --- tags ---
 
-/** The most tags at once. */
-export const TAGS_MAX = 12;
+/** The most tags at once by the size of the screen: enough to tell who is who, and the island still shows. */
+export const tagsMax = (width: number, height: number): number => Math.min(8, Math.max(3, Math.round(width * height / 170_000)));
+/** The most of its own island all the tags may cover together. */
+const TAGS_COVER = 0.16;
 
 export interface Tag {
   id: string;
-  /** The box of its person on screen. */
+  /** The box of all the ground its person walks over, so the tag does not move with every step. */
   person: Rect;
+  /** Where the person is now, for the line; `person` without it. */
+  now?: Rect;
   size: Size;
-  /** The one that was asked for: it chooses before the ones that already have a place. */
-  first?: boolean;
+  /** 0 was asked for: it always shows. The others go in this order while there is room. */
+  group: number;
 }
 export interface TagPlacement { slot: number; box: Rect; line: Line | null }
 
@@ -528,8 +532,11 @@ export interface TagsInput {
   blocked: readonly Rect[];
   /** Every island but the one of the persons. */
   others: readonly IslandShape[];
-  /** The persons of the island on screen: only the tag that was asked for may cover one that is not its own. */
+  own?: IslandShape;
+  /** The persons on screen, with the ground they walk over: no tag covers one. */
   bodies: readonly Rect[];
+  /** How many tags at once, besides the ones that were asked for. */
+  max: number;
   tags: readonly Tag[];
   previous: ReadonlyMap<string, TagPlacement>;
 }
@@ -542,11 +549,12 @@ const TAG_SLOTS = (() => {
   return all.sort((a, b) => a.cost - b.cost);
 })();
 
-/** Places the tags after the signs: they may cover their own island and nothing else. The ones without room do not show. */
+/** Places the tags after the signs: they may cover their own island, a little, and nothing else. The ones without room do not show. */
 export function placeTags(input: TagsInput): Map<string, TagPlacement> {
-  const { width, height, blocked } = input;
+  const { width, height, blocked, bodies } = input;
   const view: Rect = { left: 0, top: 0, right: width, bottom: height };
-  const others = input.others.filter((i) => i.hull.length > 2).map((i) => shapeOf(i, view)).filter((s) => s.area > 0);
+  const shapes = (list: readonly IslandShape[]) => list.filter((i) => i.hull.length > 2).map((i) => shapeOf(i, view)).filter((s) => s.area > 0);
+  const others = shapes(input.others), [own] = shapes(input.own ? [input.own] : []);
   const boxOf = ({ person, size }: Tag, slot: number): Rect => {
     const { x, y, gap } = TAG_SLOTS[slot];
     const cx = (person.left + person.right) / 2, cy = (person.top + person.bottom) / 2;
@@ -556,37 +564,68 @@ export function placeTags(input: TagsInput): Map<string, TagPlacement> {
   };
   const placed = new Map<string, TagPlacement>();
   const taken: Rect[] = [];
-  const serves = (box: Rect, fresh: boolean) => box.left >= EDGE && box.top >= EDGE && box.right <= width - EDGE && box.bottom <= height - EDGE
-    && !blocked.some((b) => overlaps(box, b, fresh ? ROOM : 1)) && !taken.some((b) => overlaps(box, b, fresh ? ROOM : 1))
-    && !others.some((shape) => coverOf(shape, box) > (fresh ? NEW_OTHER_COVER : OTHER_COVER));
+  let held: Rect[] = []; // where the other tags were: one that is asked for goes around them if it can
+  let covered = 0; // of the own island, by the ones nobody asked for
+  const onOwn = (box: Rect) => (own ? coverOf(own, box) : 0);
+  const free = (box: Rect, margin: number) => box.left >= EDGE && box.top >= EDGE && box.right <= width - EDGE && box.bottom <= height - EDGE
+    && ![...blocked, ...taken, ...held].some((b) => overlaps(box, b, margin)) && !bodies.some((b) => overlaps(box, b, margin > 1 ? 3 : 0));
+  const serves = (box: Rect, fresh: boolean) => free(box, fresh ? ROOM : 1) && !others.some((shape) => coverOf(shape, box) > (fresh ? NEW_OTHER_COVER : OTHER_COVER));
   const put = (tag: Tag, slot: number, box: Rect) => {
-    const { person } = tag;
+    const person = tag.now ?? tag.person;
     const line = lineTo(box, [{ x: person.left, y: person.top }, { x: person.right, y: person.top }, { x: person.right, y: person.bottom },
       { x: person.left, y: person.bottom }], 10);
     placed.set(tag.id, { slot, box, line });
     taken.push(box);
+    if (tag.group > 0) covered += onOwn(box);
   };
   const keep = (tag: Tag): boolean => {
     const slot = input.previous.get(tag.id)?.slot;
-    const box = slot === undefined ? null : boxOf(tag, slot);
-    // a person that walks takes its tag along: one body under it does not send it elsewhere
-    if (!box || !serves(box, false) || (!tag.first && input.bodies.filter((body) => overlaps(box, body)).length > 1)) return false;
-    put(tag, slot!, box);
+    if (slot === undefined || slot < 0) return false;
+    const box = boxOf(tag, slot);
+    if (!serves(box, false) || (tag.group > 0 && covered + onOwn(box) > TAGS_COVER * 1.15)) return false;
+    put(tag, slot, box);
     return true;
   };
-  const look = (tag: Tag): void => {
-    let covering: { slot: number; box: Rect } | null = null;
+  /** The nearest place that serves, better off the island than over it. */
+  const look = (tag: Tag): boolean => {
+    let best: { slot: number; box: Rect; cost: number } | null = null;
     for (let slot = 0; slot < TAG_SLOTS.length; slot++) {
+      const { cost } = TAG_SLOTS[slot];
+      if (best && cost >= best.cost) break;
       const box = boxOf(tag, slot);
       if (!serves(box, true)) continue;
-      if (!input.bodies.some((body) => overlaps(box, body))) return put(tag, slot, box);
-      covering ??= { slot, box };
+      const over = onOwn(box);
+      if (tag.group > 0 && covered + over > TAGS_COVER) continue;
+      const total = cost + (own ? 45 * over * own.area / (tag.size.width * tag.size.height) : 0);
+      if (!best || total < best.cost) best = { slot, box, cost: total };
     }
-    if (covering && tag.first) put(tag, covering.slot, covering.box);
+    if (best) put(tag, best.slot, best.box);
+    return best !== null;
   };
-  for (const tag of input.tags) if (tag.first && !keep(tag)) look(tag);
-  // the ones whose place serves keep it, so that a new one does not push them
-  const looking = input.tags.filter((tag) => !tag.first && !keep(tag));
-  for (const tag of looking) look(tag);
+  /** The one that was asked for shows whatever happens: the nearest free spot of the screen, even over another island. */
+  const force = (tag: Tag): boolean => {
+    const { person, size } = tag;
+    let best: { box: Rect; far: number } | null = null;
+    for (let top = EDGE; top + size.height <= height - EDGE; top += 8) for (let left = EDGE; left + size.width <= width - EDGE; left += 8) {
+      const box = { left, top, right: left + size.width, bottom: top + size.height };
+      const far = Math.hypot(left + size.width / 2 - (person.left + person.right) / 2, top + size.height / 2 - (person.top + person.bottom) / 2);
+      if ((!best || far < best.far) && free(box, 1)) best = { box, far };
+    }
+    if (best) put(tag, -1, best.box);
+    return best !== null;
+  };
+  for (const tag of input.tags.filter((t) => t.group === 0)) {
+    if (keep(tag)) continue;
+    held = input.tags.flatMap((t) => t.group > 0 && (input.previous.get(t.id)?.slot ?? -1) >= 0 ? [boxOf(t, input.previous.get(t.id)!.slot)] : []);
+    const fits = look(tag) || force(tag);
+    held = [];
+    if (!fits) force(tag);
+  }
+  const room = placed.size + input.max;
+  for (const group of [...new Set(input.tags.map((tag) => tag.group))].filter((g) => g > 0).sort((a, b) => a - b)) {
+    // the ones whose place serves keep it, so that a new one does not push them
+    const looking = input.tags.filter((tag) => tag.group === group && !(placed.size < room && keep(tag)));
+    for (const tag of looking) if (placed.size < room) look(tag);
+  }
   return placed;
 }

@@ -41,11 +41,11 @@ import {
   worldClocks, type MarkState,
 } from "./voxel-motion";
 import {
-  contains, convexHull, outlineOf, overlaps, projectPoints, SIGN_DONE, SIGN_IDLE, SIGN_KEEP, SIGN_WORK, TAGS_MAX, type IslandShape, type Outline, type Rect,
+  contains, convexHull, outlineOf, overlaps, projectPoints, SIGN_DONE, SIGN_IDLE, SIGN_KEEP, SIGN_WORK, tagsMax, type IslandShape, type Outline, type Rect,
 } from "./voxel-labels";
 import { createSigns, createTags, type FigureState, type SignOrder, type TagText } from "./voxel-signs";
 import { createLife } from "./voxel-life";
-import { agentState, createAgents } from "./voxel-agents";
+import { AGENT_SCALE, agentState, createAgents, FIGURE_TOP } from "./voxel-agents";
 import { createCrews, peopleOf, topAt } from "./voxel-people";
 import { createEvents, type Floating } from "./voxel-events";
 
@@ -579,10 +579,11 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   /** Whether an island asks the user for something: it, or one of its persons. */
   const asks = (agent: IslandModel): boolean => agentState(agent).bang || agent.people.some((person) => agentState(person).bang);
 
+  const cardOpen = () => (overlay.parentElement?.querySelector<HTMLElement>(".voxel-card")?.offsetWidth ?? 0) > 0;
+
   /** How much a sign holds its place (voxel-labels.ts) and its turn to choose. */
   function signOrder(shapes: ReadonlyMap<string, IslandShape>): SignOrder[] {
-    const cardOpen = (overlay.parentElement?.querySelector<HTMLElement>(".voxel-card")?.offsetWidth ?? 0) > 0;
-    const chosen = new Set([focus, mode === "island" ? selectedIsland : null, cardOpen ? pickedIsland : null]);
+    const chosen = new Set([focus, mode === "island" ? selectedIsland : null, cardOpen() ? pickedIsland : null]);
     const now = performance.now();
     const out: (SignOrder & { turn: number })[] = [];
     for (const [id, island] of islands) {
@@ -625,9 +626,9 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       mode: signsSettle ? "settle" : moving ? "moving" : "still",
     });
     signsSettle = false;
-    const bodies = tagBodies();
-    tags.place(tagTexts(bodies), { width, height, bodies: [...bodies.values()], blocked: [...panels, ...signs.boxes()],
-      others: [...signShapes.values()].filter(({ id }) => id !== nearIsland) });
+    const texts = tagTexts();
+    tags.place(texts, { width, height, max: tagsMax(width, height), bodies: texts.length ? personBoxes(0).map((box) => box.ground) : [], blocked: [...panels, ...signs.boxes()],
+      own: signShapes.get(nearIsland ?? ""), others: [...signShapes.values()].filter(({ id }) => id !== nearIsland) });
     // Once the camera stops, the signs settle: with no frame of its own.
     if (moving) {
       window.clearTimeout(settleTimer);
@@ -638,46 +639,56 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     }
   }
 
-  interface PersonBox extends Rect { island: string; person: string; depth: number }
-  /** Where the persons are on screen, for the ones that standing are `least` px tall. */
+  /** `ground`: the box of all it walks over, which does not change with every step; the same box for one that stays. */
+  interface PersonBox extends Rect { island: string; person: string; depth: number; ground: Rect }
+  /** Where the persons are on screen, for the ones that standing are `least` px tall (at their size up close). */
   function personBoxes(least: number, island?: string): PersonBox[] {
     const out: PersonBox[] = [];
-    for (const { id, person, feet, head } of agents.drawn()) {
+    for (const { id, person, feet, head, state, grow, roam } of agents.drawn()) {
       if (island !== undefined && id !== island) continue;
       const depth = project.set(...feet).distanceTo(camera.position);
       project.project(camera);
       if (project.z > 1) continue;
       const x = (project.x + 1) * width / 2, bottom = (1 - project.y) * height / 2;
       const top = (1 - project.set(...head).project(camera).y) * height / 2, tall = bottom - top;
-      if (tall < least * (head[1] - feet[1] < 3 ? 0.7 : 1)) continue; // sitting is about 70 % as tall
-      out.push({ island: id, person, depth, left: x - tall * 0.3, right: x + tall * 0.3, top, bottom });
+      if (tall < least * grow * (state === "sit" ? 0.7 : 1)) continue; // sitting is about 70 % as tall
+      const half = tall * (state === "sit" ? 0.42 : 0.3), box: Rect = { left: x - half, right: x + half, top, bottom };
+      const ground = { ...box };
+      for (const cell of roam) {
+        project.set(...cell).project(camera);
+        const cx = (project.x + 1) * width / 2, cy = (1 - project.y) * height / 2;
+        ground.left = Math.min(ground.left, cx - tall * 0.35);
+        ground.right = Math.max(ground.right, cx + tall * 0.35);
+        ground.top = Math.min(ground.top, cy - tall * 1.05);
+        ground.bottom = Math.max(ground.bottom, cy);
+      }
+      out.push({ island: id, person, depth, ground, ...box });
     }
     return out;
   }
 
-  /** The persons with a tag: the ones in sight of the island up close, never in the overview nor on the way. Main has its sign. */
-  function tagBodies(): Map<string, PersonBox> {
-    if (nearIsland === null || isHub(nearIsland) || nearIsland === model?.main.agentId || flight || mode === "overview") return new Map();
-    return new Map(personBoxes(TAG_PX, nearIsland).filter((box) => box.right > 0 && box.left < width && box.bottom > 0 && box.top < height).map((box) => [box.person, box]));
-  }
-
-  /** Their tags: the one under the pointer and the chosen one, who works, who waits, the last ones to finish. */
-  function tagTexts(boxes: ReadonlyMap<string, PersonBox>): TagText[] {
+  /**
+   * The tags of the island up close, never in the overview nor on the way (Main has its sign): the person under the pointer
+   * and the chosen one, who asks for something, who works, who waits. One that finished shows its own only when asked for.
+   */
+  function tagTexts(): TagText[] {
     const island = islands.get(nearIsland ?? "");
-    if (!island) return [];
-    const rank = ({ id, mark }: PersonModel) => id === hoveredPerson ? 0 : id === pickedPerson ? 1 : mark === "work" ? 2 : mark === "wait" ? 3 : 4;
-    return peopleOf(island.model).filter(({ id }) => boxes.has(id))
-      .sort((a, b) => rank(a) - rank(b) || b.startedAt - a.startedAt || (a.id < b.id ? -1 : 1)).slice(0, TAGS_MAX)
+    if (!island || island.hub !== null || nearIsland === model?.main.agentId || flight || mode === "overview") return [];
+    const boxes = new Map(personBoxes(TAG_PX, nearIsland!).filter((box) => box.right > 0 && box.left < width && box.bottom > 0 && box.top < height).map((box) => [box.person, box]));
+    const chosen = cardOpen() ? pickedPerson : null;
+    const group = (person: PersonModel) => person.id === hoveredPerson || person.id === chosen ? 0 : agentState(person).bang ? 1 : person.mark === "work" ? 2 : 3;
+    return peopleOf(island.model).filter((person) => boxes.has(person.id) && (person.mark !== "done" || group(person) === 0))
       .map((person) => ({ id: person.id, name: person.title ?? person.name, detail: `${person.statusText} · ${person.model ?? "sin dato de modelo"}`,
-        mark: person.mark, first: rank(person) < 2, person: boxes.get(person.id)! }));
+        mark: person.mark, group: group(person), person: boxes.get(person.id)!.ground, now: boxes.get(person.id)! }))
+      .sort((a, b) => a.group - b.group);
   }
 
-  /** The person under a point: its tag, or its body when nothing of the islands is in front of it. */
-  function personAt(clientX: number, clientY: number): { island: string; person: string } | null {
+  /** The person under a point that is `least` px tall: its tag, or its body when nothing of the islands is in front of it. */
+  function personAt(clientX: number, clientY: number, least: number): { island: string; person: string } | null {
     const rect = canvas.getBoundingClientRect(), x = clientX - rect.left, y = clientY - rect.top;
     const tag = tags.at(x, y);
     if (tag !== null && nearIsland !== null) return { island: nearIsland, person: tag };
-    const box = personBoxes(PERSON_PX).filter((b) => x >= b.left && x <= b.right && y >= b.top && y <= b.bottom).sort((a, b) => a.depth - b.depth)[0];
+    const box = personBoxes(least).filter((b) => x >= b.left && x <= b.right && y >= b.top && y <= b.bottom).sort((a, b) => a.depth - b.depth)[0];
     if (!box) return null;
     pickRay.setFromCamera(new Vector2(2 * x / rect.width - 1, 1 - 2 * y / rect.height), camera);
     // two blocks: the ray goes by the side of the feet, and the ground under them is not in front of the person
@@ -736,7 +747,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     if (!down || trip || pickListeners.length === 0 || event.button !== 0 || event.shiftKey || event.ctrlKey || event.metaKey) return;
     if (Math.hypot(event.clientX - down.x, event.clientY - down.y) > PICK_SLOP) return;
     // a sign covers what is under it
-    const person = signs.at(event.clientX, event.clientY) === null ? personAt(event.clientX, event.clientY) : null;
+    const person = signs.at(event.clientX, event.clientY) === null ? personAt(event.clientX, event.clientY, PERSON_PX) : null;
     const id = person?.island ?? pickIslandAt(event.clientX, event.clientY);
     if (id === null) return;
     pickedIsland = id;
@@ -759,7 +770,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     if (sign !== null) return hover(sign);
     const rect = canvas.getBoundingClientRect(), x = event.clientX - rect.left, y = event.clientY - rect.top;
     const under = [...signShapes.values()].filter((shape) => contains(shape.hull, x, y)).sort((a, b) => a.depth - b.depth)[0];
-    hover(under && !isHub(under.id) ? under.id : null, personAt(event.clientX, event.clientY)?.person ?? null);
+    hover(under && !isHub(under.id) ? under.id : null, personAt(event.clientX, event.clientY, TAG_PX)?.person ?? null);
   });
   canvas.addEventListener("pointerleave", () => hover(null));
 
@@ -1367,7 +1378,11 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     life.update(t, lifts, shownLevel, worldLive);
     const crowd = crews.update([...islands].filter(([, island]) => island.hub === null && !(trip && walkPending(island)))
       .map(([id, { model: agent, recipe, building }]) => ({ id, model: agent, recipe, building })), t, clocks.agents);
-    agents.update(crowd, islands, lifts, (id) => meshes.ready(id) ? meshes.level(id) : undefined, t, clocks.agents);
+    // how tall a person stands on screen, before it is drawn bigger from afar
+    const stand = AGENT_SCALE * FIGURE_TOP * height / (2 * Math.tan(MathUtils.degToRad(camera.fov / 2)));
+    const upright = Math.hypot(camera.position.x - orbit.target.x, camera.position.z - orbit.target.z) / Math.max(1, camera.position.distanceTo(orbit.target));
+    agents.update(crowd, islands, lifts, (id) => meshes.ready(id) ? meshes.level(id) : undefined,
+      (id) => stand * upright / Math.max(1, islands.get(id)!.center.distanceTo(camera.position)), t, clocks.agents);
     if ((labelsDirty || building) && !(trip && tripStats.cover >= 1)) placeLabels();
     // F10a: 12 steps per second, so the fake clock's ±3 ms between runs lands on the same frame (motion sheets).
     phase.value = t;

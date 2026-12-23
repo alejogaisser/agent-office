@@ -316,32 +316,45 @@ check("labels.open", () => {
 const TAG = { width: 150, height: 36 };
 const people = (n, width = 900) => Array.from({ length: n }, (_, i) => {
   const x = width / 2 - 130 + (i % 6) * 52, y = 210 + Math.floor(i / 6) * 60;
-  return { id: `p${i}`, size: TAG, person: { left: x, top: y, right: x + 18, bottom: y + 36 } };
+  return { id: `p${i}`, size: TAG, group: 2, person: { left: x, top: y, right: x + 18, bottom: y + 36 } };
 });
 check("labels.tags", () => {
   const own = island("own", 450, 300, 180), other = island("other", 130, 120, 70);
-  const blocked = [{ left: 380, top: 40, right: 560, bottom: 100 }, ...PANELS_900];
-  const input = { width: 900, height: 600, blocked, others: [other], bodies: people(12).map((t) => t.person), tags: people(12), previous: new Map() };
-  const placed = L.placeTags(input);
-  const boxes = [...placed];
-  boxes.forEach(([id, { box }], i) => {
-    for (const [b, p] of boxes.slice(i + 1)) ok(!hits(box, p.box), `${id} pisa a ${b}`);
-    for (const b of blocked) ok(!hits(box, b), `${id} pisa un cartel o un panel`);
-    ok(covered(other.hull, box, 900, 600) <= 0.025, `${id} cubre otra isla`);
-    ok(box.left >= 0 && box.right <= 900 && box.top >= 0 && box.bottom <= 600, `${id} se sale`);
+  const blocked = [{ left: 380, top: 40, right: 560, bottom: 100 }, ...PANELS_900], all = people(12), bodies = all.map((t) => t.person);
+  const grouped = (list, group) => list.map((t) => ({ ...t, group: group(t.id) }));
+  const input = { width: 900, height: 600, blocked, own, others: [other], bodies, max: L.tagsMax(900, 600), tags: grouped(all, (id) => (id === "p7" ? 1 : 2)), previous: new Map() };
+  ok(L.tagsMax(900, 600) === 3 && L.tagsMax(1280, 800) <= 6 && L.tagsMax(1920, 1080) <= 8, "demasiadas etiquetas para la pantalla");
+  const clean = (placed, why) => [...placed].forEach(([id, { box }], i, boxes) => {
+    for (const [b, p] of boxes.slice(i + 1)) ok(!hits(box, p.box), `${why}: ${id} pisa a ${b}`);
+    for (const b of blocked) ok(!hits(box, b), `${why}: ${id} pisa un cartel o un panel`);
+    ok(!bodies.some((b) => hits(box, b)), `${why}: ${id} tapa a una persona`);
+    ok(box.left >= 0 && box.right <= 900 && box.top >= 0 && box.bottom <= 600, `${why}: ${id} se sale`);
   });
-  ok(placed.size >= 8, `solo ${placed.size} de 12`);
-  // with room around, a tag keeps off the other persons
-  const few = people(4);
-  const clear = L.placeTags({ ...input, tags: few, bodies: people(12).map((t) => t.person) });
-  ok(clear.size === 4 && [...clear.values()].every(({ box }) => !people(12).some((t) => hits(box, t.person))), "una etiqueta tapa a una persona con lugar libre");
-  // the one that was asked for has a place even if it comes last
-  const all = people(12), asked = all.map((t, i) => (i === 11 ? { ...t, first: true } : t));
-  ok(L.placeTags({ ...input, tags: asked, previous: placed }).has("p11"), "la pedida no tiene lugar");
-  // a new one does not move the others
-  const more = L.placeTags({ ...input, tags: [{ ...people(13)[12], id: "nueva" }, ...all], previous: placed });
+  const placed = L.placeTags(input);
+  clean(placed, "12 personas");
+  ok(placed.size >= 2 && placed.size <= 3 && placed.has("p7"), `${[...placed.keys()]} con lugar`);
+  for (const [id, { box }] of placed) ok(covered(other.hull, box, 900, 600) <= 0.025, `${id} cubre otra isla`);
+  ok([...placed.values()].reduce((n, { box }) => n + covered(own.hull, box, 900, 600), 0) <= 0.2, "entre todas tapan la isla");
+  // whoever is under the pointer has its tag, wherever it stands, and still covers nobody
+  for (const { id } of all) {
+    const asked = L.placeTags({ ...input, tags: grouped(all, (one) => (one === id ? 0 : 2)), previous: placed });
+    ok(asked.has(id), `${id}, bajo el puntero, no tiene etiqueta`);
+    clean(asked, `con ${id} pedida`);
+    for (const [other, p] of placed) if (other !== id) ok(JSON.stringify(asked.get(other)?.box) === JSON.stringify(p.box), `al señalar a ${id} se corrió la etiqueta de ${other}`);
+  }
+  // even with the island full of persons
+  const packed = Array.from({ length: 200 }, (_, i) => ({ id: `q${i}`, size: TAG, person: { left: 280 + (i % 20) * 18, top: 130 + Math.floor(i / 20) * 34, right: 298 + (i % 20) * 18, bottom: 160 + Math.floor(i / 20) * 34 }, group: 2 }));
+  const full = L.placeTags({ ...input, bodies: packed.map((t) => t.person), tags: packed.map((t) => (t.id === "q95" ? { ...t, group: 0 } : t)) });
+  ok(full.has("q95") && !packed.some((t) => hits(full.get("q95").box, t.person)), "con 200 personas, la pedida no se ve o tapa a alguien");
+  // a new one does not move the others, and one that asks for something goes before
+  const more = L.placeTags({ ...input, max: 4, tags: [{ ...people(13)[12], id: "nueva", group: 2 }, ...input.tags], previous: placed });
   for (const [id, p] of placed) ok(more.get(id)?.slot === p.slot, `${id} se corrió`);
-  return `${placed.size} de 12 con lugar`;
+  const urgent = all.find((t) => !placed.has(t.id)).id;
+  ok(L.placeTags({ ...input, tags: grouped(all, (id) => (id === urgent ? 1 : 2)), previous: placed }).has(urgent), "la que pide algo no pasa antes que las que trabajan");
+  // a person walking over its own ground leaves the tags where they are
+  const walked = (dx) => L.placeTags({ ...input, tags: input.tags.map((t) => ({ ...t, now: { ...t.person, left: t.person.left + dx, right: t.person.right + dx } })), previous: placed });
+  for (const dx of [-6, 0, 6]) for (const [id, p] of walked(dx)) ok(JSON.stringify(p.box) === JSON.stringify(placed.get(id)?.box), `${id} se movió con un paso`);
+  return `${placed.size} de 12 a 900x600; la pedida, siempre`;
 });
 
 // ---- cost ----
@@ -382,7 +395,7 @@ check("labels.cost", () => {
       else {
         const input = { ...archipelago(azimuth, 0.3 * Math.sin(k / 12)), previous, mode };
         previous = L.placeSigns(input);
-        tagged = L.placeTags({ width: 900, height: 600, blocked: [...input.panels, ...[...previous.signs.values()].map((p) => p.box)], others: input.islands.slice(1), bodies: tags.map((t) => t.person), tags, previous: tagged });
+        tagged = L.placeTags({ width: 900, height: 600, blocked: [...input.panels, ...[...previous.signs.values()].map((p) => p.box)], others: input.islands.slice(1), own: input.islands[0], max: 12, bodies: tags.map((t) => t.person), tags, previous: tagged });
       }
       if (k >= 200) all.push(performance.now() - started);
     }

@@ -272,7 +272,7 @@ const cases = {
       await page.evaluate(() => document.querySelector(".voxel-card__close")?.click());
       await page.clock.runFor(500);
       s = await stats(page);
-      expect(s.tags.length > 3 && s.tags.length <= 12, `${s.tags.length} etiquetas de cerca`);
+      expect(s.tags.length >= 3 && s.tags.length <= 6, `${s.tags.length} etiquetas de cerca`);
       const over = await page.evaluate(() => {
         const rects = (q) => [...document.querySelectorAll(q)].filter((e) => { const c = getComputedStyle(e); return c.visibility !== "hidden" && c.display !== "none" && e.offsetWidth > 0; }).map((e) => e.getBoundingClientRect());
         const tags = rects(".voxel-tag"), rest = rects(".voxel-label, .voxel-corner, .voxel-tools, .voxel-sessions, .voxel-dialog, .voxel-card, button.voxel-edge");
@@ -306,6 +306,65 @@ const cases = {
       expect(hit >= 1, "ningún clic en un cuerpo dio su persona");
       return `de lejos (${far.screenPx.toFixed(0)} px) la isla; de cerca ${s.tags.length} etiquetas sin pisar nada, clic en etiqueta y en ${hit} cuerpos`;
     } finally { await context.close(); }
+  },
+  // AC20: up close the persons are what shows: few tags, over nobody, still while they walk; one that finished has its own
+  // only under the pointer.
+  async "people.tags"(browser) {
+    const notes = [];
+    for (const [n, size, most] of [[5, [1280, 800], 6], [30, [900, 600], 3]]) {
+      const { context, page } = await open(browser, `fixture=islas&personas=${n}`, { size, at: 45000 });
+      try {
+        await near(page, ENGINEER);
+        await page.evaluate(() => document.querySelector(".voxel-card__close")?.click());
+        await page.mouse.move(2, size[1] - 2);
+        await page.clock.runFor(1500);
+        const covering = (s) => s.tags.flatMap(({ id, box }) => at(s.agents, ENGINEER).filter(({ screen: [x, top, bottom] }) => {
+          const half = (bottom - top) * 0.3;
+          return x * size[0] + half > box.left && x * size[0] - half < box.right && bottom * size[1] > box.top && top * size[1] < box.bottom;
+        }).map((a) => `${id} sobre ${a.person}`));
+        // the same tags where they were; the island floats, and they go with it
+        const steady = (s) => s.tags.length === first.tags.length && first.tags.every(({ id, box }) => {
+          const now = s.tags.find((t) => t.id === id)?.box;
+          return now && Math.abs(now.left - box.left) <= 2 && Math.abs(now.top - box.top) <= 6;
+        });
+        const place = (s) => JSON.stringify(s.tags.map(({ id, box }) => [id, Math.round(box.left), Math.round(box.top)]).sort());
+        const first = await stats(page);
+        const marks = new Map(await page.evaluate((i) => window.__ao.world().islands.find((x) => x.agentId === i).people.map((p) => [p.id, p.mark]), ENGINEER));
+        expect(first.tags.length >= 1 && first.tags.length <= most, `${n} personas: ${first.tags.length} etiquetas`);
+        let moved = 0;
+        for (let i = 0; i < 40; i++) {
+          const s = await stats(page);
+          expect(covering(s).length === 0, `${n} personas: ${covering(s)}`);
+          expect(steady(s), `${n} personas: a los ${i / 2} s las etiquetas cambiaron, ${place(first)} -> ${place(s)}`);
+          moved = Math.max(moved, ...at(s.agents, ENGINEER).map((a) => {
+            const [x, , y] = a.screen, [x0, , y0] = first.agents.find((b) => b.person === a.person).screen;
+            return Math.hypot((x - x0) * size[0], (y - y0) * size[1]);
+          }));
+          await page.clock.runFor(500);
+        }
+        expect(moved >= 10, `nadie caminó (${moved.toFixed(1)} px)`);
+        expect(first.tags.every(({ id }) => marks.get(id) !== "done"), "una terminada tiene etiqueta sin que la pidan");
+        // one that finished, under the pointer
+        let shown = 0, tried = 0;
+        for (const a of at((await stats(page)).agents, ENGINEER).filter((a) => marks.get(a.person) === "done")) {
+          const [x, y] = [a.screen[0] * size[0], (a.screen[1] + a.screen[2]) / 2 * size[1]];
+          if (!(await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.id === "scene", [x, y]))) continue;
+          await page.mouse.move(x, y);
+          await page.clock.runFor(300);
+          const s = await stats(page);
+          tried++;
+          if (s.tags.some(({ id }) => id === a.person)) shown++;
+          expect(covering(s).length === 0, `bajo el puntero: ${covering(s)}`);
+          if (tried === 8) break;
+        }
+        await page.mouse.move(2, size[1] - 2);
+        await page.clock.runFor(300);
+        expect(shown >= Math.min(1, tried), `de ${tried} terminadas bajo el puntero, ninguna mostró la suya`);
+        expect(steady(await stats(page)), `al sacar el puntero las etiquetas no volvieron: ${place(first)} -> ${place(await stats(page))}`);
+        notes.push(`${n}: ${first.tags.length} etiquetas quietas 20 s, ${shown}/${tried} terminadas al señalarlas`);
+      } finally { await context.close(); }
+    }
+    return notes.join("; ");
   },
   // AC22 (cadence and draw calls; the GPU is measured apart): persons ask for no frame and add no draw call.
   async "people.rest"(browser) {

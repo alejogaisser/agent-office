@@ -111,6 +111,20 @@ check("crew.places", () => {
       const [top = -Infinity] = [...(tops.get(`${Math.round(x + d * 0.615)},${Math.round(z + d * 0.788)}`) ?? [])].sort((a, b) => b - a);
       ok(top <= y + 3.2 + d * 0.528 + 1e-6, `${recipe.id}: al lugar ${i} lo tapa la isla`);
     }
+    // an island at one side of the overview is seen turned: most of them show from there too
+    for (const turn of [-0.35, 0.35]) {
+      const x = 0.615 * Math.cos(turn) - 0.788 * Math.sin(turn), z = 0.615 * Math.sin(turn) + 0.788 * Math.cos(turn);
+      const shown = places.slice(0, 12).filter((p) => [2, 3.2].every((h) => {
+        for (let d = 1; d < 40; d += 0.5) if (P.topAt(recipe, p.x + d * x, p.z + d * z) > p.y + h + d * 0.528 + 1e-6) return false;
+        return true;
+      })).length;
+      ok(shown >= 8, `${recipe.id}: de costado se ven ${shown} de 12`);
+    }
+    // in depth, not in a row along the edge of the front
+    const spread = (n, of) => { const all = places.slice(0, n).map(of); return Math.max(...all) - Math.min(...all); };
+    const depth = spread(5, (p) => p.x * 0.615 + p.z * 0.788);
+    ok(depth >= 9, `${recipe.id}: los primeros 5 ocupan ${depth.toFixed(1)} bloques de profundidad`);
+    ok(spread(12, (p) => p.x * 0.615 + p.z * 0.788) >= 18, `${recipe.id}: los primeros 12 están en fila`);
     notes.push(`${recipe.id} ${places.length}`);
   }
   return notes.join(", ");

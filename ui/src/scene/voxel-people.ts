@@ -20,8 +20,13 @@ export interface Place extends Cell { heading: number }
 
 /** Towards the camera of the overview, on the ground and per block travelled on it (OVERVIEW_DIRECTION). */
 const FRONT = { x: 0.615, z: 0.788, rise: 0.528 };
-/** Distance between places: as far as there is room for. */
-const APART = [4, 3, 2];
+/** An island to one side of the overview is seen turned up to about this much (radians). */
+const ASIDE = [-0.35, 0.35];
+/** Distance between places: as far as there is room for, so the first persons spread over the whole island. */
+const APART = [10, 7, 5, 4];
+/** How wide a person is, and how much of its height has to show over the one in front, seen from the overview (blocks). */
+const WIDE = 2.2;
+const SHOWS = 2.4;
 /** Heights of a person (blocks over the ground) that have to be in sight from the front. */
 const BODY = [0.8, 2, 3.2];
 /** Persons with zones of the same size: a zone is made for as many as this, so it does not change with every arrival. */
@@ -90,9 +95,9 @@ export function topAt(recipe: Ground, x: number, z: number): number {
 const placeCache = new WeakMap<object, Layout>();
 
 /**
- * The places of an island, the first persons first: the ground with room to walk that shows from the front, from the front
- * backwards; then other tops of earth, stone or wood that show; then what does not show. Each pass at 4 blocks from the
- * others, then at 3, then at 2.
+ * The places of an island, the first persons first: the ground with room to walk that shows from the front and from both
+ * sides of it, then what shows only from the front, then other tops of earth, stone or wood that show, both from the middle outwards, far apart first and nobody in front of
+ * another; then the same closer together, down to 2 blocks; then what does not show.
  */
 export const peoplePlaces = (recipe: Ground): Place[] => layOut(recipe).places;
 
@@ -102,11 +107,12 @@ function layOut(recipe: Ground): Layout {
   const { cells } = agentSpots(recipe);
   const heights = columns(recipe), free = tops(recipe, heights);
   const height = (x: number, z: number) => heights[slot(x, z)] ?? -Infinity;
-  const seen = (cell: Cell): boolean => {
+  const seen = (cell: Cell, turn = 0): boolean => {
+    const toX = FRONT.x * Math.cos(turn) - FRONT.z * Math.sin(turn), toZ = FRONT.x * Math.sin(turn) + FRONT.z * Math.cos(turn);
     let hidden = 0;
     for (const h of BODY) {
       for (let d = 1; d < 40; d += 0.5) {
-        const x = Math.round(cell.x + d * FRONT.x), z = Math.round(cell.z + d * FRONT.z);
+        const x = Math.round(cell.x + d * toX), z = Math.round(cell.z + d * toZ);
         if (x >= SIDE / 2 || z >= SIDE / 2) break;
         if (height(x, z) > cell.y + h + d * FRONT.rise) {
           hidden++;
@@ -130,27 +136,38 @@ function layOut(recipe: Ground): Layout {
       if (stretch.length >= ROOM) roomy.add(one);
     }
   }
-  const passes: Cell[][] = [[], [], [], []], sight = new Set<string>();
+  const passes: Cell[][] = [[], [], [], [], []], sight = new Set<string>();
   for (const [key, cell] of new Map<string, Cell>([...free, ...ground])) {
     if (seen(cell)) sight.add(key);
-    passes[roomy.has(key) ? sight.has(key) ? 0 : 2 : sight.has(key) && ground.has(key) ? 1 : 3].push(cell);
+    passes[roomy.has(key) ? sight.has(key) ? ASIDE.every((turn) => seen(cell, turn)) ? 0 : 1 : 3 : sight.has(key) && ground.has(key) ? 2 : 4].push(cell);
   }
-  for (const list of passes) list.sort((a, b) => front(b) - front(a) || a.x - b.x || a.z - b.z);
+  // from the middle of what shows, in depth as much as sideways: the edge comes last
+  const shown = passes[0].length + passes[1].length ? [...passes[0], ...passes[1]] : [...ground.values()];
+  const middle = { x: shown.reduce((n, c) => n + c.x, 0) / Math.max(1, shown.length), z: shown.reduce((n, c) => n + c.z, 0) / Math.max(1, shown.length) };
+  const off = (cell: Cell) => (cell.x - middle.x) ** 2 + (cell.z - middle.z) ** 2;
+  for (const list of passes) list.sort((a, b) => off(a) - off(b) || a.x - b.x || a.z - b.z);
+  /** Whether one of two persons hides the other from the overview. */
+  const inFront = (a: Cell, b: Cell) => Math.abs((a.x - b.x) * FRONT.z - (a.z - b.z) * FRONT.x) < WIDE
+    && Math.abs((front(a) - front(b)) * FRONT.rise - (a.y - b.y)) < SHOWS;
   /** Looks at the front, or to the side nearest to it with room for the legs. */
   const heading = (cell: Cell): number => {
     const options = NEIGHBORS.map(([dx, dz]) => ({ angle: Math.atan2(dx, dz), over: Math.max(0, height(cell.x + dx, cell.z + dz) - cell.y) }));
     return options.sort((a, b) => Math.min(a.over, 1) - Math.min(b.over, 1) || gap(a.angle, FRONT_HEADING) - gap(b.angle, FRONT_HEADING))[0].angle;
   };
   const places: Place[] = [];
-  for (const list of passes) {
-    for (const apart of APART) {
-      for (const cell of list) {
-        if (places.length >= MOST_PLACES) break;
-        if (places.some((p) => Math.hypot(p.x - cell.x, p.z - cell.z) < apart - 1e-6)) continue;
-        places.push({ x: cell.x, z: cell.z, y: cell.y, heading: heading(cell) });
-      }
+  const fill = (list: readonly Cell[], apart: number, clear: boolean): void => {
+    for (const cell of list) {
+      if (places.length >= MOST_PLACES) return;
+      if (places.some((p) => Math.hypot(p.x - cell.x, p.z - cell.z) < apart - 1e-6 || (clear && inFront(p, cell)))) continue;
+      places.push({ x: cell.x, z: cell.z, y: cell.y, heading: heading(cell) });
     }
-  }
+  };
+  const [open, walk, stand, ...rest] = passes;
+  for (const apart of APART) fill(open, apart, true);
+  for (const apart of APART) fill(walk, apart, true);
+  for (const apart of APART) fill(stand, apart, true);
+  for (const apart of [3, 2]) for (const list of [open, walk, stand]) fill(list, apart, false);
+  for (const list of rest) for (const apart of [4, 3, 2]) fill(list, apart, false);
   const out = { places, ground, sight };
   placeCache.set(recipe, out);
   return out;
@@ -243,6 +260,8 @@ export interface Standing {
   seat: Place;
   cells: ReadonlyMap<string, Cell>;
   spots: Cell[];
+  /** The cells it moves over while it shares the island; empty for one that sits or has the island for itself. */
+  roam: readonly Cell[];
 }
 
 interface Walk { cells: Map<string, Cell>; spots: Cell[]; loop: WalkLoop }
@@ -372,7 +391,8 @@ export function createCrews() {
     const sample = round ? loopSample(loopSince(round), t, true) : back ? walkSample(back.path, back.along + (t - back.since) * AGENT_SPEED) : still;
     const walk = round?.walk ?? null;
     return { islandId, person, place, seed, state: state === "walk" || back ? "walk" : "sit", bang, busy: state === "walk", sample, seat,
-      cells: walk?.cells ?? (islandId === "main" ? prepare("main", crew.recipe).cells : layOut(crew.recipe).ground), spots: walk?.spots ?? [seat] };
+      cells: walk?.cells ?? (islandId === "main" ? prepare("main", crew.recipe).cells : layOut(crew.recipe).ground), spots: walk?.spots ?? [seat],
+      roam: (round || back) && crew.size > 1 && islandId !== "main" ? [...peopleZones(crew.recipe, (round ?? back)!.size)[place].values()] : [] };
   }
 
   return {

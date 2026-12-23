@@ -219,7 +219,7 @@ export function createSigns(overlay: HTMLElement) {
 }
 
 /** What the tag of a person says. */
-export interface TagText { id: string; name: string; detail: string; mark: Mark; first: boolean; person: Rect }
+export interface TagText { id: string; name: string; detail: string; mark: Mark; group: number; person: Rect; now: Rect }
 
 /** The names of the persons of the island in focus (ADR 0041), placed after the signs. */
 export function createTags(overlay: HTMLElement) {
@@ -259,7 +259,7 @@ export function createTags(overlay: HTMLElement) {
         entry.root.dataset.mark = mark;
       }
       for (const entry of entries.values()) entry.size ??= { width: entry.root.offsetWidth, height: entry.root.offsetHeight };
-      placed = placeTags({ ...room, previous: placed, tags: texts.map(({ id, person, first }) => ({ id, person, first, size: entries.get(id)!.size! })) });
+      placed = placeTags({ ...room, previous: placed, tags: texts.map(({ id, person, now, group }) => ({ id, person, now, group, size: entries.get(id)!.size! })) });
       for (const [id, entry] of entries) {
         const p = placed.get(id);
         entry.line = drawLine(overlay, entry.line, p?.line ?? null);

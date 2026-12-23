@@ -505,18 +505,30 @@ export function coarseRaise(recipe: Pick<MeshedRecipe, "detail">, level: "near" 
   return over.length ? Math.min(...over) - cell.y : 0;
 }
 
+/** From afar a person would be smaller than this (px): it is drawn up to FAR_GROW times bigger, and brighter, to be seen. */
+const FAR_PX = 15;
+const FAR_GROW = 1.5;
+const FAR_LIGHT = 0.6;
+/** How much bigger a person that measures `px` on screen is drawn: it grows with the distance, without a jump. */
+export const farGrow = (px: number): number => Math.min(FAR_GROW, Math.max(1, FAR_PX / Math.max(1, px)));
+
 /** Where an island is drawn. */
 export interface AgentIsland { recipe: MeshedRecipe; center: { x: number; y: number; z: number } }
 
 interface Drawn {
   id: string; person: string; place: number; state: AgentState; bang: boolean; position: V3; feet: V3; head: V3; cell: [number, number];
   walkable: boolean; spots: [number, number][]; bangY: number | null; moving: boolean; heading: number;
+  /** How much bigger than up close it is drawn. */
+  grow: number;
+  /** The ground it moves over (feet, world coordinates): empty when it stays or has the island for itself. */
+  roam: V3[];
 }
 
 export function createAgents(scene: Scene, geometry: BufferGeometry) {
   const material = new MeshStandardMaterial({ color: 0xffffff, roughness: 0.85 });
   let mesh = makeMesh(16 * CUBES_PER_AGENT);
   const colors = new Map<number, Color>();
+  const lit = new Color();
   const tone = (hex: number) => colors.get(hex) ?? colors.set(hex, new Color(hex)).get(hex)!;
   const matrix = new Matrix4(), root = new Matrix4(), local = new Matrix4(), step = new Matrix4();
   const euler = new Euler(), axis = new Vector3(), point = new Vector3();
@@ -536,9 +548,9 @@ export function createAgents(scene: Scene, geometry: BufferGeometry) {
   return {
     /**
      * Draws the persons of the islands at `t` (quantized seconds), at every level of detail; none on an island that is not on
-     * screen yet. `live` false («Personajes» off, no ambient, reduced motion) holds still poses, still drawn.
+     * screen yet. `px`: how tall a person of an island is on screen. `live` false («Personajes» off, no ambient, reduced motion) holds still poses, still drawn.
      */
-    update(people: readonly Standing[], islands: ReadonlyMap<string, AgentIsland>, lifts: ReadonlyMap<string, number>, level: (id: string) => Level, t: number, live: boolean) {
+    update(people: readonly Standing[], islands: ReadonlyMap<string, AgentIsland>, lifts: ReadonlyMap<string, number>, level: (id: string) => Level, px: (id: string) => number, t: number, live: boolean) {
       const needed = people.length * CUBES_PER_AGENT;
       if (needed > mesh.instanceMatrix.count) {
         scene.remove(mesh);
@@ -555,7 +567,8 @@ export function createAgents(scene: Scene, geometry: BufferGeometry) {
         const raise = (cell: Cell) => coarseRaise(recipe, detail, cell);
         const ground = sample.step ? raise(sample.step.from) + (raise(sample.step.to) - raise(sample.step.from)) * sample.step.part : raise(sample);
         const x = center.x + sample.x, z = center.z + sample.z, y = center.y + (lifts.get(one.islandId) ?? 0) + sample.y + ground;
-        root.makeRotationY(sample.heading).scale(axis.set(AGENT_SCALE, AGENT_SCALE, AGENT_SCALE)).setPosition(x, y, z);
+        const grow = farGrow(px(one.islandId)), size = AGENT_SCALE * grow, light = 1 + FAR_LIGHT * (grow - 1) / (FAR_GROW - 1);
+        root.makeRotationY(sample.heading).scale(axis.set(size, size, size)).setPosition(x, y, z);
         for (const part of parts) {
           matrix.copy(root)
             .multiply(local.makeTranslation(part.pivot[0], part.pivot[1], part.pivot[2]))
@@ -563,14 +576,15 @@ export function createAgents(scene: Scene, geometry: BufferGeometry) {
           matrix.multiply(local.makeTranslation(part.offset[0], part.offset[1], part.offset[2]))
             .multiply(step.makeScale(part.size[0], part.size[1], part.size[2]));
           mesh.setMatrixAt(n, matrix);
-          mesh.setColorAt(n, tone(part.tone));
+          mesh.setColorAt(n, light === 1 ? tone(part.tone) : lit.copy(tone(part.tone)).multiplyScalar(light));
           n++;
         }
         const head = point.set(0, state === "sit" ? SIT_TOP : FIGURE_TOP, 0).applyMatrix4(root).toArray() as V3;
         const cell: [number, number] = [Math.round(sample.x), Math.round(sample.z)];
         drawn.push({ id: one.islandId, person: one.person.id, place: one.place, state, bang, position: [x, y, z], feet: [x, y, z], head, cell,
           walkable: one.cells.has(cellKey(cell[0], cell[1])), spots: one.spots.map((s) => [s.x, s.z]),
-          bangY: bangY === null ? null : y + bangY * AGENT_SCALE, moving: sample.moving, heading: sample.heading });
+          bangY: bangY === null ? null : y + bangY * size, moving: sample.moving, heading: sample.heading, grow,
+          roam: one.roam.map((c) => [center.x + c.x, center.y + (lifts.get(one.islandId) ?? 0) + c.y, center.z + c.z]) });
       }
       mesh.count = n;
       mesh.instanceMatrix.needsUpdate = true;
@@ -580,7 +594,7 @@ export function createAgents(scene: Scene, geometry: BufferGeometry) {
     drawn: (): readonly Drawn[] => drawn,
     /** Drawn characters; `screenPx` is the feet-to-head height on a canvas `height` pixels tall. */
     stats(camera: Camera, height: number) {
-      return drawn.map(({ feet, head, ...rest }) => {
+      return drawn.map(({ feet, head, roam: _, ...rest }) => {
         const a = new Vector3(...feet).project(camera), b = new Vector3(...head).project(camera);
         return { ...rest, visible: true, screenPx: Math.abs(b.y - a.y) * height / 2,
           screen: [(a.x + 1) / 2, (1 - b.y) / 2, (1 - a.y) / 2] };
