@@ -24,14 +24,15 @@ const LINE = 18;
 
 /**
  * A step of the wheel over a permission never goes further than what is in sight but for a line: in a low window it would
- * skip text (ADR 0046). The browser makes the ones that fit, but not over the foot, which is out of what scrolls.
+ * skip text (ADR 0046). The browser makes the ones that fit, and the ones it does not let go of (a gesture that it began):
+ * a step is either ours or its own, never both. Over the foot, which is out of what scrolls, all of them are ours.
  */
 function wheelSteps(dialog: HTMLElement): void {
   dialog.addEventListener("wheel", (e) => {
     if (e.ctrlKey || !e.deltaY || dialog.dataset.kind !== "permission") return;
     const by = e.deltaY * (e.deltaMode === WheelEvent.DOM_DELTA_PAGE ? dialog.clientHeight : e.deltaMode === WheelEvent.DOM_DELTA_LINE ? LINE : 1);
     const most = Math.max(LINE, dialog.clientHeight - LINE);
-    if (Math.abs(by) <= most && !(e.target as Element).closest(".wfoot")) return;
+    if ((Math.abs(by) <= most || !e.cancelable) && !(e.target as Element).closest(".wfoot")) return;
     e.preventDefault();
     dialog.scrollTop += Math.max(-most, Math.min(most, by));
   }, { passive: false });

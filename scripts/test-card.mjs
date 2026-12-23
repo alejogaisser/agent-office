@@ -14,7 +14,7 @@
 // project.names, project.hidden, project.resize, project.tall, project.full (ADR 0038, `&proyecto=`), perm.first, perm.params,
 // perm.focus (what is approved was in sight; the last two leave PNGs in TEST_CARD_OUT, if it is given), perm.touch, perm.random (
 // the same by finger, and with random orders of events: TEST_CARD_SEEDS=1,2,3 picks them), perm.shift, perm.resize, perm.blur, perm.same,
-// perm.lines, perm.moves, perm.waits, perm.pick, perm.fit, perm.read, perm.pages, perm.tab, perm.tiny, perm.notice, perm.foot (buttons that move by themselves, another window on top, one request that changes its state, and what does not fit in sight;
+// perm.lines, perm.moves, perm.waits, perm.pick, perm.fit, perm.read, perm.pages, perm.gesture, perm.tab, perm.tiny, perm.notice, perm.foot (buttons that move by themselves, another window on top, one request that changes its state, and what does not fit in sight;
 // `project.full` uses the GPU and writes its PNGs to target/qa-t9/, or TEST_CARD_OUT). TEST_CARD_GPU=1: GPU in every case.
 // Output: `CHECK <name> ok` or `FAIL <name>: <why>`; exit 1 if any fails.
 // Port: TEST_CARD_PORT (default 5173); it reuses a vite that answers there or starts one and stops it on exit. Playwright is resolved with
@@ -2537,6 +2537,35 @@ Object.assign(cases, {
       } finally { await context.close(); }
     }
     return notes.join(", ");
+  },
+  async "perm.gesture"(browser) {
+    // ADR 0046: in a gesture the browser scrolls by itself once it began, and cannot be stopped: a step of ours on top of it
+    // would skip text. The dialog never goes further than the wheel did, and over the buttons it still moves
+    const { context, page, errors } = await taskPage(browser, "permisos", { at: 1000, size: [900, 600] });
+    const command = Array.from({ length: 60 }, (_, i) => `echo paso-${i + 1}`).join("\n");
+    const notes = [];
+    try {
+      const cdp = await context.newCDPSession(page);
+      await page.clock.resume(); // the browser makes the gesture in its own time
+      for (const [i, where] of ["texto", "texto", "texto", "pie"].entries()) {
+        await page.evaluate(([id, c]) => { window.__aoHolds([]); window.__aoHold("fx-islas", id, "", { toolInput: { command: c } }); }, [`gesto-${i}`, command]);
+        await sleep(1000);
+        await page.evaluate(() => {
+          window.__wheel = [];
+          document.querySelector(".voxel-dialog--wait").addEventListener("wheel", (e) => window.__wheel.push([e.deltaY, e.cancelable]), { passive: true });
+        });
+        const box = await page.locator(".voxel-dialog--wait").boundingBox();
+        // fast enough for every step but the first to be longer than what is in sight
+        await cdp.send("Input.synthesizeScrollGesture", { x: Math.round(box.x + 100), y: Math.round(where === "texto" ? box.y + 60 : box.y + box.height - 5), yDistance: -600, speed: 9000, gestureSourceType: "mouse" });
+        await sleep(600);
+        const o = await page.evaluate(() => ({ top: Math.round(document.querySelector(".voxel-dialog--wait").scrollTop), steps: window.__wheel }));
+        const asked = Math.round(o.steps.reduce((sum, [by]) => sum + by, 0)), firm = o.steps.filter(([, cancelable]) => !cancelable).length;
+        expect(asked > 500 && o.top > 100 && o.top <= asked + 2, `${where} ${i + 1}: la rueda pidió ${asked} px y avanzó ${o.top}: ${JSON.stringify(o.steps)}`);
+        notes.push(`${where}: ${o.top} de ${asked} px, ${firm} de ${o.steps.length} pasos sin poder cancelar`);
+      }
+      expect(!errors.length, errors.join("; "));
+    } finally { await context.close(); }
+    return notes.join("; ");
   },
   async "perm.tab"(browser) {
     // ADR 0046: a scroll made by the focus is not reading. Tab and Shift+Tab go from the request, one stop with its focus in
