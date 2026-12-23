@@ -706,6 +706,10 @@ export async function fixtureInvoke(cmd: string, args?: Record<string, unknown>)
     case "control_decide":
       setHolds(permHolds.filter((h) => h.sessionId !== args?.sessionId || h.holdId !== args?.holdId));
       return undefined;
+    case "control_answer":
+      askHolds = askHolds.filter((h) => h.sessionId !== args?.sessionId || h.toolUseId !== args?.toolUseId);
+      setHolds(permHolds);
+      return undefined;
     case "dismiss_task": {
       const id = String(args?.placeId ?? "");
       if ((window as unknown as { __aoRefuse: string[] }).__aoRefuse.includes(id)) return false;

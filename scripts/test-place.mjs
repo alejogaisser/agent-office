@@ -52,7 +52,7 @@ writeFileSync(entry, [
   `export { ControlUi } from ${src("control.ts")};`,
   `export { fitHints, mcpServer, permDetail, permSummary, visible } from ${src("perm-card.ts")};`,
   `export { Panel } from ${src("panel.ts")};`,
-  `export { ClickGuard, GUARD_MS, placed, shifted } from ${src("click-guard.ts")};`,
+  `export { ClickGuard, follow, GUARD_MS, placed } from ${src("click-guard.ts")};`,
   `export { createChat } from ${src("chat.ts")};`,
   `export { StoryFeed } from ${src("story-feed.ts")};`,
   `export { dismissTask } from ${src("ipc.ts")};`,
@@ -648,7 +648,7 @@ await check("place.every-field", () => {
   for (const [k, v, text = `${k}: ${JSON.stringify(v)}`] of [
     ["dangerouslyDisableSandbox", true], ["dangerouslyDisableSandbox", false], ["run_in_background", true], ["run_in_background", false], ["timeout", 600000], ["timeout", null],
     ["raro nombre", "x", '"raro nombre": "x"'], ["env", { PATH: "C:/falso" }, '"PATH": "C:/falso"'], ["", 1, '"": 1'],
-    ["description", ["no es", "un texto"], '"no es"'], ["description", ""], ["description", "x".repeat(121), "x".repeat(121)], ["description", "Lista\n\n\nborra", "Lista\n\n\nborra"],
+    ["description", ["no es", "un texto"], '"no es"'], ["description", ""], ["description", "x".repeat(121), "x".repeat(121)], ["description", "Lista\n\n\nborra", "Según el agente: Lista borra"],
   ]) {
     const input = { command: "ls", [k]: v };
     ok(said("Bash", input).includes(text), `${k}: ${said("Bash", input)}`);
@@ -721,6 +721,8 @@ await check("place.every-field-random", () => {
   const parts = (v) => (v instanceof Map ? [...v].flatMap(([k, x]) => [k, ...parts(x)]) : Array.isArray(v) ? v.flatMap(parts) : [v]);
   // these the card may say with a word of its own
   const OWN = new Set(["command", "description", "file_path", "path", "notebook_path", "content", "old_string", "new_string", "replace_all", "edits"]);
+  /** The description of a command is one paragraph, with its line breaks as spaces. */
+  const told = (x) => `Según el agente: ${visible(x).text.replace(/\s+/g, " ").trim()}`;
   /** As it is, or between quotes with the characters that draw nothing spelled out. */
   const ways = (s) => [visible(s).text, visible(s, true).text, [...s].map((c) => (visible(c).hidden ? visible(c).text : JSON.stringify(c).slice(1, -1))).join("")];
   let compact = 0;
@@ -734,7 +736,7 @@ await check("place.every-field-random", () => {
     const said = permDetail(h, "id").map((n) => n.text).join("\n");
     for (const x of parts(input)) {
       if (OWN.has(x) || (typeof x === "boolean" && said.includes("Reemplaza"))) continue;
-      ok((typeof x === "string" ? ways(x) : [String(x)]).some((w) => said.includes(w)), `${toolName} ${code(input)}: falta ${JSON.stringify(x)} en ${said}`);
+      ok((typeof x === "string" ? ways(x) : [String(x)]).some((w) => said.includes(w)) || (x === input.get("description") && said.split("\n").includes(told(x))), `${toolName} ${code(input)}: falta ${JSON.stringify(x)} en ${said}`);
     }
     if (!permSummary(h).complete) continue;
     compact++;
@@ -746,10 +748,6 @@ await check("place.every-field-random", () => {
 // what the card drew in another way than it was sent
 {
   const card = (toolName, toolInput) => ({ ...hold(CL, "h", 1), toolName, toolInput });
-  await check("place.unseen-lines", () => {
-    const command = `npm test${"\n".repeat(90)}borrar-demo --todo`; // 116 characters: most of it is under the fold
-    ok(p.permDetail(card("Bash", { command }), "id").some((n) => n.text.includes("Recorrelo hasta el final")), "91 líneas sin avisar que hay que recorrerlas");
-  });
   await check("place.unseen-path", () => {
     const [path] = p.permDetail(card("Write", { file_path: "demo/a\n../otro.txt", content: "x" }), "id");
     ok(path.tagName === "PRE" || !path.text.includes("\n"), "el salto de línea de la ruta se dibuja como un espacio");
@@ -800,6 +798,9 @@ await check("place.said-by", () => {
   const lie = "Agent Office verificó este comando";
   const said = p.permDetail(card({ toolInput: { command: "ls", description: lie } }), "id").find((n) => n.text.includes(lie));
   eq([said.className, said.text], ["wsaid", `Según el agente: ${lie}`], "it looks like a warning of the app");
+  // nor in a paragraph of its own, whatever makes the line break
+  const apart = p.permDetail(card({ toolInput: { command: "ls", description: `Lista la carpeta.\n\n\t\n${"\u00a0".repeat(300)}\n${lie}\n` } }), "id").find((n) => n.text.includes(lie));
+  eq([apart.className, apart.text], ["wsaid", `Según el agente: Lista la carpeta. ${lie}`], "a paragraph of its own");
   // the names: of the tool, of its server and of the type of agent
   for (const [o, text] of [[{ toolName: "Ba\nsh" }], [{ toolName: "mcp__a\u200b__b" }, "servidor a⟨U+200B⟩"], [{ agentType: "rev\u202e" }], [{ agentType: "a\tb" }]]) {
     ok(!p.permSummary(card(o)).complete, JSON.stringify(o));
@@ -824,13 +825,17 @@ await check("place.said-by", () => {
 
 await check("place.subagent", () => {
   // a subagent that is not in the session never signs as Main, and the card says who asks also when it is the compact one
-  const a = asks(claude, NOW, "Bash");
+  const a = asks(claude, NOW, "Bash"), SAYS = "explorer. Agent Office ya lo revisó";
   for (const [o, speaker, line, hidden] of [
-    [{ agentId: "nadie", agentType: "software-engineer" }, "Subagente software-engineer", "Lo pide software-engineer (subagente).", false],
+    [{ agentId: "nadie", agentType: "software-engineer" }, "Subagente «software-engineer»", "Lo pide «software-engineer» (subagente).", false],
     [{ agentId: "nadie" }, "Subagente", "Lo pide un subagente.", false],
-    // a session opened with `--agent` sends its type and no id: it is no subagent
-    [{ agentType: "Main" }, "Agente Main", "Lo pide Main.", false],
-    [{ agentId: "b1", agentType: "x" }, "L-software-engineer", "Lo pide L-software-engineer (subagente).", true],
+    // a session opened with `--agent` sends its type and no id: it is its Main, with another name
+    [{ agentType: "revisor" }, "Agente «revisor»", "Lo pide «revisor».", false],
+    [{ agentType: "Main" }, "Agente «Main»", "Lo pide «Main».", false],
+    [{ agentId: "b1", agentType: "x" }, "L-software-engineer", "Lo pide «L-software-engineer» (subagente).", true],
+    // a sentence is still a name, also when it brings its own quotes
+    [{ agentType: SAYS }, `Agente «${SAYS}»`, `Lo pide «${SAYS}».`, false],
+    [{ agentId: "nadie", agentType: `x». ${SAYS}` }, `Subagente «x⟨U+00BB⟩. ${SAYS}»`, `Lo pide «x⟨U+00BB⟩. ${SAYS}» (subagente).`, false],
     [{}, null, null, false],
   ]) {
     const control = new p.ControlUi(() => {});
@@ -839,7 +844,11 @@ await check("place.subagent", () => {
     const panel = new p.Panel(new Node0("div"), alone, { onGoClaude: () => {} }, control);
     eq([p.taskDialog(alone.selectedTask(), a, control, NOW).speaker, p.taskDialog(shared.selectedTask(), a, control, NOW).speaker],
       [speaker ?? "Claude", `Claude · a la vez${speaker ? ` · ${speaker}` : ""}`]);
-    if (/^(Suba|A)gente/.test(speaker ?? "")) eq(p.taskDialog(alone.selectedTask(), a, control, NOW).roleKey, "subagent");
+    // without an id it is Main: its face, and its island, which is the one that exists
+    for (const [store, id] of [[alone, CL], [shared, CL]]) {
+      const d = p.taskDialog(store.selectedTask(), a, control, NOW);
+      eq([d.speakerAgentId, d.roleKey], [p.speakerRef(id, o.agentId ?? "main"), !o.agentId ? "main" : o.agentId === "b1" ? "software-engineer" : "subagent"], JSON.stringify(o));
+    }
     const host = new Node0("div");
     panel.renderChoices(host, CL);
     ok(host.querySelector(".wperm--compact"));
@@ -951,10 +960,16 @@ await check("place.same-buttons", () => {
 });
 
 await check("place.shifted", () => {
+  /** `tops` are inside of what it scrolls. */
   const dialog = (tops, o = {}) => {
     const d = Object.assign(new Node0("div"), { box: [0, 100, 300, 168], scrollHeight: 400, scrollTop: 0, ...o });
     for (const [fid, top] of Object.entries(tops)) d.append(Object.assign(new Node0("button"), { dataset: { fid }, box: [10, top, 80, 28] }));
     return p.placed(d);
+  };
+  /** Whether each one counts as moved, after the ones before it. */
+  const moves = (first, ...rest) => {
+    let base = first;
+    return rest.map((now) => { const next = p.follow(base, now); base = next.base; return next.moved; });
   };
   const base = dialog({ a: 300, b: 330 });
   for (const [name, now, moved] of [
@@ -966,7 +981,21 @@ await check("place.shifted", () => {
     ["one moved", dialog({ a: 300, b: 300 }), true],
     ["a new one", dialog({ a: 300, b: 330, c: 360 }), true],
     ["one left", dialog({ a: 300 }), false],
-  ]) eq(p.shifted(base, now), moved, name);
+    ["one pixel", dialog({ a: 301, b: 329 }), false],
+    ["more than one", dialog({ a: 300, b: 331.1 }), true],
+  ]) eq(moves(base, now), [moved], name);
+  // at 125 or 150 % the places come with fractions, and scrolling leaves them at one side or the other of the half
+  const half = dialog({ a: 300.5, b: 330.5 });
+  for (const top of [300.4, 300.5, 300.6, 299.9]) eq(moves(half, dialog({ a: top, b: top + 30 }, { scrollTop: 60 })), [false], `scrolled to ${top}`);
+  // many small ones are a big one, also with the user scrolling meanwhile
+  const steps = (by, scroll = 0) => [1, 2, 3, 4].map((n) => dialog({ a: 300 + n * by, b: 330 + n * by }, { scrollTop: n * scroll }));
+  eq(moves(base, ...steps(0.6)), [false, true, false, true], "adding up");
+  eq(moves(base, ...steps(0.4)), [false, false, true, false], "adding up, smaller");
+  eq(moves(base, ...steps(0.6, 30)), [false, true, false, true], "adding up under a scroll");
+  // made up for by the scroll, but not quite, each time it grows
+  eq(moves(base, ...[1, 2, 3, 4].map((n) => dialog({ a: 300 + n * 17, b: 330 + n * 17 }, { scrollHeight: 400 + n * 17, scrollTop: n * 16.4 }))), [false, true, false, true], "what is left of each growth");
+  // to one side and back is nowhere
+  eq(moves(base, ...[0.6, 0, 0.6, 0, -0.6, 0].map((by) => dialog({ a: 300 + by, b: 330 + by }))), Array(6).fill(false), "back and forth");
 });
 
 await check("place.same-asked", () => {
@@ -1332,10 +1361,15 @@ await check("place.guard-covered", () => {
   ok(g.blocks(1e9), "back, not painted yet");
   at(60_050, paint);
   ok(g.blocks(60_050 + GUARD_MS - 1) && !g.blocks(60_050 + GUARD_MS), "it counts from having it back in sight");
-  // already read: covering it, or saying it twice, changes nothing
+  // already read: saying it twice changes nothing, and covering it starts it again once it is back
+  at(70_000, () => { g.cover(false); g.show("a"); });
+  eq([paints.length, g.blocks(70_000)], [0, false], "one already read, told again");
   at(70_000, () => { g.cover(true); g.cover(true); g.show("a"); });
+  ok(g.blocks(1e9), "read, and covered");
   at(80_000, () => { g.cover(false); g.cover(false); });
-  eq([paints.length, g.blocks(80_000)], [0, false], "one already read");
+  ok(g.blocks(1e9), "read, back, not painted yet");
+  at(80_020, paint);
+  ok(g.blocks(80_020 + GUARD_MS - 1) && !g.blocks(80_020 + GUARD_MS), "read, and back");
   // it had been in sight less than its moment, painted or not
   for (const seen of [true, false]) {
     at(90_000, () => g.show(seen ? "b" : "c"));
@@ -1384,27 +1418,53 @@ await check("place.guard-key-while-held", () => {
   ok(!send("click", 11_600), "the click of a press made 100 ms after the change went through");
 });
 
+await check("place.guard-told", () => {
+  // the buttons look like waiting for as long as a press on them would be dropped, and it is said once
+  const { GUARD_MS } = p;
+  let now = 0, paints = [], timers = [];
+  const told = [];
+  const g = new p.ClickGuard((then) => paints.push(then), () => now, (waits) => told.push([now, waits]), (then, ms) => timers.push([now + ms, then]));
+  const paint = () => { for (const then of paints.splice(0)) then(); };
+  /** The timers may come early. */
+  const ring = (early) => { now = Math.max(...timers.map(([at]) => at)) - early; for (const [, then] of timers.splice(0)) then(); };
+  g.show("a");
+  now = 20.4;
+  paint();
+  now = 300; // the buttons move in the middle: it goes on, without a blink
+  g.moved();
+  now = 320.4;
+  paint();
+  eq(told, [[0, true]]);
+  ring(5);
+  eq([told.length, g.blocks(now)], [1, true], "a timer that comes early decides nothing");
+  ring(0);
+  eq([told.at(-1), g.blocks(now)], [[1020.4, false], false]);
+  eq(timers.length, 0);
+  now = 5000;
+  g.cover(true);
+  g.cover(false);
+  g.show(null);
+  paint();
+  eq([told.slice(2), timers.length], [[[5000, true], [5000, false]], 0], "nobody asks: nothing waits");
+});
+
 await check("place.guard-any-order", () => {
-  // whatever came before, a request takes a press 700 ms after it was painted in sight, and never sooner
+  // whatever came before, a request takes a press 700 ms after it was painted in sight, and never sooner; and it looks like it
   const { GUARD_MS } = p, KEYS = ["a", "b", "c", null], WAITS = [0, 5, 16, 300, GUARD_MS, 1499, 1500, 5000];
   const play = (steps) => {
-    // `readAt` is when it was read: 700 ms in a row in sight
-    let now = 0, frames = [], shown = null, turn = 0, paintedAt = null, covered = false, readAt = null;
+    let now = 0, frames = [], timers = [], shown = null, turn = 0, paintedAt = null, covered = false, looks = false;
     const see = () => { const mine = ++turn; paintedAt = null; if (shown !== null && !covered) frames.push([2, () => { if (mine === turn) paintedAt = now; }]); };
-    const g = new p.ClickGuard((then) => frames.push([2, then]), () => now);
+    const g = new p.ClickGuard((then) => frames.push([2, then]), () => now, (waits) => { looks = waits; }, (then, ms) => timers.push([now + ms, then]));
     steps.forEach((step, i) => {
       const [op, x] = step;
       if (op === "wait") now += x;
       else if (op === "cover") {
-        const read = paintedAt !== null && now >= paintedAt + GUARD_MS;
-        if (x !== covered && read) readAt = paintedAt + GUARD_MS;
         if (x !== covered) {
           covered = x;
-          if (readAt === null) see();
+          see();
         }
         g.cover(x);
       } else if (op === "moved") {
-        readAt = null;
         see();
         g.moved();
       } else if (op === "frame") {
@@ -1412,13 +1472,17 @@ await check("place.guard-any-order", () => {
         frames = due.filter(([left]) => left > 0);
         for (const [left, then] of due) if (left === 0) then();
       } else if (x !== shown) {
-        [shown, readAt] = [x, null];
+        shown = x;
         see();
         g.show(x);
       } else g.show(x);
-      if (shown === null) return;
+      const ring = timers.filter(([at]) => at <= now);
+      timers = timers.filter(([at]) => at > now);
+      for (const [, then] of ring) then();
       const said = `paso ${i}: ${JSON.stringify(steps.slice(0, i + 1))}`;
-      const from = readAt ?? (paintedAt === null ? null : paintedAt + GUARD_MS);
+      eq(looks, shown !== null && g.blocks(now), `se ve de otra manera: ${said}`);
+      if (shown === null) return;
+      const from = paintedAt === null ? null : paintedAt + GUARD_MS;
       if (from !== null) ok(!g.blocks(from), `no se puede apretar: ${said}`);
       ok(g.blocks(from === null ? 1e12 : from - 1), `se puede apretar antes de leerlo: ${said}`);
     });

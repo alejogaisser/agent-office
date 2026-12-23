@@ -17,6 +17,7 @@ import {
 } from "./ipc";
 import { confirmEnable, confirmUndo, showWriteError } from "./optin-dialog";
 import { isCommandTool, permDetail, visible } from "./perm-card"; // S14
+import { quoted } from "./view-models";
 import { sessionName } from "./session-name";
 import type {
   ControlHold,
@@ -392,13 +393,13 @@ export class ControlUi {
     return box;
   }
 
-  /** «Main» or the label of the subagent that asks. */
+  /** The label of the subagent that asks, or the type it says it is, between quotes. */
   private who(s: SessionView, h: ControlPermHold): string {
     if (h.agentId) {
       const label = this.agentLabel(s.id, h.agentId);
-      if (label) return visible(label, true).text;
+      if (label) return quoted(label);
     }
-    return h.agentType ? visible(h.agentType, true).text : SOMEBODY;
+    return h.agentType ? quoted(h.agentType) : SOMEBODY;
   }
 
   /** One tap on «Aprobar» or «Rechazar»: no confirmation (A14). A second tap does nothing. */

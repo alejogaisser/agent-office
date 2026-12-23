@@ -28,7 +28,7 @@ import {
   usageMark,
 } from "./ipc";
 import { createChat } from "./chat";
-import { ClickGuard, placed, shifted, type Placed } from "./click-guard";
+import { ClickGuard, follow, placed, type Placed } from "./click-guard";
 import { createEdges } from "./edge-arrows"; // N7
 import { createHud } from "./hud";
 import { IslandCard } from "./island-card"; // N2
@@ -223,9 +223,14 @@ function renderHud(): void {
 }
 
 /** The buttons of a request that has just come on screen ignore a click that was on its way. */
-const guard = new ClickGuard((then) => requestAnimationFrame(() => requestAnimationFrame(then)), () => performance.now());
+const guard = new ClickGuard(
+  (then) => requestAnimationFrame(() => requestAnimationFrame(then)),
+  () => performance.now(),
+  (waits) => mount("chat").toggleAttribute("data-waits", waits), // out of the dialog, which is drawn again
+  (then, ms) => window.setTimeout(then, ms),
+);
 guard.watch(document, ".voxel-dialog--wait");
-/** Where the buttons were the last time they were in sight. */
+/** Where the buttons have to be: the last time they were in sight, without the small moves that did not count. */
 let buttons: Placed | null = null;
 /** A layer covers the whole window, the dialog too; without the focus, another window may. */
 const outOfSight = (): boolean => isHidden() || layerKey !== null || !document.hasFocus();
@@ -239,8 +244,13 @@ function syncButtons(own = false): void {
   if (outOfSight()) return; // compared once it is back
   const dialog = document.querySelector<HTMLElement>(".voxel-dialog--wait");
   const now = dialog && placed(dialog);
-  if (!own && buttons && now && shifted(buttons, now)) guard.moved();
-  buttons = now;
+  if (own || !buttons || !now) {
+    buttons = now;
+    return;
+  }
+  const { moved, base } = follow(buttons, now);
+  buttons = base;
+  if (moved) guard.moved();
 }
 const inDialog = (e: Event): boolean => e.target instanceof Element && e.target.closest(".voxel-dialog--wait") !== null;
 /** What moves them without a redraw: the size of the window, or of what is inside of the dialog. */

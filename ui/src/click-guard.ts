@@ -9,33 +9,47 @@ export const GUARD_MS = 700;
 /** The click of a space comes with the hour it was let go; the rest is for the rounding of the clock. */
 const SAME_MS = 50;
 
-/** Where the buttons of a dialog are: on screen, and inside of what it scrolls. */
+/** Two places closer than this are the same one: with the screen at 125 or 150 % they come with fractions. */
+const SAME_PX = 1;
+
+/** Where the buttons of a dialog are on screen, by `data-fid`, and what they are in. */
 export interface Placed {
-  /** What does not change by scrolling. */
-  layout: string;
-  /** By `data-fid`: left and top on screen. */
+  scroll: number;
+  /** Left, top, width and height of the dialog, and all that it scrolls. */
+  frame: number[];
   at: Map<string, [number, number]>;
 }
 
 export function placed(dialog: HTMLElement): Placed {
   const frame = dialog.getBoundingClientRect();
   const at = new Map<string, [number, number]>();
-  const layout = [frame.left, frame.top, frame.width, frame.height, dialog.scrollHeight].map(Math.round);
   for (const e of dialog.querySelectorAll<HTMLElement>("button, input")) {
     const r = e.getBoundingClientRect();
     at.set(e.dataset.fid ?? "", [r.left, r.top]);
-    layout.push(Math.round(r.left), Math.round(r.top + dialog.scrollTop));
   }
-  return { layout: layout.join(), at };
+  return { scroll: dialog.scrollTop, frame: [frame.left, frame.top, frame.width, frame.height, dialog.scrollHeight], at };
 }
 
-/** Whether a button is somewhere else, or is new, and not because the user scrolled. */
-export function shifted(before: Placed, now: Placed): boolean {
-  if (before.layout === now.layout) return false;
-  return [...now.at].some(([fid, [x, y]]) => {
+/**
+ * Whether a button is somewhere else, or is new, and not because the user scrolled. `base` is what the next one is
+ * compared with: what is not enough to count stays pending there, so many small moves add up.
+ */
+export function follow(before: Placed, now: Placed): { moved: boolean; base: Placed } {
+  const near = (a: number, b: number): boolean => Math.abs(a - b) <= SAME_PX;
+  const slid = now.scroll - before.scroll;
+  // with everything in its place inside of the dialog, only the scroll of the user moves it on screen
+  const still = now.frame.every((n, i) => near(n, before.frame[i]!)) && [...now.at].every(([fid, [x, y]]) => {
     const old = before.at.get(fid);
-    return !old || Math.abs(old[0] - x) > 1 || Math.abs(old[1] - y) > 1;
+    return old !== undefined && near(old[0], x) && near(old[1] - slid, y);
   });
+  const at = new Map<string, [number, number]>();
+  for (const [fid, [x, y]] of now.at) {
+    const old = before.at.get(fid);
+    const top = old && old[1] - (still ? slid : 0);
+    if (!old || top === undefined || !near(old[0], x) || !near(top, y)) return { moved: true, base: now };
+    at.set(fid, [old[0], top]);
+  }
+  return { moved: false, base: { scroll: now.scroll, frame: still ? before.frame : now.frame, at } };
 }
 
 export class ClickGuard {
@@ -49,9 +63,18 @@ export class ClickGuard {
   private readonly keys = new Map<string, { at: number; upAt: number | null }>();
   /** Counts the changes: only the paint of the last one tells of what is on screen. */
   private turn = 0;
+  private told = false;
 
-  /** `painted` calls back once what changed now is on screen. */
-  constructor(private readonly painted: (then: () => void) => void, private readonly clock: () => number) {}
+  /**
+   * `painted` calls back once what changed now is on screen. `tell` hears whether the buttons take a press or not, for
+   * them to look like it, and `later` is only when to ask that again: what decides is always `blocks`.
+   */
+  constructor(
+    private readonly painted: (then: () => void) => void,
+    private readonly clock: () => number,
+    private readonly tell: (waits: boolean) => void = () => {},
+    private readonly later: (then: () => void, ms: number) => void = () => {},
+  ) {}
 
   /** What the dialog asks now, null without a dialog. Whatever is new waits, whether it takes the place of another or not. */
   show(key: string | null): void {
@@ -60,12 +83,14 @@ export class ClickGuard {
     this.arm();
   }
 
-  /** Whether the window is minimized, hidden or without the focus, or a layer is over the dialog: what comes meanwhile waits until it is back. */
+  /**
+   * Whether the window is minimized, hidden or without the focus, or a layer is over the dialog. Once it is back it
+   * starts again, also one already read: the click that brings the window back was not for a button.
+   */
   cover(covered: boolean): void {
     if (covered === this.covered) return;
     this.covered = covered;
-    // one covered before its moment was over starts again when it is back; one already read does not
-    if (covered ? this.clock() < this.until : this.until === Infinity) this.arm();
+    this.arm();
   }
 
   /** The buttons changed their place on screen by themselves: a click that was going to one could land on another. */
@@ -75,13 +100,25 @@ export class ClickGuard {
 
   private arm(): void {
     const turn = ++this.turn;
-    if (this.shown === null) return;
-    this.until = Infinity;
-    if (this.covered) return; // a minimized window may still paint: `cover` comes back here
+    if (this.shown !== null) this.until = Infinity;
+    this.say();
+    if (this.shown === null || this.covered) return; // a minimized window may still paint: `cover` comes back here
     this.painted(() => {
       // another one may have come meanwhile: it waits for its own paint
-      if (turn === this.turn) this.until = this.clock() + GUARD_MS;
+      if (turn !== this.turn) return;
+      this.until = this.clock() + GUARD_MS;
+      this.say();
     });
+  }
+
+  private say(): void {
+    const waits = this.shown !== null && this.blocks(this.clock());
+    if (waits !== this.told) this.tell((this.told = waits));
+    if (!waits || this.until === Infinity) return;
+    const turn = this.turn;
+    this.later(() => {
+      if (turn === this.turn) this.say();
+    }, Math.ceil(this.until - this.clock()));
   }
 
   /** Whether a press that began at `at` is dropped. */

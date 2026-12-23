@@ -240,7 +240,9 @@ export function taskDialog(t: Task, s: SessionView, control: ControlUi, now: num
   if (!d) return null;
   const speakerAgentId = speakerRef(s.id, d.speakerAgentId);
   if (t.sessions.length === 1) return { ...d, speakerAgentId };
-  const agent = d.speakerAgentId !== "main" ? ` · ${d.speaker}` : "";
+  // which session it is already says Main, unless it was opened with another agent
+  const main = agentCalled(s, "main", t.toolNames) ?? toolLabel(s);
+  const agent = d.speakerAgentId !== "main" || d.speaker !== main ? ` · ${d.speaker}` : "";
   return { ...d, speaker: `${whichSession(t, member(t, s.id) ?? s, now)}${agent}`, speakerAgentId, several: true };
 }
 

@@ -208,7 +208,8 @@ export function permDetail(h: ControlPermHold, id: string): HTMLElement[] {
       const v = visible(note);
       flag.hidden += v.hidden;
       const said = el("p", "wsaid");
-      said.append(el("span", "wsaid__who", "Según el agente:"), ` ${folded(v.text)}`);
+      // in one paragraph: one of its own would look like the app talking
+      said.append(el("span", "wsaid__who", "Según el agente:"), ` ${v.text.replace(/\s+/g, " ").trim()}`);
       out.push(said);
     }
     rest(input, said);

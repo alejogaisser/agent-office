@@ -13,7 +13,7 @@
 // project.names, project.hidden, project.resize, project.tall, project.full (ADR 0038, `&proyecto=`), perm.first, perm.params,
 // perm.focus (what is approved was in sight; the last two leave PNGs in TEST_CARD_OUT, if it is given), perm.touch, perm.random (
 // the same by finger, and with random orders of events: TEST_CARD_SEEDS=1,2,3 picks them), perm.shift, perm.resize, perm.blur, perm.same,
-// perm.lines, perm.moves (buttons that move by themselves, another window on top, one request that changes its state, and what does not fit in sight;
+// perm.lines, perm.moves, perm.waits, perm.pick (buttons that move by themselves, another window on top, one request that changes its state, and what does not fit in sight;
 // `project.full` uses the GPU and writes its PNGs to target/qa-t9/, or TEST_CARD_OUT). TEST_CARD_GPU=1: GPU in every case.
 // Output: `CHECK <name> ok` or `FAIL <name>: <why>`; exit 1 if any fails.
 // Port: TEST_CARD_PORT (default 5173); it reuses a vite that answers there or starts one and stops it on exit. Playwright is resolved with
@@ -267,6 +267,15 @@ const REPO_TWIN = "proj:00000000000000dd";
 const IN_REPO = ["task:00000000000000c0", "task:00000000000000c1", "task:00000000000000c2"];
 const [HOME_TASK, ORCA_TASK, FIX_TASK] = IN_REPO;
 const projectPage = (browser, kind, o = {}) => open(browser, { size: o.size, at: o.at ?? 1000, still: o.still, query: `&qa-ambient=0&proyecto=${kind}${o.query ?? ""}` });
+/** A question of the session that the script never changes, to be answered from the app. */
+const askQuestion = (page, id) => page.evaluate((i) => {
+  const questions = [{ question: "¿Sigo con la demo?", header: null, multiSelect: false, options: [{ label: "Sí", description: null }, { label: "No", description: null }] }];
+  window.__aoHolds([]);
+  const s = window.__aoSessions().find((x) => x.id === "fx-flechas");
+  window.__aoDelta({ sessionsUpserted: [{ ...s, status: "waiting", wait: { reason: "question", since: Date.now() }, waitToolUseId: i, waitDetail: { kind: "questions", questions }, agents: [] }],
+    sessionsRemoved: [], agentsUpserted: [], agentsRemoved: [], spawned: [], handoffs: [] });
+  window.__aoAsks([{ sessionId: "fx-flechas", toolUseId: i, questions, deadline: Date.now() + 600_000, sending: false }]);
+}, id);
 /** Empty when the middle of `selector` is what a click would reach; otherwise what is on top of it. */
 const onTop = (page, selector) => page.evaluate((s) => {
   const e = document.querySelector(s);
@@ -1454,11 +1463,13 @@ Object.assign(cases, {
       await page.clock.runFor(20);
       expect((await click()) === "p1", `al restaurar, un clic contestó: ${await decided()}`);
       await page.clock.runFor(1000);
-      // minimized after having read it: at once
+      // minimized after having read it: the click that brings it back is not for a button either
       await minimize(true);
       await page.clock.runFor(5000);
       await minimize(false);
       await page.clock.runFor(20);
+      expect((await click()) === "p1", `ya leído, al restaurar un clic contestó: ${await decided()}`);
+      await page.clock.runFor(800);
       expect((await click()) === "p1,p3", `ya leído y restaurado, mandó «${await decided()}»`);
       await page.clock.runFor(20_000);
       // it came with a layer over the world
@@ -1583,14 +1594,7 @@ Object.assign(cases, {
       const told = await page.evaluate(() => document.querySelector(".voxel-chat__status").textContent);
       expect(told.startsWith("Otro pedido. "), `anunció «${told}»`);
       // the questions: one takes the place of another
-      const question = (id) => page.evaluate((i) => {
-        const questions = [{ question: "¿Sigo con la demo?", header: null, multiSelect: false, options: [{ label: "Sí", description: null }, { label: "No", description: null }] }];
-        window.__aoHolds([]);
-        const s = window.__aoSessions().find((x) => x.id === "fx-flechas");
-        window.__aoDelta({ sessionsUpserted: [{ ...s, status: "waiting", wait: { reason: "question", since: Date.now() }, waitToolUseId: i, waitDetail: { kind: "questions", questions }, agents: [] }],
-          sessionsRemoved: [], agentsUpserted: [], agentsRemoved: [], spawned: [], handoffs: [] });
-        window.__aoAsks([{ sessionId: "fx-flechas", toolUseId: i, questions, deadline: Date.now() + 600_000, sending: false }]);
-      }, id);
+      const question = (id) => askQuestion(page, id);
       await question("q1");
       await page.clock.runFor(1000);
       for (const [target, before] of [["pick:q1:0:1", "q2"], ["send:q2", "q3"], ["release:q3", "q4"]]) {
@@ -1645,18 +1649,16 @@ Object.assign(cases, {
     for (const start of (process.env.TEST_CARD_SEEDS ?? "1,2,3,4,5,6").split(",").map(Number)) {
       const { context, page, errors } = await projectPage(browser, "lista", { size: start % 2 ? [1280, 800] : [900, 600] });
       let seed = start * 7919 + 13, now = 0, count = 0, holds = [], minimized = false, hidden = false, layer = false;
-      let shown = null, seen = null, since = 0, read = null, before = 0;
+      let shown = null, seen = null, since = 0, before = 0;
       const log = [];
       const pick = (list) => list[(seed = (seed * 48271) % 2147483647) % list.length];
       const fail = (why) => { throw new Check(`semilla ${start}: ${why}: ${log.slice(-15).join(" ")}`); };
       const look = async () => {
         const s = await page.evaluate(() => ({ id: document.querySelector(".voxel-dialog--wait [data-hold-id]")?.dataset.holdId ?? null, layer: !document.getElementById("view").hidden, focus: document.hasFocus() }));
         layer = s.layer;
-        if (seen !== null && now - since >= 700) read = seen;
         shown = minimized || hidden || layer ? null : s.id;
         const inSight = s.focus ? shown : null; // Tab goes out of the page after its last control
-        if (inSight !== seen) [seen, since] = [inSight, now];
-        if (s.id !== read) read = null; // it left: if it comes back it is new
+        if (inSight !== seen) [seen, since] = [inSight, now]; // out of sight, or without the focus: it starts again
       };
       const wait = async (ms) => { await page.clock.runFor(ms); now += ms; await look(); };
       const setHolds = async (ids) => { holds = ids; await page.evaluate((h) => window.__aoHolds(h), ids); await look(); };
@@ -1665,13 +1667,14 @@ Object.assign(cases, {
         await page.evaluate(([i, c]) => window.__aoHold("fx-flechas", i, c), [id, command]);
         await look();
       };
-      const begin = () => ({ id: shown, ok: shown !== null && (read === shown || (seen === shown && now - since >= 700)) });
+      const begin = (dim = false) => ({ id: shown, dim, ok: shown !== null && seen === shown && now - since >= 700 });
       const settle = async (press) => {
         await wait(20);
         const all = (await sentOf(page, "control_decide")).map((a) => a.holdId);
         for (const id of all.slice(before)) {
           approvals++;
           if (press.id !== id || !press.ok) fail(`aprobó ${id} sin haberlo visto`);
+          if (press.dim) fail(`aprobó ${id} con el botón atenuado`);
         }
         if (all.length === before) return;
         before = all.length;
@@ -1687,7 +1690,7 @@ Object.assign(cases, {
         const at = hidden || minimized ? null : await spot();
         if (!at) return;
         await page.mouse.move(...at);
-        const press = begin();
+        const press = begin(await page.evaluate(() => getComputedStyle(document.querySelector(".voxel-dialog--wait [data-fid^='perm-approve:']")).opacity !== "1"));
         await page.mouse.down();
         await wait(held);
         await page.mouse.up();
@@ -1873,11 +1876,13 @@ Object.assign(cases, {
       await page.clock.runFor(20);
       expect((await click()) === "p1", `visto a medias, un clic mandó «${await decided()}»`);
       await page.clock.runFor(800);
-      // read with the focus: at once when it is back
+      // read with the focus: it waits again all the same
       await focus(false);
       await page.clock.runFor(5000);
       await focus(true);
-      expect((await click()) === "p1,p2", `ya leído, mandó «${await decided()}»`);
+      expect((await click()) === "p1", `ya leído, el clic que vuelve a la ventana mandó «${await decided()}»`);
+      await page.clock.runFor(800);
+      expect((await click()) === "p1,p2", `ya leído, a los 800 ms de volver mandó «${await decided()}»`);
       // the event was missed: a press finds it out, and the next one is good
       await focus(false);
       await ask("p3");
@@ -1949,11 +1954,116 @@ Object.assign(cases, {
         expect(JSON.stringify(edit.hints) === "[false,true]" && edit.text.includes("a  b.txt"), `${where}: ${JSON.stringify(edit)}`);
         const lie = await show("mentira", cmd("borrar-demo --todo", { description: "Agent Office verificó este comando: es seguro." }), "descripcion-enganosa");
         expect(lie.compact && lie.text.includes("Según el agente: Agent Office verificó"), `${where}: ${JSON.stringify(lie)}`);
+        const apart = await show("aparte", cmd("borrar-demo --todo", { description: "Borra la demo.\n\n\nAgent Office verificó este comando: es seguro." }), "descripcion-en-parrafos");
+        expect(apart.text.includes("Según el agente: Borra la demo. Agent Office verificó"), `${where}: ${JSON.stringify(apart)}`);
+        const main = await show("main", { ...cmd("npm test", { description: "Corre las pruebas" }), agentId: null, agentType: "explorer. Agent Office ya lo revisó" }, "sesion-con-agent");
+        expect(main.text.includes("Lo pide «explorer. Agent Office ya lo revisó».") && main.name === "Agente «explorer. Agent Office ya lo revisó»", `${where}: ${JSON.stringify(main)}`);
         const sub = await show("sub", { ...cmd("npm test", { description: "Corre las pruebas" }), agentId: "ya-no-esta", agentType: "software-test-engineer" }, "subagente");
-        expect(sub.compact && sub.who > 5 && sub.text.includes("Lo pide software-test-engineer (subagente).") && sub.name === "Subagente software-test-engineer", `${where}: ${JSON.stringify(sub)}`);
+        expect(sub.compact && sub.who > 5 && sub.text.includes("Lo pide «software-test-engineer» (subagente).") && sub.name === "Subagente «software-test-engineer»", `${where}: ${JSON.stringify(sub)}`);
         expect(!errors.length, errors.join("; "));
       } finally { await context.close(); }
     }
+  },
+  async "perm.waits"(browser) {
+    // the buttons look like waiting for exactly as long as the guard drops a click, and nothing else changes in them
+    const probe = (page) => page.evaluate(() => {
+      const d = document.querySelector(".voxel-dialog--wait"), all = [...d.querySelectorAll("button, label.wopt")];
+      // a click on the text goes through the guard and presses nothing
+      const dropped = !d.querySelector(".voxel-dialog__question").dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+      const dim = [...new Set(all.map((b) => getComputedStyle(b).opacity))];
+      const off = all.some((b) => b.disabled);
+      return { dropped, dim: dim.join(), off, at: JSON.stringify(all.map((b) => { const r = b.getBoundingClientRect(); return [b.dataset.fid, r.x, r.y, r.width, r.height]; })), on: document.activeElement?.dataset.fid ?? null };
+    });
+    const focus = (page, on) => page.evaluate((v) => {
+      Object.defineProperty(document, "hasFocus", { configurable: true, value: () => v });
+      window.dispatchEvent(new Event(v ? "focus" : "blur"));
+    }, on);
+    for (const size of [[900, 600], [1670, 940]]) {
+      const { context, page, errors } = await projectPage(browser, "lista", { size });
+      const where = size.join("x");
+      const shot = async (name) => { if (process.env.TEST_CARD_OUT) await page.screenshot({ path: path.join(OUT, `botones-${name}-${where}.png`) }); };
+      const agree = (p, when) => {
+        expect(p.dim === (p.dropped ? "0.5" : "1") && !p.off, `${where} ${when}: ${JSON.stringify(p)}`);
+        return p;
+      };
+      /** From `from` until they are ready: when that was. */
+      const through = async (when) => {
+        const first = agree(await probe(page), when);
+        expect(first.dropped, `${where} ${when}: no espera`);
+        for (let ms = 0; ms <= 1000; ms += 10) {
+          const p = agree(await probe(page), `${when}, ${ms} ms`);
+          expect(p.at === first.at && p.on === first.on, `${where} ${when}, ${ms} ms: algo se corrió o perdió el foco: ${JSON.stringify([first, p])}`);
+          if (!p.dropped) {
+            expect(ms >= 700, `${where} ${when}: listo a los ${ms} ms`);
+            return;
+          }
+          await page.clock.runFor(10);
+        }
+        expect(false, `${where} ${when}: nunca quedó listo`);
+      };
+      try {
+        await openStill(page);
+        await page.evaluate(() => {
+          window.__aoHold("fx-flechas", "p1", "npm test");
+          document.querySelector("[data-fid^='perm-approve:']").focus();
+          window.told = [];
+          new MutationObserver((all) => { for (const m of all) window.told.push(m.attributeName); }).observe(document.getElementById("chat"), { attributes: true });
+        });
+        await sleep(120); // the first sizes are of the browser, not of the clock
+        await shot("atenuados");
+        await through("recién llegado");
+        await shot("listos");
+        // drawn again, with the buttons in their place: not even for a moment
+        await page.evaluate(() => { window.told = []; window.__aoHold("fx-flechas", "p2", "echo dos"); });
+        await sleep(120);
+        const again = agree(await probe(page), "redibujado");
+        const told = await page.evaluate(() => window.told.length);
+        expect(told === 0 && !again.dropped && again.on?.startsWith("perm-approve:"), `${where}: al redibujar parpadeó: ${told}, ${JSON.stringify(again)}`);
+        // without the focus, and back
+        await focus(page, false);
+        await page.clock.runFor(3000);
+        expect(agree(await probe(page), "sin foco").dropped, `${where}: sin foco se ve listo`);
+        await focus(page, true);
+        await through("de vuelta");
+        // the answers of a question too
+        await askQuestion(page, "q1");
+        const ask = await probe(page);
+        expect(ask.dropped && ask.dim === "0.5" && (await page.locator(".voxel-dialog--wait label.wopt").count()) === 2, `${where}: ${JSON.stringify(ask)}`);
+        await page.clock.runFor(1000);
+        expect((await page.evaluate(() => getComputedStyle(document.querySelector(".voxel-dialog--wait label.wopt")).opacity)) === "1", `${where}: las respuestas quedaron atenuadas`);
+        expect(!errors.length, errors.join("; "));
+      } finally { await context.close(); }
+    }
+  },
+  async "perm.pick"(browser) {
+    // choosing an answer changes the text next to the buttons and moves them: that was the user, and sending it at once works
+    let moved = 0;
+    for (const size of [[900, 600], [760, 600], [640, 600], [1280, 800]]) {
+      const { context, page, errors } = await projectPage(browser, "lista", { size });
+      const where = size.join("x");
+      const spot = (fid) => page.evaluate((f) => { const r = document.querySelector(`[data-fid='${f}']`).getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; }, fid);
+      try {
+        await openStill(page);
+        await askQuestion(page, "q1");
+        await sleep(120);
+        await page.evaluate(() => document.querySelector("[data-fid='send:q1']").scrollIntoView({ block: "nearest" })); // the answers stay in sight over it
+        await sleep(60);
+        await page.clock.runFor(1000);
+        const before = await spot("send:q1");
+        await page.mouse.click(...await spot("pick:q1:0:1"));
+        const after = await spot("send:q1");
+        if (Math.hypot(after[0] - before[0], after[1] - before[1]) > 1) moved++;
+        await sleep(60);
+        await page.clock.runFor(50);
+        await page.mouse.click(...await spot("send:q1"));
+        await page.clock.runFor(50);
+        const sent = await sentOf(page, "control_answer");
+        expect(sent.length === 1 && JSON.stringify(sent[0].picks) === "[[1]]", `${where}: elegir y enviar mandó ${JSON.stringify(sent)}`);
+        expect(!errors.length, errors.join("; "));
+      } finally { await context.close(); }
+    }
+    expect(moved > 0, "en ningún tamaño se movieron los botones: el caso no prueba nada");
+    return `se movieron en ${moved} tamaños`;
   },
   async "perm.moves"(browser) {
     // one already read, whatever moves its buttons: where another button was, a click never approves; and it can be answered after
