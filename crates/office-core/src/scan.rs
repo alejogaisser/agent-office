@@ -421,12 +421,8 @@ impl Scanner {
             return Rankings::default();
         };
         let total = u128::from(view.counted_tenths);
-        if total == 0
-            || matches!(
-                view.status,
-                QuotaStatus::Scanning | QuotaStatus::Unavailable
-            )
-        {
+        // without a percentage there is still a total to explain
+        if total == 0 || view.status == QuotaStatus::Scanning {
             return Rankings::default();
         }
 
@@ -474,12 +470,9 @@ impl Scanner {
 
     /// Project the same deduplicated calls and live block used by the quota gauge.
     pub fn costs(&self, view: QuotaSnapshot, now: i64) -> Option<CostSummary> {
-        let start = view.start.filter(|_| {
-            !matches!(
-                view.status,
-                QuotaStatus::Scanning | QuotaStatus::Unavailable
-            )
-        })?;
+        let start = view
+            .start
+            .filter(|_| view.status != QuotaStatus::Scanning)?;
         let mut summary = CostSummary::default();
         for (path, transcript) in &self.files {
             summary.launched += transcript
