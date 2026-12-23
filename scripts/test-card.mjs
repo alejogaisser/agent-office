@@ -708,6 +708,92 @@ const cases = {
       return `open frío ${t.openMs[0].toFixed(2)}, caliente máx ${max(warm).toFixed(2)}, arrive máx ${max(t.arriveMs).toFixed(2)}, update máx ${max(t.updateMs).toFixed(2)}, prompt máx ${max(t.promptMs).toFixed(2)} ms`;
     } finally { await context.close(); }
   },
+
+  async "perm.sight"(browser) {
+    // ADR 0046, apart from the code: with «Aprobar» on, every part of the request has been on screen at some moment, whatever
+    // was done with the wheel, the page and arrow keys, the size of the window (as the zoom changes it) and the requests that
+    // come and go. Without End, the bar nor Tab, which jump. TEST_CARD_SEEDS=1,2 picks the orders
+    const sizes = [[1280, 800], [1024, 640], [853, 533], [900, 600], [640, 700]];
+    let checked = 0;
+    for (const start of (process.env.TEST_CARD_SEEDS ?? "1,2").split(",").map(Number)) {
+      let seed = start * 7919 + 13, ids = 0, holds = [];
+      const rnd = (n) => (seed = (seed * 48271) % 2147483647) % n;
+      const { context, page, errors } = await taskPage(browser, "permisos", { at: 1000, size: sizes[rnd(sizes.length)] });
+      const lines = (tag) => Array.from({ length: 2 + rnd(14) }, (_, i) => `echo ${tag}-${i}`).join("\n");
+      const add = async () => {
+        const id = `s${++ids}`, all = [
+          { toolInput: { command: lines(id) } }, { toolInput: { command: `echo ${"abc ".repeat(20 + rnd(300))}` } },
+          { toolName: "Edit", toolInput: { file_path: `${id}.ts`, old_string: lines("a"), new_string: lines("b") } },
+          { toolName: "mcp__x__y", toolInput: { texto: lines(id), otro: id } },
+        ];
+        holds.push(id);
+        await page.evaluate(([i, o]) => window.__aoHold("fx-islas", i, "", o), [id, all[rnd(all.length)]]);
+      };
+      /** Marks what is in sight now, one character in 12 of each block, and tells what never was. */
+      const see = () => page.evaluate(() => {
+        const d = document.querySelector(".voxel-dialog--wait"), foot = d.querySelector(".wfoot"), a = foot.querySelector(".btn--primary");
+        const seen = ((window.__sight ??= {})[a.dataset.holdId] ??= new Set());
+        const bottom = Math.min(innerHeight, (d.querySelector(".wread:not([hidden])") ?? foot).getBoundingClientRect().top), top = Math.max(0, d.getBoundingClientRect().top);
+        const unseen = [];
+        d.querySelectorAll(".wperm > :is(pre, code)").forEach((block, k) => {
+          const text = block.firstChild;
+          for (let at = 0; at < text.length; at += 12) {
+            const range = document.createRange();
+            range.setStart(text, at);
+            range.setEnd(text, at + 1);
+            const r = range.getClientRects()[0];
+            if (!r || !text.textContent[at].trim()) continue;
+            const x = r.left + r.width / 2, y = r.top + r.height / 2;
+            if (y >= top && y <= bottom && d.contains(document.elementFromPoint(x, y))) seen.add(`${k}:${at}`);
+            else if (!seen.has(`${k}:${at}`)) unseen.push(text.textContent.slice(at, at + 12));
+          }
+        });
+        const [, reject, release] = foot.querySelectorAll("button");
+        return { id: a.dataset.holdId, on: !a.disabled, others: !reject.disabled && !release.disabled, unseen, height: d.clientHeight };
+      });
+      const log = [];
+      try {
+        await add();
+        for (let step = 0; step < 45; step++) {
+          await sleep(120);
+          await page.clock.runFor(150);
+          const s = await see();
+          expect(s.others, `semilla ${start}: «Rechazar» o «Decidir en Claude» inactivo: ${log.slice(-8).join(" > ")}`);
+          if (s.on) {
+            checked++;
+            expect(!s.unseen.length, `semilla ${start}: «Aprobar» activo en ${s.id} con ${s.unseen.length} partes sin ver (${s.unseen.slice(0, 3)}): ${log.slice(-8).join(" > ")}`);
+          }
+          const act = rnd(10);
+          if (act <= 3) {
+            const box = await page.locator(".voxel-dialog--wait").boundingBox(), by = Math.round((rnd(5) - 1) * s.height / 4);
+            await page.mouse.move(box.x + 100, rnd(3) === 0 ? box.y + box.height - 15 : box.y + 20);
+            await page.mouse.wheel(0, by);
+            log.push(`rueda ${by}`);
+          } else if (act <= 6) {
+            const key = ["PageDown", "ArrowDown", "PageUp"][rnd(3)], on = rnd(2);
+            await page.evaluate((button) => { const d = document.querySelector(".voxel-dialog--wait"); (button ? d.querySelectorAll(".wfoot button")[1] : d).focus({ preventScroll: true }); }, on);
+            await page.keyboard.press(key);
+            log.push(`${key}${on ? " en el pie" : ""}`);
+          } else if (act === 7) {
+            const size = sizes[rnd(sizes.length)];
+            await page.setViewportSize({ width: size[0], height: size[1] });
+            log.push(`ventana ${size}`);
+          } else if (act === 8 && holds.length < 3) {
+            await add();
+            log.push("llega otro");
+          } else {
+            holds.shift();
+            await page.evaluate((h) => window.__aoHolds(h), holds);
+            if (!holds.length) await add();
+            log.push("se va el primero");
+          }
+        }
+        expect(!errors.length, errors.join("; "));
+      } finally { await context.close(); }
+    }
+    expect(checked > 5, `solo ${checked} veces activo`);
+    return `${checked} comprobaciones con «Aprobar» activo`;
+  },
 };
 
 // ---- ADR 0040 (AC36-AC39) on `&flujo=` of the fixture ----

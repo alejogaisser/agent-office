@@ -542,6 +542,67 @@ const cases = {
       return `${small.id}: ${small.level} → full → ${(await seen()).level}, sin cuadros de más`;
     } finally { await context.close(); }
   },
+
+  // AC13 and AC17 in any order: agents come, finish, go back to work and leave; the world and the signs say the same as the
+  // data, nobody twice nor a ghost. TEST_PEOPLE_SEEDS=1,2 picks the orders
+  async "people.random"(browser) {
+    let changes = 0;
+    for (const start of (process.env.TEST_PEOPLE_SEEDS ?? "1,2").split(",").map(Number)) {
+      let seed = start * 7919 + 13, ids = 0;
+      const rnd = (n) => (seed = (seed * 48271) % 2147483647) % n;
+      const { context, page, errors } = await open(browser, "fixture=islas&pose=overview&qa-ambient=0&proyecto=lista", { at: 1000 });
+      const delta = (d) => page.evaluate((x) => window.__aoDelta({ sessionsUpserted: [], sessionsRemoved: [], agentsUpserted: [], agentsRemoved: [], spawned: [], handoffs: [], ...x }), d);
+      const agents = () => page.evaluate(() => window.__aoSessions().find((s) => s.id === "fx-islas").agents);
+      try {
+        const main = (await agents()).find((a) => a.id === "main");
+        const roles = ["software-engineer", "software-test-engineer", "software-architect"];
+        const log = [];
+        for (let step = 1; step <= 60; step++) {
+          const others = (await agents()).filter((a) => a.id !== "main"), one = others[rnd(Math.max(1, others.length))];
+          const act = rnd(8), t = await page.evaluate(() => Date.now());
+          if (act <= 2 || !one) {
+            const role = roles[rnd(roles.length)], id = `z${++ids}`;
+            await delta({ agentsUpserted: [["fx-islas", { ...main, id, parentId: "main", role: { ...main.role, key: role, label: role, team: "software", room: role }, activity: "running", activitySince: t, startedAt: t, lastActivityAt: t, spawnDepth: 1, skills: [] }]] });
+            log.push(`+${id}`);
+          } else if (act <= 5) {
+            const done = act < 5;
+            await delta({ agentsUpserted: [["fx-islas", { ...one, activity: done ? "done" : "writing", activitySince: t, lastActivityAt: t, ...(!done && { roundStartedAt: t }) }]] });
+            log.push(`${done ? "termina" : "vuelve"} ${one.id}`);
+          } else if (act === 6) {
+            await delta({ agentsRemoved: [["fx-islas", one.id]] });
+            log.push(`-${one.id}`);
+          } else {
+            await page.evaluate(() => window.__aoMinimize(true));
+            await delta({ agentsRemoved: [["fx-islas", one.id]] });
+            await page.evaluate(() => window.__aoMinimize(false));
+            log.push(`minimizada -${one.id}`);
+          }
+          await page.clock.runFor(100 + rnd(3) * 400);
+          await sleep(30);
+          changes++;
+          if (step % 12) continue;
+          await page.clock.runFor(20_000);
+          await sleep(200);
+          await page.clock.runFor(1000);
+          const want = (await agents()).filter((a) => a.id !== "main").map((a) => `${a.id} ${a.activity === "done" ? "done" : "work"}`).sort();
+          const got = await page.evaluate(() => {
+            const w = window.__ao.world();
+            return {
+              world: w.islands.flatMap((i) => i.people.filter((p) => !p.id.startsWith("@")).map((p) => `${p.id} ${p.mark}`)).sort(),
+              bodies: window.__aoScene.stats().agents.map((a) => a.person).filter((p) => p !== "main" && !p.startsWith("@")).sort(),
+              signs: w.islands.map((i) => [i.agentId, Math.min(24, i.people.length), document.querySelectorAll(`.voxel-label[data-agent-id="${i.agentId}"] .voxel-label-people i`).length]).filter(([, a, b]) => a !== b),
+            };
+          });
+          const where = `semilla ${start}, paso ${step} (${log.slice(-8).join(", ")})`;
+          expect(got.world.join() === want.join(), `${where}: datos ${want} y mundo ${got.world}`);
+          expect(got.bodies.join() === want.map((x) => x.split(" ")[0]).sort().join(), `${where}: datos ${want} y cuerpos ${got.bodies}`);
+          expect(!got.signs.length, `${where}: figuritas ${JSON.stringify(got.signs)}`);
+        }
+        expect(!errors.length, errors.join("; "));
+      } finally { await context.close(); }
+    }
+    return `${changes} cambios`;
+  },
 };
 
 let failed = 0;
