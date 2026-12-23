@@ -6,7 +6,7 @@ use super::host::Source;
 use super::{Hint, WorkerMsg};
 use crate::logging::log;
 use office_core::place::{Folder, Trace};
-use office_core::readers::{age, forget_status, not_after, Failure, Found, Reader, Sieve};
+use office_core::readers::{age, forget_status, Failure, Found, Reader, Sieve};
 use office_core::{Config, SessionView};
 use std::cell::Cell;
 use std::panic::{catch_unwind, set_hook, take_hook, AssertUnwindSafe};
@@ -22,6 +22,10 @@ const LOST_MS: i64 = 60_000;
 const SLEPT_MS: i64 = 15_000;
 /// What a reader has for a whole read. It is far from `STUCK_MS`, so one that respects it never looks stuck.
 const READ: Duration = Duration::from_secs(5);
+/// An hour this much after the latest one the thread has seen is wrong: a clock that is behind for a while makes no
+/// hour wrong. Two limits, both known: a session comes back when its wrong hour arrives, and what happened while the
+/// clock was ahead lasts as much longer once it is set right.
+const AHEAD_MS: i64 = 60_000;
 const _: () = assert!(READ.as_millis() as i64 * 3 <= STUCK_MS);
 const FIRST_RETRY_MS: i64 = 1_000;
 const MAX_PAUSE_MS: i64 = 60_000;
@@ -95,9 +99,9 @@ impl Apart {
                     let answered = || {
                         let _ = wake.send(WorkerMsg::Source { tool, hint: Hint::Ready });
                     };
-                    let (mut sieve, mut left_out) = (Sieve::new(tool, label), 0);
-                    let clean = |found, now| {
-                        let (found, out) = sieve.pass(found, now);
+                    let (sieve, mut left_out) = (Sieve::new(tool, label), 0);
+                    let clean = |found, limit| {
+                        let (found, out) = sieve.pass(found, limit);
                         if left_out != out {
                             left_out = out;
                             log(&format!("source {tool} rejected={out}"));
@@ -173,8 +177,6 @@ impl Apart {
                 let news = found.is_some();
                 if let Some(found) = found {
                     self.found = found;
-                    // the clock may have gone back since it was asked for
-                    not_after(&mut self.found, now);
                 }
                 if late {
                     // what it read counts, but it is from a while ago: only one on time says the reader is well
@@ -227,9 +229,6 @@ impl Source for Apart {
         if jump < 0 {
             self.next += jump;
             self.failing.iter_mut().for_each(|(since, _)| *since += jump);
-            not_after(&mut self.found, now);
-            // the sessions are looked at again
-            self.ages = now;
         }
         if jump < 0 || now > self.due().saturating_add(SLEPT_MS) {
             self.asked.iter_mut().for_each(|at| *at += jump);
@@ -294,18 +293,23 @@ fn serve<R: Reader>(
     answered: impl Fn(),
 ) {
     let mut reader = Some(first);
+    // the latest hour of all, and the last read; they go on whatever happens to the reader
+    let mut top = i64::MIN;
+    let mut last: Option<(i64, Instant)> = None;
     while let Ok(now) = asks.recv() {
-        let read = contained(|| {
-            let until = Instant::now() + READ;
+        let began = Instant::now();
+        let gap = last.replace((now, began)).map_or(0, |(then, at)| now - then - millis(began - at));
+        let done = contained(|| {
+            if gap > AHEAD_MS {
+                // the clock was behind and what was wrong may be right now: a new reader gives everything again
+                reader = None;
+            }
             let reader = reader.get_or_insert_with(&make);
-            (reader.read(now, until, cfg), reader.pause_ms())
-        });
-        let done = read.and_then(|(found, pause)| {
-            let found = match found {
-                Ok(Some(found)) => Ok(Some(caught(|| clean(found, now))?)),
-                other => other,
-            };
-            Some(Answer::Read { found, pause })
+            top = top.max(now);
+            let found = reader.read(now, began + READ, top + AHEAD_MS, cfg);
+            // what it wrote about may have happened while it read
+            top = top.max(now + millis(began.elapsed()));
+            Answer::Read { found: found.map(|found| found.map(|found| clean(found, top + AHEAD_MS))), pause: reader.pause_ms() }
         });
         let answer = done.unwrap_or_else(|| {
             let broken = reader.take();
@@ -319,12 +323,17 @@ fn serve<R: Reader>(
     contained(|| drop(make));
 }
 
+fn millis(time: Duration) -> i64 {
+    time.as_millis() as i64
+}
+
 thread_local! {
-    /// The code of a reader is running here: the message of its panic may carry what it was reading.
+    /// A reader is running here, or what cleans its data: the message of a panic may carry what it was reading.
     static QUIET: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Runs code of a reader. A panic gives nothing, and its message is neither printed nor kept.
+/// Runs code that has the data of a reader. A panic gives nothing, and its message is neither printed nor kept. What it
+/// carries can panic too when it is dropped; what that one carries is left alone.
 fn contained<T>(work: impl FnOnce() -> T) -> Option<T> {
     static HOOK: Once = Once::new();
     HOOK.call_once(|| {
@@ -336,22 +345,13 @@ fn contained<T>(work: impl FnOnce() -> T) -> Option<T> {
         }));
     });
     let before = QUIET.replace(true);
-    let done = caught(work);
-    QUIET.set(before);
-    done
-}
-
-/// A panic gives nothing. What it carries can panic too when it is dropped; what that one carries is left alone.
-fn caught<T>(work: impl FnOnce() -> T) -> Option<T> {
-    match catch_unwind(AssertUnwindSafe(work)) {
-        Ok(done) => Some(done),
-        Err(carried) => {
-            if let Err(again) = catch_unwind(AssertUnwindSafe(|| drop(carried))) {
-                std::mem::forget(again);
-            }
-            None
+    let done = catch_unwind(AssertUnwindSafe(work)).map_err(|carried| {
+        if let Err(again) = catch_unwind(AssertUnwindSafe(|| drop(carried))) {
+            std::mem::forget(again);
         }
-    }
+    });
+    QUIET.set(before);
+    done.ok()
 }
 
 /// The clock is a number the test moves, and every wait is for a message of the reader. `HANG` only cuts a test that
@@ -384,6 +384,8 @@ mod tests {
         rest: fn() -> Read,
         made: usize,
         reads: Vec<ThreadId>,
+        /// The one of the last read.
+        limit: i64,
         /// Told when a reader is dropped.
         gone: Option<Sender<()>>,
     }
@@ -393,7 +395,7 @@ mod tests {
 
     impl Tool {
         fn new(id: &'static str) -> Self {
-            let script = Script { steps: VecDeque::new(), rest: || Ok(None), made: 0, reads: Vec::new(), gone: None };
+            let script = Script { steps: VecDeque::new(), rest: || Ok(None), made: 0, reads: Vec::new(), limit: 0, gone: None };
             Self(id, Arc::new(Mutex::new(script)))
         }
 
@@ -439,13 +441,15 @@ mod tests {
             "Inventada"
         }
 
-        fn read(&mut self, _now: i64, until: Instant, _cfg: &Config) -> Read {
+        fn read(&mut self, now: i64, until: Instant, limit: i64, _cfg: &Config) -> Read {
+            assert!(limit >= now + AHEAD_MS);
             let left = until.saturating_duration_since(Instant::now());
             assert!(left <= READ && !left.is_zero());
             // the lock is not held while the step runs: it may panic or hang
             let step = {
                 let mut script = self.0.script();
                 script.reads.push(std::thread::current().id());
+                script.limit = limit;
                 let rest = script.rest;
                 script.steps.pop_front().unwrap_or_else(|| Box::new(rest))
             };
@@ -518,6 +522,16 @@ mod tests {
             self.host.advance(self.now, &Config::default(), &mut Dismissals::default())
         }
 
+        /// What the worker does now, and what it does with the answer if it asked for a read.
+        fn cycle(&mut self) -> Vec<Delta> {
+            let mut deltas = Vec::from_iter(self.advance());
+            if self.host.source.asked.is_some() && !self.host.source.late {
+                answers(&self.inbox, 1);
+                deltas.extend(self.advance());
+            }
+            deltas
+        }
+
         /// Everything the worker would do up to `until`, waking up only when it would. Every read answers at once.
         fn run(&mut self, until: i64) -> Vec<Delta> {
             let mut deltas = Vec::new();
@@ -528,11 +542,7 @@ mod tests {
                     return deltas;
                 }
                 self.now = at;
-                deltas.extend(self.advance());
-                if self.host.source.asked.is_some() && !self.host.source.late {
-                    answers(&self.inbox, 1);
-                    deltas.extend(self.advance());
-                }
+                deltas.extend(self.cycle());
             }
             panic!("the source never rests");
         }
@@ -602,7 +612,7 @@ mod tests {
             }
             assert_eq!(answers(&inbox, 1), ["sana"]);
             assert_eq!(ids(&sources.advance(now, &cfg, &mut dismissals)), ["sana:ses_01"], "step {step}");
-            assert_eq!(stuck.reads(), 1, "one read, however long it takes");
+            assert_eq!((stuck.reads(), stuck.script().made), (1, 1), "one read, however long it takes");
         }
         // the gate was closed all along: nobody waited for it
         release.send(()).unwrap();
@@ -619,7 +629,7 @@ mod tests {
         let back = sources.advance(now, &cfg, &mut dismissals);
         assert_eq!((ids(&back), back[0].sessions_upserted[0].status), (vec!["trabada:ses_01"], SessionStatus::Working));
         let script = stuck.script();
-        assert_eq!((script.made, script.reads.len()), (1, 2));
+        assert_eq!(script.reads.len(), 2);
         assert_eq!(script.reads[0], script.reads[1], "always the same thread");
     }
 
@@ -948,7 +958,7 @@ mod tests {
             "Bomba"
         }
 
-        fn read(&mut self, _now: i64, _until: Instant, _cfg: &Config) -> Read {
+        fn read(&mut self, _now: i64, _until: Instant, _limit: i64, _cfg: &Config) -> Read {
             let reads = {
                 let mut reads = self.0.lock().unwrap();
                 *reads += 1;
@@ -1098,23 +1108,19 @@ mod tests {
     #[test]
     fn a_clock_set_back_leaves_no_term_in_the_future() {
         const HOUR: i64 = 3_600_000;
-        // what the host waits between two deltas
-        const EMIT_MS: i64 = 100;
-        let cfg = Config::default();
-        let life = cfg.stale_after_ms() + i64::from(cfg.active_window_minutes) * 60_000;
+        let life = life();
         let mut bench = Bench::new();
         bench.tool.finds(NOW);
         bench.run(NOW);
         bench.now = NOW - HOUR;
-        // the cycle in which the worker sees it
+        // the cycle in which the worker sees it, and the read that was due a second later
         assert!(bench.advance().is_none());
-        let deltas = bench.run(NOW - HOUR + EMIT_MS);
-        assert_eq!(deltas.len(), 1, "it is published now, not an hour later");
-        assert_eq!(deltas[0].sessions_upserted[0].last_activity_at, NOW - HOUR, "nothing was found in the future");
-        assert!(bench.host.deadline() <= NOW - HOUR + 1_000);
+        assert_eq!(bench.host.deadline(), NOW - HOUR + 1_000);
+        bench.tool.finds(NOW - HOUR + 900);
+        assert_eq!(bench.run(NOW - HOUR + 1_000).len(), 1, "it is published now, not an hour later");
         let removed = |deltas: Vec<Delta>| deltas.into_iter().flat_map(|delta| delta.sessions_removed).count();
-        assert_eq!(removed(bench.run(NOW - HOUR + life - 1)), 0);
-        assert_eq!(removed(bench.run(NOW - HOUR + life)), 1);
+        assert_eq!(removed(bench.run(NOW - HOUR + 900 + life - 1)), 0);
+        assert_eq!(removed(bench.run(NOW - HOUR + 900 + life)), 1);
 
         // in the middle of a read, its 30 s and its minute move too
         let mut bench = Bench::new();
@@ -1145,18 +1151,123 @@ mod tests {
         }
     }
 
+    /// One whose activity is of tomorrow. Its newest right hour is when its subagent began.
+    const RIGHT: i64 = NOW - 4_000;
+    fn ahead() -> Found {
+        working("inventada", NOW + 86_400_000)
+    }
+
     #[test]
     fn a_session_ahead_of_time_leaves_on_time_however_often_it_is_read() {
-        let cfg = Config::default();
-        let gone = NOW + cfg.stale_after_ms() + i64::from(cfg.active_window_minutes) * 60_000;
+        static SWAP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        let gone = RIGHT + life();
         let mut bench = Bench::new();
-        bench.tool.script().rest = || Ok(Some(working("inventada", NOW + 86_400_000)));
+        bench.tool.script().rest = || {
+            let mut found = ahead();
+            // its agents come in another order each time
+            if SWAP.fetch_xor(true, std::sync::atomic::Ordering::Relaxed) {
+                found.sessions[0].agents.reverse();
+            }
+            Ok(Some(found))
+        };
         bench.run(gone - 1);
-        assert_eq!(bench.host.sessions[0].last_activity_at, NOW);
+        assert_eq!(bench.host.sessions[0].last_activity_at, RIGHT);
         assert!(bench.tool.reads() > 1_000);
         let removed: Vec<_> = bench.run(gone).into_iter().flat_map(|delta| delta.sessions_removed).collect();
         assert_eq!(removed, [ID]);
         assert!(bench.run(gone + 120_000).is_empty(), "nor does it come back");
+    }
+
+    fn life() -> i64 {
+        let cfg = Config::default();
+        cfg.stale_after_ms() + i64::from(cfg.active_window_minutes) * 60_000
+    }
+
+    #[test]
+    fn a_dismissed_session_does_not_come_back_when_the_app_starts_again() {
+        // with its hour a little ahead, as if it was written while it was read, and with one of tomorrow
+        for found in [|| working("inventada", NOW + 30_000), ahead] {
+            let mut dismissals = Dismissals::default();
+            for (started, shown) in [(NOW, 1), (NOW + 5_000, 0), (NOW + 3_600_000, 0)] {
+                let mut bench = Bench::new();
+                bench.now = started;
+                bench.tool.script().rest = || Err(Failure::Busy);
+                bench.tool.then(move || {
+                    let mut found = found();
+                    found.sessions[0].status = SessionStatus::Idle;
+                    Ok(Some(found))
+                });
+                bench.host.advance(started, &Config::default(), &mut dismissals);
+                answers(&bench.inbox, 1);
+                bench.host.advance(started, &Config::default(), &mut dismissals);
+                assert_eq!(bench.host.sessions.len(), shown, "{}", started - NOW);
+                if shown == 1 {
+                    let (result, _) = bench.host.dismiss(ID, started, &mut dismissals);
+                    assert_eq!(result, office_core::DismissResult::Dismissed);
+                }
+            }
+        }
+    }
+
+    /// The clock goes back and is set right later, with a session that is active in front of the user. The reader has
+    /// nothing new, gives everything again, or panics in the middle and starts over.
+    #[test]
+    fn a_clock_that_is_behind_takes_no_active_session_away() {
+        const HOUR: i64 = 3_600_000;
+        fn found(began: i64) -> Found {
+            let mut found = working("inventada", NOW);
+            found.sessions[0].started_at = began;
+            for agent in &mut found.sessions[0].agents {
+                (agent.started_at, agent.activity_since) = (began, began);
+            }
+            found.traces.clear();
+            found
+        }
+        for (back, began) in [(120_000, NOW - 3 * HOUR), (86_400_000, NOW - HOUR)] {
+            for case in 0..3 {
+                let mut bench = Bench::new();
+                bench.tool.then(move || Ok(Some(found(began))));
+                bench.run(NOW);
+                for step in 0..8 {
+                    match case {
+                        1 => drop(bench.tool.then(move || Ok(Some(found(began))))),
+                        2 if step == 1 => drop(bench.tool.then(|| panic!("PRIV_")).then(move || Ok(Some(found(began))))),
+                        _ => {}
+                    }
+                    // a cycle, and what is due after it
+                    bench.now = NOW - back + step * 4_000;
+                    bench.cycle();
+                    bench.run(bench.now + 3_000);
+                    let view = bench.host.sessions.first().expect("it was active a moment ago");
+                    assert_eq!((view.last_activity_at, view.started_at), (NOW, began), "case {case}, step {step}");
+                    assert_eq!(bench.status(), WORKS);
+                    assert!(bench.tool.script().limit >= NOW + AHEAD_MS, "its hours are right for the reader too");
+                }
+                let made = bench.tool.script().made;
+                assert_eq!(made, if case == 2 { 2 } else { 1 }, "a jump back makes no other reader");
+                bench.tool.script().steps.clear();
+                bench.now = NOW + 40_000;
+                bench.tool.then(move || Ok(Some(found(began))));
+                bench.cycle();
+                assert_eq!((bench.host.sessions[0].last_activity_at, bench.status()), (NOW, WORKS));
+                assert_eq!(bench.tool.script().made, made + 1, "the jump forward does");
+            }
+        }
+    }
+
+    /// The app began with the clock behind, so right hours looked wrong, and the reader has nothing new to say.
+    #[test]
+    fn what_looked_wrong_is_read_again_when_the_clock_is_set_right() {
+        let mut bench = Bench::new();
+        bench.now = NOW - 86_400_000;
+        // a new reader gives everything the first time, like the real ones
+        bench.tool.finds(NOW);
+        bench.run(NOW - 86_400_000 + 5_000);
+        assert!(bench.host.sessions.is_empty());
+        bench.tool.finds(NOW);
+        bench.now = NOW + 1_000;
+        bench.cycle();
+        assert_eq!((bench.status(), bench.tool.script().made), (WORKS, 2));
     }
 
     #[test]
@@ -1172,33 +1283,35 @@ mod tests {
         assert_eq!(start.tool(), "");
     }
 
+    /// The filter has the data of the reader in its hands, so a panic of its own says nothing either.
     #[test]
-    fn only_the_code_of_a_reader_is_silent() {
+    fn whatever_has_the_data_of_a_reader_is_silent_and_nothing_else_is() {
         let tool = Tool::new("inventada");
-        let inside = Arc::new(Mutex::new(Vec::new()));
+        let quiet = Arc::new(Mutex::new(Vec::new()));
         for _ in 0..2 {
-            let inside = inside.clone();
+            let quiet = quiet.clone();
             tool.then(move || {
-                inside.lock().unwrap().push(QUIET.get());
+                quiet.lock().unwrap().push(QUIET.get());
                 Ok(Some(Found::default()))
             });
         }
         let ((ask, asks), slot) = (channel(), Slot::default());
         ask.send(NOW).unwrap();
-        ask.send(NOW).unwrap();
+        ask.send(NOW + 1).unwrap();
         drop(ask);
-        let (outside, told) = (Mutex::new(Vec::new()), Mutex::new(0));
         let clean = |found: Found, _| {
-            outside.lock().unwrap().push(QUIET.get());
+            let mut quiet = quiet.lock().unwrap();
+            quiet.push(QUIET.get());
+            let second = quiet.len() == 4;
+            drop(quiet);
+            assert!(!second, "PRIV_");
             found
         };
-        let answered = || {
-            outside.lock().unwrap().push(QUIET.get());
-            *told.lock().unwrap() += 1;
-        };
+        let states = Mutex::new(Vec::new());
+        let answered = || states.lock().unwrap().push((QUIET.get(), matches!(*open(&slot), Some(Answer::Panicked))));
         serve(Fake(tool.clone()), tool.make(), &Config::default(), &asks, &slot, clean, answered);
-        assert_eq!(*inside.lock().unwrap(), [true, true]);
-        assert_eq!((outside.into_inner().unwrap(), told.into_inner().unwrap()), (vec![false; 4], 2));
+        assert_eq!(*quiet.lock().unwrap(), [true; 4]);
+        assert_eq!(*states.lock().unwrap(), [(false, false), (false, true)]);
     }
 
     #[test]
@@ -1330,5 +1443,43 @@ mod tests {
         assert!(out.status.success(), "{printed}");
         assert!(file.contains("source inventada rejected=1") && file.contains("source inventada Failed(Unknown)"), "{file}");
         assert!(!file.contains("PRIV") && !printed.contains("PRIV"), "{printed}");
+    }
+
+    #[test]
+    fn a_clock_that_jumps_back_and_forth_leaves_the_reads_going() {
+        let mut bench = Bench::new();
+        bench.tool.script().rest = || Ok(Some(working("inventada", NOW - 1_000)));
+        bench.run(NOW);
+        let mut now = NOW;
+        for jump in [-5, -3_600_000, 3_600_000, -1, -86_400_000, 86_400_005, -7_200_000, 7_200_000] {
+            now += jump;
+            let reads = bench.tool.reads();
+            bench.now = now;
+            bench.advance();
+            // a jump forward finds a read that is due, and it is answered at once
+            if bench.host.source.asked.is_some() {
+                answers(&bench.inbox, 1);
+                bench.advance();
+            }
+            now += 3_000;
+            bench.run(now);
+            assert!(bench.tool.reads() > reads + 1, "{jump}");
+            assert_eq!(bench.host.source.failing, None, "{jump}");
+        }
+    }
+
+    /// A reader with nothing new gives nothing, so what the clock cut is not found again.
+    #[test]
+    fn a_clock_behind_for_a_moment_does_not_take_active_sessions_out() {
+        let mut bench = Bench::new();
+        bench.tool.finds(NOW);
+        bench.run(NOW);
+        bench.now = NOW - 86_400_000;
+        bench.advance();
+        bench.run(bench.now + 5_000);
+        bench.now = NOW + 10_000;
+        bench.advance();
+        bench.run(NOW + 12_000);
+        assert_eq!(bench.host.sessions.len(), 1, "it was active 12 s ago");
     }
 }

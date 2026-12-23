@@ -2,11 +2,10 @@
 //! plain code without threads: the app runs each one apart, so one that is slow, broken or panics stops nobody else.
 //! What it finds goes through a `Sieve` in that same thread, so no reader can publish a text nor flood the worker.
 use crate::codex::safe_role;
-use crate::launch::Claim;
 use crate::model::{
     Activity, AgentView, RoleInfo, SessionSource, SessionStatus, SessionView, StaleReason, Tokens, WaitInfo,
 };
-use crate::place::{Folder, Trace};
+use crate::place::{Folder, Trace, Turns};
 use crate::roles::{role_for, team_order};
 use crate::tool::{clean_model, clean_model_via, model_differs, split_session_id, Informs, ToolView};
 use crate::Config;
@@ -52,10 +51,19 @@ pub trait Reader: Send {
     ///
     /// `until` is the term of the whole read: by then it has to be back, with `Failure::Slow` if it did not finish.
     /// Nobody stops it from outside, so whatever can take long (a query, a big file) has to look at it.
-    fn read(&mut self, now: i64, until: Instant, cfg: &Config) -> Result<Option<Found>, Failure>;
+    ///
+    /// An hour after `limit` is wrong. The latest one of anything has to be chosen with `newest`, also what goes into
+    /// `Turns` (`newest([at, the one before], limit)`): once a wrong hour is the latest, the right ones are lost.
+    /// `now` is no limit, because the clock may be behind for a while.
+    fn read(&mut self, now: i64, until: Instant, limit: i64, cfg: &Config) -> Result<Option<Found>, Failure>;
 
     /// How long until the next read, by what it found.
     fn pause_ms(&self) -> i64;
+}
+
+/// The latest of `hours` that is not wrong, by the `limit` that `Reader::read` gets.
+pub fn newest(hours: impl IntoIterator<Item = i64>, limit: i64) -> Option<i64> {
+    hours.into_iter().filter(|at| *at <= limit).max()
 }
 
 // ---- a view with the least ---------------------------------------------------
@@ -92,7 +100,7 @@ pub fn agent(id: &str, role: RoleInfo, started_at: i64, last_activity_at: i64) -
 }
 
 /// The session of `agents`. `native` is the id its tool gives it. Its project comes from its folder, in
-/// `Found::folders`.
+/// `Found::folders`, and its consumption from the `tokens` of its agents.
 pub fn session(tool: ToolView, native: &str, agents: Vec<AgentView>) -> SessionView {
     let working = tool.informs.contains(&Informs::Status) && agents.iter().any(|agent| agent.activity.is_working());
     SessionView {
@@ -113,8 +121,8 @@ pub fn session(tool: ToolView, native: &str, agents: Vec<AgentView>) -> SessionV
         active_teams: teams(&agents),
         timeline_rev: 0,
         stale: None,
-        counted_tenths: agents.iter().fold(0, |total, agent| total.saturating_add(agent.counted_tenths)),
-        tokens_partial: agents.iter().any(|agent| agent.tokens.partial),
+        counted_tenths: 0,
+        tokens_partial: false,
         tasks: None,
         story_rev: 0,
         role_totals: Vec::new(),
@@ -152,54 +160,47 @@ const TOOLS: [&str; 14] = [
 
 /// Makes every view again with what can be shown, whatever the reader wrote: numbers, hours, ids, and texts that are
 /// ours or follow a rule (tool, model, role, name of a folder). The rest does not go on. It also keeps the newest of
-/// what is too much, and no hour later than when it was first seen.
-///
-/// It lives as long as the source, and has to see every `Found` of it.
+/// what is too much. What comes out depends only on what was read and on `limit`.
 pub struct Sieve {
     tool: &'static str,
     label: &'static str,
     home: Option<PathBuf>,
-    /// When each session was first seen with the hours it has, and each hour of a turn that was ahead of time, so they
-    /// get old like the others.
-    seen: HashMap<u64, i64>,
 }
 
 impl Sieve {
     pub fn new(tool: &'static str, label: &'static str) -> Self {
         let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from);
-        Self { tool, label, home, seen: HashMap::new() }
+        Self { tool, label, home }
     }
 
-    /// With how many sessions it left out because their id is not one of this tool or is repeated.
-    pub fn pass(&mut self, found: Found, now: i64) -> (Found, usize) {
+    /// An hour after `limit` counts as the last activity of its session, which is its newest right one. Also says how
+    /// many sessions it left out: their id is not one of this tool or is repeated, or none of their hours is right.
+    pub fn pass(&self, found: Found, limit: i64) -> (Found, usize) {
         let Found { sessions, folders, mut traces } = found;
-        let before = std::mem::take(&mut self.seen);
         let total = sessions.len();
         let mut list = Vec::new();
         for view in sessions {
-            if !split_session_id(&view.id).is_some_and(|(tool, _)| tool == self.tool) {
-                continue;
+            if split_session_id(&view.id).is_some_and(|(tool, _)| tool == self.tool) {
+                let turns = traces.get_mut(&view.id).and_then(|trace| trace.turns.as_mut());
+                list.extend(last_activity(&view, turns, limit).map(|last| (view, last)));
             }
-            let print = hours_print(&view);
-            let latest = before.get(&print).map_or(now, |first| now.min(*first)).max(0);
-            self.seen.insert(print, latest);
-            list.push((view, latest));
         }
         // the first of the list on a tie, like the host
-        list.sort_by_key(|(view, latest)| Reverse(view.last_activity_at.min(*latest)));
+        list.sort_by_key(|(_, last)| Reverse(*last));
         let mut ids = HashSet::new();
         list.retain(|(view, _)| ids.insert(view.id.clone()));
         let left_out = total - list.len();
         list.truncate(MAX_SESSIONS);
 
         let mut clean = Found::default();
-        for (view, latest) in list {
+        for (view, last) in list {
+            let hour = |at: i64| if at <= limit { at.max(0) } else { last };
             let id = view.id.clone();
             if let Some(trace) = traces.remove(&id) {
-                clean.traces.insert(id.clone(), self.trace(&id, trace, latest, now, &before));
+                clean.traces.insert(id.clone(), clean_trace(trace, hour));
             }
             let folder = folders.get(&id);
-            clean.sessions.push(self.view(view, folder, latest));
+            clean.sessions.push(self.view(view, folder, hour));
             if let Some(folder) = folder {
                 clean.folders.insert(id, folder.clone());
             }
@@ -207,8 +208,7 @@ impl Sieve {
         (clean, left_out)
     }
 
-    fn view(&self, raw: SessionView, folder: Option<&Folder>, latest: i64) -> SessionView {
-        let hour = |at: i64| at.clamp(0, latest);
+    fn view(&self, raw: SessionView, folder: Option<&Folder>, hour: impl Fn(i64) -> i64) -> SessionView {
         let mut informs = Vec::new();
         for what in raw.tool.informs {
             if !informs.contains(&what) {
@@ -216,7 +216,7 @@ impl Sieve {
             }
         }
         let (started_at, last_activity_at) = (hour(raw.started_at), hour(raw.last_activity_at));
-        let (agents, gone) = clean_agents(raw.agents, started_at, last_activity_at, latest);
+        let People { agents, gone, tenths, partial } = clean_agents(raw.agents, started_at, last_activity_at, &hour);
         SessionView {
             title: self.label.into(),
             display_name: None,
@@ -234,8 +234,8 @@ impl Sieve {
             active_teams: teams(&agents),
             timeline_rev: 0,
             stale: None,
-            counted_tenths: raw.counted_tenths,
-            tokens_partial: raw.tokens_partial,
+            counted_tenths: tenths,
+            tokens_partial: raw.tokens_partial || partial,
             tasks: None,
             story_rev: 0,
             role_totals: Vec::new(),
@@ -248,50 +248,39 @@ impl Sieve {
             id: raw.id,
         }
     }
-
-    /// Its texts are the ids of agents, and a branch, which no tool of these gives yet. The turns keep no more than
-    /// `Turns` lets, with models that are models.
-    fn trace(&mut self, id: &str, raw: Trace, latest: i64, now: i64, before: &HashMap<u64, i64>) -> Trace {
-        let mut turns = raw.turns;
-        if let Some(turns) = &mut turns {
-            // After a wrong hour the next turns get that same one, so each time it appears counts on its own: a turn
-            // that arrives later goes later.
-            let mut times: HashMap<(u8, i64), u32> = HashMap::new();
-            turns.map_hours(|which, at| {
-                let nth = times.entry((which, at)).or_default();
-                *nth += 1;
-                let mut hasher = DefaultHasher::new();
-                (id, "turn", which, at, *nth).hash(&mut hasher);
-                let print = hasher.finish();
-                let first = match before.get(&print) {
-                    Some(first) => now.min(*first),
-                    None if at > now => now,
-                    None => return at.max(0),
-                };
-                self.seen.insert(print, first);
-                first.max(0)
-            });
-        }
-        let mut launches: Vec<Claim> = raw.launches.iter().take(MAX_CLAIMS).cloned().collect();
-        launches.iter_mut().for_each(|claim| claim.agent = agent_id(&claim.agent));
-        Trace {
-            turns,
-            branch: None,
-            blocked: raw.blocked,
-            seen: raw.seen.map(|at| at.clamp(0, latest)),
-            launches: Arc::new(launches),
-            mark: raw.mark,
-        }
-    }
 }
 
-/// The same while nothing happens in the session.
-fn hours_print(view: &SessionView) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    view.id.hash(&mut hasher);
-    view.last_activity_at.hash(&mut hasher);
-    view.agents.iter().for_each(|agent| agent.last_activity_at.hash(&mut hasher));
-    hasher.finish()
+/// When it did something for the last time, as far as its hours are right.
+fn last_activity(view: &SessionView, turns: Option<&mut Turns>, limit: i64) -> Option<i64> {
+    if view.last_activity_at <= limit {
+        return Some(view.last_activity_at.max(0));
+    }
+    let mut hours = vec![view.started_at];
+    hours.extend(view.agents.iter().flat_map(|agent| [agent.started_at, agent.activity_since, agent.last_activity_at]));
+    if let Some(turns) = turns {
+        turns.map_hours(|at| {
+            hours.push(at);
+            at
+        });
+    }
+    newest(hours, limit).filter(|at| *at > 0)
+}
+
+/// Its texts are the ids of agents, and a branch, which no tool of these gives yet. The turns keep no more than
+/// `Turns` lets, with models that are models.
+fn clean_trace(raw: Trace, hour: impl Fn(i64) -> i64) -> Trace {
+    let mut turns = raw.turns;
+    turns.iter_mut().for_each(|turns| turns.map_hours(&hour));
+    let mut launches = raw.launches[raw.launches.len().saturating_sub(MAX_CLAIMS)..].to_vec();
+    launches.iter_mut().for_each(|claim| claim.agent = agent_id(&claim.agent));
+    Trace {
+        turns,
+        branch: None,
+        blocked: raw.blocked,
+        seen: raw.seen.map(hour),
+        launches: Arc::new(launches),
+        mark: raw.mark,
+    }
 }
 
 /// The id of an agent on screen: always the same for the same one, and it does not say the one its tool gave it.
@@ -311,27 +300,34 @@ fn clean_role(raw: &RoleInfo) -> RoleInfo {
     ours.iter().map(|name| role(Some(name))).find(|role| role == raw).unwrap_or_else(|| role(None))
 }
 
-/// Main first and the newest of the others, by when they began. Whoever has a parent that is not here, or is in a
-/// loop, hangs from main without saying who launched it. Also says how many finished ones were left out.
-fn clean_agents(mut raw: Vec<AgentView>, started_at: i64, last_activity_at: i64, latest: i64) -> (Vec<AgentView>, u32) {
-    let hour = |at: i64| at.clamp(0, latest);
-    raw.sort_by_key(|agent| (agent.id != "main", Reverse(hour(agent.last_activity_at))));
-    let (mut ids, mut parents) = (HashSet::new(), HashMap::new());
-    let mut agents: Vec<AgentView> = Vec::new();
-    let mut gone = 0u32;
-    if raw.first().map_or(true, |agent| agent.id != "main") {
-        ids.insert("main".to_owned());
-        agents.push(agent("main", role_for(None, true), started_at, last_activity_at));
+struct People {
+    agents: Vec<AgentView>,
+    /// The finished ones that did not fit.
+    gone: u32,
+    /// What all of them consumed, with the ones that did not fit.
+    tenths: u64,
+    partial: bool,
+}
+
+/// Main and as many others as fit: first the ones that work, then the newest. They go out by when they began. Whoever
+/// has a parent that is not here, or is in a loop, hangs from main without saying who launched it.
+fn clean_agents(mut raw: Vec<AgentView>, started_at: i64, last_activity_at: i64, hour: impl Fn(i64) -> i64) -> People {
+    // of one that is repeated, the newest
+    raw.sort_by_key(|agent| Reverse(hour(agent.last_activity_at)));
+    let mut ids = HashSet::new();
+    raw.retain(|agent| ids.insert(agent_id(&agent.id)));
+    if !ids.contains("main") {
+        raw.push(agent("main", role_for(None, true), started_at, last_activity_at));
     }
+    raw.sort_by_key(|agent| (agent.id != "main", !agent.activity.is_working()));
+    let tenths = raw.iter().fold(0u64, |total, agent| total.saturating_add(agent.tokens.counted_tenths()));
+    let partial = raw.iter().any(|agent| agent.tokens.partial);
+    let cut = raw.split_off(raw.len().min(MAX_AGENTS));
+    let gone = u32::try_from(cut.iter().filter(|agent| agent.activity == Activity::Done).count()).unwrap_or(u32::MAX);
+    let mut parents = HashMap::new();
+    let mut agents: Vec<AgentView> = Vec::new();
     for one in raw {
-        if agents.len() == MAX_AGENTS {
-            gone = gone.saturating_add(u32::from(one.activity == Activity::Done));
-            continue;
-        }
         let id = agent_id(&one.id);
-        if !ids.insert(id.clone()) {
-            continue;
-        }
         let main = id == "main";
         if let Some(parent) = one.parent_id.filter(|_| !main) {
             parents.insert(id.clone(), agent_id(&parent));
@@ -391,31 +387,10 @@ fn clean_agents(mut raw: Vec<AgentView>, started_at: i64, last_activity_at: i64,
         agent.parent_id = parents.get(&agent.id).cloned();
     }
     agents[1..].sort_by(|a, b| (a.started_at, &a.id).cmp(&(b.started_at, &b.id)));
-    (agents, gone)
+    People { agents, gone, tenths, partial }
 }
 
 // ---- what time does to it ------------------------------------------------------
-
-/// The clock is at `now`: nothing that was found is from later.
-pub fn not_after(found: &mut Found, now: i64) {
-    for session in &mut found.sessions {
-        let cap = |at: &mut i64| *at = now.min(*at);
-        cap(&mut session.started_at);
-        cap(&mut session.last_activity_at);
-        session.wait.iter_mut().for_each(|wait| cap(&mut wait.since));
-        for agent in &mut session.agents {
-            cap(&mut agent.started_at);
-            cap(&mut agent.activity_since);
-            cap(&mut agent.last_activity_at);
-        }
-    }
-    for trace in found.traces.values_mut() {
-        trace.seen.iter_mut().for_each(|at| *at = now.min(*at));
-        if let Some(turns) = &mut trace.turns {
-            turns.map_hours(|_, at| now.min(at));
-        }
-    }
-}
 
 /// Its reader has not been able to read for a while, so nobody knows what it does now: neither working nor waiting
 /// for the user. What was already done stays.
@@ -453,12 +428,12 @@ pub fn age(sessions: &mut Vec<SessionView>, now: i64, cfg: &Config) -> Option<i6
 mod tests {
     use super::*;
     use crate::codex::IncrementalReader;
-    use crate::launch::{Launches, Mark};
+    use crate::launch::{Claim, Launches, Mark};
     use crate::model::{
         LaunchedBy, QuestionView, RoleTotal, SessionProvider, Snapshot, TaskItemView, TaskListView, TaskSource, TaskStatus,
         WaitDetail, WaitReason,
     };
-    use crate::place::{Book, LocalDisk, Readers, Turns};
+    use crate::place::{Book, LocalDisk, Readers};
     use crate::Dismissals;
     use std::path::Path;
 
@@ -692,6 +667,38 @@ mod tests {
     }
 
     #[test]
+    fn whoever_works_stays_and_what_is_cut_still_counts() {
+        let mut agents = vec![agent("main", role_for(None, true), NOW - 9_000, NOW)];
+        for n in 0..300 {
+            let mut one = agent(&format!("a{n}"), role(None), NOW - 9_000, NOW - n);
+            one.activity = Activity::Done;
+            one.tokens = Tokens { input: 1, ..Tokens::default() };
+            // what it says of its own is not looked at
+            one.counted_tenths = 99;
+            agents.push(one);
+        }
+        // the oldest ones work; one of them, in another row that is newer, had finished
+        for n in 290..300 {
+            agents[n + 1].activity = Activity::Running;
+        }
+        let mut finished = agents[300].clone();
+        (finished.activity, finished.last_activity_at) = (Activity::Done, NOW);
+        agents.push(finished);
+        agents[0].tokens = Tokens { output: 5, ..Tokens::default() };
+        let of = |agents: Vec<AgentView>| {
+            let view = session(ToolView::new("inventada", "Inventada", &[Informs::Tokens]), "ses_01", agents);
+            sieve().pass(one(view), NOW).0.sessions.remove(0)
+        };
+        let clean = of(agents.clone());
+        assert_eq!((clean.agents.len(), clean.agents.iter().filter(|agent| agent.activity.is_working()).count()), (200, 9));
+        assert!(clean.agents.iter().any(|agent| agent.id == agent_id("a299") && agent.activity == Activity::Done));
+        assert_eq!((clean.counted_tenths, clean.tokens_partial, clean.archived_done), ((300 + 5) * 10, false, 301 - 200));
+        // the total is known to be short if one that was cut is
+        agents[280].tokens.partial = true;
+        assert!(of(agents).tokens_partial);
+    }
+
+    #[test]
     fn nobody_hangs_from_an_agent_that_is_not_there_nor_from_a_loop() {
         let mut agents = vec![agent("main", role_for(None, true), NOW, NOW)];
         for (id, parent) in [("a", "main"), ("b", "a"), ("huerfano", "nadie"), ("suyo", "huerfano"), ("x", "y"), ("y", "x"), ("z", "z")] {
@@ -717,41 +724,51 @@ mod tests {
     }
 
     #[test]
-    fn an_hour_ahead_counts_from_when_it_was_first_seen() {
-        let ahead = NOW + 86_400_000;
-        let at = |sieve: &mut Sieve, now: i64, main: i64, child: i64| {
-            let mut view = view(&[], Activity::Waiting);
-            (view.agents[0].last_activity_at, view.agents[1].last_activity_at) = (main, child);
-            (view.agents[1].started_at, view.agents[1].activity_since) = (child, child);
-            view.last_activity_at = main.max(child);
-            view.wait = Some(WaitInfo { reason: WaitReason::Finished, since: child });
+    fn an_hour_ahead_is_the_last_right_one() {
+        let ahead = NOW + DAY;
+        // main and its child, the end of the only turn, and what the session says
+        let read = |main: i64, child: i64, turn: i64, last: i64, limit: i64| {
+            let mut agents = vec![agent("main", role_for(None, true), NOW - 9_000, main), agent("hijo", role(None), NOW - 8_000, child)];
+            agents[1].activity_since = NOW - 8_000;
+            let mut view = session(ToolView::new("inventada", "Inventada", &[]), "ses_01", agents);
+            view.last_activity_at = last;
+            view.wait = Some(WaitInfo { reason: WaitReason::Finished, since: ahead });
             let mut found = one(view);
             let mut turns = Turns::default();
-            turns.answer(child, None);
-            found.traces.insert(ID.into(), Trace { turns: Some(turns), seen: Some(child), ..Trace::default() });
-            let mut clean = sieve.pass(found, now).0;
+            turns.ask(NOW - 7_000);
+            turns.answer(turn, None);
+            found.traces.insert(ID.into(), Trace { turns: Some(turns), seen: Some(ahead), ..Trace::default() });
+            let mut clean = sieve().pass(found, limit).0;
             let (view, trace) = (clean.sessions.remove(0), clean.traces.remove(ID).unwrap());
-            let latest = [view.last_activity_at, view.started_at, view.wait.unwrap().since, trace.seen.unwrap()]
-                .into_iter()
-                .chain(view.agents.iter().flat_map(|agent| [agent.started_at, agent.activity_since, agent.last_activity_at]))
-                .max();
-            assert!(trace.turns.is_some());
-            latest.unwrap()
+            let mut turns = Turns::default();
+            turns.ask(NOW - 7_000);
+            turns.answer(turn.min(view.last_activity_at), None);
+            assert_eq!(trace.turns, Some(turns));
+            assert_eq!((view.wait.unwrap().since, trace.seen), (view.last_activity_at, Some(view.last_activity_at)));
+            (view.last_activity_at, view.agents[0].last_activity_at, view.agents[1].last_activity_at)
         };
-        let mut sieve = sieve();
-        for later in [0, 5_000, 3_600_000, 90_000_000] {
-            assert_eq!(at(&mut sieve, NOW + later, NOW - 9, ahead), NOW, "the same hours are no news");
-        }
-        // it works again, and the hour that is wrong stays
-        assert_eq!(at(&mut sieve, NOW + 7_000, NOW + 6_000, ahead), NOW + 7_000);
-        assert_eq!(at(&mut sieve, NOW + 9_000, NOW + 6_000, ahead), NOW + 7_000);
-        // something written while it was read is not wrong
-        assert_eq!(at(&mut sieve, NOW + 20_000, NOW + 20_010, NOW), NOW + 20_000);
-        // the clock was set back: they count from there, once
-        assert_eq!(at(&mut sieve, NOW - 50_000, NOW + 20_010, NOW), NOW - 50_000);
-        assert_eq!(at(&mut sieve, NOW - 40_000, NOW + 20_010, NOW), NOW - 50_000);
-        // and one that makes no sense breaks no sum
-        assert_eq!(at(&mut sieve, NOW, i64::MIN, i64::MIN), NOW);
+        // the newest right one is of the child, of the turn, or a beginning
+        assert_eq!(read(ahead, NOW - 5, NOW - 6, ahead, NOW), (NOW - 5, NOW - 5, NOW - 5));
+        assert_eq!(read(ahead, ahead, NOW - 6, ahead, NOW), (NOW - 6, NOW - 6, NOW - 6));
+        assert_eq!(read(ahead, ahead, ahead, ahead, NOW), (NOW - 7_000, NOW - 7_000, NOW - 7_000));
+        // the one of the session is right: it stays, and only the wrong ones move
+        assert_eq!(read(NOW - 3, ahead, ahead, NOW - 3, NOW), (NOW - 3, NOW - 3, NOW - 3));
+        assert_eq!(read(NOW + 1, NOW - 5, NOW, NOW + 1, NOW + 1), (NOW + 1, NOW + 1, NOW - 5));
+        // a known limit: its hour arrives, and it is one like any other
+        assert_eq!(read(ahead, NOW - 5, NOW - 6, ahead, ahead).0, ahead);
+    }
+
+    #[test]
+    fn a_session_without_a_right_hour_is_not_shown() {
+        let of = |at: i64| {
+            let main = agent("main", role_for(None, true), at, at);
+            let (clean, left_out) = sieve().pass(one(session(ToolView::new("inventada", "Inventada", &[]), "ses_01", vec![main])), NOW);
+            (clean.sessions.len(), left_out)
+        };
+        assert_eq!((of(NOW), of(NOW + 1)), ((1, 0), (0, 1)));
+        // one that makes no sense breaks no sum
+        assert_eq!(of(i64::MIN), (1, 0));
+        assert_eq!((newest([1, 9, 5], 5), newest([9], 5), newest([], 5)), (Some(5), None, None));
     }
 
     /// What the tasks ask of a reader, over what it found.
@@ -781,7 +798,7 @@ mod tests {
         }
 
         /// The legs of the task as they are at `now`: whose, with which model and since when.
-        fn legs(&mut self, now: i64, last: i64, all: [&[(i64, &str)]; 2]) -> Vec<(String, String, i64)> {
+        fn legs(&self, now: i64, last: i64, all: [&[(i64, &str)]; 2]) -> Vec<(String, String, i64)> {
             let mut found = Found::default();
             for (native, turns) in ["a", "b"].into_iter().zip(all).filter(|(_, turns)| !turns.is_empty()) {
                 let main = agent("main", role_for(None, true), NOW - 60_000, last);
@@ -808,57 +825,59 @@ mod tests {
     }
 
     const DAY: i64 = 86_400_000;
+    const ID_A: &str = "inventada:a";
 
     fn leg(native: &str, model: &str, at: i64) -> (String, String, i64) {
         (format!("inventada:{native}"), model.into(), at)
     }
 
     #[test]
-    fn a_turn_ahead_of_time_counts_from_when_it_was_first_seen() {
-        let mut relay = Relay::new();
+    fn a_turn_ahead_of_time_does_not_move_between_reads() {
+        let relay = Relay::new();
         // the hours of the session are right: only a turn is wrong
         let turns: [&[_]; 2] = [&[(NOW - 10_000, "uno"), (NOW + DAY, "dos")], &[]];
-        let expected = [leg("a", "uno", NOW - 10_000), leg("a", "dos", NOW)];
-        for later in [0, 2_000, 3_600_000, DAY - 1, DAY + 1, 2 * DAY] {
-            assert_eq!(relay.legs(NOW + later, NOW - 10_000, turns), expected, "{later} ms later");
+        let at = |dos: i64| [leg("a", "uno", NOW - 10_000), leg("a", "dos", dos)];
+        for later in [0, 2_000, 3_600_000, DAY - 1] {
+            assert_eq!(relay.legs(NOW + later, NOW - 4_000, turns), at(NOW - 4_000), "{later} ms later");
         }
+        // a known limit: its hour arrives
+        assert_eq!(relay.legs(NOW + DAY, NOW - 4_000, turns), at(NOW + DAY));
     }
 
     #[test]
-    fn the_legs_keep_their_order_after_a_turn_ahead_of_time() {
-        let mut relay = Relay::new();
-        let wrong = (NOW + DAY, "dos");
-        let (first, second) = (leg("a", "uno", NOW - 10_000), leg("a", "dos", NOW));
-        let mine = [(NOW - 10_000, "uno"), wrong];
-        assert_eq!(relay.legs(NOW, NOW, [&mine, &[]]), [first.clone(), second.clone()]);
-        // another session takes over, with its hour right
+    fn the_legs_keep_their_order_when_the_reader_chooses_right_hours() {
+        let relay = Relay::new();
         let other = [(NOW + 60_000, "tres")];
         let third = leg("b", "tres", NOW + 60_000);
-        assert_eq!(relay.legs(NOW + 61_000, NOW + 60_000, [&mine, &other]), [first.clone(), second.clone(), third.clone()]);
-        // and it comes back to the first one, whose turns cannot be from before the wrong one
-        let mine = [mine[0], wrong, (NOW + 120_000, "cuatro")];
-        let expected = [first, second, third, leg("a", "cuatro", NOW + 121_000)];
-        for later in [121_000, 125_000, 3_600_000, DAY + 5_000] {
-            assert_eq!(relay.legs(NOW + later, NOW + 120_000, [&mine, &other]), expected, "{later} ms later");
+        // as `Reader::read` asks: the wrong hour is the one before it, and the next one is right again
+        let mine = |limit: i64| {
+            let mut before = 0;
+            [(NOW - 10_000, "uno"), (NOW + DAY, "dos"), (NOW + 120_000, "cuatro")].map(|(at, model)| {
+                before = newest([at, before], limit).unwrap();
+                (before, model)
+            })
+        };
+        let first = [leg("a", "uno", NOW - 10_000), leg("a", "dos", NOW - 10_000)];
+        for later in [121_000, 3_600_000, DAY - 1] {
+            let legs = relay.legs(NOW + later, NOW + 120_000, [&mine(NOW + later), &other]);
+            let last = [third.clone(), leg("a", "cuatro", NOW + 120_000)];
+            assert_eq!(legs, [first.clone(), last].concat(), "{later} ms later");
         }
+        // if it does not, the turns of a session are still in the order they had
+        let raw = [(NOW - 10_000, "uno"), (NOW + DAY, "dos"), (NOW + 120_000, "cuatro")];
+        let legs = relay.legs(NOW + 121_000, NOW + 120_000, [&raw, &other]);
+        let mine: Vec<_> = legs.iter().filter(|(id, ..)| id == ID_A).map(|(_, model, _)| model.as_str()).collect();
+        assert_eq!(mine, ["uno", "dos", "cuatro"]);
     }
 
     #[test]
-    fn right_turns_stay_as_they_were_and_a_clock_set_back_leaves_none_ahead() {
-        let mut relay = Relay::new();
+    fn right_turns_stay_as_they_were() {
+        let relay = Relay::new();
         let turns: [&[_]; 2] = [&[(NOW - 30_000, "uno"), (NOW - 10_000, "dos")], &[(NOW - 20_000, "tres")]];
         let expected = [leg("a", "uno", NOW - 30_000), leg("b", "tres", NOW - 20_000), leg("a", "dos", NOW - 10_000)];
         for later in [0, 5_000] {
             assert_eq!(relay.legs(NOW + later, NOW, turns), expected);
         }
-        let mut turns = Turns::default();
-        turns.answer(NOW, Some("uno"));
-        let mut found = Found::default();
-        found.traces.insert(ID.into(), Trace { turns: Some(turns), seen: Some(NOW), ..Trace::default() });
-        not_after(&mut found, NOW - 7_000);
-        let mut capped = Turns::default();
-        capped.answer(NOW - 7_000, Some("uno"));
-        assert_eq!((found.traces[ID].turns.clone(), found.traces[ID].seen), (Some(capped), Some(NOW - 7_000)));
     }
 
     #[test]
@@ -930,5 +949,138 @@ mod tests {
     fn what_a_reader_finds_can_change_threads() {
         fn sent<T: Send>() {}
         sent::<Result<Option<Found>, Failure>>();
+    }
+
+    // ---- breaking the sieve ------------------------------------------------------
+
+    /// A reader that builds its agents from a map gives them in another order each time.
+    #[test]
+    fn the_order_of_the_agents_does_not_renew_an_hour_ahead() {
+        let sieve = sieve();
+        let found = |swap: bool| {
+            let main = agent("main", role_for(None, true), NOW - 9_000, NOW + DAY);
+            let mut agents = vec![main, agent("a", role(None), NOW - 8_000, NOW - 2), agent("b", role(None), NOW - 7_000, NOW - 1)];
+            if swap {
+                agents.swap(1, 2);
+            }
+            one(session(ToolView::new("inventada", "Inventada", &[]), "ses_01", agents))
+        };
+        for (swap, now) in [(false, NOW), (true, NOW + 3_600_000), (false, NOW + 7_200_000)] {
+            assert_eq!(sieve.pass(found(swap), now).0.sessions[0].last_activity_at, NOW - 1, "nothing happened");
+        }
+    }
+
+    /// The question arrives after the last activity, and that alone does not move it.
+    #[test]
+    fn a_right_hour_is_not_moved_back_because_the_activity_did_not_change() {
+        let sieve = sieve();
+        let base = view(&[Informs::Status, Informs::Waits], Activity::Running);
+        sieve.pass(one(base.clone()), NOW + 10);
+        let mut asks = base;
+        asks.wait = Some(WaitInfo { reason: WaitReason::Question, since: NOW + 60_000 });
+        asks.agents[0].activity = Activity::Waiting;
+        asks.agents[0].activity_since = NOW + 60_000;
+        let mut found = one(asks);
+        found.traces.insert(ID.into(), Trace { seen: Some(NOW + 60_000), ..Trace::default() });
+        let (clean, _) = sieve.pass(found, NOW + 61_000);
+        let view = &clean.sessions[0];
+        assert_eq!(
+            (view.wait.unwrap().since, view.agents[0].activity_since, clean.traces[ID].seen),
+            (NOW + 60_000, NOW + 60_000, Some(NOW + 60_000))
+        );
+    }
+
+    /// The clock of the computer was a day behind for a moment.
+    #[test]
+    fn a_clock_that_was_behind_for_a_while_leaves_no_session_in_the_past() {
+        let sieve = sieve();
+        let found = || one(view(&[], Activity::Waiting));
+        sieve.pass(found(), NOW + 10);
+        sieve.pass(found(), NOW - DAY);
+        assert_eq!(sieve.pass(found(), NOW + 20).0.sessions[0].last_activity_at, NOW + 7);
+    }
+
+    /// One read without the session, and what was known of its hour is gone.
+    #[test]
+    fn a_session_that_misses_a_read_is_not_new_when_it_is_back() {
+        let sieve = sieve();
+        let found = || {
+            let mut view = view(&[], Activity::Waiting);
+            view.last_activity_at = NOW + DAY;
+            one(view)
+        };
+        // the newest right one, which is of its subagent
+        assert_eq!(sieve.pass(found(), NOW + 10).0.sessions[0].last_activity_at, NOW + 7);
+        sieve.pass(Found::default(), NOW + 1_000);
+        assert_eq!(sieve.pass(found(), NOW + 3_600_000).0.sessions[0].last_activity_at, NOW + 7);
+    }
+
+    /// `Launches` drops its oldest call when it is full, and the sieve says it keeps the newest.
+    #[test]
+    fn of_too_many_launches_the_newest_stay() {
+        let claims: Vec<Claim> = (0..2u32)
+            .flat_map(|half| {
+                let mut launches = Launches::default();
+                for n in half * 200..(half + 1) * 200 {
+                    let id = n.to_string();
+                    launches.call("main", &id, NOW);
+                    launches.answer("main", &id, NOW, &[Mark::parse(&format!("{NOW}-{n:032x}")).unwrap()]);
+                }
+                launches.claims().iter().cloned().collect::<Vec<_>>()
+            })
+            .collect();
+        let newest = claims.last().unwrap().clone();
+        let mut found = one(view(&[], Activity::Waiting));
+        found.traces.insert(ID.into(), Trace { launches: Arc::new(claims), ..Trace::default() });
+        let kept = sieve().pass(found, NOW + 10).0.traces.remove(ID).unwrap().launches;
+        assert_eq!(kept.len(), MAX_CLAIMS);
+        assert!(kept.iter().any(|claim| claim.mark == newest.mark));
+    }
+
+    #[test]
+    fn nothing_is_remembered_from_one_read_to_the_next() {
+        let used = sieve();
+        for n in 0..100 {
+            let found = || {
+                let mut view = view(&[], Activity::Waiting);
+                view.last_activity_at = NOW + DAY + n;
+                let mut found = one(view);
+                let mut turns = Turns::default();
+                turns.answer(NOW + DAY + n, None);
+                found.traces.insert(ID.into(), Trace { turns: Some(turns), ..Trace::default() });
+                found
+            };
+            let (seen, new) = (used.pass(found(), NOW + n).0, sieve().pass(found(), NOW + n).0);
+            assert_eq!((&seen.sessions, &seen.traces[ID].turns), (&new.sessions, &new.traces[ID].turns), "{n}");
+        }
+    }
+
+    #[test]
+    fn an_agent_has_the_same_id_in_every_read_and_every_sieve() {
+        let ids = |sieve: &Sieve| {
+            let view = sieve.pass(one(view(&[], Activity::Waiting)), NOW + 10).0.sessions.remove(0);
+            view.agents.into_iter().map(|agent| (agent.id, agent.parent_id)).collect::<Vec<_>>()
+        };
+        let first = sieve();
+        let once = ids(&first);
+        assert_eq!(ids(&first), once);
+        assert_eq!(ids(&sieve()), once);
+    }
+
+    #[test]
+    fn no_role_of_the_catalog_is_lost_in_the_sieve() {
+        let rooms = crate::roles::catalog().teams.into_iter().flat_map(|team| team.rooms.into_iter().map(|room| room.key));
+        let extra = ["coder", "engineer", "software-engineer", "software_engineer", "Plan", "Explore", "general-purpose"];
+        let mut lost = Vec::new();
+        for name in rooms.chain(extra.map(String::from)) {
+            for prefix in ["", "gaisser-agents:", "software-team:", "otro:", "a:b:"] {
+                let name = format!("{prefix}{name}");
+                let role = role(Some(&name));
+                if clean_role(&role) != role {
+                    lost.push(name);
+                }
+            }
+        }
+        assert_eq!(lost, Vec::<String>::new());
     }
 }

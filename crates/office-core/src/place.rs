@@ -577,15 +577,14 @@ impl Turns {
         self.unanswered = true;
     }
 
-    /// Changes its hours, oldest turn first. `hour` gets which one it is (when a turn began, its last sign, when the
-    /// request arrived, the last sign of all) and has to keep their order.
-    pub(crate) fn map_hours(&mut self, mut hour: impl FnMut(u8, i64) -> i64) {
+    /// Changes each of its hours. `hour` has to keep their order.
+    pub(crate) fn map_hours(&mut self, mut hour: impl FnMut(i64) -> i64) {
         for turn in &mut self.list {
-            turn.started = hour(0, turn.started);
-            turn.last = hour(1, turn.last);
+            turn.started = hour(turn.started);
+            turn.last = hour(turn.last);
         }
-        self.asked = self.asked.map(|at| hour(2, at));
-        self.seen = hour(3, self.seen);
+        self.asked = self.asked.map(&mut hour);
+        self.seen = hour(self.seen);
     }
 
     /// The start of the session was not read.
