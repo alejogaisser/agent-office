@@ -46,7 +46,7 @@ import {
 import { createSigns, createTags, type FigureState, type SignOrder, type TagText } from "./voxel-signs";
 import { createLife } from "./voxel-life";
 import { AGENT_SCALE, agentState, createAgents, FIGURE_TOP } from "./voxel-agents";
-import { createCrews, peopleOf, topAt } from "./voxel-people";
+import { createCrews, LAYOUT_STEP_MS, peopleOf, topAt } from "./voxel-people";
 import { createEvents, type Floating } from "./voxel-events";
 
 const BUILD = 860;
@@ -319,6 +319,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   let lastAdd: AddRecord | null = null;
   let lastDrawAt = 0;
   const hiddenSeen = new Set<string>(), walkReady = new Set<string>();
+  let crewsWaiting = false;
   const relayTimes: { fresh: number[]; existing: number[] } = { fresh: [], existing: [] };
   let clocks = worldClocks(0, false, { world: true, agents: true });
   const routes = new Map<string, Route>();
@@ -423,7 +424,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     const meta = main
       ? [model!.elapsedText, model!.stage, model!.archived ? `+${model!.archived} archivadas` : null].filter(Boolean).join(" · ")
       : `${agent.timeText} · ${agent.tokensText}`;
-    if (signs.show(agent.agentId, { title, meta, mark: agent.mark, statusText: agent.statusText, main, people: main ? [] : agent.people.map(figure) })) labelsDirty = true;
+    if (signs.show(agent.agentId, { title, meta, mark: agent.mark, statusText: agent.statusText, main, people: main ? [] : agent.people.map(figure),
+      without: main ? 0 : crews.without(agent.agentId, recipeOf(agent), agent.people.length) ?? 0 })) labelsDirty = true;
   }
 
   /** The points a44cc42 would have framed for this session: the budget of the overview (voxel-layout.ts, chooseOverview). */
@@ -1192,7 +1194,10 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       const travel = eventProgress(item.start, now, TRAVEL);
       const origin = islands.get(from)?.center;
       const destination = islands.get(to)?.center;
-      if (!origin || !destination) continue;
+      if (!origin || !destination) {
+        item.arrived = true; // its island left: nobody waits for it, and the scene goes back to rest
+        continue;
+      }
       const tone = item.outbound ? "gold" : "violet";
       if (!item.arrived) {
         activeRelay = { from, to, progress: travel, tone };
@@ -1377,7 +1382,13 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       + [...islands.values()].reduce((total, island) => total + island.recipe.blocks.length / 4, 0);
     life.update(t, lifts, shownLevel, worldLive);
     const crowd = crews.update([...islands].filter(([, island]) => island.hub === null && !(trip && walkPending(island)))
-      .map(([id, { model: agent, recipe, building }]) => ({ id, model: agent, recipe, building })), t, clocks.agents);
+      .map(([id, { model: agent, recipe, building }]) => ({ id, model: agent, recipe, building })), t, clocks.agents, LAYOUT_STEP_MS);
+    // the places of an island are worked out over a few frames, and only then its sign knows who has none
+    if (crews.pending()) crewsWaiting = true;
+    else if (crewsWaiting) {
+      crewsWaiting = false;
+      for (const island of islands.values()) if (island.hub === null) showLabel(island.model);
+    }
     // how tall a person stands on screen, before it is drawn bigger from afar
     const stand = AGENT_SCALE * FIGURE_TOP * height / (2 * Math.tan(MathUtils.degToRad(camera.fov / 2)));
     const upright = Math.hypot(camera.position.x - orbit.target.x, camera.position.z - orbit.target.z) / Math.max(1, camera.position.distanceTo(orbit.target));
@@ -1410,7 +1421,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     treeDirty = false;
     ambientLive = animated && restAmbient && meshReady && islands.size > 0;
     // Preserve the refresh-by-refresh camera and the staged upload, even when ambient motion is off.
-    if (moving || (dragging && ambientLive) || lodMoving || meshes.pending() > 0) {
+    if (moving || (dragging && ambientLive) || lodMoving || meshes.pending() > 0 || crews.pending()) {
       cadence = 0;
       schedule();
     } else {
@@ -1510,7 +1521,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     }
     model = next;
     let geometryChanged = !same;
-    let marksChanged = false, peopleChanged = false;
+    let marksChanged = false, peopleChanged = false, asksChanged = false;
     // N1: one hub island per team with a direct child of Main, placed before the agents
     const desired = next ? [next.main, ...hubModels(next.main, next.islands), ...next.islands] : [];
     const desiredIds = new Set(desired.map((agent) => agent.agentId));
@@ -1555,6 +1566,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
         || prior.anchor !== island.anchor;
       marksChanged ||= prior?.model.mark !== agent.mark;
       peopleChanged ||= !prior || peopleKey(prior.model) !== peopleKey(agent);
+      asksChanged ||= !!prior && asks(prior.model) !== asks(agent);
       if (island.hub === null) showLabel(agent);
     }
     if (geometryChanged) {
@@ -1579,6 +1591,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       layoutMs += performance.now() - started;
     }
     if (peopleChanged) labelsDirty = true;
+    if (asksChanged) signsSettle = true; // ADR 0044: who asks for something has its sign now, not when the camera moves
     if (cameraChanged || marksChanged) {
       lastSceneActivityAt = started;
       schedule();
@@ -2162,10 +2175,10 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     meshReady = true;
     for (const run of pending.splice(0)) run();
     schedule();
-    // ADR 0041: the places of the persons, one part per idle moment (up to ~60 ms each); whoever needs one before works it out.
+    // ADR 0041: the places of the persons, a few ms per idle moment; an island that opens before goes on from there (draw).
     const steps = [...recipes.values()].filter(({ id }) => id !== HUB_RECIPE && id !== "observatorio").flatMap(crews.placeSteps);
-    const next = () => {
-      steps.shift()?.();
+    const next = (budgetMs: number) => {
+      if (steps[0]?.(MathUtils.clamp(budgetMs, TRAVEL_PREP_SLICE_MS, 12))) steps.shift();
       if (steps.length) whenIdle(next);
     };
     whenIdle(next);

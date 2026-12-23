@@ -12,8 +12,8 @@ const statusSymbol: Record<Mark, string> = { work: "●", wait: "○", done: "�
 export const FIGURES_MAX = 24;
 export type FigureState = "work" | "ask" | "idle" | "done";
 
-/** `people`: what each person of the island does, one figure for each. */
-export interface SignText { title: string; meta: string; mark: Mark; statusText: string; main: boolean; people: readonly FigureState[] }
+/** `people`: what each person of the island does, one figure for each. `without`: how many of them have no place on it. */
+export interface SignText { title: string; meta: string; mark: Mark; statusText: string; main: boolean; people: readonly FigureState[]; without: number }
 
 interface Entry {
   root: HTMLElement;
@@ -46,8 +46,14 @@ function figureText(people: readonly FigureState[]): string {
   return `${people.length} agentes: ${parts.map(([n, state]) => `${n} ${FIGURE_WORDS[state][n === 1 ? 0 : 1]}`).join(", ")}`;
 }
 
-function drawFigures(host: HTMLElement, people: readonly FigureState[]): void {
-  const shown = people.slice(0, FIGURES_MAX);
+/** The figures that fit, in the order of the persons: who asks for something first, then who works, then the rest. */
+export function shownFigures(people: readonly FigureState[]): FigureState[] {
+  const turn = (i: number) => people[i] === "ask" ? 0 : people[i] === "work" ? 1 : 2;
+  return [...people.keys()].sort((a, b) => turn(a) - turn(b) || a - b).slice(0, FIGURES_MAX).sort((a, b) => a - b).map((i) => people[i]);
+}
+
+function drawFigures(host: HTMLElement, people: readonly FigureState[], without: number): void {
+  const shown = shownFigures(people);
   const figures = shown.map((state) => {
     const el = document.createElement("i");
     el.dataset.state = state;
@@ -55,8 +61,8 @@ function drawFigures(host: HTMLElement, people: readonly FigureState[]): void {
   });
   const rest = people.length - shown.length;
   const more = span("voxel-label-more");
-  more.textContent = `y ${rest} más`;
-  host.replaceChildren(...figures, ...(rest > 0 ? [more] : []));
+  more.textContent = [rest > 0 ? `y ${rest} más` : "", without > 0 ? `${without} sin lugar` : ""].filter(Boolean).join(" · ");
+  host.replaceChildren(...figures, ...(more.textContent ? [more] : []));
   host.hidden = people.length === 0;
 }
 
@@ -108,19 +114,20 @@ export function createSigns(overlay: HTMLElement) {
         entries.set(id, entry);
       }
       const { root, title, meta, mark } = entry;
-      const figures = text.people.join(" ");
+      const figures = [text.without, ...text.people].join(" ");
       if (title.textContent === text.title && meta.textContent === text.meta && root.dataset.mark === text.mark && entry.figures === figures) return false;
       if (entry.figures !== figures) {
-        if (entry.figures.split(" ").length !== text.people.length) entry.sizes = null;
+        const before = entry.figures.split(" ");
+        if (before.length !== text.people.length + 1 || before[0] !== String(text.without)) entry.sizes = null;
         entry.figures = figures;
-        drawFigures(entry.people, text.people);
+        drawFigures(entry.people, text.people, text.without);
       }
       if (title.textContent !== text.title || meta.textContent !== text.meta) entry.sizes = null;
       title.textContent = text.title;
       meta.textContent = text.meta;
       mark.textContent = statusSymbol[text.mark];
       root.dataset.mark = text.mark;
-      root.setAttribute("aria-label", [text.title, text.statusText, figureText(text.people), text.meta].filter(Boolean).join(", "));
+      root.setAttribute("aria-label", [text.title, text.statusText, figureText(text.people), text.without > 0 ? `${text.without} sin lugar en la isla` : "", text.meta].filter(Boolean).join(", "));
       return true;
     },
     /** Drops the signs of the islands that left. */

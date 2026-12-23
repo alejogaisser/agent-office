@@ -236,6 +236,62 @@ check("crew.main", () => {
   ok(crews.update([island(ROLES[0], [])], 5, true).length === 1, "una isla sin lista no muestra a nadie");
 });
 
+// AC15 with a crowd that lands at once on whoever is walking, alone or with a few.
+check("crew.burst", () => {
+  let nearest = Infinity, late = 0;
+  for (const recipe of ROLES) for (const [first, then] of [[1, 30], [1, 45], [3, 40], [6, 49], [1, 100]]) for (const at of [2.5, 9, 17.3]) {
+    const crews = P.createCrews();
+    const { nearest: d, standing } = watch(recipe, crowd(first), 45, (isle, t) => {
+      if (t < at) return;
+      isle.model.people = crowd(then);
+      if (crews.update([isle], 100 + t, true).length < Math.min(then, P.peoplePlaces(recipe).length)) late = Math.max(late, t - at);
+    }, crews);
+    nearest = Math.min(nearest, d);
+    ok(standing.length === then, `${recipe.id}: de ${then} se ven ${standing.length}`);
+  }
+  ok(nearest >= 1 - 1e-6, `dos personas a ${nearest.toFixed(2)}`);
+  return `nunca a menos de ${nearest.toFixed(2)} bloques; todas en la isla a los ${late.toFixed(1)} s`;
+});
+
+// More agents than places: who works or asks goes before who finished, and nobody that has a place loses it.
+check("crew.full", () => {
+  const [recipe, room] = ROLES.map((r) => [r, P.peoplePlaces(r).length]).sort((a, b) => a[1] - b[1])[0];
+  const crews = P.createCrews(), look = (people) => seats(crews.update([island(recipe, people)], 10, true));
+  const done = crowd(room + 10, "done"), all = [...done, person("obra"), person("pide", "wait")];
+  const first = look(all);
+  ok(first.size === room && first.has("obra") && first.has("pide"), `${first.size} de ${room}; trabaja ${first.has("obra")}, pide ${first.has("pide")}`);
+  ok(crews.without("role:x", recipe, all.length) === 12 && crews.without("role:x", recipe, room) === 0, `${crews.without("role:x", recipe, all.length)} sin lugar`);
+  const more = look([...all, person("otra")]);
+  for (const [id, seat] of first) ok(more.get(id) === seat, `${id} perdió su lugar`);
+  ok(!more.has("otra"), "la que llega le sacó el lugar a otra");
+  // somebody leaves: the one that works takes it, before the ones that finished
+  const after = look([...all.filter(({ id }) => id !== "a3"), person("otra")]);
+  ok(after.get("otra") === first.get("a3") && after.size === room, `el lugar libre quedó para ${[...after].find(([, seat]) => seat === first.get("a3"))?.[0]}`);
+  return `${recipe.id}: ${room} lugares para ${all.length}`;
+});
+
+// The places of an island in steps: no frame pays for all of them, and they are the same as worked out at once.
+check("crew.steps", () => {
+  const notes = [];
+  for (const recipe of ROLES) {
+    const twin = { ...recipe }, crews = P.createCrews(), isle = island(twin, crowd(5));
+    P.agentSpots(twin); // at boot
+    let steps = 0, longest = 0;
+    for (;;) {
+      const started = performance.now(), list = crews.update([isle], 10, true, 0);
+      longest = Math.max(longest, performance.now() - started);
+      ok(crews.pending() === (list.length === 0), `${recipe.id}: ${list.length} personas y pendiente ${crews.pending()}`);
+      if (list.length) break;
+      ok(crews.without("role:x", twin, 300) === null, "ya sabe cuántas entran");
+      ok(++steps < 5000, `${recipe.id}: no termina`);
+    }
+    ok(steps >= 20, `${recipe.id}: ${steps} pasos`);
+    ok(JSON.stringify(P.peoplePlaces(twin)) === JSON.stringify(P.peoplePlaces(recipe)), `${recipe.id}: otros lugares`);
+    notes.push(`${recipe.id} ${steps}, hasta ${longest.toFixed(0)} ms`);
+  }
+  return notes.join("; ");
+});
+
 check("crew.overflow", () => {
   const [recipe] = ROLES.map((r) => [r, P.peoplePlaces(r).length]).sort((a, b) => a[1] - b[1])[0];
   const max = P.peoplePlaces(recipe).length;

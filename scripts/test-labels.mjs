@@ -31,6 +31,7 @@ const dir = mkdtempSync(join(tmpdir(), "test-labels-"));
 const entry = join(dir, "entry.ts"), out = join(dir, "labels.mjs");
 writeFileSync(entry, [
   `export * from ${src("voxel-labels.ts")};`,
+  `export { shownFigures } from ${src("voxel-signs.ts")};`,
   `export { buildRoleBatch } from ${src("voxel-mesh-batch.ts")};`,
   `export { voxelKinds } from ${src("voxel-materials.ts")};`,
   `export { FIELD_OF_VIEW, hitIsland } from ${src("voxel-camera.ts")};`,
@@ -355,6 +356,16 @@ check("labels.tags", () => {
   const walked = (dx) => L.placeTags({ ...input, tags: input.tags.map((t) => ({ ...t, now: { ...t.person, left: t.person.left + dx, right: t.person.right + dx } })), previous: placed });
   for (const dx of [-6, 0, 6]) for (const [id, p] of walked(dx)) ok(JSON.stringify(p.box) === JSON.stringify(placed.get(id)?.box), `${id} se movió con un paso`);
   return `${placed.size} de 12 a 900x600; la pedida, siempre`;
+});
+
+// ADR 0041: with more persons than figures, nobody that asks or works stays behind «y N más».
+check("labels.figures", () => {
+  const people = Array.from({ length: 60 }, (_, i) => (i === 40 ? "ask" : i >= 50 ? "work" : i % 9 === 0 ? "idle" : "done")), shown = L.shownFigures(people);
+  ok(shown.length === 24 && shown.filter((s) => s === "work").length === 10 && shown.filter((s) => s === "ask").length === 1, shown.join());
+  ok(shown.join() === [...people.slice(0, 13), "ask", ...people.slice(50)].join(), `en otro orden: ${shown}`);
+  const few = ["done", "ask", "idle", "work"];
+  ok(L.shownFigures(few).join() === few.join(), "con pocas, cambia el orden");
+  ok(L.shownFigures(Array(30).fill("ask")).length === 24, "más de 24 que piden");
 });
 
 // ---- cost ----
