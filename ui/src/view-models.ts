@@ -151,8 +151,8 @@ export interface TaskListModel {
   rows: TaskRowModel[];
   /** The ones that do not fit: `all` are every row, in order, for when «+N» is pressed. */
   more: { count: number; blink: boolean; all: TaskRowModel[] } | null;
-  /** Another task of the project asks for a permission: «Tareas» blinks while the list is closed. */
-  blink: boolean;
+  /** What another task of the project asks for: «Tareas» blinks and says it, with the list open or closed. */
+  asks: "permission" | "question" | null;
 }
 
 /** «Sesión 1 h 12 m» · «Engineer 17 m» · «412k tokens» · «Claude 5 h: ~38 % estimado · se libera ~18:40» (null if the quota is unknown). */

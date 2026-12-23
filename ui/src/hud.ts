@@ -119,6 +119,11 @@ export const createHud: CreateHud = (root) => {
   let tasksChoice: boolean | null = null;
   /** The project whose list shows every task, after «+N»; closing the list ends it. */
   let expanded: string | null = null;
+  const low = window.matchMedia(LOW_WINDOW);
+  /** Without a choice of the person: decided at the start and when the height of the window changes, never by new data. */
+  let startsOpen = !low.matches;
+  /** Shows the list that is open, of what was drawn last. */
+  let reveal = (): void => {};
   let sessionsSignature = "";
   const corner = control("voxel-corner", "voxel-consumo");
   corner.title = "Ver Consumo";
@@ -209,6 +214,11 @@ export const createHud: CreateHud = (root) => {
     event.preventDefault();
     buttons[next].focus();
   });
+  low.addEventListener("change", () => {
+    if (tasks.contains(document.activeElement)) return; // the list with the focus does not close by itself
+    startsOpen = !low.matches;
+    reveal();
+  });
   // Escape closes the list that is open, from inside it or from its button
   sessions.addEventListener("keydown", (event) => {
     if (event.key !== "Escape") return;
@@ -283,14 +293,11 @@ export const createHud: CreateHud = (root) => {
       let pause: HTMLButtonElement | null = null;
       let tasksButton: HTMLButtonElement | null = null;
       // the two lists are never open at once: «Pausa» covers the tasks, which come back when it closes
-      const reveal = (): void => {
+      reveal = (): void => {
         paused.hidden = !pauseOpen;
         pause?.setAttribute("aria-expanded", String(pauseOpen));
-        tasks.hidden = !list || pauseOpen || !(tasksChoice ?? !window.matchMedia(LOW_WINDOW).matches);
+        tasks.hidden = !list || pauseOpen || !(tasksChoice ?? startsOpen);
         tasksButton?.setAttribute("aria-expanded", String(!tasks.hidden));
-        if (tasksButton) tasksButton.dataset.blink = String(list!.blink && tasks.hidden);
-        // also with the list open: under the Historial the row may be out of its scroll, and styles.css blinks this one
-        if (tasksButton) tasksButton.dataset.alert = String(list!.blink);
       };
       const fillTasks = (): void => {
         tasks.replaceChildren();
@@ -327,7 +334,10 @@ export const createHud: CreateHud = (root) => {
       }
       if (list) {
         const button = control("voxel-slot voxel-slot--tasks", "voxel-tasks");
-        button.setAttribute("aria-label", `Tareas del proyecto (${list.count})`);
+        // also with the list open: the row that asks may be out of its scroll
+        const asks = list.asks === null ? "" : list.asks === "permission" ? ", una pide permiso" : ", una pregunta";
+        button.dataset.blink = String(list.asks !== null);
+        button.setAttribute("aria-label", `Tareas del proyecto (${list.count})${asks}`);
         button.setAttribute("aria-controls", tasks.id);
         button.append(el("span", "voxel-slot__title", "Tareas"), el("span", "voxel-slot__time", String(list.count)));
         button.addEventListener("click", () => {
@@ -376,8 +386,12 @@ export const createHud: CreateHud = (root) => {
       if (hadFocus) {
         const match = fid ? sessions.querySelector<HTMLElement>(`[data-fid="${CSS.escape(fid)}"]`) : null;
         // a row that left the list: the focus stays in it, on the task on screen
-        const row = fid?.startsWith("voxel-task") && !tasks.hidden ? tasks.querySelector<HTMLElement>('[aria-current="true"]') : null;
-        (match ?? row ?? fallback ?? corner).focus();
+        const row = fid?.startsWith("voxel-task") ? tasks.querySelector<HTMLElement>('[aria-current="true"]') : null;
+        // one that is hidden does not take it: the next one, so that it never ends on <body>
+        for (const next of [match, row, fallback, corner]) {
+          next?.focus();
+          if (next && document.activeElement === next) break;
+        }
       }
     },
   };

@@ -103,7 +103,7 @@ const inputs = (store) => p.projectInputs(store.projects(), store.waits());
 const key = (store) => p.projectKey(store.selectedTask());
 const edges = (store) => p.edgeModel(inputs(store), key(store));
 const all = (m) => [...[...m.left].reverse(), ...m.right];
-const listOf = (store) => p.taskList(store.projects().find((x) => x.id === key(store)), store.selectedTaskId, store.waits());
+const listOf = (store, now = NOW) => p.taskList(store.projects().find((x) => x.id === key(store)), store.selectedTaskId, store.waits(), now);
 const rows = (store) => listOf(store).rows.map((r) => `${r.mark}${r.name}${r.suffix ? ` · ${r.suffix}` : ""}`);
 /** Everything the arrows and the list say, without the ids that only the code uses. */
 const texts = (v) => (Array.isArray(v) ? v.flatMap(texts) : v && typeof v === "object"
@@ -252,7 +252,7 @@ await check("project.perms", () => {
   eq(p.waitOf(store.selectedTask(), store.waits(), null), undefined, "no dialog");
   let list = listOf(store);
   eq(list.rows.map((r) => [r.name, r.mark, r.blink]), [["quota", "\u25cf", false], ["Test-Orca", "!", true], ["flechas", "", false]]);
-  eq([list.blink, list.more], [true, null]);
+  eq([list.asks, list.more], ["permission", null]);
   eq(all(edges(store)).some((a) => a.blink), false, "no arrow of this project");
   // of another project: its arrow, as before
   store.select(solo.place.id);
@@ -264,7 +264,11 @@ await check("project.perms", () => {
   const waiting = p.waitOf(store.selectedTask(), store.waits(), null);
   eq([waiting.id, p.taskDialog(store.selectedTask(), waiting, control, NOW).sessionId], ["m2", "m2"]);
   list = listOf(store);
-  eq([list.blink, list.rows[1].blink, list.rows[1].selected], [false, false, true], "the one on screen does not blink");
+  eq([list.asks, list.rows[1].blink, list.rows[1].selected], [null, false, true], "the one on screen does not blink");
+  // a question of another task too
+  store.apply(delta(arrive({ ...third, session: { ...third.session, ...asking(NOW - MIN, "question") } })));
+  eq([listOf(store).asks, listOf(store).rows[2].blink], ["question", false]);
+  store.apply(delta(arrive(third)));
   // held by the hook and not yet in the core: it blinks all the same
   const held = opened(base);
   held.select(main.place.id);
@@ -310,7 +314,7 @@ await check("project.list", () => {
   // a hidden one asks: «+N» blinks, and the others are still within reach
   big.select("task:r0");
   big.apply(delta(arrive({ ...seven[6], session: { ...seven[6].session, ...asking() } })));
-  eq([listOf(big).more.blink, listOf(big).blink, listOf(big).more.all[6].blink], [true, true, true]);
+  eq([listOf(big).more.blink, listOf(big).asks, listOf(big).more.all[6].blink], [true, "permission", true]);
   eq(every().slice(4), ["r4", "r5", "r6"]);
 });
 
@@ -366,13 +370,25 @@ await check("project.names", () => {
   const one = task("k1", { from: 20, name: null, branch: "main" });
   const two = task("k2", { from: 10, name: null, branch: "main" });
   const checkout = opened([one, two]);
-  const said = rows(checkout);
-  eq(said.length, 2);
-  ok(said[0] !== said[1] && said.every((r) => r.startsWith("main \u00b7 agent-office")), said.join(" | "));
-  ok(said.every((r) => /inicio \d\d:\d\d:\d\d$/.test(r)), said.join(" | "));
-  // with names of their own, those
-  const named = opened([one, two].map((x, i) => ({ ...x, session: { ...x.session, displayName: `Sesión ${i}` } })));
-  eq(rows(named), ["main \u00b7 Sesión 0", "main \u00b7 Sesión 1"]);
+  // only what differs between them: the hour each one started, in the row, its tooltip and what is read aloud
+  const hm = (minutes) => new Date(NOW - minutes * MIN).toTimeString().slice(0, 5);
+  eq(rows(checkout), [`main \u00b7 ${hm(20)}`, `main \u00b7 ${hm(10)}`]);
+  eq(listOf(checkout).rows.map((r) => r.hint), [`main \u00b7 ${hm(20)}`, `main \u00b7 ${hm(10)}`]);
+  ok(listOf(checkout).rows[0].aria.startsWith(`main \u00b7 ${hm(20)}:`), listOf(checkout).rows[0].aria);
+  // with the day when it is not today
+  const day = 24 * 60;
+  const old = task("k0", { from: 3 * day, name: null, branch: "main" });
+  const at = new Date(NOW - 3 * day * MIN);
+  const dm = [at.getDate(), at.getMonth() + 1].map((n) => String(n).padStart(2, "0")).join("/");
+  eq(rows(opened([old, one])), [`main \u00b7 ${dm} ${hm(3 * day)}`, `main \u00b7 ${hm(20)}`]);
+  // the same minute too: a number, and no hour that says nothing
+  eq(rows(opened([one, task("k3", { from: 20, name: null, branch: "main" })])), ["main", "main \u00b7 2"]);
+  // with names of their own, those; the hour only between the two that share one, and first
+  const called = (x, displayName) => ({ ...x, session: { ...x.session, displayName } });
+  eq(rows(opened([called(one, "Sesión 0"), called(two, "Sesión 1")])), ["main \u00b7 Sesión 0", "main \u00b7 Sesión 1"]);
+  const three = task("k4", { from: 5, name: null, branch: "main" });
+  eq(rows(opened([called(one, "Igual"), called(two, "Otra"), called(three, "Igual")])),
+    [`main \u00b7 ${hm(20)} \u00b7 Igual`, "main \u00b7 Otra", `main \u00b7 ${hm(5)} \u00b7 Igual`]);
   // two branches that end the same say what is before
   const x = task("b1", { from: 20, name: "x", branch: "feature/login" });
   const y = task("b2", { from: 10, name: "y", branch: "fix/login" });

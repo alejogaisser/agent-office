@@ -211,7 +211,7 @@ function renderHud(): void {
   const here = task && projectKey(task);
   lastEdges = edgeModel(projectInputs(projects, waits), here);
   edges.render(lastEdges, (id) => selectProject(id));
-  const tasks = taskList(projects.find((p) => p.id === here), store.selectedTaskId, waits);
+  const tasks = taskList(projects.find((p) => p.id === here), store.selectedTaskId, waits, now);
   const active = lastEdges.visible || tasks ? [] : all.active;
   const bar = { visible: active.length > 1 || all.paused.length > 0 || tasks !== null, active, paused: all.paused, ...(tasks && { tasks }) };
   syncPreload();
@@ -501,7 +501,10 @@ document.addEventListener("keydown", (e) => {
   e.preventDefault();
   selectProject(id);
 });
-window.addEventListener("resize", () => world.resize());
+window.addEventListener("resize", () => {
+  world.resize();
+  world.requestRender(); // the arrows and the lists move with the window: the signs dodge them again
+});
 
 // ---- deltas, snapshot, window state ----
 

@@ -8,7 +8,7 @@ import { projectNames, taskNames } from "./session-name";
 import { toolLabel } from "./session-presentation";
 import { sessionState, taskState, trailText, type Task } from "./task-place";
 import type { ProjectView, SessionView } from "./types";
-import { shortModel, type TaskListModel, type TaskRowModel } from "./view-models";
+import { shortModel, when, type TaskListModel, type TaskRowModel } from "./view-models";
 import type { TravelDir } from "./world-api";
 
 export interface Project {
@@ -124,29 +124,33 @@ interface RowName {
 
 /**
  * A row says the branch, without what is before its last «/»; without a branch, the name of the task. Rows that would
- * read the same add what tells them apart, and nothing says that they are one task.
+ * read the same say after it only what differs between them: the whole branch in place of its end, their names, and
+ * when each one started, which goes first. Nothing says that they are one task.
  */
-function rowNames(tasks: readonly Task[]): RowName[] {
+function rowNames(tasks: readonly Task[], now: number): RowName[] {
   const names = taskNames(tasks);
   const rows = tasks.map((t) => {
     const branch = t.place.branch?.trim() || null;
-    const { title, detail } = names.get(t.id)!;
-    return { name: branch?.split("/").pop() || title, suffix: "", hint: branch ?? title, branch, title, start: detail.startsWith("Inicio ") ? detail.toLocaleLowerCase() : "" };
+    const { title } = names.get(t.id)!;
+    return { name: branch?.split("/").pop() || title, suffix: "", branch, title, start: when(t.place.startedAt, now) };
   });
-  const said = (r: (typeof rows)[number]): string => `${r.name}\n${r.suffix}`.toLocaleLowerCase();
-  const twins = (): typeof rows => rows.filter((r) => rows.some((o) => o !== r && said(o) === said(r)));
-  for (const r of twins()) r.name = r.branch ?? r.name;
-  for (const r of twins()) if (r.title.toLocaleLowerCase() !== r.name.toLocaleLowerCase()) r.suffix = r.title;
-  for (const r of twins()) r.suffix = [r.suffix, r.start].filter(Boolean).join(" · ");
-  const counted = new Map<string, number>();
-  for (const r of twins()) {
-    const key = said(r);
-    const nth = (counted.get(key) ?? 0) + 1;
-    counted.set(key, nth);
-    // the first keeps the name as it is
-    if (nth > 1) r.suffix = [r.suffix, String(nth)].filter(Boolean).join(" · ");
+  type Row = (typeof rows)[number];
+  const said = (r: Row): string => `${r.name}\n${r.suffix}`.toLocaleLowerCase();
+  /** The rows that read the same, by what they read. */
+  const twins = (): Row[][] => {
+    const groups = new Map<string, Row[]>();
+    for (const r of rows) groups.set(said(r), [...(groups.get(said(r)) ?? []), r]);
+    return [...groups.values()].filter((group) => group.length > 1);
+  };
+  const differ = (group: Row[], what: (r: Row) => string): boolean => new Set(group.map((r) => what(r).toLocaleLowerCase())).size > 1;
+  for (const group of twins()) if (differ(group, (r) => r.branch ?? r.name)) for (const r of group) r.name = r.branch ?? r.name;
+  for (const group of twins()) {
+    if (differ(group, (r) => r.title)) for (const r of group) if (r.title.toLocaleLowerCase() !== r.name.toLocaleLowerCase()) r.suffix = r.title;
   }
-  return rows.map(({ name, suffix, hint }) => ({ name, suffix, hint }));
+  for (const group of twins()) if (differ(group, (r) => r.start)) for (const r of group) r.suffix = [r.start, r.suffix].filter(Boolean).join(" · ");
+  // the same minute too: the first keeps what it has
+  for (const group of twins()) group.forEach((r, i) => { if (i > 0) r.suffix = [r.suffix, String(i + 1)].filter(Boolean).join(" · "); });
+  return rows.map(({ name, suffix, branch, title }) => ({ name, suffix, hint: [branch ?? title, suffix].filter(Boolean).join(" · ") }));
 }
 
 /** «Codex → Claude · opus-5-5 · 4 agentes»: the way, the model of who has it and the agents at hand. */
@@ -161,9 +165,9 @@ function rowMeta(t: Task): string {
 }
 
 /** The list of the tasks of a project; null with one task, or without a project. */
-export function taskList(p: Project | undefined, selectedTaskId: string | null, waits: readonly SessionView[]): TaskListModel | null {
+export function taskList(p: Project | undefined, selectedTaskId: string | null, waits: readonly SessionView[], now: number): TaskListModel | null {
   if (!p || p.tasks.length < 2) return null;
-  const names = rowNames(p.tasks);
+  const names = rowNames(p.tasks, now);
   const rows = p.tasks.map((t, i): TaskRowModel => {
     const state = stateNow(t, waits);
     const { name, suffix, hint } = names[i]!;
@@ -179,7 +183,9 @@ export function taskList(p: Project | undefined, selectedTaskId: string | null, 
   const shown = at < TASK_ROWS ? rows.slice(0, TASK_ROWS) : [...rows.slice(0, TASK_ROWS - 1), rows[at]!];
   const hidden = rows.filter((r) => !shown.includes(r));
   const more = hidden.length > 0 ? { count: hidden.length, blink: hidden.some((r) => r.blink), all: rows } : null;
-  return { projectId: p.id, count: rows.length, rows: shown, more, blink: rows.some((r) => r.blink) };
+  const others = rows.filter((r) => !r.selected).map((r) => r.state);
+  const asks = (["permission", "question"] as const).find((state) => others.includes(state)) ?? null;
+  return { projectId: p.id, count: rows.length, rows: shown, more, asks };
 }
 
 // ---- journeys ----

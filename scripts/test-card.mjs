@@ -10,7 +10,7 @@
 // n2.frames-rest, n2.frames-ambient, n2.cost, r5.retired, t4.agents, t4.warn, t4.foreign, t4.titles, t4.signs, t4.long (ADR 0040,
 // `&flujo=`), p6.relay, p6.parallel, p6.launched, p6.card, p6.room, p6.perms, p6.keep, p6.asker, p6.history,
 // p6.dismiss, p6.back (ADR 0038, `&tarea=`), project.list, project.perms, project.more, project.history, project.guard,
-// project.full (ADR 0038, `&proyecto=`;
+// project.names, project.hidden, project.resize, project.tall, project.full (ADR 0038, `&proyecto=`;
 // `project.full` uses the GPU and writes its PNGs to target/qa-t9/, or TEST_CARD_OUT). TEST_CARD_GPU=1: GPU in every case.
 // Output: `CHECK <name> ok` or `FAIL <name>: <why>`; exit 1 if any fails.
 // Port: TEST_CARD_PORT (default 5173); it reuses a vite that answers there or starts one and stops it on exit. Playwright is resolved with
@@ -327,6 +327,23 @@ const nothingCovered = async (page, where) => {
   expect(!out.bad.length, `${where}: se tapan ${out.bad.join()}`);
   expect(!out.outside.length, `${where}: fuera de la ventana ${out.outside.join()}`);
 };
+/** Adds tasks the way the core sends them, the session and its place in one delta: copies of fx-orca. */
+const putTasks = (page, specs) => page.evaluate((list) => {
+  const from = window.__aoSessions().find((s) => s.id === "fx-orca");
+  const d = { sessionsUpserted: [], sessionsRemoved: [], agentsUpserted: [], agentsRemoved: [], spawned: [], handoffs: [], placesUpserted: [] };
+  for (const x of list) {
+    const startedAt = x.startedAt ?? Date.now();
+    d.sessionsUpserted.push({ ...from, id: x.id, placeId: x.place, project: x.folder ?? x.name, gitBranch: x.branch ?? null, startedAt, lastActivityAt: Date.now(), agents: [], ...x.over });
+    for (const a of from.agents) d.agentsUpserted.push([x.id, { ...a, id: a.id === "main" ? "main" : `${x.id}-${a.id}` }]);
+    d.placesUpserted.push({ id: x.place, name: x.name ?? null, branch: x.branch ?? null, project: x.project, startedAt, holderId: x.id, sessionIds: [x.id],
+      legs: [{ sessionId: x.id, tool: { id: "codex", label: "Codex" }, model: "gpt-6.2-sol", startedAt, endedAt: null, partial: false }], moreLegs: 0 });
+  }
+  window.__aoDelta(d);
+}, specs);
+const inRepo = { id: REPO, name: "agent-office", hint: "dev" };
+/** The n-th added task: a worktree of the repository «agent-office», unless `over` says otherwise. */
+const extra = (n, over = {}) => ({ id: `fx-n${n}`, place: `task:${String(n).padStart(16, "0")}`, name: `wt-${n}`, branch: `alejo/wt-${n}`, project: inRepo, ...over });
+const ASKS = { status: "waiting", wait: { reason: "permission", since: 0 }, waitDetail: { kind: "tool", tool: "Bash", command: "npm run x", target: null, truncated: false } };
 const OUT = process.env.TEST_CARD_OUT ?? path.join(repo, "target", "qa-t9");
 /** The captures need the GPU: by software the headless shell draws an opaque rectangle over the canvas (lessons-learned). */
 // TEST_CARD_GPU=1 uses it in every case: much faster.
@@ -1214,6 +1231,8 @@ Object.assign(cases, {
       await page.clock.runFor(100);
       let list = await taskRows(page);
       expect(list.rows[2].blink === "true" && list.rows[2].animation !== "none" && list.rows[2].head.startsWith("!"), JSON.stringify(list.rows[2]));
+      // and «Tareas», also with the list open
+      expect(list.open && list.button.blink === "true" && list.button.animation !== "none", JSON.stringify(list.button));
       expect(list.focus === `voxel-task:${HOME_TASK}`, `el foco se fue a ${list.focus}`);
       expect((await waitDialogText(page)) === "", "abrió un diálogo");
       expect(JSON.stringify(await shownWorld(page)) === JSON.stringify(before), "viajó");
@@ -1227,7 +1246,7 @@ Object.assign(cases, {
       expect(!list.open && list.button.blink === "true" && list.button.animation !== "none", JSON.stringify(list.button));
       await page.click("[data-fid='voxel-tasks']");
       await page.clock.runFor(100);
-      expect((await taskRows(page)).button.blink === "false", "el botón parpadea con la lista abierta");
+      expect((await taskRows(page)).button.blink === "true", "el botón dejó de parpadear al abrir la lista");
       // arriving in the middle of a trip: it ends where it was going, without a dialog
       await page.click(`[data-fid='voxel-task:${ORCA_TASK}']`);
       await page.clock.runFor(100);
@@ -1381,6 +1400,131 @@ Object.assign(cases, {
       expect((await decided(opening.page)) === JSON.stringify([{ sessionId: "fx-flechas", holdId: "perm-ya", allow: true }]), `mandó ${await decided(opening.page)}`);
       expect(!opening.errors.length, opening.errors.join("; "));
     } finally { await opening.context.close(); }
+  },
+  async "project.names"(browser) {
+    // AC60: two sessions of the main checkout are two rows that read apart, at both sizes, also in the tooltip
+    for (const size of [[1280, 800], [900, 600]]) {
+      const { context, page, errors } = await projectPage(browser, "lista", { size });
+      try {
+        const where = size.join("x");
+        await putTasks(page, [13, 14].map((h) => ({ id: `fx-m${h}`, place: `fx-m${h}`, folder: "agent-office", branch: "main", project: inRepo, startedAt: T0 - (24 - h) * 3600000 })));
+        await page.clock.runFor(500);
+        await openList(page);
+        await page.click("[data-fid='voxel-task-more']");
+        await page.clock.runFor(200);
+        const rows = await page.evaluate(() => [...document.querySelectorAll("#voxel-tasks [data-fid^='voxel-task:fx-m']")].map((b) => {
+          const suffix = b.querySelector(".voxel-tasks__suffix");
+          return { head: b.querySelector(".voxel-tasks__head").textContent, suffix: suffix?.textContent ?? "", title: b.title,
+            cut: !suffix || suffix.scrollWidth > suffix.clientWidth + 1 || suffix.getBoundingClientRect().right > b.getBoundingClientRect().right };
+        }));
+        expect(rows.length === 2 && rows.every((r) => !r.cut) && rows[0].suffix !== rows[1].suffix, `${where}: ${JSON.stringify(rows)}`);
+        expect(rows.every((r) => /^\u00b7 (\d\d\/\d\d )?\d\d:00$/.test(r.suffix) && r.title === `main ${r.suffix}`), `${where}: ${JSON.stringify(rows)}`);
+        await page.locator("#voxel-tasks [data-fid='voxel-task:fx-m14']").scrollIntoViewIfNeeded();
+        if (process.env.TEST_CARD_OUT) await page.screenshot({ path: path.join(OUT, `checkout-${where}.png`), animations: "disabled" });
+        expect(!errors.length, errors.join("; "));
+      } finally { await context.close(); }
+    }
+  },
+  async "project.hidden"(browser) {
+    // AC57: the row that asks is out of the scroll of the list: «Tareas» blinks all the same, and says it
+    const { context, page, errors } = await projectPage(browser, "lista", { size: [900, 600] });
+    try {
+      await putTasks(page, [1, 2, 3, 4].map((n) => extra(n)));
+      await page.clock.runFor(500);
+      await openList(page);
+      await page.click("[data-fid='voxel-task-more']");
+      await putTasks(page, [extra(5, { over: ASKS })]);
+      await page.clock.runFor(500);
+      await page.evaluate(() => { document.querySelector("#voxel-tasks").scrollTop = 0; });
+      const last = "task:0000000000000005";
+      expect((await onTop(page, `[data-fid='voxel-task:${last}']`)) !== "", "la fila que pide está a la vista: el caso no prueba nada");
+      const list = await taskRows(page);
+      expect(list.open && list.button.blink === "true" && list.button.animation === "voxel-edge-blink", JSON.stringify(list.button));
+      expect((await onTop(page, "[data-fid='voxel-tasks']")) === "", "«Tareas» no se ve");
+      const label = await page.getAttribute("[data-fid='voxel-tasks']", "aria-label");
+      expect(label === "Tareas del proyecto (8), una pide permiso", label);
+      expect(!errors.length, errors.join("; "));
+    } finally { await context.close(); }
+  },
+  async "project.resize"(browser) {
+    // the height decides how the list starts, when it changes and never with new data; the focus stays where it was
+    const state = (page) => page.evaluate(() => ({ open: !document.querySelector("#voxel-tasks").hidden, focus: document.activeElement?.dataset?.fid ?? document.activeElement?.tagName }));
+    const resize = async (page, width, height) => {
+      await page.setViewportSize({ width, height });
+      await sleep(300); // the resize, media and observer events are the browser's own, not the clock's
+      await page.clock.runFor(1500);
+    };
+    const news = async (page, n) => {
+      await page.evaluate((k) => window.__aoHold("fx-flechas", `perm-${k}`, "npm test"), n);
+      await page.clock.runFor(500);
+    };
+    const run = async (size, then) => {
+      const { context, page, errors } = await projectPage(browser, "lista", { size });
+      try {
+        await then(page);
+        expect(!errors.length, errors.join("; "));
+      } finally { await context.close(); }
+    };
+    // the focus is in the list: it does not close
+    await run([1280, 800], async (page) => {
+      await page.focus(`[data-fid='voxel-task:${ORCA_TASK}']`);
+      await resize(page, 900, 600);
+      await news(page, 1);
+      const s = await state(page);
+      expect(s.open && s.focus === `voxel-task:${ORCA_TASK}`, `con el foco adentro: ${JSON.stringify(s)}`);
+      await nothingCovered(page, "achicada con la lista abierta");
+    });
+    // without it, the list closes with the window, not with the next data, and the signs and arrows find their place
+    await run([1280, 800], async (page) => {
+      await resize(page, 900, 600);
+      expect(!(await state(page)).open, "no se cerró al achicar");
+      await nothingCovered(page, "achicada");
+      await page.focus("[data-fid='voxel-tasks']");
+      await news(page, 2);
+      const s = await state(page);
+      expect(!s.open && s.focus === "voxel-tasks", JSON.stringify(s));
+    });
+    // and opens with it
+    await run([900, 600], async (page) => {
+      await page.focus("[data-fid='voxel-tasks']");
+      await resize(page, 1280, 800);
+      let s = await state(page);
+      expect(s.open && s.focus === "voxel-tasks", `al agrandar: ${JSON.stringify(s)}`);
+      await nothingCovered(page, "agrandada");
+      await news(page, 3);
+      s = await state(page);
+      expect(s.open && s.focus === "voxel-tasks", JSON.stringify(s));
+    });
+    // opened by hand: the height no longer decides
+    await run([900, 600], async (page) => {
+      await page.click("[data-fid='voxel-tasks']");
+      await page.evaluate(() => document.activeElement.blur());
+      await resize(page, 1280, 800);
+      await resize(page, 900, 600);
+      await news(page, 4);
+      expect((await state(page)).open, "la abierta a mano se cerró sola");
+    });
+  },
+  async "project.tall"(browser) {
+    // AC61: a low window, every row, and three arrows on the right of two and three lines
+    const { context, page, errors } = await projectPage(browser, "lista", { size: [900, 600] });
+    try {
+      const twin = (n, hint, over = {}) => extra(n, { name: null, folder: "agent-office", project: { id: `proj:${String(n).padStart(16, "0")}`, name: "agent-office", hint }, ...over });
+      const hints = ["orca-workspaces", "Conexion-con-Orca", "worktrees-viejos", "respaldo"];
+      // the first of them with two tasks: its arrow says the folder, the state and how many
+      await putTasks(page, [extra(1), extra(2), ...hints.map((h, i) => twin(20 + i, h)), twin(30, hints[0], { id: "fx-n30", place: "task:0000000000000030", name: "otra", branch: "otra", project: { id: "proj:0000000000000020", name: "agent-office", hint: hints[0] } })]);
+      await page.clock.runFor(500);
+      await openList(page);
+      await page.clock.runFor(1000);
+      const arrows = await page.evaluate(() => [...document.querySelectorAll(".voxel-edges--right .voxel-edge")].map((e) => e.textContent));
+      expect(arrows.length === 4 && arrows[3].startsWith("+") && arrows.some((a) => a.includes("2 tareas")), `flechas: ${arrows.join("|")}`);
+      await nothingCovered(page, "900x600 con cuatro filas");
+      await page.click("[data-fid='voxel-task-more']");
+      await page.clock.runFor(1000);
+      await nothingCovered(page, "900x600 desplegada");
+      if (process.env.TEST_CARD_OUT) await page.screenshot({ path: path.join(OUT, "flechas-altas-900x600.png"), animations: "disabled" });
+      expect(!errors.length, errors.join("; "));
+    } finally { await context.close(); }
   },
   async "project.full"(browser) {
     // AC61: nothing covered with everything on screen, at the three sizes; and a capture of each state
