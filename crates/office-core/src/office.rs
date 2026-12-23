@@ -1,4 +1,7 @@
 //! The office: owns every tracked session, turns file changes into deltas.
+mod launchers;
+
+use self::launchers::Launchers;
 use crate::config::{Config, PEOPLE_MAX};
 use crate::dismiss::{DismissResult, Dismissals};
 use crate::discovery::{
@@ -307,6 +310,10 @@ struct Session {
     head_cwd: Option<String>,
     /// The agents that Main or a subagent launched through Orca.
     launches: Launches,
+    /// By agent, the other one that launched it, as another run saved it. For the ones whose call is not read.
+    recalled_parents: BTreeMap<String, String>,
+    /// A launch was proven since the last time they were saved.
+    launch_news: bool,
     /// When the file of Main was created, read at its first launch.
     born: OnceCell<Option<i64>>,
 }
@@ -874,11 +881,15 @@ impl Session {
             ),
             LineEvent::TaskCreated { tool_use_id, task_id } => self.tasks.created(tool_use_id, task_id, now),
             LineEvent::LaunchCall { tool_use_id, ts } => {
+                self.launches.reread(agent, tool_use_id);
                 if self.wrote(agent, *ts) {
                     self.launches.call(agent, tool_use_id, *ts);
                 }
             }
-            LineEvent::LaunchMarks { tool_use_id, marks, ts } => self.launches.answer(agent, tool_use_id, *ts, marks),
+            LineEvent::LaunchMarks { tool_use_id, marks, ts } => {
+                self.launches.answer(agent, tool_use_id, *ts, marks);
+                self.launch_news = true;
+            }
             LineEvent::ResultText { tool_use_id, first_line, .. } => {
                 self.tasks.result_text(tool_use_id, first_line, now)
             }
@@ -896,9 +907,36 @@ impl Session {
         }
     }
 
+    /// ADR 0045: who launched the agents whose call is not in what was read. Both have to be here, and their
+    /// `.meta.json` has to agree that one is below the other. The call goes first when it is read (`resolve`).
+    fn recall_parents(&mut self) {
+        for (agent, by) in &self.recalled_parents {
+            let Some(depth) = self.subs.get(by).map(|sub| sub.tracker.spawn_depth) else { continue };
+            let unknown = |sub: &&mut Sub| sub.meta_path.is_some() && !sub.tracker.parent_known && sub.tracker.spawn_depth > depth;
+            if let Some(sub) = self.subs.get_mut(agent).filter(unknown) {
+                sub.tracker.parent_id = Some(by.clone());
+                sub.tracker.parent_known = true;
+            }
+        }
+    }
+
+    /// The launches that were proven: the ones of Orca, and who launched each agent that Main did not.
+    fn save_launches(&mut self, launchers: &mut Launchers, now: i64) {
+        if !std::mem::take(&mut self.launch_news) {
+            return;
+        }
+        let nested = |sub: &&Sub| sub.tracker.parent_known && sub.tracker.parent_id.as_deref().is_some_and(|by| by != "main");
+        let mut subs: Vec<&Sub> = self.subs.values().filter(nested).collect();
+        subs.sort_by_key(|sub| std::cmp::Reverse(sub.tracker.started_at));
+        let pair = |sub: &Sub| Some((sub.tracker.id.clone(), sub.tracker.parent_id.clone()?));
+        let parents = subs.into_iter().take(launchers::MAX_PARENTS).filter_map(pair).collect();
+        launchers.note(&self.id, &self.launches.claims(), parents, now);
+    }
+
     /// Parents, descriptions and foreground completion from the spawn table.
     fn resolve(&mut self, now: i64) {
-        let Session { subs, spawns, results, story, .. } = self;
+        self.recall_parents();
+        let Session { subs, spawns, results, story, launch_news, .. } = self;
         for (id, sub) in subs.iter_mut() {
             // a mark of before does not stop what it did afterwards
             if sub.stopped_at.is_some_and(|at| sub.quiet_since(at)) {
@@ -914,6 +952,7 @@ impl Session {
             } else if rec.owner != *id {
                 if sub.tracker.parent_id.as_deref() != Some(rec.owner.as_str()) {
                     sub.tracker.parent_id = Some(rec.owner.clone());
+                    *launch_news = true;
                 }
                 sub.tracker.parent_known = true;
                 sub.tracker.asked_model.clone_from(&rec.info.model);
@@ -1676,6 +1715,8 @@ pub struct Office {
     registry_ok: bool,
     /// Sessions the user dismissed by hand (Fase 1).
     dismissals: Dismissals,
+    /// Who launched each agent, saved beside them.
+    launchers: Launchers,
 }
 
 impl Office {
@@ -1692,11 +1733,15 @@ impl Office {
             rejected: HashMap::new(),
             registry_ok: false,
             dismissals: Dismissals::default(),
+            launchers: Launchers::default(),
         }
     }
 
-    /// Installs the list of dismissed sessions (load it before `initial_scan`).
+    /// Installs the list of dismissed sessions (load it before `initial_scan`). The launches are saved beside it, if
+    /// that folder is written.
     pub fn set_dismissals(&mut self, d: Dismissals) {
+        let beside = |(file, writable): (&Path, bool)| Launchers::load(file.with_file_name(launchers::FILE_NAME), writable);
+        self.launchers = d.file().map(beside).unwrap_or_default();
         self.dismissals = d;
     }
 
@@ -1786,6 +1831,7 @@ impl Office {
         self.removed.clear();
         self.last_scan_ms = now_ms;
         self.error = None;
+        self.launchers.expire(now_ms);
         if !self.cfg.claude_dir.is_dir() {
             self.error = Some(format!("claude dir not found: {}", self.cfg.claude_dir.display()));
             return self.snapshot_at(now_ms);
@@ -1797,8 +1843,10 @@ impl Office {
             if let Some(s) = self.sessions.get_mut(&id) {
                 let hidden = self.dismissals.get(&id).map_or(false, |d| s.last_seen() <= d.mark);
                 s.diff(&self.cfg, now_ms, self.registry_ok, hidden, &mut sink);
+                s.save_launches(&mut self.launchers, now_ms);
             }
         }
+        self.launchers.save(now_ms);
         self.snapshot_at(now_ms)
     }
 
@@ -1948,8 +1996,17 @@ impl Office {
             blocked: false,
             head_cwd: None,
             launches: Launches::default(),
+            recalled_parents: BTreeMap::new(),
+            launch_news: false,
             born: OnceCell::new(),
         };
+        if let Some(known) = self.launchers.recall(&files.session_id) {
+            let is_here = |agent: &str| agent == "main" || files.subagents.iter().any(|sub| sub.agent_id == agent);
+            for (mark, agent, call) in known.orca.iter().filter(|(_, agent, _)| is_here(agent)) {
+                s.launches.recall(*mark, agent, call);
+            }
+            s.recalled_parents.clone_from(&known.parents);
+        }
         if s.tl_truncated {
             s.turns.set_partial();
             s.tasks.set_partial();
@@ -2343,8 +2400,10 @@ impl Office {
             if touched.map_or(true, |t| t.contains(id)) {
                 let hidden = self.dismissals.get(id).map_or(false, |d| s.last_seen() <= d.mark);
                 s.diff(&self.cfg, now, self.registry_ok, hidden, &mut delta);
+                s.save_launches(&mut self.launchers, now);
             }
         }
+        self.launchers.save(now);
         if delta.is_empty() {
             None
         } else {
