@@ -5,6 +5,7 @@ import { ALERT_REASONS, RO_PERM_TEXT, RO_TEXT, withHeldPerms, type ControlUi } f
 import { permSummary } from "./perm-card"; // S21: a one-line command shows the compact card
 import { REASON_LABEL } from "./waits";
 import { sessionName } from "./session-name"; // codex: shared presentation.
+import { informs } from "./session-presentation";
 import { askedBy, type Asked } from "./task-place";
 import { el } from "./ui-kit"; // v3: the shared DOM helper.
 
@@ -75,6 +76,11 @@ export class Panel {
   asked(s: SessionView): Asked {
     const held = s.wait?.reason === "permission" ? this.control.permModeFor(s) : null;
     return askedBy(s, held?.kind === "interactive" ? held.hold.holdId : null);
+  }
+
+  /** Whether it can be answered here now: held, and not only to be read. */
+  answers(s: SessionView): boolean {
+    return informs(s, "answers") && this.control.isInteractive(s);
   }
 
   /** Tells apart what the dialog asks: another session, another wait, or another permission of the same session. */

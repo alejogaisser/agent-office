@@ -7,13 +7,19 @@
 export const GUARD_MS = 700;
 /** The new one may come in another delta: it still takes the place of one that left less than this ago. */
 export const GONE_MS = 1500;
+/** The click of a space comes with the hour it was let go; the rest is for the rounding of the clock. */
+const SAME_MS = 50;
 
 export class ClickGuard {
   private shown: string | null = null;
   private goneAt = -Infinity;
   /** A press that began before this is not for what is on screen; endless until the new request is painted. */
   private until = -Infinity;
-  private pressedAt: number | null = null;
+  /** Another world came on screen since the last `show`. */
+  private moved = false;
+  /** When each press that has not ended in a click began: one never stands for another. */
+  private readonly pointers = new Map<number, number>();
+  private readonly keys = new Map<string, { at: number; upAt: number | null }>();
   /** Counts the changes: only the paint of the last one tells of what is on screen. */
   private turn = 0;
 
@@ -22,8 +28,10 @@ export class ClickGuard {
 
   /** What the dialog asks now, null without a dialog. */
   show(key: string | null): void {
-    if (key === this.shown) return;
     const now = this.clock();
+    if (this.moved) this.goneAt = now; // from here and not from the change: drawing the new world may take long
+    this.moved = false;
+    if (key === this.shown) return;
     // the third: one left before it was painted, so what is in sight may be older still, and `until` waits for a paint
     const replaces = this.shown !== null || now - this.goneAt < GONE_MS || this.until === Infinity;
     const turn = ++this.turn;
@@ -38,9 +46,9 @@ export class ClickGuard {
     }
   }
 
-  /** What is on screen changed by itself: what it asks next takes the place of what was under the pointer. */
+  /** Another world is on screen: what the next `show` brings takes the place of what was under the pointer. */
   screenChanged(): void {
-    this.goneAt = this.clock();
+    this.moved = true;
   }
 
   /** Whether a press that began at `at` is dropped. */
@@ -50,24 +58,44 @@ export class ClickGuard {
 
   /** Drops the clicks inside `selector`, by pointer or by key, that were not for it; and the ones a key held down repeats. */
   watch(root: Document, selector: string): void {
-    const press = (e: PointerEvent | KeyboardEvent): void => {
-      if (!(e instanceof KeyboardEvent && e.repeat)) this.pressedAt = e.timeStamp;
-    };
     const drop = (e: Event): void => {
       e.preventDefault();
       e.stopImmediatePropagation();
     };
     const inside = (e: Event): Element | null => (e.target instanceof Element && e.target.closest(selector) ? e.target : null);
-    root.addEventListener("pointerdown", press, { capture: true });
+    const presses = (key: string): boolean => key === "Enter" || key === " ";
+    root.addEventListener("pointerdown", (e) => void this.pointers.set(e.pointerId, e.timeStamp), { capture: true });
+    root.addEventListener("pointercancel", (e) => void this.pointers.delete(e.pointerId), { capture: true });
     root.addEventListener("keydown", (e) => {
-      press(e);
-      if (e.repeat && (e.key === "Enter" || e.key === " ") && inside(e)?.closest("button")) drop(e);
+      if (!presses(e.key)) return;
+      if (!e.repeat) this.keys.set(e.key, { at: e.timeStamp, upAt: null });
+      else if (inside(e)?.closest("button")) drop(e);
+    }, { capture: true });
+    root.addEventListener("keyup", (e) => {
+      const key = this.keys.get(e.key);
+      if (key) key.upAt = e.timeStamp;
     }, { capture: true });
     root.addEventListener("click", (e) => {
       // one without a press (a screen reader) counts from itself
-      const at = Math.min(this.pressedAt ?? e.timeStamp, e.timeStamp);
-      this.pressedAt = null;
+      const at = Math.min(this.pressOf(e) ?? e.timeStamp, e.timeStamp);
       if (inside(e) && this.blocks(at)) drop(e);
     }, { capture: true });
+  }
+
+  /** When the press that ends in this click began, which no other click uses; null without one. */
+  private pressOf(e: MouseEvent): number | null {
+    if (e.detail !== 0) {
+      const id = (e as PointerEvent).pointerId;
+      const at = this.pointers.get(id);
+      this.pointers.delete(id);
+      return at ?? null;
+    }
+    // by key: a space presses when it is let go, with the hour of that; an Enter while it is down
+    const space = this.keys.get(" ");
+    const name = space && space.upAt !== null && e.timeStamp - space.upAt < SAME_MS ? " " : "Enter";
+    const key = this.keys.get(name);
+    if (!key || (name === "Enter" && key.upAt !== null)) return null;
+    this.keys.delete(name);
+    return key.at;
   }
 }

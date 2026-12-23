@@ -226,7 +226,7 @@ function renderHud(): void {
 const guard = new ClickGuard((then) => requestAnimationFrame(() => requestAnimationFrame(then)), () => performance.now());
 guard.watch(document, ".voxel-dialog--wait");
 let dialogSig = "";
-/** The request on screen: it keeps its place until it is solved. */
+/** The request on screen: it keeps its place until it is solved, or can only be read and another one can be answered. */
 let shownWait: Asked | null = null;
 /**
  * One wait of the task on screen as a dialog; the options come from the panel. Redraws only when it changed. The answer
@@ -234,7 +234,7 @@ let shownWait: Asked | null = null;
  */
 function syncDialog(force = false): void {
   const task = store.selectedTask();
-  const waiting = waitOf(task, panel.cards(), shownWait, (s) => panel.asked(s));
+  const waiting = waitOf(task, panel.cards(), shownWait, (s) => panel.asked(s), (s) => panel.answers(s));
   shownWait = waiting ? panel.asked(waiting) : null;
   const dialog = task && waiting ? taskDialog(task, waiting, control, Date.now()) : null;
   guard.show(dialog && waiting ? panel.requestKey(waiting) : null);
@@ -408,6 +408,7 @@ function selectTask(id: string): void {
   void usageMark("card", task.holder.id);
   card.close();
   store.select(id);
+  guard.screenChanged();
   refreshAll();
   relayWatch.see(store.selectedTask()); // whoever takes it from now on is news
   drawHistory();
@@ -557,7 +558,7 @@ async function reloadSnapshot(): Promise<void> {
   void loadHistory(true);
 }
 
-/** A notification was clicked: reload, then show that session's dialog in its task, ahead of an older one. */
+/** A notification was clicked: reload, then show that session's dialog in its task, ahead of an older one (`waitOf`). */
 async function handleNotifyClick(id: string | null): Promise<void> {
   await reloadSnapshot().catch(() => {});
   const task = typeof id === "string" ? store.taskOf(id) : undefined;
