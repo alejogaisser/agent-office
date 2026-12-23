@@ -1,22 +1,20 @@
-// A request (a permission or a question) may be solved outside the app and another one take its place under the pointer:
-// a click that was on its way would approve something nobody read. Every way to press a button ends in a `click`, so
-// the ones whose press began before the new request had been in sight for a moment are dropped before any button hears
-// them. The hour of a press is the one of its event: with the page stuck it is heard late, but it was made before.
+// A request (a permission or a question) comes on screen by itself, over the world or in the place of another one that
+// was solved outside: a click that was on its way would approve something nobody read. Every way to press a button ends
+// in a `click`, so the ones whose press began before the new request had been in sight for a moment are dropped before
+// any button hears them. The hour of a press is the one of its event: with the page stuck it is heard late, but it was
+// made before.
 
 /** How long the new request is in sight before its buttons take a press. */
 export const GUARD_MS = 700;
-/** The new one may come in another delta: it still takes the place of one that left less than this ago. */
-export const GONE_MS = 1500;
 /** The click of a space comes with the hour it was let go; the rest is for the rounding of the clock. */
 const SAME_MS = 50;
 
 export class ClickGuard {
   private shown: string | null = null;
-  private goneAt = -Infinity;
   /** A press that began before this is not for what is on screen; endless until the new request is painted. */
   private until = -Infinity;
-  /** Another world came on screen since the last `show`. */
-  private moved = false;
+  /** Nothing of the dialog is in sight. */
+  private covered = false;
   /** When each press that has not ended in a click began: one never stands for another. */
   private readonly pointers = new Map<number, number>();
   private readonly keys = new Map<string, { at: number; upAt: number | null }>();
@@ -26,29 +24,30 @@ export class ClickGuard {
   /** `painted` calls back once what changed now is on screen. */
   constructor(private readonly painted: (then: () => void) => void, private readonly clock: () => number) {}
 
-  /** What the dialog asks now, null without a dialog. */
+  /** What the dialog asks now, null without a dialog. Whatever is new waits, whether it takes the place of another or not. */
   show(key: string | null): void {
-    const now = this.clock();
-    if (this.moved) this.goneAt = now; // from here and not from the change: drawing the new world may take long
-    this.moved = false;
     if (key === this.shown) return;
-    // the third: one left before it was painted, so what is in sight may be older still, and `until` waits for a paint
-    const replaces = this.shown !== null || now - this.goneAt < GONE_MS || this.until === Infinity;
-    const turn = ++this.turn;
     this.shown = key;
-    if (key === null) this.goneAt = now;
-    else if (replaces) {
-      this.until = Infinity;
-      this.painted(() => {
-        // another one may have come meanwhile: it waits for its own paint
-        if (turn === this.turn) this.until = this.clock() + GUARD_MS;
-      });
-    }
+    this.arm();
   }
 
-  /** Another world is on screen: what the next `show` brings takes the place of what was under the pointer. */
-  screenChanged(): void {
-    this.moved = true;
+  /** Whether the window is minimized or hidden, or a layer is over the dialog: what comes meanwhile waits until it is back. */
+  cover(covered: boolean): void {
+    if (covered === this.covered) return;
+    this.covered = covered;
+    // one covered before its moment was over starts again when it is back; one already read does not
+    if (covered ? this.clock() < this.until : this.until === Infinity) this.arm();
+  }
+
+  private arm(): void {
+    const turn = ++this.turn;
+    if (this.shown === null) return;
+    this.until = Infinity;
+    if (this.covered) return; // a minimized window may still paint: `cover` comes back here
+    this.painted(() => {
+      // another one may have come meanwhile: it waits for its own paint
+      if (turn === this.turn) this.until = this.clock() + GUARD_MS;
+    });
   }
 
   /** Whether a press that began at `at` is dropped. */
