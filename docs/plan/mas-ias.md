@@ -133,6 +133,7 @@ Los de la tabla de [Slices](#slices). Ninguno de `ui/src/scene/`, `view-models.t
 | AC20 | Antigravity: un paso viejo en `RUNNING` no es trabajo | Datos inventados con un `RUNNING` de hace meses y la conversación en `IDLE` | En reposo |
 | AC21 | Sumar una herramienta no toca las demás | `git diff --stat` de cada PR desde el tramo 3 | Solo archivos propios, una línea en `readers.rs` y otra en `worker.rs` |
 | AC22 | En pantalla no cambia nada más | Capturas antes y después de cada PR visible, con el turno de navegador pedido | Con solo Claude y Codex, iguales. Con la nueva, su isla usa las piezas de siempre |
+| AC23 | Un turno con hora equivocada no cambia el orden del recorrido | Datos inventados: un turno en `NOW-1s`, otro en `NOW+1 día` y la sesión en `NOW-9s`. `a_wrong_turn_does_not_go_before_an_earlier_one`, sin `ignore` | El segundo queda después del primero, y ninguna hora correcta se mueve |
 
 ## Orden recomendado
 1. **Base.** Aislar los lectores. No se ve nada nuevo.
@@ -319,7 +320,7 @@ Un solo coder y en orden. **No recomiendo varios a la vez:** todos registran su 
 - `readers.rs` recibe una línea `pub mod` por herramienta. Los archivos del core están en `crates/office-core/`, los del worker en `src-tauri/src/worker/`.
 - `model.rs`, `types.ts` y `src-tauri/src/lib.rs` **no se tocan** en ningún tramo. `docs/lessons-learned.md` lo edita la coordinación.
 - El texto «Abrí Claude Code o Codex…» de `ui/src/main.ts` se actualiza en el tramo 2. Ese archivo no figura en el reparto: avisar antes.
-- **Tramo 1:** AC1 a AC5. **2:** AC6 a AC16 y AC22. **3:** AC6 a AC10, AC20 y AC22. **4:** AC9, AC18, AC19 y AC22. **5:** AC9 y AC17. **AC21**, del 3 al 5.
+- **Tramo 1:** AC1 a AC5. **2:** AC6 a AC16, AC22 y AC23. **3:** AC6 a AC10, AC20 y AC22. **4:** AC9, AC18, AC19 y AC22. **5:** AC9 y AC17. **AC21**, del 3 al 5.
 - **Tramo 6:** el lector ya conoce las sesiones de los últimos 7 días por la misma lectura. Las ofrece desde memoria con un `Shelf`, cuya «ruta» es una clave y nunca se abre. Falta un detalle en `place.rs`: volver a buscar cuando llega el primer resultado, porque la búsqueda ocurre una vez por tarea. Se comprueba con una sesión cerrada inventada que aparece en el recorrido.
 - Verificación de cada tramo: `cargo test -p office-core --test <el suyo>` y `cargo test -p agent-office worker::`. La primera compilación de `agent-office` y la suite entera, una vez antes del PR, piden turno.
 
@@ -331,7 +332,7 @@ El contrato final está en `crates/office-core/src/readers.rs` y manda sobre el 
 - **El filtro valida la forma de un texto, no de qué columna salió:** una clave puede parecer un modelo. La barrera es la lista cerrada de columnas de SQLite, activa antes de la primera consulta. En las pruebas, cada columna prohibida lleva una marca propia sin espacios (`PRIV_credential`).
 - `LIMIT` y largo de fila van en la consulta. Conexión y transacción se cierran en toda salida. `rusqlite::Error` se convierte en `Failure` en la puerta, sin registrar su texto.
 - Registrar el primer lector pide pasar `cfg` a `sources()`, sacar `tx` del bloque de Codex y borrar el `expect(dead_code)` de `mod apart`.
-- **Pendiente para el tramo 2:** un turno con hora mala puede quedar antes que uno correcto anterior (`a_wrong_turn_does_not_go_before_an_earlier_one`, marcada como falla). Sobran dos pruebas que no pueden fallar: `nothing_is_remembered_from_one_read_to_the_next` y `a_clock_that_was_behind_…` de `readers.rs`.
+- **Pendiente para el tramo 2:** AC23, que hoy falla. Sobran dos pruebas que no pueden fallar: `nothing_is_remembered_from_one_read_to_the_next` y `a_clock_that_was_behind_…` de `readers.rs`.
 - **Límite aceptado:** si el reloj estuvo adelantado y se corrige, hasta reiniciar la app se aceptan horas de ese rato.
 
 ## Riesgos
