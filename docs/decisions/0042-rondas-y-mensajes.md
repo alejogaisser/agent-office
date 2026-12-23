@@ -9,3 +9,4 @@
   - Si Main le escribe a un agente cuyo lanzamiento en primer plano no dio resultado, ese resultado ya no va a llegar: la ronda que empieza ahí muestra su propio reporte.
   - «Terminó» espera 60 s la respuesta a un mensaje. Medido: p95 31 s, p97 62 s.
   - Límite conocido: si el reloj de la PC vuelve atrás entre el final y el mensaje, el mensaje parece anterior y la ronda no se ve hasta el siguiente.
+  - Límite conocido: si el usuario detiene a un agente y le escriben antes de que pase ese silencio, en vivo empieza otra ronda y al abrir la app sigue la misma; el tiempo puede sumar de más hasta esos minutos. Nadie queda trabajando ni falta un reporte. Lo fija `a_message_right_after_a_stop_is_the_same_live_and_opened`, ignorada.
