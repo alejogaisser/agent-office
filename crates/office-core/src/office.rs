@@ -8,7 +8,7 @@ use crate::discovery::{
 use crate::launch::Launches;
 use crate::line::{parse_into, truncate, LineEvent, ParseStats, SpawnInfo, ToolDetail, MAX_STR};
 use crate::model::*;
-use crate::place::{clean_branch, Folder, OldFile, Past, Readers, Shelf, Trace, Turns};
+use crate::place::{clean_branch, elsewhere, Folder, Listing, Past, Readers, Shelf, Trace, Turns};
 use crate::probe::ProcessProbe;
 use crate::reducer::{AgentTracker, ASK_TOOL};
 use crate::roles::{role_for, team_order};
@@ -20,7 +20,10 @@ use crate::tool::{clean_model, Informs, ToolView, CLAUDE_ID};
 use serde::Deserialize;
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs::{File, Metadata, OpenOptions};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 const RESCAN_MS: i64 = 15_000;
 const MAX_SPAWNS: usize = 2048;
@@ -2211,9 +2214,10 @@ impl Office {
     }
 }
 
-/// What is read of an old transcript: the start, for its folder, and the end, for the rest.
-const PAST_HEAD: u64 = 16 * 1024;
+/// What is read of an old transcript: the start, up to its first line with a folder, and the end, for the rest.
+const PAST_HEAD: u64 = 256 * 1024;
 const PAST_TAIL: u64 = 64 * 1024;
+const PAST_CHUNK: u64 = 16 * 1024;
 
 /// The old sessions of Claude: the ones of the folder of `projects/` of the root of a task.
 pub struct ClaudeShelf {
@@ -2226,40 +2230,54 @@ impl ClaudeShelf {
     }
 }
 
-/// Up to `max` bytes from `start`, and the length of the file.
-fn read_part(path: &Path, start: u64, max: u64) -> Option<(Vec<u8>, u64)> {
-    use std::io::{Read, Seek, SeekFrom};
-    let mut file = std::fs::File::open(path).ok()?;
-    let len = file.metadata().ok()?.len();
-    file.seek(SeekFrom::Start(start)).ok()?;
-    let mut bytes = Vec::new();
-    file.take(max).read_to_end(&mut bytes).ok()?;
-    Some((bytes, len))
+/// Opens an old transcript without following a link, and checks what was opened.
+fn open_past(path: &Path) -> Option<(File, Metadata)> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    let link = std::fs::symlink_metadata(path).ok()?.file_type().is_symlink();
+    (meta.is_file() && !link && !elsewhere(&meta)).then_some((file, meta))
 }
 
-/// What the lines of a part of a transcript add to what is known of its session.
-fn note_past<'a>(past: &mut Past, path: &Path, lines: impl Iterator<Item = &'a [u8]>) {
-    let (mut launches, mut born) = (Launches::default(), None);
+fn since_epoch_ms(time: std::io::Result<SystemTime>) -> Option<i64> {
+    i64::try_from(time.ok()?.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_millis()).ok()
+}
+
+/// What the lines of a part of a transcript add to what is known of its session, and whether a model worked in them.
+fn note_past<'a>(past: &mut Past, meta: &Metadata, lines: impl Iterator<Item = &'a [u8]>) -> bool {
+    let created = since_epoch_ms(meta.created());
+    // a file created after its last change was copied there as it is: its creation says nothing of its lines
+    let born = created.filter(|born| since_epoch_ms(meta.modified()).is_some_and(|modified| *born <= modified));
+    // a copy brings the lines of the original with their hours: they are not its own
+    let own = |ts: i64| born.into_iter().all(|born| ts >= born);
+    let (mut launches, mut any) = (Launches::default(), false);
     let mut stats = ParseStats::default();
     for line in lines {
         for ev in parse_into(line, &mut stats) {
             if let Some(ts) = event_ts(&ev).filter(|ts| *ts > 0) {
                 if past.started_at == 0 {
-                    past.started_at = ts;
+                    past.started_at = born.map_or(ts, |born| ts.max(born));
                 }
             }
             // only what a model did is work: a request with no answer, or a line of the app, is not
             let worked = match &ev {
                 LineEvent::AssistantMsg { model, ts, .. } if model.as_deref() != Some(NO_MODEL) => {
-                    if let Some(model) = model.as_deref().and_then(clean_model) {
+                    if let Some(model) = model.as_deref().and_then(clean_model).filter(|_| own(*ts)) {
                         past.model = Some(model);
                     }
                     *ts
                 }
                 LineEvent::ToolUse { ts, .. } | LineEvent::ToolResult { ts, .. } => *ts,
                 LineEvent::LaunchCall { tool_use_id, ts } => {
-                    // a copy brings the calls of the original, older than its file
-                    if born.get_or_insert_with(|| created_ms(path)).is_some_and(|born| born <= *ts) {
+                    // the calls of a copy are older than its file, and without its creation none counts
+                    if created.is_some_and(|created| created <= *ts) {
                         launches.call("main", tool_use_id, *ts);
                     }
                     0
@@ -2270,17 +2288,20 @@ fn note_past<'a>(past: &mut Past, path: &Path, lines: impl Iterator<Item = &'a [
                 }
                 _ => 0,
             };
-            if worked > 0 {
+            if worked > 0 && own(worked) {
+                any = true;
                 past.worked_at = past.worked_at.max(Some(worked));
             }
         }
     }
     past.launched.extend(launches.claims().iter().map(|claim| claim.mark));
+    any
 }
 
 impl Shelf for ClaudeShelf {
-    fn list(&self, roots: &[Folder], since: i64) -> Vec<OldFile> {
-        roots.iter().flat_map(|root| old_transcripts(&self.projects.join(root.slug()), since)).collect()
+    fn list(&self, roots: &[Folder], since: i64) -> Listing {
+        let dirs: Vec<PathBuf> = roots.iter().map(|root| self.projects.join(root.slug())).collect();
+        Box::new(dirs.into_iter().flat_map(move |dir| old_transcripts(&dir, since)))
     }
 
     fn file_bytes(&self) -> usize {
@@ -2295,14 +2316,29 @@ impl Shelf for ClaudeShelf {
             #[serde(default)]
             is_sidechain: bool,
         }
-        let Some((bytes, len)) = read_part(path, 0, PAST_HEAD) else { return (None, 0) };
-        // without the end of its last line, which the tail reads whole
-        let whole = bytes.len() as u64 >= len;
-        let end = if whole { bytes.len() } else { bytes.iter().rposition(|b| *b == b'\n').map_or(0, |at| at + 1) };
-        let lines = || bytes[..end].split(|b| *b == b'\n').filter(|line| !line.is_empty());
-        let first = lines()
-            .filter_map(|line| serde_json::from_slice::<Line>(line).ok())
-            .find(|line| line.cwd.as_ref().is_some_and(|cwd| !cwd.is_empty()));
+        let Some((file, meta)) = open_past(path) else { return (None, 0) };
+        let mut file = file.take(PAST_HEAD);
+        let (mut bytes, mut seen, mut first) = (Vec::new(), 0, None);
+        // a first request can be long, with what was pasted in it: it reads until it has the line with the folder
+        let end = loop {
+            let count = Read::by_ref(&mut file).take(PAST_CHUNK).read_to_end(&mut bytes).unwrap_or(0);
+            // without the end of its last line, which the tail reads whole
+            let end = if bytes.len() as u64 >= meta.len() {
+                bytes.len()
+            } else {
+                bytes.iter().rposition(|b| *b == b'\n').map_or(0, |at| at + 1)
+            };
+            if end > seen {
+                let lines = bytes[seen..end].split(|b| *b == b'\n');
+                first = lines
+                    .filter_map(|line| serde_json::from_slice::<Line>(line).ok())
+                    .find(|line| line.cwd.as_ref().is_some_and(|cwd| !cwd.is_empty()));
+                seen = end;
+            }
+            if first.is_some() || count == 0 {
+                break end;
+            }
+        };
         let past = first.filter(|line| !line.is_sidechain).and_then(|line| {
             let mut past = Past {
                 id: path.file_stem()?.to_str()?.to_owned(),
@@ -2316,19 +2352,27 @@ impl Shelf for ClaudeShelf {
                 bytes: bytes.len(),
                 offset: end as u64,
             };
-            note_past(&mut past, path, lines());
+            note_past(&mut past, &meta, bytes[..end].split(|b| *b == b'\n').filter(|line| !line.is_empty()));
             Some(past)
         });
         (past, bytes.len())
     }
 
     fn rest(&self, path: &Path, past: &mut Past) -> usize {
-        let Ok(meta) = std::fs::metadata(path) else { return 0 };
+        let Some((mut file, meta)) = open_past(path) else { return 0 };
         let start = past.offset.max(meta.len().saturating_sub(PAST_TAIL));
-        let Some((bytes, _)) = read_part(path, start, PAST_TAIL) else { return 0 };
+        let mut bytes = Vec::new();
+        if file.seek(SeekFrom::Start(start)).is_err() || file.take(PAST_TAIL).read_to_end(&mut bytes).is_err() {
+            return 0;
+        }
         // after a gap the first line is a piece of one
-        let cut = usize::from(start > past.offset);
-        note_past(past, path, bytes.split(|b| *b == b'\n').skip(cut).filter(|line| !line.is_empty()));
+        let gap = start > past.offset;
+        let lines = bytes.split(|b| *b == b'\n').skip(usize::from(gap)).filter(|line| !line.is_empty());
+        // the end can be one line longer than what is read: a session that was answered goes on until its file says,
+        // with the model that was read
+        if !note_past(past, &meta, lines) && gap {
+            past.worked_at = past.worked_at.map(|at| at.max(since_epoch_ms(meta.modified()).unwrap_or(at)));
+        }
         bytes.len()
     }
 }

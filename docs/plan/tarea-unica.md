@@ -158,7 +158,7 @@ Cada tramo tiene sus archivos en [Slices](#slices). En total: `crates/office-cor
 **Tramo 7 · el recorrido después de reiniciar**
 - AC25: al abrir la app, una tarea con una sesión viva recupera los tramos de sus sesiones cerradas de los últimos 7 días, marcados como «parcial». Check: `cargo test -p office-core --test place_history`. Pass: ok.
 - AC26: no revive lo que Alejo dio por terminado ni toma subagentes de Codex como tramos. Check: mismo test. Pass: ok.
-- AC27: de un rollout de Codex de otra carpeta la búsqueda lee solo la primera línea; de uno de un worktree buscado, como mucho 256 KiB, y deja de avanzar en el primer mensaje, salvo el final. De una sesión de Claude, 80 KiB. Hasta 1 MiB por ciclo del worker. Check: contadores del test. Pass: dentro del tope.
+- AC27: de un rollout de Codex de otra carpeta la búsqueda lee solo la primera línea; de uno de un worktree buscado, como mucho 256 KiB, y deja de avanzar en el primer mensaje, salvo el final. De una sesión de Claude, el principio hasta la primera línea completa con `cwd` (hasta 256 KiB) y los últimos 64 KiB. Hasta 1 MiB por ciclo del worker, y un ciclo no toma otro archivo pasados 30 ms ni 64 archivos, al listar y al leer. Check: contadores del test y un reloj inyectado. Pass: dentro del tope.
 
 **Tramo 8 · agentes lanzados por Orca**
 - AC43: antes de escribir código, P1 está hecha y el plan dice qué marca une a las dos sesiones. Check: `## Revisions`. Pass: **cumplido el 22/12**, con lanzamiento en el mismo worktree y en uno hijo.
@@ -452,7 +452,7 @@ Reglas:
 
 Claude informa todo. Codex: `status`, `subagents`, `tokens` y `model`.
 
-En código: el worker recorre una lista de fuentes con una interfaz chica: avanzar y devolver el delta, dar el snapshot, decir cuándo quiere volver a correr, ocultar una sesión, dar carpeta y turnos de una sesión, y buscar sesiones viejas de una carpeta. No supone JSONL ni archivos. Codex es el primero que la usa. `Office` conserva su camino: solo da carpeta, turnos y sesiones viejas. Pasarlo entero sería mucho riesgo sin mejora visible.
+En código: el worker recorre una lista de fuentes con una interfaz chica: avanzar y devolver el delta, dar el snapshot, decir cuándo quiere volver a correr, ocultar una sesión, y dar carpeta y turnos de una sesión. No supone JSONL ni archivos. Codex es el primero que la usa. `Office` conserva su camino: solo da carpeta y turnos. Pasarlo entero sería mucho riesgo sin mejora visible. Las sesiones viejas se buscan con otra interfaz, aparte (`Shelf`: listar archivos, leer el principio y leer el final), que cada herramienta registra en el worker.
 
 ### Prueba en papel con datos de esta PC
 
@@ -533,7 +533,7 @@ Los tramos 3 y 4 van antes que la tarea única porque sirven solos: con una sesi
 - `Store` guarda la tarea elegida. `usageMark` sigue usando el id de la sesión actual.
 
 **Tramo 7**: `crates/office-core/src/{place.rs, discovery.rs, office.rs, codex/incremental.rs}`, `crates/office-core/tests/place_history.rs` (nuevo), `src-tauri/src/{worker.rs, commands.rs, lib.rs}`.
-- Claude: la carpeta de `projects/` que corresponde a la raíz (`slug_for`), con 16 KiB del principio y 64 KiB del final. Codex: la primera línea de cada rollout de 7 días, una vez; si su carpeta es de un worktree buscado, hasta 256 KiB: sigue hasta el primer mensaje, que trae la marca, y lee los últimos 32 KiB.
+- Claude: la carpeta de `projects/` que corresponde a la raíz (`slug_for`), con el principio hasta la primera línea con `cwd` (hasta 256 KiB) y 64 KiB del final. Codex: la primera línea de cada rollout de 7 días, una vez; si su carpeta es de un worktree buscado, hasta 256 KiB: sigue hasta el primer mensaje, que trae la marca, y lee los últimos 32 KiB.
 - Borra `dismiss_session`, que la interfaz deja de usar en el 6.
 
 **Tramo 8**: `crates/office-core/src/{launch.rs (nuevo), line.rs, office.rs, model.rs, lib.rs, place.rs, codex.rs, codex/line.rs, codex/incremental.rs}`, `crates/office-core/tests/{launched.rs, fixtures/launched/} (nuevos)`, `src-tauri/src/worker.rs`.
@@ -665,3 +665,4 @@ Los 1, 2 y 3 ya los aprobó. Los demás se aprueban con el plan.
   - El título que la sesión le pone a un agente se ve en el cartel, la ficha y el chat si no tiene nombre propio, y en la ficha en todos los casos. No va a flechas, avisos ni logs: lo escribe la IA y puede nombrar un proyecto. Cambian AC34 y AC36.
   - AC36: la ficha es corta. Un renglón por agente, quién los lanzó una sola vez arriba y aparte las excepciones.
 - 23/12, al cerrar el tramo 7: con 64 KiB la marca de un Codex lanzado por Orca no se leía nunca (su primer mensaje termina hasta los 208 KB) y después de reiniciar se veía como un tramo, un relevo que no existió. AC27 sube a 256 KiB solo para los rollouts de un worktree buscado.
+- 23/12, tras las revisiones del tramo 7: un ciclo de la búsqueda se corta también a los 30 ms o a los 64 archivos, y el listado va por ciclos, con los 512 archivos más nuevos de cada herramienta. El principio de una sesión de Claude llega hasta su `cwd`, con tope de 256 KiB. Lo recuperado no pasa de la última modificación de su archivo ni, en Claude, empieza antes de su creación. Si el final de una sesión de Claude no deja ver trabajo y ya había respondido un modelo, el tramo termina en la última modificación del archivo.

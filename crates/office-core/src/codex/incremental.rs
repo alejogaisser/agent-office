@@ -1,9 +1,9 @@
 use super::{
-    assemble, discover, is_link, line, metadata, open_rollout, rollout_id, snapshot, CodexLimits,
-    ReadStats, Rollout, Thread,
+    assemble, dated_dirs, discover, is_link, line, metadata, open_rollout, rollout_id, snapshot,
+    CodexLimits, ReadStats, Rollout, Thread,
 };
 use crate::model::{StaleReason, ToolTag};
-use crate::place::{Folder, OldFile, Past, Readers, Shelf, Trace};
+use crate::place::{Folder, Listing, OldFile, Past, Readers, Shelf, Trace};
 use crate::tail::{CHUNK, MAX_LINE};
 use crate::{Config, Snapshot};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
@@ -571,16 +571,27 @@ fn note_past(past: &mut Past, bytes: &[u8]) {
     }
 }
 
+/// The folders of a date level, listed when they are reached.
+fn under(dir: PathBuf, width: usize) -> impl Iterator<Item = PathBuf> {
+    let found = fs::read_dir(dir).map(|entries| dated_dirs(entries, width, &mut ReadStats::default()));
+    found.unwrap_or_default().into_iter().map(|(path, _)| path)
+}
+
 /// The old sessions of Codex: their rollouts do not say their folder in their names, so every recent one is listed.
 impl Shelf for IncrementalReader {
-    fn list(&self, _roots: &[Folder], since: i64) -> Vec<OldFile> {
-        if !metadata(&self.root).ok().flatten().is_some_and(|meta| meta.is_dir() && !is_link(&meta)) {
-            return Vec::new();
-        }
-        let Ok(entries) = fs::read_dir(&self.root) else { return Vec::new() };
-        let found = discover(entries, &mut ReadStats::default(), None).into_iter();
-        let recent = found.map(|(path, _, meta)| OldFile { path, len: meta.len(), modified: Stamp::new(&meta).modified_ms() });
-        recent.filter(|file| file.modified >= since).collect()
+    fn list(&self, _roots: &[Folder], since: i64) -> Listing {
+        let plain = metadata(&self.root).ok().flatten().is_some_and(|meta| meta.is_dir() && !is_link(&meta));
+        let years = plain.then(|| under(self.root.clone(), 4)).into_iter().flatten();
+        let days = years.flat_map(|year| under(year, 2)).flat_map(|month| under(month, 2));
+        let entries = days.flat_map(|day| fs::read_dir(day).into_iter().flatten());
+        Box::new(entries.map(move |entry| {
+            let entry = entry.ok()?;
+            entry.file_name().to_str().and_then(rollout_id)?;
+            let path = entry.path();
+            let meta = metadata(&path).ok().flatten().filter(|meta| meta.is_file() && !is_link(meta))?;
+            let modified = Stamp::new(&meta).modified_ms();
+            (modified >= since).then_some(OldFile { path, len: meta.len(), modified })
+        }))
     }
 
     fn file_bytes(&self) -> usize {

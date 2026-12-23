@@ -13,6 +13,7 @@ use crate::notify::{task_title, WaitEntry};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Instant;
 
 const TASK_PREFIX: &str = "task:";
 const PROJECT_PREFIX: &str = "proj:";
@@ -45,6 +46,11 @@ pub const PAST_AGE_MS: i64 = 7 * 24 * 60 * 60_000;
 pub const CYCLE_BYTES: usize = 1 << 20;
 /// Between two cycles of a search, so the worker attends to everything else.
 const PAUSE_MS: i64 = 20;
+/// A cycle takes no other file after this long or this many, so it holds the worker at most one file more.
+const CYCLE_MS: u64 = 30;
+const CYCLE_FILES: usize = 64;
+/// Old files of one tool that are read, the newest ones.
+const MAX_LISTED: usize = 512;
 /// Old files remembered so they are not read again.
 const MAX_CACHED: usize = 4_096;
 
@@ -288,7 +294,7 @@ pub trait Disk: Send {
 pub struct LocalDisk;
 
 #[cfg(windows)]
-fn elsewhere(meta: &std::fs::Metadata) -> bool {
+pub(crate) fn elsewhere(meta: &std::fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
     const RECALL_ON_OPEN: u32 = 0x0004_0000;
     // reparse point, offline, recall on open, recall on data access
@@ -297,7 +303,7 @@ fn elsewhere(meta: &std::fs::Metadata) -> bool {
 }
 
 #[cfg(not(windows))]
-fn elsewhere(_: &std::fs::Metadata) -> bool {
+pub(crate) fn elsewhere(_: &std::fs::Metadata) -> bool {
     false
 }
 
@@ -668,11 +674,15 @@ pub struct OldFile {
     pub modified: i64,
 }
 
+/// The files of a shelf, one entry at a time, so listing them is bounded too. Nothing for one that is not of its
+/// sessions.
+pub type Listing = Box<dyn Iterator<Item = Option<OldFile>>>;
+
 /// Where a tool keeps its old sessions. Each file is read in two parts: the one that says where the session started,
 /// and the rest only if that folder is one of a task that is looked for.
 pub trait Shelf: Send {
     /// The files touched since `since` that may hold a session of one of these folders.
-    fn list(&self, roots: &[Folder], since: i64) -> Vec<OldFile>;
+    fn list(&self, roots: &[Folder], since: i64) -> Listing;
     /// Most bytes that `head` and `rest` read of one file, together.
     fn file_bytes(&self) -> usize;
     /// Nothing for what is not a session of its own. With the bytes it read.
@@ -691,18 +701,30 @@ struct Cached {
 struct Search {
     /// The place of each task that is looked for, and its root.
     roots: Vec<(String, Route)>,
+    /// What is left to list of each shelf, and what was listed of the first one.
+    listing: VecDeque<(usize, Listing)>,
+    listed: Vec<OldFile>,
     files: VecDeque<(usize, OldFile)>,
     found: BTreeMap<String, Vec<Past>>,
 }
 
 /// Looks on disk for the closed sessions of the tasks that are alive, a part in each cycle of the worker. A file is
 /// read once while it does not change.
-#[derive(Default)]
 pub struct History {
     shelves: Vec<Box<dyn Shelf>>,
     read: HashMap<PathBuf, Cached>,
     search: Option<Search>,
     next: i64,
+    /// Milliseconds that only go forward, to measure a cycle.
+    clock: Box<dyn FnMut() -> u64>,
+}
+
+impl Default for History {
+    fn default() -> Self {
+        let start = Instant::now();
+        let clock = Box::new(move || u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX));
+        Self { shelves: Vec::new(), read: HashMap::new(), search: None, next: 0, clock }
+    }
 }
 
 impl History {
@@ -710,30 +732,66 @@ impl History {
         self.shelves.push(Box::new(shelf));
     }
 
+    /// Another clock than the one of the computer.
+    pub fn set_clock(&mut self, clock: impl FnMut() -> u64 + 'static) {
+        self.clock = Box::new(clock);
+    }
+
     /// When it wants to run again. Nothing while there is nothing to look for.
     pub fn deadline(&self, book: &Book) -> Option<i64> {
         (self.search.is_some() || book.wanted().next().is_some()).then_some(self.next)
     }
 
-    /// One cycle: it lists the files, or reads up to `CYCLE_BYTES` of them. The delta comes when a search ends.
+    /// One cycle: it lists files, or reads up to `CYCLE_BYTES` of them, for up to `CYCLE_MS` and `CYCLE_FILES`. The
+    /// delta comes when a search ends.
     pub fn step(&mut self, book: &mut Book, dismissals: &Dismissals, now: i64) -> Option<Delta> {
         self.next = now.saturating_add(PAUSE_MS);
+        let since = now.saturating_sub(PAST_AGE_MS);
+        let began = (self.clock)();
         if self.search.is_none() {
             let roots = book.take_wanted();
             if roots.is_empty() {
                 return None;
             }
             let folders: Vec<Folder> = roots.iter().filter_map(|(_, root)| Folder::new(root.path().to_str()?)).collect();
-            let since = now.saturating_sub(PAST_AGE_MS);
-            let listed = self.shelves.iter().map(|shelf| shelf.list(&folders, since)).enumerate();
-            let files = listed.flat_map(|(shelf, files)| files.into_iter().map(move |file| (shelf, file))).collect();
-            self.search = Some(Search { roots, files, found: BTreeMap::new() });
-            // listing takes its own time: the reading starts in the next cycle
-            return None;
+            let listing = self.shelves.iter().map(|shelf| shelf.list(&folders, since)).enumerate().collect();
+            let (listed, files, found) = (Vec::new(), VecDeque::new(), BTreeMap::new());
+            self.search = Some(Search { roots, listing, listed, files, found });
         }
         let search = self.search.as_mut()?;
+        let clock = &mut self.clock;
+        // the first file of a cycle is always taken, so a search always ends
+        let mut over = |done: usize| done > 0 && (done >= CYCLE_FILES || clock().saturating_sub(began) >= CYCLE_MS);
+        let mut done = 0;
+        if !search.listing.is_empty() {
+            while let Some((shelf, listing)) = search.listing.front_mut() {
+                if over(done) {
+                    return None;
+                }
+                match listing.next() {
+                    Some(file) => {
+                        search.listed.extend(file);
+                        done += 1;
+                    }
+                    None => {
+                        let shelf = *shelf;
+                        search.listed.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.path.cmp(&b.path)));
+                        search.listed.truncate(MAX_LISTED);
+                        search.files.extend(search.listed.drain(..).map(|file| (shelf, file)));
+                        search.listing.pop_front();
+                    }
+                }
+            }
+            forget_old(&mut self.read, since);
+            // the reading starts in the next cycle
+            return None;
+        }
         let mut spent = 0;
         while let Some((shelf, file)) = search.files.front() {
+            if over(done) {
+                return None;
+            }
+            done += 1;
             let shelf = &self.shelves[*shelf];
             let known = self.read.remove(&file.path);
             let known = known.filter(|known| known.len == file.len && known.modified == file.modified);
@@ -751,8 +809,10 @@ impl History {
             let place = known.past.as_ref().and_then(|past| {
                 let route = past.folder.local()?;
                 // as text first: the disk is only asked about folders that are inside a task that is looked for
-                let (place, _) = search.roots.iter().find(|(_, root)| route.within(root))?;
-                (book.tree_of(&past.folder).as_ref() == Some(place)).then(|| place.clone())
+                search.roots.iter().any(|(_, root)| route.within(root)).then_some(())?;
+                // and then the disk says whose: a worktree can be inside another one
+                let tree = book.tree_of(&past.folder)?;
+                search.roots.iter().any(|(place, _)| *place == tree).then_some(tree)
             });
             if let (Some(place), Some(past)) = (place, known.past.as_mut()) {
                 if !known.whole {
@@ -763,16 +823,29 @@ impl History {
                     spent += shelf.rest(&file.path, past);
                     known.whole = true;
                 }
-                search.found.entry(place).or_default().push(past.clone());
-            }
-            if self.read.len() >= MAX_CACHED {
-                self.read.clear();
+                let mut past = past.clone();
+                // nothing was written after the last change of its file: a later hour is wrong
+                past.worked_at = past.worked_at.map(|at| at.min(file.modified));
+                search.found.entry(place).or_default().push(past);
             }
             self.read.insert(file.path.clone(), known);
             search.files.pop_front();
         }
         let found = self.search.take()?.found;
         book.recover(found, dismissals, now)
+    }
+}
+
+/// What can not be listed again goes, and past `MAX_CACHED` the oldest ones: never everything at once.
+fn forget_old(read: &mut HashMap<PathBuf, Cached>, since: i64) {
+    read.retain(|_, known| known.modified >= since);
+    let extra = read.len().saturating_sub(MAX_CACHED);
+    if extra > 0 {
+        let mut ages: Vec<(i64, PathBuf)> = read.iter().map(|(path, known)| (known.modified, path.clone())).collect();
+        ages.sort();
+        for (_, path) in ages.into_iter().take(extra) {
+            read.remove(&path);
+        }
     }
 }
 
@@ -1005,6 +1078,8 @@ pub struct Book {
     members: BTreeMap<String, Member>,
     links: Links,
     proofs: Proofs,
+    /// Marks that a call got since the last delta.
+    claimed_news: HashSet<Mark>,
     tasks: BTreeMap<String, Task>,
     /// What was found for each session, oldest first. A worktree deleted afterwards changes nothing.
     spots: HashMap<String, Spot>,
@@ -1019,6 +1094,7 @@ impl Book {
             members: BTreeMap::new(),
             links: Links::new(),
             proofs: Proofs::default(),
+            claimed_news: HashSet::new(),
             tasks: BTreeMap::new(),
             spots: HashMap::new(),
             spot_order: VecDeque::new(),
@@ -1138,6 +1214,11 @@ impl Book {
             self.refresh(id, readers);
         }
         self.ask_marks(readers, &news);
+        // whoever launched one that was found on disk may show up in another place
+        let claimed = std::mem::take(&mut self.claimed_news);
+        let launched = |one: &Past| one.first_message.flatten().is_some_and(|mark| claimed.contains(&mark));
+        let found = self.tasks.iter().filter(|(_, task)| task.past.iter().any(launched));
+        touched.extend(found.map(|(place, _)| place.clone()));
         loop {
             self.settle_links(&news, &mut touched, &mut delta);
             let known = self.members.len();
@@ -1227,7 +1308,7 @@ impl Book {
         locate(folder, &*self.disk, self.home.as_ref()).task.map(|tree| tree.id)
     }
 
-    /// Adds to each task what was found on disk for it: once per session, the newest ones.
+    /// Adds to each task what was found on disk for it: once per session, the newest first.
     fn recover(&mut self, found: BTreeMap<String, Vec<Past>>, dismissals: &Dismissals, now: i64) -> Option<Delta> {
         let mut delta = Delta::default();
         for (place, mut past) in found {
@@ -1241,7 +1322,6 @@ impl Book {
             past.sort_by(|a, b| b.worked_at.cmp(&a.worked_at).then_with(|| a.id.cmp(&b.id)));
             let mut seen = HashSet::new();
             past.retain(|one| seen.insert(one.id.clone()));
-            past.truncate(MAX_TRAIL);
             task.past = past;
             self.settle(&place, dismissals, now, &mut delta);
         }
@@ -1310,6 +1390,7 @@ impl Book {
         if !Arc::ptr_eq(&old.launches, &member.trace.launches) {
             for claim in member.trace.launches.iter() {
                 self.proofs.note(claim.mark, |proof| proof.call.add((id.to_owned(), claim.clone())));
+                self.claimed_news.insert(claim.mark);
             }
         }
         if let Some(mark) = member.trace.mark.filter(|mark| old.mark != Some(*mark)) {
@@ -1492,24 +1573,38 @@ impl Book {
             }
         }
 
-        // A session found on disk only adds its leg: not if another one launched it.
-        let by_another = |one: &Past| {
-            one.first_message.flatten().is_some_and(|mark| {
-                self.proofs.claimed(mark, &one.id)
-                    || task.past.iter().any(|other| other.id != one.id && other.launched.contains(&mark))
-            })
-        };
-        let found = task.past.iter().filter(|one| !by_another(one));
-        let (found, old): (Vec<&Past>, Vec<Turns>) = found.filter_map(|one| Some((one, one.turns(cut, dismissals)?))).unzip();
-
         let started = members.iter().zip(&turns).map(|(member, turns)| {
             let first = turns.list.first().map(|turn| turn.started);
             let view = &member.view;
             if view.started_at >= cut { view.started_at } else { first.unwrap_or(view.last_activity_at.max(cut)) }
         });
-        let started = started.chain(old.iter().filter_map(|turns| Some(turns.list.first()?.started))).min().unwrap_or(now);
+        let started = started.min().unwrap_or(now);
         task.started = if task.cut == cut { task.started.min(started) } else { started };
         task.cut = cut;
+
+        // A session found on disk only adds its leg: not if another one launched it. Those and the dismissed ones
+        // take no room among the ones that are kept.
+        let mut launchers: HashMap<Mark, Vec<&str>> = HashMap::new();
+        for one in &task.past {
+            for mark in &one.launched {
+                launchers.entry(*mark).or_default().push(&one.id);
+            }
+        }
+        let by_another = |one: &Past| {
+            one.first_message.flatten().is_some_and(|mark| {
+                self.proofs.claimed(mark, &one.id)
+                    || launchers.get(&mark).is_some_and(|by| by.iter().any(|id| *id != one.id))
+            })
+        };
+        let found = task.past.iter().filter(|one| !by_another(one));
+        let mut found: Vec<(&Past, Turns)> = found.filter_map(|one| Some((one, one.turns(cut, dismissals)?))).collect();
+        // not kept in `task.started`: one that goes takes its hour with it
+        let began = found.iter().filter_map(|(_, turns)| Some(turns.list.first()?.started)).min();
+        let started_at = began.map_or(task.started, |began| began.min(task.started));
+        // they come the newest first
+        let unseen = found.len().saturating_sub(MAX_TRAIL);
+        found.truncate(MAX_TRAIL);
+        let (found, old): (Vec<&Past>, Vec<Turns>) = found.into_iter().unzip();
 
         let holder = holder(&members, &turns, now);
         let quiet_at = members.iter().filter(|member| member.at_work(now)).map(|m| m.view.last_activity_at + QUIET_MS);
@@ -1545,11 +1640,11 @@ impl Book {
             name: spot.and_then(|spot| spot.task.as_ref()).and_then(|tree| tree.name.clone()),
             branch: members[holder].trace.branch.as_deref().and_then(clean_branch),
             project: spot.and_then(|spot| spot.project.clone()),
-            started_at: task.started,
+            started_at,
             holder_id: members[holder].view.id.clone(),
             session_ids: members.iter().filter(|m| m.here != Here::Trail).chain(&launched).map(|m| m.view.id.clone()).collect(),
             legs: shown.collect(),
-            more_legs: task.lost.saturating_add(u32::try_from(skipped).unwrap_or(u32::MAX)),
+            more_legs: task.lost.saturating_add(u32::try_from(skipped + unseen).unwrap_or(u32::MAX)),
         };
         if task.shown.as_ref() != Some(&view) {
             delta.places_upserted.push(view.clone());

@@ -6,7 +6,7 @@ use office_core::launch::{Claim, Launches, Mark};
 use office_core::line::parse_ts;
 use office_core::office::ClaudeShelf;
 use office_core::place::{
-    Book, Disk, Folder, History, LocalDisk, Look, OldFile, Past, Readers, Shelf, Trace, Turns, CYCLE_BYTES,
+    Book, Disk, Folder, History, Listing, LocalDisk, Look, OldFile, Past, Readers, Shelf, Trace, Turns, CYCLE_BYTES,
 };
 use office_core::{
     Config, Delta, Dismissals, LegView, Office, PlaceView, ProcessProbe, SessionView, Snapshot, ToolView,
@@ -14,10 +14,10 @@ use office_core::{
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 const DAY: i64 = 24 * 60 * 60_000;
-const CLAUDE_CAP: usize = 80 * 1024;
 const CODEX_CAP: usize = 256 * 1024;
 /// The live session of the task.
 const LIVE: &str = "11111111-aaaa-4aaa-8aaa-111111111111";
@@ -37,6 +37,14 @@ fn codex_id(id: &str) -> String {
     format!("codex:{id}")
 }
 
+fn id_c(n: u32) -> String {
+    format!("33333333-cccc-4ccc-8ccc-{n:012}")
+}
+
+fn id_x(n: u32) -> String {
+    format!("01a29fe2-cccc-4ccc-8ccc-{n:012}")
+}
+
 // ---- what counts -----------------------------------------------------------
 
 /// Bytes read of each file, and by which half.
@@ -45,7 +53,7 @@ type Reads = Arc<Mutex<Vec<(PathBuf, &'static str, usize)>>>;
 struct Counted<S>(S, Reads);
 
 impl<S: Shelf> Shelf for Counted<S> {
-    fn list(&self, roots: &[Folder], since: i64) -> Vec<OldFile> {
+    fn list(&self, roots: &[Folder], since: i64) -> Listing {
         self.0.list(roots, since)
     }
 
@@ -123,13 +131,13 @@ impl Repo {
     /// A transcript in the folder of `projects/` of the worktree.
     fn claude(&self, id: &str, rows: &[Value]) -> PathBuf {
         let path = self.slug_dir("wt/una").join(format!("{id}.jsonl"));
-        write(&path, rows, now() - DAY);
+        write(&path, rows, now());
         path
     }
 
     fn codex(&self, id: &str, rows: &[Value]) -> PathBuf {
         let path = self.root.join(format!("codex/2026/12/01/rollout-2026-12-01T11-00-00-{id}.jsonl"));
-        write(&path, rows, now() - DAY);
+        write(&path, rows, now());
         path
     }
 
@@ -248,6 +256,7 @@ impl App {
         let mut history = History::default();
         history.add(Counted(ClaudeShelf::new(repo.root.join("claude/projects")), reads.clone()));
         history.add(Counted(IncrementalReader::new(repo.root.join("codex")), reads.clone()));
+        history.set_clock(|| 0);
         App {
             book: Book::new(Box::new(disk.clone()), Some(&repo.root)),
             repo,
@@ -408,6 +417,7 @@ fn ac25_after_a_restart_of_the_app_the_way_is_there() {
     let mut history = History::default();
     history.add(ClaudeShelf::new(repo.root.join("claude/projects")));
     history.add(IncrementalReader::new(repo.root.join("codex")));
+    history.set_clock(|| 0);
     assert!(history.step(&mut book, &Dismissals::default(), time).is_none(), "the first cycle only lists");
     let delta = history.step(&mut book, &Dismissals::default(), time + 20).unwrap();
     let ids: Vec<&str> = delta.places_upserted[0].legs.iter().map(|leg| leg.session_id.as_str()).collect();
@@ -479,8 +489,10 @@ fn one_that_arrives_in_another_place_stops_being_in_the_way() {
     app.repo.old_claude(OLD, "2026-12-07T15:00:00Z", "2026-12-07T15:30:00Z", "m");
     app.start();
     app.search();
+    assert_eq!(app.task().started_at, at("2026-12-07T15:00:00Z"));
     app.live(OLD, "dev/app", "2026-12-07T15:00:00Z", "2026-12-08T11:40:00Z", "idle");
     assert_eq!(app.ids(), [LIVE]);
+    assert_eq!(app.task().started_at, at("2026-12-08T11:00:00Z"), "its hour goes with it");
 }
 
 #[test]
@@ -709,7 +721,8 @@ fn a_codex_that_a_closed_claude_launched_is_no_leg() {
         let answer = json!({"ok": true, "result": {"prompt": {"messageId": mark(1)}}}).to_string();
         let result = json!({"type": "user", "timestamp": LAUNCH, "message": {"role": "user",
             "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": answer}]}});
-        let path = app.repo.claude(OLD, &[asked(LAUNCH, &app.repo.path("wt/una")), call, result]);
+        let own = answered("2026-12-07T11:30:00Z", "claude-opus-5-5");
+        let path = app.repo.claude(OLD, &[asked(LAUNCH, &app.repo.path("wt/una")), call, result, own]);
         let created = std::time::UNIX_EPOCH + std::time::Duration::from_millis(at(born) as u64);
         let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
         file.set_times(std::fs::FileTimes::new().set_created(created)).unwrap();
@@ -841,13 +854,14 @@ fn ac27_a_big_file_is_read_only_at_both_ends() {
     app.start();
     app.search();
 
-    for (id, cap) in [(OLD, CLAUDE_CAP), (CX, CODEX_CAP)] {
-        let read = app.read_of(id);
-        assert_eq!(read.iter().map(|read| read.0).collect::<Vec<_>>(), ["head", "rest"]);
-        let bytes: usize = read.iter().map(|read| read.1).sum();
-        assert!(bytes <= cap && bytes > cap / 2, "{id}: {bytes}");
+    for id in [OLD, CX] {
+        assert_eq!(app.read_of(id).iter().map(|read| read.0).collect::<Vec<_>>(), ["head", "rest"]);
     }
-    assert!(app.read_of(OLD)[0].1 <= 16 * 1024);
+    // the folder is in its first line: one chunk, and the end
+    let claude = app.read_of(OLD);
+    assert!(claude[0].1 <= 16 * 1024 && claude[1].1 <= 64 * 1024, "{claude:?}");
+    let codex: usize = app.read_of(CX).iter().map(|read| read.1).sum();
+    assert!(codex <= CODEX_CAP && codex > CODEX_CAP / 2, "{codex}");
     assert_eq!(app.leg(OLD).model.as_deref(), Some("claude-final"));
     assert_eq!(app.leg(&codex_id(CX)).model.as_deref(), Some("gpt-final"));
     assert_eq!(app.leg(&codex_id(CX)).started_at, at(from));
@@ -873,7 +887,7 @@ fn ac27_a_cycle_reads_up_to_1_mib_and_each_file_once() {
     assert!(total > 2 * CYCLE_BYTES, "{total}");
     assert!(app.cycles.iter().all(|&bytes| bytes <= CYCLE_BYTES), "{:?}", app.cycles);
     assert!(app.cycles.len() >= 4, "{:?}", app.cycles);
-    assert_eq!(app.task().legs.len() + app.task().more_legs as usize, 33, "up to 32 found, and the live one");
+    assert_eq!(app.task().legs.len() + app.task().more_legs as usize, 61, "all of them, and the live one");
     let reads = app.reads.lock().unwrap().clone();
     let mut seen: Vec<_> = reads.iter().map(|read| (read.0.clone(), read.1)).collect();
     seen.sort();
@@ -905,4 +919,284 @@ fn a_task_is_looked_for_once_while_it_lives() {
     assert_eq!(app.history.deadline(&app.book), None);
     assert_eq!((app.reads.lock().unwrap().len(), app.legs().len()), (reads, 2));
     assert_eq!(app.book.sessions_of(&app.task().id.clone()).unwrap().len(), 1, "what was found is no session");
+}
+
+// ---- what a cycle costs ----------------------------------------------------------
+
+/// Each entry listed and each file read takes `ms` of the clock.
+struct Slow<S>(S, Arc<AtomicU64>, u64);
+
+impl<S: Shelf> Shelf for Slow<S> {
+    fn list(&self, roots: &[Folder], since: i64) -> Listing {
+        let (clock, ms) = (self.1.clone(), self.2);
+        Box::new(self.0.list(roots, since).inspect(move |_| {
+            clock.fetch_add(ms, Ordering::Relaxed);
+        }))
+    }
+
+    fn file_bytes(&self) -> usize {
+        self.0.file_bytes()
+    }
+
+    fn head(&self, file: &Path) -> (Option<Past>, usize) {
+        self.1.fetch_add(self.2, Ordering::Relaxed);
+        self.0.head(file)
+    }
+
+    fn rest(&self, file: &Path, past: &mut Past) -> usize {
+        self.0.rest(file, past)
+    }
+}
+
+#[test]
+fn a_cycle_takes_no_other_file_after_30_ms() {
+    let mut app = App::new();
+    for n in 0..5 {
+        app.repo.old_codex(&id_x(n), "2026-12-07T10:00:00Z", "2026-12-07T10:20:00Z", "m");
+    }
+    let clock = Arc::new(AtomicU64::new(0));
+    let time = clock.clone();
+    app.history = History::default();
+    app.history.add(Slow(IncrementalReader::new(app.repo.root.join("codex")), clock.clone(), 40));
+    app.history.set_clock(move || time.load(Ordering::Relaxed));
+    app.start();
+    let mut cycles = 0;
+    while app.history.deadline(&app.book).is_some() {
+        let before = clock.load(Ordering::Relaxed);
+        if let Some(delta) = app.history.step(&mut app.book, &app.dismissals, now()) {
+            app.apply(&delta);
+        }
+        assert!(clock.load(Ordering::Relaxed) - before <= 40, "one file past its time, no more");
+        cycles += 1;
+        assert!(cycles < 100);
+    }
+    assert!(cycles >= 10, "five to list and five to read: {cycles}");
+    assert_eq!(app.task().legs.len(), 6);
+}
+
+#[test]
+fn a_cycle_takes_up_to_64_files_also_the_empty_ones() {
+    let mut app = App::new();
+    for n in 0..200 {
+        app.repo.codex(&id_x(n), &[]);
+    }
+    app.start();
+    let (mut listing, mut most) = (0, 0);
+    while app.history.deadline(&app.book).is_some() {
+        let before = app.reads.lock().unwrap().len();
+        app.history.step(&mut app.book, &app.dismissals, now());
+        let read = app.reads.lock().unwrap().len() - before;
+        listing += usize::from(before == 0 && read == 0);
+        most = most.max(read);
+    }
+    assert!(listing >= 4, "200 entries to list: {listing}");
+    assert_eq!((most, app.reads.lock().unwrap().len()), (64, 200));
+}
+
+/// A shelf of files that are not there: only which ones are asked for counts.
+#[derive(Clone, Default)]
+struct Made {
+    files: Arc<Mutex<Vec<(String, i64)>>>,
+    asked: Arc<Mutex<Vec<String>>>,
+}
+
+impl Made {
+    /// `count` files of a batch, the first one the newest.
+    fn batch(&self, batch: i64, count: i64) {
+        let file = |n: i64| (format!("{batch}-{n}"), now() - DAY + batch * 1_000_000 - n);
+        *self.files.lock().unwrap() = (0..count).map(file).collect();
+        self.asked.lock().unwrap().clear();
+    }
+}
+
+impl Shelf for Made {
+    fn list(&self, _: &[Folder], _: i64) -> Listing {
+        let files = self.files.lock().unwrap().clone().into_iter();
+        Box::new(files.map(|(name, modified)| Some(OldFile { path: name.into(), len: 1, modified })))
+    }
+
+    fn file_bytes(&self) -> usize {
+        1
+    }
+
+    fn head(&self, file: &Path) -> (Option<Past>, usize) {
+        self.asked.lock().unwrap().push(file.to_str().unwrap().to_owned());
+        (None, 1)
+    }
+
+    fn rest(&self, _: &Path, _: &mut Past) -> usize {
+        0
+    }
+}
+
+#[test]
+fn of_a_tool_only_its_newest_512_files_are_read_and_the_cache_is_never_emptied() {
+    let mut app = App::new();
+    let made = Made::default();
+    app.history = History::default();
+    app.history.add(made.clone());
+    app.history.set_clock(|| 0);
+
+    made.batch(0, 600);
+    app.start();
+    app.search();
+    let asked = made.asked.lock().unwrap().clone();
+    assert_eq!(asked.len(), 512);
+    assert!(asked.contains(&"0-511".to_owned()) && !asked.contains(&"0-512".to_owned()));
+
+    // past the 4,096 that are remembered the oldest ones go, and the rest are not read again
+    let mut again = |batch: i64| {
+        made.batch(batch, 512);
+        app.gone(LIVE);
+        app.start();
+        app.search();
+        made.asked.lock().unwrap().len()
+    };
+    for batch in 1..9 {
+        assert_eq!(again(batch), 512);
+    }
+    assert_eq!((again(8), again(2)), (0, 0));
+}
+
+// ---- the files of Claude ---------------------------------------------------------
+
+#[test]
+fn a_session_whose_end_is_one_long_line_goes_on_until_its_file_says() {
+    let mut app = App::new();
+    let cwd = app.repo.path("wt/una");
+    let long = |ts: &str, model: &str| {
+        let mut row = answered(ts, model);
+        row["message"]["content"][0]["text"] = json!("z".repeat(100 * 1024));
+        row
+    };
+    let start = [asked("2026-12-07T15:00:00Z", &cwd), answered("2026-12-07T15:01:00Z", "claude-principio")];
+    let rows = [start[0].clone(), start[1].clone(), asked("2026-12-07T15:02:00Z", &"q".repeat(20 * 1024)), long("2026-12-07T15:30:00Z", "claude-final")];
+    let path = app.repo.claude(OLD, &rows);
+    touch(&path, at("2026-12-07T15:30:00Z"));
+    // and one that nobody answered as far as it is read is no leg
+    let none = [asked("2026-12-07T15:00:00Z", &cwd), asked("2026-12-07T15:02:00Z", &"q".repeat(20 * 1024)), long("2026-12-07T15:30:00Z", "m")];
+    app.repo.claude(&id_c(1), &none);
+    app.start();
+    app.search();
+    assert_eq!(app.ids(), [OLD, LIVE]);
+    let leg = app.leg(OLD);
+    assert_eq!((leg.ended_at, leg.model.as_deref()), (Some(at("2026-12-07T15:30:00Z")), Some("claude-principio")));
+}
+
+/// A forked session brings the lines of the one it comes from, with their hours.
+#[cfg(windows)]
+#[test]
+fn a_copy_of_claude_begins_when_its_file_was_created() {
+    use std::os::windows::fs::FileTimesExt;
+    let born = |path: &Path, ts: &str, modified: &str| {
+        let time = std::time::UNIX_EPOCH + std::time::Duration::from_millis(at(ts) as u64);
+        let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+        file.set_times(std::fs::FileTimes::new().set_created(time)).unwrap();
+        drop(file);
+        touch(path, at(modified));
+    };
+    let mut app = App::new();
+    let cwd = app.repo.path("wt/una");
+    let copied = [asked("2026-12-07T10:00:00Z", &cwd), answered("2026-12-07T10:30:00Z", "original")];
+    let original = app.repo.claude(OLD, &copied);
+    born(&original, "2026-12-07T10:00:00Z", "2026-12-07T10:30:00Z");
+    let mut rows = copied.to_vec();
+    rows.extend([asked("2026-12-07T16:00:00Z", &cwd), answered("2026-12-07T16:10:00Z", "bifurcada")]);
+    let fork = app.repo.claude(&id_c(1), &rows);
+    born(&fork, "2026-12-07T15:00:00Z", "2026-12-07T16:10:00Z");
+    // one with nothing of its own yet
+    let idle = app.repo.claude(&id_c(2), &copied);
+    born(&idle, "2026-12-07T15:00:00Z", "2026-12-07T15:00:00Z");
+    app.start();
+    app.search();
+    assert_eq!(app.ids(), [OLD, id_c(1).as_str(), LIVE]);
+    let leg = app.leg(&id_c(1));
+    assert_eq!((leg.started_at, leg.ended_at), (at("2026-12-07T15:00:00Z"), Some(at("2026-12-07T16:10:00Z"))));
+}
+
+#[cfg(windows)]
+#[test]
+fn a_transcript_is_checked_once_it_is_open() {
+    let mut app = App::new();
+    let path = app.repo.old_claude(OLD, "2026-12-07T15:00:00Z", "2026-12-07T15:30:00Z", "m");
+    let shelf = ClaudeShelf::new(app.repo.root.join("claude/projects"));
+    assert!(shelf.head(&path).0.is_some());
+
+    // a link to a file takes a right that not every account has
+    let link = app.repo.slug_dir("wt/una").join(format!("{}.jsonl", id_c(1)));
+    if std::os::windows::fs::symlink_file(&path, &link).is_ok() {
+        assert!(shelf.head(&link).0.is_none(), "a link is not followed");
+        std::fs::remove_file(&link).unwrap();
+    }
+
+    // and one that is only in a cloud is not brought
+    let done = std::process::Command::new("attrib").arg("+O").arg(&path).status().unwrap();
+    assert!(done.success());
+    assert!(shelf.head(&path).0.is_none());
+    app.start();
+    app.search();
+    assert_eq!(app.ids(), [LIVE]);
+}
+
+// ---- the task -----------------------------------------------------------------
+
+/// Two tasks are looked for at once, one worktree inside the other: each leg goes to its own.
+#[test]
+fn a_worktree_inside_another_keeps_its_own_sessions() {
+    for n in 0..64 {
+        let mut app = App::new();
+        let inner = format!("wt/una/.claude/worktrees/dentro{n}");
+        app.repo.worktree(&inner);
+        app.start();
+        app.live(&id_c(1), &inner, "2026-12-08T11:00:00Z", "2026-12-08T11:30:00Z", "idle");
+        let place = |app: &App, id: &str| app.places.values().find(|place| place.holder_id == id).unwrap().clone();
+        let (outer_id, inner_id) = (place(&app, LIVE).id, place(&app, &id_c(1)).id);
+        // both orders of the two tasks have to work: this is the one where the outer one goes first
+        if outer_id > inner_id {
+            continue;
+        }
+        let ts = "2026-12-07T10:00:00Z";
+        for (id, cwd) in [(CX, app.repo.path(&inner)), (CX2, app.repo.path("wt/una"))] {
+            app.repo.codex(id, &[meta(id, ts, &cwd, json!({})), context(ts, "m"), used(ts, 5)]);
+        }
+        app.search();
+        let legs = |id: &str| app.places[id].legs.iter().map(|leg| leg.session_id.clone()).collect::<Vec<_>>();
+        assert_eq!(legs(&inner_id), [codex_id(CX), id_c(1)]);
+        assert_eq!(legs(&outer_id), [codex_id(CX2), LIVE.to_string()]);
+        return;
+    }
+    panic!("no order found");
+}
+
+#[test]
+fn launched_agents_take_none_of_the_32_places() {
+    let mut app = App::new();
+    let mut all = Vec::new();
+    for n in 0..33 {
+        launched(&app, &id_x(n), &mark(n as u8), 0);
+        all.extend(claims(&mark(n as u8)).iter().cloned());
+    }
+    app.repo.old_claude(OLD, "2026-12-06T10:00:00Z", "2026-12-06T10:30:00Z", "m");
+    let trace = Trace { turns: Some(turns(at("2026-12-08T11:00:00Z"), at("2026-12-08T11:30:00Z"), "m")), launches: Arc::new(all), ..Trace::default() };
+    app.sessions.traces.insert(LIVE.into(), trace);
+    app.start();
+    app.search();
+    assert_eq!((app.ids(), app.task().more_legs), (vec![OLD, LIVE], 0));
+}
+
+#[test]
+fn an_hour_past_the_last_change_of_its_file_revives_nothing() {
+    let mut app = App::new();
+    let changed = "2026-12-07T15:30:00Z";
+    for (id, cut) in [(OLD, Some("2026-12-07T16:00:00Z")), (id_c(1).as_str(), None)] {
+        let path = app.repo.old_claude(id, "2026-12-07T15:00:00Z", "2026-12-08T11:45:00Z", "m");
+        touch(&path, at(changed));
+        if let Some(cut) = cut {
+            app.dismissals.insert(id, at(cut), at(changed));
+        }
+    }
+    app.start();
+    app.search();
+    assert_eq!(app.ids(), [id_c(1).as_str(), LIVE]);
+    assert_eq!(app.leg(&id_c(1)).ended_at, Some(at(changed)));
 }
