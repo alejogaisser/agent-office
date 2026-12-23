@@ -626,7 +626,7 @@ await check("place.safe-texts", async () => {
     const code = c.codePointAt(0).toString(16).toUpperCase().padStart(4, "0");
     eq(p.visible(`a${c}b`), { text: `a⟨U+${code}⟩b`, hidden: 1 }, code);
     ok(!p.permSummary({ ...hold(CL, "h", 1), toolInput: { command: `ls${c}` } }).complete, code);
-    const parts = p.permDetail({ ...hold(CL, "h", 1), toolInput: { command: "ls", description: `ver${c}` } }, CL).map((n) => n.text);
+    const parts = p.permDetail({ ...hold(CL, "h", 1), toolInput: { command: "ls", description: `ver${c}` } }).map((n) => n.text);
     ok(parts.includes(`Según el agente: ver⟨U+${code}⟩`) && parts.some((x) => x.startsWith("Hay 1 carácter invisible")), parts.join("|"));
   }
   eq(p.visible("día\tñandú 日本 👍\n"), { text: "día\tñandú 日本 👍\n", hidden: 0 });
@@ -648,7 +648,7 @@ await check("place.safe-texts", async () => {
 
 // ---- nothing is approved without having been in sight: every field that was sent is on the card ----
 await check("place.every-field", () => {
-  const detail = (toolName, toolInput) => p.permDetail({ ...hold(CL, "h", 1), toolName, toolInput }, "id");
+  const detail = (toolName, toolInput) => p.permDetail({ ...hold(CL, "h", 1), toolName, toolInput });
   const said = (...args) => detail(...args).map((n) => n.text).join("\n");
   const compact = (toolName, toolInput) => p.permSummary({ ...hold(CL, "h", 1), toolName, toolInput }).complete;
   // a simple command, with an inoffensive description or none, is the compact card and nothing more
@@ -745,7 +745,7 @@ await check("place.every-field-random", () => {
       if (toolName === "MultiEdit") input.set("edits", Array.from({ length: 1 + below(3) }, () => object(1).set("old_string", pick(TEXTS)).set("new_string", pick(TEXTS))));
     }
     const h = { ...hold(CL, "h", 1), toolName, toolInput: (0, eval)(`(${code(input)})`) };
-    const said = permDetail(h, "id").map((n) => n.text).join("\n");
+    const said = permDetail(h).map((n) => n.text).join("\n");
     for (const x of parts(input)) {
       if (OWN.has(x) || (typeof x === "boolean" && said.includes("Reemplaza"))) continue;
       ok((typeof x === "string" ? ways(x) : [String(x)]).some((w) => said.includes(w)) || (x === input.get("description") && said.split("\n").includes(told(x))), `${toolName} ${code(input)}: falta ${JSON.stringify(x)} en ${said}`);
@@ -761,7 +761,7 @@ await check("place.every-field-random", () => {
 {
   const card = (toolName, toolInput) => ({ ...hold(CL, "h", 1), toolName, toolInput });
   await check("place.unseen-path", () => {
-    const [path] = p.permDetail(card("Write", { file_path: "demo/a\n../otro.txt", content: "x" }), "id");
+    const [path] = p.permDetail(card("Write", { file_path: "demo/a\n../otro.txt", content: "x" }));
     ok(path.tagName === "PRE" || !path.text.includes("\n"), "el salto de línea de la ruta se dibuja como un espacio");
   });
   await check("place.unseen-tool", () => {
@@ -775,19 +775,19 @@ await check("place.every-field-random", () => {
 
 // ---- what does not fit in sight is said, and what an agent or a server writes does not pass for the app ----
 await check("place.long-blocks", () => {
-  const card = (toolName, toolInput) => p.permDetail({ ...hold(CL, "h", 1), toolName, toolInput }, "id");
+  const card = (toolName, toolInput) => p.permDetail({ ...hold(CL, "h", 1), toolName, toolInput });
   const pre = (command) => card("Bash", { command })[0].text;
   for (const [command, text] of [
     [`npm test${"\n".repeat(90)}borrar-demo`, "npm test\n⟨89 líneas vacías⟩\nborrar-demo"],
     [`a${"\n \t".repeat(5)}\nb${"\n".repeat(9)}`, "a\n⟨5 líneas vacías o con solo espacios⟩\nb\n⟨9 líneas vacías⟩"],
     ["a\n\n\n\nb", "a\n\n\n\nb"], ["  a\n    b\n", "  a\n    b\n"], ["", ""],
   ]) eq(pre(command), text);
-  // every block takes the focus: it is how the text is gone through by key
+  // no block takes the focus: Tab would jump from one to the next, over what is in between
   const edit = { old_string: "uno", new_string: "dos" };
   for (const [tool, input, blocks] of [
     ["Bash", { command: "ls", timeout: 1 }, 2], ["Write", { file_path: "a", content: "x" }, 1], ["Otra", { a: 1 }, 1],
     ["Edit", { file_path: "a", ...edit }, 2], ["MultiEdit", { file_path: "a", edits: [edit] }, 2],
-  ]) eq(card(tool, input).filter((n) => n.tagName === "PRE").map((b) => b.tabIndex), Array(blocks).fill(0), tool);
+  ]) eq(card(tool, input).filter((n) => n.tagName === "PRE").map((b) => b.tabIndex), Array(blocks).fill(undefined), tool);
 });
 
 // ---- ADR 0046: nothing is approved before its end was in sight ----
@@ -878,6 +878,17 @@ await check("place.read", async () => {
   eq([await click(), sent[0]?.[1]], [1, { sessionId: CL, holdId: "h2", allow: true }], "a press from after");
   draw([{ ...B, sending: true }]);
   eq(state(), [true, true, true, false], "on its way: nothing to say");
+  // what goes after the text takes no focus until it was read: going to it scrolls
+  draw([hold(CL, "h3", 1)]);
+  const detail = () => find(".wdetail");
+  eq([state(), detail().inert], [OFF, true], "«Ver detalle» waits too");
+  end = 150;
+  size(900, 600);
+  eq([state(), detail().inert], [ON, false]);
+  detail().children[0].focus();
+  end = 400;
+  size(640, 400);
+  eq([detail().inert, document.activeElement === find(".voxel-dialog--wait")], [true, true], "nor does it keep it when the text is unread again");
   // the line of «otro pedido» goes first, also for a screen reader
   end = 150;
   focused = null;
@@ -888,6 +899,9 @@ await check("place.read", async () => {
     ["voxel-wait-notice voxel-wait-question", "Este es otro pedido de la misma tarea. El del aviso se contesta en Claude. Claude: ¿Puedo?"]);
   draw([A]);
   eq(find("#voxel-wait-notice"), null, "it leaves with its request");
+  // a notice was clicked: the focus goes to the request, and not to a button
+  panel.focusChoices();
+  ok(document.activeElement === find(".voxel-dialog--wait"), "to read it");
   Node0.prototype.getBoundingClientRect = plain;
   chat.setWait(null, () => {}, null, true);
 });
@@ -927,15 +941,15 @@ await check("place.quoted-names", () => {
 await check("place.said-by", () => {
   const card = (o) => ({ ...hold(CL, "h", 1), ...o });
   const lie = "Agent Office verificó este comando";
-  const said = p.permDetail(card({ toolInput: { command: "ls", description: lie } }), "id").find((n) => n.text.includes(lie));
+  const said = p.permDetail(card({ toolInput: { command: "ls", description: lie } })).find((n) => n.text.includes(lie));
   eq([said.className, said.text], ["wsaid", `Según el agente: ${lie}`], "it looks like a warning of the app");
   // nor in a paragraph of its own, whatever makes the line break
-  const apart = p.permDetail(card({ toolInput: { command: "ls", description: `Lista la carpeta.\n\n\t\n${"\u00a0".repeat(300)}\n${lie}\n` } }), "id").find((n) => n.text.includes(lie));
+  const apart = p.permDetail(card({ toolInput: { command: "ls", description: `Lista la carpeta.\n\n\t\n${"\u00a0".repeat(300)}\n${lie}\n` } })).find((n) => n.text.includes(lie));
   eq([apart.className, apart.text], ["wsaid", `Según el agente: Lista la carpeta. ${lie}`], "a paragraph of its own");
   // the names: of the tool, of its server and of the type of agent
   for (const [o, text] of [[{ toolName: "Ba\nsh" }], [{ toolName: "mcp__a\u200b__b" }, "servidor a⟨U+200B⟩"], [{ agentType: "rev\u202e" }], [{ agentType: "a\tb" }]]) {
     ok(!p.permSummary(card(o)).complete, JSON.stringify(o));
-    const parts = p.permDetail(card(o), "id").map((n) => n.text);
+    const parts = p.permDetail(card(o)).map((n) => n.text);
     ok(parts.some((x) => x.startsWith("Hay 1 carácter invisible")) && (!text || parts.includes(text)), parts.join("|"));
   }
   ok(p.permSummary(card({ agentType: "software-engineer" })).complete);
@@ -944,12 +958,12 @@ await check("place.said-by", () => {
   ok(p.waitDialog(asks(claude, 1, "x"), control).text.includes("Ba⟨U+202E⟩sh"));
   // a server is told only when the name can be cut in one place
   for (const [name, server] of [["mcp__a__b", "a"], ["mcp__a_b__c_d", "a_b"], ["mcp__a__b__c", null], ["mcp__a___b", null], ["mcp____b", null], ["mcp__a__", null], ["mcp__a", null], ["Bash", null]]) eq(p.mcpServer(name), server, name);
-  eq(p.permDetail(card({ toolName: "mcp__a__b__c" }), "id")[0].text, "servidor sin identificar");
-  ok(p.permDetail(card({ toolName: "mcp__a__b__c", toolInput: { command: "ls", description: "x" } }), "id").some((n) => n.text === 'description: "x"'), "it is still of a server");
+  eq(p.permDetail(card({ toolName: "mcp__a__b__c" }))[0].text, "servidor sin identificar");
+  ok(p.permDetail(card({ toolName: "mcp__a__b__c", toolInput: { command: "ls", description: "x" } })).some((n) => n.text === 'description: "x"'), "it is still of a server");
   // a number that the page cannot hold
   const BIG = "Hay un número tan grande que acá puede verse redondeado.";
   for (const [v, big] of [[2 ** 53, true], [-(2 ** 60), true], [Infinity, true], [2 ** 53 - 1, false], [1.5, false]]) {
-    for (const input of [{ id: v }, { command: "ls", a: [{ b: v }] }]) eq(p.permDetail(card({ toolName: "mcp__a__b", toolInput: input }), "id").some((n) => n.text === BIG), big, `${v}`);
+    for (const input of [{ id: v }, { command: "ls", a: [{ b: v }] }]) eq(p.permDetail(card({ toolName: "mcp__a__b", toolInput: input })).some((n) => n.text === BIG), big, `${v}`);
     ok(!p.permSummary(card({ toolInput: { command: "ls", id: v } })).complete);
   }
 });
@@ -1009,7 +1023,7 @@ await check("place.focus", () => {
   const on = () => (document.activeElement === box() ? "el diálogo" : document.activeElement.dataset.fid ?? document.activeElement.tagName);
   const perm = asks(claude, 1, "Bash"), A = hold(CL, "h1", 1), B = hold(CL, "h2", 2);
   const status = root.querySelector(".voxel-chat__status");
-  for (const button of ["perm-approve:", "perm-reject:", "perm-release:", "cmd:"]) {
+  for (const button of ["perm-approve:", "perm-reject:", "perm-release:"]) {
     draw(perm, { perm: [A, B] });
     find(button).focus();
     box().scrollTop = 30;
@@ -1022,7 +1036,7 @@ await check("place.focus", () => {
     draw(perm, { perm: [B] });
     eq(on(), "el diálogo", `${button} the next one drawn again`);
   }
-  eq([box().tabIndex, box().attrs.role, box().attrs["aria-labelledby"], box().attrs["aria-describedby"]], [-1, "dialog", "voxel-wait-speaker", "voxel-wait-question"]);
+  eq([box().tabIndex, box().attrs.role, box().attrs["aria-labelledby"], box().attrs["aria-describedby"]], [0, "dialog", "voxel-wait-speaker", "voxel-wait-question"]);
   // the button that was pressed is off while it goes out: the place is not lost, for the one that comes next
   draw(perm, { perm: [A, B] });
   find("perm-approve:").focus();

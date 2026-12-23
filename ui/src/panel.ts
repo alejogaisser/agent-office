@@ -138,9 +138,9 @@ export class Panel {
     return withHeldPerms(this.store.waitingForUser(), this.store.sessions.values(), this.control.status);
   }
 
-  /** Puts focus on the first control of the dialog's options (a notification was clicked). */
+  /** A notification was clicked: the focus goes to the permission, to read it, or to the first control of a question. */
   focusChoices(): void {
-    const first = this.choicesHost?.querySelector<HTMLElement>("button, [data-fid], input, select, textarea");
+    const first = this.dialog?.dataset.kind === "permission" ? this.dialog : this.choicesHost?.querySelector<HTMLElement>("button, [data-fid], input, select, textarea");
     first?.focus({ preventScroll: true }); // going to a control further down is not reading what comes before it
   }
 
@@ -198,7 +198,7 @@ export class Panel {
     const foot = host.querySelector<HTMLElement>(".wfoot");
     if (dialog && foot) scrollFrom(foot, dialog);
     this.fitHints();
-    if (focusId) host.querySelector<HTMLElement>(`[data-fid="${CSS.escape(focusId)}"]`)?.focus();
+    if (focusId) host.querySelector<HTMLElement>(`[data-fid="${CSS.escape(focusId)}"]`)?.focus({ preventScroll: true });
   }
 
   /** They were drawn or scrolled, or the window has another size: whether the end of a permission is in sight (ADR 0046). */
@@ -318,9 +318,8 @@ export class Panel {
     intro.append(el("strong", undefined, visible(d.tool, true).text), ":");
     const text = d.command ?? d.target ?? "";
     const pre = el("pre", "wcmd", text);
-    pre.tabIndex = 0;
+    pre.setAttribute("role", "group");
     pre.setAttribute("aria-label", "Comando completo");
-    pre.dataset.fid = `cmd:${s.id}`;
     body.append(intro, pre);
     if (d.truncated) {
       const what = d.tool === "Bash" || d.tool === "PowerShell" ? "el comando" : "el detalle";

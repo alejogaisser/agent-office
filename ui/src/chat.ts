@@ -225,7 +225,8 @@ export const createChat: CreateChat = (root) => {
         box.classList.add("voxel-dialog--wait");
         box.dataset.kind = dialog.kind;
         box.setAttribute("role", "dialog");
-        box.tabIndex = -1;
+        // a permission is read in the dialog, its one stop before the buttons: Tab never scrolls what is to be read (ADR 0046)
+        box.tabIndex = dialog.kind === "permission" ? 0 : -1;
         box.setAttribute("aria-labelledby", name.id);
         box.setAttribute("aria-describedby", dialog.notice ? `voxel-wait-notice ${question.id}` : question.id);
         waiting = box;

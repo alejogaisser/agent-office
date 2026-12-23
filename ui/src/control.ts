@@ -341,7 +341,8 @@ export class ControlUi {
 
   /**
    * ADR 0046: with the permission of `root` on the page, whether it was in sight to its end; until then «Aprobar» is off,
-   * and says why. What goes after its text (the countdown and «Ver detalle») does not count.
+   * and says why. What goes after its text (the countdown and «Ver detalle») does not count, and takes no focus until then:
+   * Tab would scroll down to it, and a scroll made by the focus is not reading.
    */
   syncRead(root: ParentNode): void {
     const foot = root.querySelector<HTMLElement>(".wfoot");
@@ -370,9 +371,12 @@ export class ControlUi {
     hint.hidden = read || sending;
     fitFoot(dialog, foot);
     const off = !read || sending;
+    const detail = card.querySelector<HTMLElement>(".wdetail");
     // a button that is off drops the focus: in the dialog, the keys go on with the text
-    if (off && !approve.disabled && document.activeElement === approve) dialog.focus({ preventScroll: true });
+    const active = document.activeElement;
+    if ((off && !approve.disabled && active === approve) || (!read && active && detail?.contains(active))) dialog.focus({ preventScroll: true });
     approve.disabled = off;
+    if (detail) detail.inert = !read;
   }
 
   private permCard(s: SessionView, h: ControlPermHold, compact: boolean): HTMLElement {
@@ -391,7 +395,7 @@ export class ControlUi {
       const who = this.who(s, h);
       box.append(el("p", known ? "wagent wintro" : "wagent", who === SOMEBODY || !h.agentId ? `Lo pide ${who}.` : `Lo pide ${who} (subagente).`));
     }
-    box.append(...permDetail(h, `${s.id}:${h.holdId}`));
+    box.append(...permDetail(h));
     const more = (this.status?.permHolds ?? []).filter((x) => x.sessionId === s.id).length - 1;
     if (more > 0) {
       box.append(
