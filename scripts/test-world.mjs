@@ -783,9 +783,12 @@ try {
     const half = unreadAgent("t1", { countedTenths: 20_000, model: "claude-opus-5-5", startedAt: NOW - 300 * MIN, lastActivityAt: NOW - 10 * MIN });
     const want = `empezó ${hhmmOf(NOW - 300 * MIN)} | al menos 2k tokens\nopus-5-5`;
     eq(sign([half]), want);
-    eq(sign([half], [short(1, 290 * MIN, 20_000)]), want);
-    const s = session([half], { roleTotals: [short(1, 290 * MIN, 20_000)] });
-    eq(said(islandCard(s, `role:${ROLES.tester.key}`, NOW)), want);
+    // the core adds up only the time that it read
+    const known = "al menos 8 m | al menos 2k tokens\nopus-5-5";
+    eq(sign([half], [short(1, 8 * MIN, 20_000)]), known);
+    eq(sign([half], [short(1, 0, 20_000)]), want);
+    const s = session([half], { roleTotals: [short(1, 8 * MIN, 20_000)] });
+    eq(said(islandCard(s, `role:${ROLES.tester.key}`, NOW)), known);
     const main = agent("main", "main", { activity: "sleeping", countedTenths: 20_000, tokens: { partial: true }, startedAt: NOW - 300 * MIN });
     const idle = session([], { agents: [main] });
     eq(said(worldModel(idle, NOW).main), `empezó ${hhmmOf(NOW - 300 * MIN)} | al menos 2k tokens`);
@@ -802,13 +805,17 @@ try {
     // the time of the role is that of the ones read whole, without the span of the other
     const want = "al menos 17 m | al menos 12k tokens\nopus-5-5";
     eq(sign([full, half]), want);
-    eq(sign([full, half], [short(2, 307 * MIN, 120_000)]), want);
-    eq(sign([full, half], [short(6, 307 * MIN, 120_000)]), want, "with archived ones");
+    // 17 of the whole one and 8 that were read of the other
+    const total = "al menos 25 m | al menos 12k tokens\nopus-5-5";
+    eq(sign([full, half], [short(2, 25 * MIN, 120_000)]), total);
+    eq(sign([full, half], [short(6, 25 * MIN, 120_000)]), total, "with archived ones");
+    // one read in part that waits is not in the total: its span may hold pauses
+    eq(sign([full, { ...half, activity: "waiting" }], [short(2, 17 * MIN, 120_000)]), want);
     // only read in part, and more that left the list
-    eq(sign([half], [short(4, 290 * MIN, 20_000)]), `empezó ${hhmmOf(NOW - 300 * MIN)} | al menos 2k tokens\nopus-5-5`);
+    eq(sign([half], [short(4, 0, 20_000)]), `empezó ${hhmmOf(NOW - 300 * MIN)} | al menos 2k tokens\nopus-5-5`);
     // one at work beside it: what is at work counts as always
     const busy = read("t3", { activity: "running", countedTenths: 0, startedAt: NOW - 4 * MIN, lastActivityAt: NOW });
-    eq(sign([busy, half], [short(2, 290 * MIN, 20_000)]), "al menos 4 m | al menos 2k tokens\nopus-5-5");
+    eq(sign([busy, half], [short(2, 8 * MIN, 20_000)]), "al menos 12 m | al menos 2k tokens\nopus-5-5");
   });
 
   // «sin leer» only when nothing was read: with tokens, the time that was read goes with them

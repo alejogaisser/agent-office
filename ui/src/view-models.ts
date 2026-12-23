@@ -478,8 +478,8 @@ function roleIsland(s: SessionView, key: string, group: AgentView[], rt: RoleTot
   const part = group.filter((a) => readInPart(s, a));
   // some of its agents were not read whole, or may not have been (the ones that left the list): the sums fall short
   const short = lost.length > 0 || part.length > 0 || (informs(s, "tokens") && rt?.tokensPartial === true && rt.calls > group.length);
-  // the spans of the ones read in part may hold pauses: they are no time of work
-  const spans = part.reduce((acc, a) => acc + Math.max(0, (a.activity === "done" ? a.lastActivityAt : now) - a.startedAt), 0);
+  // the spans of the ones read in part may hold pauses: they are no time of work. The core's total has only what it read
+  const spans = part.filter((a) => !rt || a.activity !== "done").reduce((acc, a) => acc + Math.max(0, (a.activity === "done" ? a.lastActivityAt : now) - a.startedAt), 0);
   const worked = Math.max(0, doneWorked + open - spans);
   let timeText = clock(worked);
   let tokensText = tokensOf(s, tenths);
