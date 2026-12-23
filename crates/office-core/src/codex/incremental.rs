@@ -516,7 +516,7 @@ impl Readers for IncrementalReader {
         if thread.history_partial {
             turns.set_partial();
         }
-        Trace { turns: Some(turns), branch: thread.identity.branch.clone(), blocked: false }
+        Trace { turns: Some(turns), branch: thread.identity.branch.clone(), blocked: false, seen: None }
     }
 }
 

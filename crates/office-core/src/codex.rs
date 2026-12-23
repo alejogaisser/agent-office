@@ -661,18 +661,20 @@ impl Thread {
                 self.turn = Some(turn.clone());
                 self.work_started = Some(at);
                 self.finished = None;
+                // the previous one is over even if nothing said so
+                self.turns.end();
                 self.turns.ask(at);
                 self.pending.clear();
                 self.pending_by_id.clear();
                 self.set_activity(Activity::Thinking, None, at);
             }
-            Event::End { turn, finished } if self.is_turn(Some(turn), at) => {
+            Event::End { turn, finished, answered } if self.is_turn(Some(turn), at) => {
                 self.turn = None;
                 self.pending.clear();
                 self.pending_by_id.clear();
                 self.last_ended = Some(at);
                 self.finished = finished.then_some(at);
-                if *finished {
+                if *answered {
                     self.answered(at);
                 }
                 self.turns.end();
@@ -728,14 +730,20 @@ impl Thread {
                 } else {
                     &mut self.legacy
                 };
+                let before = ledger.total.map(|total| total.output);
                 let update = ledger.update(*total, *invalid_total);
+                let output = ledger.total.map(|total| total.output);
                 if matches!(update, UsageUpdate::Invalid) {
                     return;
                 }
                 if let (true, Some(name)) = (*typed, model) {
                     self.set_model(name, at);
                 }
-                if self.is_turn(None, at) {
+                // Codex repeats its counters without having asked a model. Without earlier ones to compare, they count
+                // only from the start of the thread.
+                let from_start = !self.history_partial && !self.identity.needs_attribution;
+                let before = before.or(from_start.then_some(0));
+                if self.is_turn(None, at) && before.is_some_and(|before| output > Some(before)) {
                     self.answered(at);
                 }
                 if let Some(value) = context {

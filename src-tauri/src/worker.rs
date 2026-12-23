@@ -95,7 +95,7 @@ fn dismiss_task(
     now: i64,
 ) -> (DismissResult, Option<Delta>) {
     let Some(sessions) = book.sessions_of(place) else { return (DismissResult::NotFound, None) };
-    let live = || sessions.iter().filter(|(_, live)| *live).map(|(id, _)| id.as_str());
+    let live = || sessions.iter().filter(|(_, left)| left.is_none()).map(|(id, _)| id.as_str());
     let answer = |id: &str| match office_core::tool::split_session_id(id) {
         Some(_) => sources.can_dismiss(id),
         None => office.can_dismiss(id, now),
@@ -103,7 +103,8 @@ fn dismiss_task(
     if let Some(refusal) = live().map(answer).find(|answer| *answer != DismissResult::Dismissed) {
         return (refusal, None);
     }
-    // Nothing runs between the check and this: the readers live in this thread.
+    // Nothing runs between the check and this: the readers live in this thread. The file is written once, at the end.
+    office.config_and_dismissals().1.hold();
     let mut all = Delta::default();
     for id in live() {
         let Some(mut delta) = dismiss(office, sources, id, now).1 else { continue };
@@ -118,22 +119,23 @@ fn dismiss_task(
         all.story.append(&mut delta.story);
     }
     let dismissals = office.config_and_dismissals().1;
-    for (id, _) in sessions.iter().filter(|(_, live)| !live) {
-        // closed: whatever it had is older than now
-        dismissals.insert(id, now, now);
+    for (id, left) in &sessions {
+        // up to its last sign: it may be working again and nobody read it yet
+        if let Some(left) = left {
+            dismissals.insert(id, now, *left);
+        }
     }
     if office_core::place::is_task_id(place) {
         dismissals.insert(place, now, now);
     }
+    dismissals.release();
     (DismissResult::Dismissed, placed(book, office, sources, Some(all), now))
 }
 
 /// A closed copy is known only to the book: hiding it is writing it down and taking it off the task.
 fn dismiss_copy(office: &mut Office, sources: &host::Sources, book: &mut Book, id: &str, now: i64) -> Option<Delta> {
-    if !book.is_copy(id) {
-        return None;
-    }
-    office.config_and_dismissals().1.insert(id, now, now);
+    let left = book.copy_left_at(id)?;
+    office.config_and_dismissals().1.insert(id, now, left);
     let gone = Delta { sessions_removed: vec![id.to_owned()], ..Delta::default() };
     placed(book, office, sources, Some(gone), now)
 }

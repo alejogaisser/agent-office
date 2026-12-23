@@ -2,7 +2,7 @@
 use super::limits::{self, CodexLimits, RawLimits};
 use crate::line::parse_ts;
 use crate::model::{Activity, RoleInfo, Tokens};
-use crate::place::Folder;
+use crate::place::{clean_branch, Folder};
 use crate::tool::{clean_model, clean_model_via};
 use serde::de::{value::MapAccessDeserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
@@ -44,6 +44,15 @@ trait Loose: Sized {
 impl Loose for String {
     fn text(value: &str) -> Option<Self> {
         Some(value.to_owned())
+    }
+}
+
+/// A text that is there. What it says is not read.
+struct Said;
+
+impl Loose for Said {
+    fn text(value: &str) -> Option<Self> {
+        (!value.is_empty()).then_some(Self)
     }
 }
 
@@ -367,6 +376,8 @@ struct EventFields {
     kind: EventKind,
     thread_id: Option<String>,
     turn_id: Option<String>,
+    #[serde(default, deserialize_with = "loose")]
+    last_agent_message: Option<Said>,
 }
 
 #[derive(Deserialize)]
@@ -433,7 +444,7 @@ pub(super) struct Identity {
     pub project: Option<String>,
     /// The working folder itself, only to find its task. `Folder` cannot be shown nor sent.
     pub folder: Option<Folder>,
-    /// The branch when the session began, as it came.
+    /// The branch when the session began, already checked.
     pub branch: Option<String>,
     /// Who serves the model, as the header says.
     pub model_via: Option<String>,
@@ -459,6 +470,8 @@ pub(super) enum Event {
     End {
         turn: String,
         finished: bool,
+        /// It brings the last message of the model.
+        answered: bool,
     },
     Call {
         id: String,
@@ -647,7 +660,7 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Option<Record>, ()> {
                 task,
                 project: extras.cwd.as_deref().and_then(super::project::project_leaf),
                 folder: extras.cwd.as_deref().and_then(Folder::new),
-                branch: extras.git.and_then(|git| git.branch),
+                branch: extras.git.and_then(|git| git.branch).as_deref().and_then(clean_branch),
                 model_via: extras.model_provider.as_deref().and_then(clean_model_via),
             }))
         }
@@ -668,6 +681,7 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Option<Record>, ()> {
                 EventKind::TaskComplete | EventKind::TurnAborted => turn.map(|turn| Event::End {
                     turn,
                     finished: matches!(fields.kind, EventKind::TaskComplete),
+                    answered: fields.last_agent_message.is_some(),
                 }),
                 EventKind::TokenCount => {
                     let usage: UsageEvent = payload(bytes)?;

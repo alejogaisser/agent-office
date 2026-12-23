@@ -22,7 +22,7 @@ const MAX_PATH: usize = 4096;
 const MAX_GIT_FILE: usize = 1024;
 const MAX_NAME: usize = 80;
 const MAX_BRANCH: usize = 100;
-/// Turns kept per session.
+/// Turns kept per session. Past it the oldest ones join, so a long session keeps its legs and loses only detail.
 const MAX_TURNS: usize = 256;
 /// Without signs for this long, a session does not keep the task from another one that works.
 const QUIET_MS: i64 = 10 * 60_000;
@@ -167,8 +167,21 @@ impl Route {
 
     /// The folder of a user, whose name is never shown nor counts as a project.
     fn is_home(&self, home: Option<&Route>) -> bool {
-        let of_users = matches!(self.parts.as_slice(), [users, _] if ["users", "home"].iter().any(|n| users.eq_ignore_ascii_case(n)));
-        of_users || home.is_some_and(|home| home.key() == self.key())
+        let is = |part: &str, name: &str| part.eq_ignore_ascii_case(name);
+        let letter = |part: &str| part.len() == 1 && part.as_bytes()[0].is_ascii_alphabetic();
+        let on_drive = starts_with_drive(&self.root);
+        // a drive of Windows as WSL (`/mnt/c`), Cygwin (`/cygdrive/c`) and Git Bash (`/c`) name it
+        let (drive, parts) = match self.parts.as_slice() {
+            [mount, drive, rest @ ..] if !on_drive && (is(mount, "mnt") || is(mount, "cygdrive")) && letter(drive) => (true, rest),
+            [drive, rest @ ..] if !on_drive && letter(drive) => (true, rest),
+            all => (on_drive, all),
+        };
+        // `home` is only a folder of users where Unix paths come from: in Windows `C:\home` is any folder
+        let of_users = |part: &str| is(part, "users") || (!drive && is(part, "home"));
+        let shared = self.root.rsplit('\\').next().is_some_and(|share| !on_drive && of_users(share));
+        matches!(parts, [users, _] if of_users(users))
+            || (shared && self.parts.len() == 1)
+            || home.is_some_and(|home| home.key() == self.key())
     }
 }
 
@@ -211,7 +224,8 @@ fn folder_name(raw: &str) -> Option<String> {
     (!name.is_empty()).then(|| name.to_owned())
 }
 
-fn clean_branch(raw: &str) -> Option<String> {
+/// Up to 100 characters that can be seen. `HEAD` is no branch.
+pub(crate) fn clean_branch(raw: &str) -> Option<String> {
     let ok = !raw.is_empty()
         && raw != "HEAD"
         && raw.chars().count() <= MAX_BRANCH
@@ -343,7 +357,7 @@ fn locate(folder: &Folder, disk: &dyn Disk, home: Option<&Route>) -> Spot {
                 let Some(target) = disk.head(&git, MAX_GIT_FILE).and_then(|bytes| git_dir(&bytes, &here)) else {
                     return nowhere;
                 };
-                return match common_of_worktree(&target) {
+                return match common_of_worktree(&target, &here) {
                     Some(common) => Spot {
                         task: Some((hashed(TASK_PREFIX, &here), here.parts.last().and_then(|name| folder_name(name)))),
                         project: project_of(&common, home),
@@ -364,10 +378,17 @@ fn git_dir(bytes: &[u8], here: &Route) -> Option<Route> {
     here.resolve(target).filter(|route| (1..=MAX_DEPTH).contains(&route.parts.len()))
 }
 
-/// `<common>/worktrees/<name>` is a linked worktree. A submodule in a folder called `worktrees` is not.
-fn common_of_worktree(target: &Route) -> Option<Route> {
+/// `<common>/worktrees/<name>` is a linked worktree. The data of a submodule, `…/modules/<its path>`, can end the same
+/// way when it is in a folder called `worktrees`: then `here` ends in that path too.
+fn common_of_worktree(target: &Route, here: &Route) -> Option<Route> {
     let depth = target.parts.len().checked_sub(2).filter(|depth| *depth > 0)?;
-    let submodule = matches!(&target.parts[..depth], [.., git, modules] if git == ".git" && modules == "modules");
+    let submodule = target.parts[..depth].iter().rposition(|part| part == "modules").is_some_and(|modules| {
+        let path = &target.parts[modules + 1..];
+        // with nothing in between there is no repository that `worktrees` could belong to
+        path.len() == 2
+            || here.parts.len() >= path.len()
+                && here.parts[here.parts.len() - path.len()..].iter().zip(path).all(|(a, b)| a.eq_ignore_ascii_case(b))
+    });
     (target.parts[depth].eq_ignore_ascii_case("worktrees") && !submodule).then(|| target.at(depth))
 }
 
@@ -404,7 +425,7 @@ struct Turn {
     started: i64,
     last: i64,
     model: Option<Arc<str>>,
-    /// It arrived before the previous one ended: for who has the task, both are the same work.
+    /// It arrived before the previous one ended: both are the same work, whatever another session does meanwhile.
     joined: bool,
 }
 
@@ -412,26 +433,47 @@ struct Turn {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Turns {
     list: Vec<Turn>,
-    /// A request nobody answered yet. `/model` stays here and never counts.
+    /// Something arrived at rest and nobody answered it yet. `/model` stays here and never counts.
+    unanswered: bool,
+    /// When the request that the next answer belongs to arrived.
     asked: Option<i64>,
+    /// The last sign of the session, whatever it was.
+    seen: i64,
+    /// A model answered and the turn did not end.
     open: bool,
     partial: bool,
 }
 
 impl Turns {
+    /// A request. In the middle of a turn it is part of that work, unless the session was quiet for so long that it
+    /// was surely cut: then it begins again, and does not go back to the hour of the turn that was cut.
     pub fn ask(&mut self, at: i64) {
-        self.asked = Some(at);
+        if self.open && at - self.seen < QUIET_MS {
+            self.asked.get_or_insert(at);
+        } else {
+            self.open = false;
+            self.unanswered = true;
+            self.asked = Some(at);
+        }
+        self.seen = self.seen.max(at);
+    }
+
+    /// A line the tool adds by itself for the model: it is not a request of its own.
+    pub fn note(&mut self, at: i64) {
+        self.seen = self.seen.max(at);
+        self.unanswered |= !self.open;
     }
 
     /// The model answered. `model` comes through `tool::clean_model`.
     pub fn answer(&mut self, at: i64, model: Option<&str>) {
+        let asked = self.asked.take();
+        self.unanswered = false;
+        self.seen = self.seen.max(at);
+        let joined = std::mem::replace(&mut self.open, true);
         let last = self.list.last_mut();
         let floor = last.as_ref().map_or(i64::MIN, |turn| turn.started);
-        let asked = self.asked.take();
-        let joined = last.is_some() && (self.open || asked.is_none());
-        self.open = true;
         match last {
-            Some(turn) if asked.is_none() && turn.model.as_deref() == model => turn.last = turn.last.max(at),
+            Some(turn) if joined && asked.is_none() && turn.model.as_deref() == model => turn.last = turn.last.max(at),
             _ => {
                 let started = asked.unwrap_or(at).max(floor);
                 self.list.push(Turn { started, last: at.max(started), model: model.map(Arc::from), joined });
@@ -442,14 +484,29 @@ impl Turns {
 
     /// Any other sign of the session.
     pub fn touch(&mut self, at: i64) {
-        if let (None, Some(turn)) = (self.asked, self.list.last_mut()) {
+        self.seen = self.seen.max(at);
+        if let (false, None, Some(turn)) = (self.unanswered, self.asked, self.list.last_mut()) {
             turn.last = turn.last.max(at);
         }
     }
 
     pub fn end(&mut self) {
         self.asked = None;
+        self.unanswered = false;
         self.open = false;
+    }
+
+    /// The turn was cut before its end, by a limit or an error. What comes next is another turn.
+    pub fn cut(&mut self) {
+        self.asked = None;
+        self.open = false;
+    }
+
+    /// The user cut the turn: the session is at rest until a model answers again.
+    pub fn interrupt(&mut self, at: i64) {
+        self.touch(at);
+        self.end();
+        self.unanswered = true;
     }
 
     /// The start of the session was not read.
@@ -484,12 +541,11 @@ struct Leg {
 }
 
 /// The way of a task. A turn extends the last leg of its session, unless the model changed or another session began a
-/// turn while this one was quiet. Turns before `cut` do not count.
-fn legs(all: &[Turns], cut: i64) -> Vec<Leg> {
+/// turn while this one was at rest.
+fn legs(all: &[Turns]) -> Vec<Leg> {
     let mut order: Vec<(i64, usize, usize)> = Vec::new();
     for (who, turns) in all.iter().enumerate() {
-        let counted = turns.list.iter().enumerate().filter(|(_, turn)| turn.started >= cut);
-        order.extend(counted.map(|(index, turn)| (turn.started, who, index)));
+        order.extend(turns.list.iter().enumerate().map(|(index, turn)| (turn.started, who, index)));
     }
     order.sort_unstable();
     let mut out: Vec<Leg> = Vec::new();
@@ -499,7 +555,8 @@ fn legs(all: &[Turns], cut: i64) -> Vec<Leg> {
         let turn = &all[who].list[index];
         let same = current[who].filter(|&leg| {
             let leg = &out[leg];
-            leg.model == turn.model && !latest.iter().enumerate().any(|(other, at)| other != who && *at > leg.last)
+            let other_began = || latest.iter().enumerate().any(|(other, at)| other != who && *at > leg.last);
+            leg.model == turn.model && (turn.joined || !other_began())
         });
         match same {
             Some(leg) => out[leg].last = out[leg].last.max(turn.last),
@@ -514,20 +571,11 @@ fn legs(all: &[Turns], cut: i64) -> Vec<Leg> {
     out
 }
 
-/// When the work a session is doing began: its last turn, or the first of the ones joined to it. Another session that
-/// began in between cuts it.
-fn work_started(all: &[Turns], who: usize, cut: i64) -> Option<i64> {
-    let list = &all[who].list;
-    let mut at = list.len().checked_sub(1).filter(|at| list[*at].started >= cut)?;
-    while at > 0 && list[at].joined && list[at - 1].started >= cut {
-        let gap = list[at - 1].last + 1..=list[at].started;
-        let others = all.iter().enumerate().filter(|(other, _)| *other != who);
-        if others.flat_map(|(_, turns)| &turns.list).any(|turn| gap.contains(&turn.started)) {
-            break;
-        }
-        at -= 1;
-    }
-    Some(list[at].started)
+/// When the work a session is doing began: its last turn, or the first of the ones joined to it.
+fn work_started(turns: &Turns) -> Option<i64> {
+    let list = &turns.list;
+    let first = list.iter().rposition(|turn| !turn.joined).unwrap_or(0);
+    list.get(first).map(|turn| turn.started)
 }
 
 // ---- the book ------------------------------------------------------------------
@@ -541,6 +589,8 @@ pub struct Trace {
     pub branch: Option<String>,
     /// Stopped by a usage limit.
     pub blocked: bool,
+    /// The last sign as its reader compares it with a dismissal, when it is not the one of the view.
+    pub seen: Option<i64>,
 }
 
 pub trait Readers {
@@ -565,6 +615,8 @@ struct Member {
     place: String,
     spot: Option<Spot>,
     trace: Trace,
+    /// When it left each time it came back: its reader cannot tell a turn cut like that from one that goes on.
+    breaks: Vec<i64>,
 }
 
 impl Member {
@@ -576,13 +628,38 @@ impl Member {
     fn busy(&self) -> bool {
         self.here == Here::Live
             && (self.asks() || self.view.status == SessionStatus::Working)
-            && self.trace.turns.as_ref().map_or(true, |turns| turns.asked.is_none() && !turns.list.is_empty())
+            && self.trace.turns.as_ref().map_or(true, |turns| !turns.unanswered && !turns.list.is_empty())
     }
 
-    /// Its turns, or the whole session as one when the tool does not report them.
+    /// Whether it can have the task: it is busy, or in the middle of a turn and not quiet for long. Its status says
+    /// idle before that, so it is not enough.
+    fn at_work(&self, now: i64) -> bool {
+        let open = self.trace.turns.as_ref().is_some_and(|turns| turns.open);
+        let present = self.here == Here::Live && self.view.status != SessionStatus::Closed;
+        self.busy() || (present && open && now - self.view.last_activity_at < QUIET_MS)
+    }
+
+    /// The last sign it had when it left. Nothing while it is in the app.
+    fn left_at(&self) -> Option<i64> {
+        (self.here != Here::Live).then(|| self.view.last_activity_at.max(self.trace.seen.unwrap_or(i64::MIN)))
+    }
+
+    /// Its turns, or the whole session as one when the tool does not report them. What was before `cut` does not
+    /// count: a turn that went on after it begins there.
     fn turns(&self, cut: i64) -> Turns {
         if let Some(turns) = &self.trace.turns {
-            return turns.clone();
+            let mut turns = turns.clone();
+            for left in &self.breaks {
+                if let Some(next) = turns.list.iter_mut().find(|turn| turn.started > *left) {
+                    next.joined = false;
+                }
+            }
+            if turns.list.first().is_some_and(|turn| turn.started < cut) {
+                turns.list.retain(|turn| turn.started >= cut || turn.last > cut);
+                turns.list.iter_mut().for_each(|turn| turn.started = turn.started.max(cut));
+                turns.partial = false;
+            }
+            return turns;
         }
         let last = self.view.last_activity_at;
         let main = self.view.agents.iter().find(|agent| agent.id == "main");
@@ -710,6 +787,12 @@ impl Book {
                 Some(member) => {
                     // back: its reader sends every agent it has, and the ones of the copy it lacks are left over
                     before.push((id, member.view.agents.iter().map(|agent| agent.id.clone()).collect()));
+                    if let Some(left) = member.left_at() {
+                        member.breaks.push(left);
+                        if member.breaks.len() > MAX_LEGS {
+                            member.breaks.remove(0);
+                        }
+                    }
                     member.view = view.clone();
                     member.here = Here::Live;
                 }
@@ -720,6 +803,7 @@ impl Book {
                         place: String::new(),
                         spot: None,
                         trace: Trace::default(),
+                        breaks: Vec::new(),
                     };
                     self.members.insert(id, member);
                 }
@@ -796,26 +880,37 @@ impl Book {
         (!delta.is_empty()).then_some(delta)
     }
 
-    /// The sessions of a place, and whether each one is still in the app. Nothing for a place that is not there.
-    pub fn sessions_of(&self, place: &str) -> Option<Vec<(String, bool)>> {
+    /// The sessions of a place, with the last sign each one had if it already left the app. Nothing for a place that
+    /// is not there.
+    pub fn sessions_of(&self, place: &str) -> Option<Vec<(String, Option<i64>)>> {
         let task = self.tasks.get(place)?;
-        Some(task.members.iter().map(|id| (id.clone(), self.members[id].here == Here::Live)).collect())
+        Some(task.members.iter().map(|id| (id.clone(), self.members[id].left_at())).collect())
     }
 
-    /// Whether the session is a closed copy, which no reader knows.
-    pub fn is_copy(&self, id: &str) -> bool {
-        self.members.get(id).is_some_and(|member| member.here == Here::Copy)
+    /// The last sign of a closed copy, which no reader knows. Nothing for any other session.
+    pub fn copy_left_at(&self, id: &str) -> Option<i64> {
+        self.members.get(id).filter(|member| member.here == Here::Copy)?.left_at()
     }
 
     /// In a linked worktree a notice says the project and the task. The id stays the one of the session that waits.
+    /// Of two projects with the same name, it says the folder above as the window does.
     pub fn name_waits(&self, mut waits: Vec<WaitEntry>) -> Vec<WaitEntry> {
         for wait in &mut waits {
             let spot = self.members.get(&wait.session_id).and_then(|member| member.spot.as_ref());
             if let Some((spot, name)) = spot.and_then(|spot| Some((spot, spot.task.as_ref()?.1.as_ref()?))) {
-                wait.title = task_title(spot.project.as_ref().map(|project| project.name.as_str()), name);
+                let project = spot.project.as_ref().map(|project| match &project.hint {
+                    Some(hint) if self.has_twin(project) => format!("{} · {hint}", project.name),
+                    _ => project.name.clone(),
+                });
+                wait.title = task_title(project.as_deref(), name);
             }
         }
         waits
+    }
+
+    fn has_twin(&self, project: &ProjectView) -> bool {
+        let mut shown = self.tasks.values().filter_map(|task| task.shown.as_ref()?.project.as_ref());
+        shown.any(|other| other.name == project.name && other.id != project.id)
     }
 
     fn forget(&mut self, id: &str) {
@@ -896,10 +991,17 @@ impl Book {
         let Some(task) = self.tasks.get_mut(place) else { return };
         let mut members: Vec<&Member> = task.members.iter().map(|id| &self.members[id]).collect();
         members.sort_by(|a, b| (a.view.started_at, &a.view.id).cmp(&(b.view.started_at, &b.view.id)));
-        let turns: Vec<Turns> = members.iter().map(|member| member.turns(cut)).collect();
+        let mut turns: Vec<Turns> = members.iter().map(|member| member.turns(cut)).collect();
+        if cut > 0 && turns.iter().all(|turns| turns.list.is_empty()) {
+            // it worked just before the dismissal and that was read after it: only its last sign counts
+            for (member, turns) in members.iter().zip(&mut turns).filter(|(m, t)| m.here == Here::Live && !t.unanswered) {
+                let last = member.turns(i64::MIN).list.pop();
+                turns.list.extend(last.map(|turn| Turn { started: turn.last, joined: false, ..turn }));
+            }
+        }
 
         let started = members.iter().zip(&turns).map(|(member, turns)| {
-            let first = turns.list.iter().map(|turn| turn.started).find(|at| *at >= cut);
+            let first = turns.list.first().map(|turn| turn.started);
             let view = &member.view;
             if view.started_at >= cut { view.started_at } else { first.unwrap_or(view.last_activity_at.max(cut)) }
         });
@@ -907,12 +1009,11 @@ impl Book {
         task.started = if task.cut == cut { task.started.min(started) } else { started };
         task.cut = cut;
 
-        let holder = holder(&members, &turns, cut, now);
-        let live = members.iter().filter(|member| member.here == Here::Live).count();
-        let quiet_at = members.iter().filter(|member| member.busy()).map(|m| m.view.last_activity_at + QUIET_MS);
-        task.due = if live > 1 { quiet_at.filter(|at| *at > now).min() } else { None };
+        let holder = holder(&members, &turns, now);
+        let quiet_at = members.iter().filter(|member| member.at_work(now)).map(|m| m.view.last_activity_at + QUIET_MS);
+        task.due = if members.len() > 1 { quiet_at.filter(|at| *at > now).min() } else { None };
 
-        let all = legs(&turns, cut);
+        let all = legs(&turns);
         let skipped = all.len().saturating_sub(MAX_LEGS);
         let shown = all.iter().enumerate().skip(skipped).map(|(index, leg)| {
             let member = members[leg.who];
@@ -968,7 +1069,7 @@ impl Book {
                 let Some(id) = oldest(Here::Trail) else { return };
                 let turns: Vec<Turns> = task.members.iter().map(|id| self.members[id].turns(cut)).collect();
                 let who = task.members.iter().position(|member| *member == id);
-                let gone = legs(&turns, cut).iter().filter(|leg| Some(leg.who) == who).count();
+                let gone = legs(&turns).iter().filter(|leg| Some(leg.who) == who).count();
                 task.lost = task.lost.saturating_add(u32::try_from(gone).unwrap_or(u32::MAX));
                 task.members.remove(&id);
                 self.members.remove(&id);
@@ -982,14 +1083,14 @@ impl Book {
 /// Who has the task: of the sessions at work, the one that began first, so another that starts meanwhile does not take
 /// it. One stopped by a limit or without signs for a while counts only if nobody else works. Without any at work, the
 /// one with the latest turn, even closed.
-fn holder(members: &[&Member], turns: &[Turns], cut: i64, now: i64) -> usize {
+fn holder(members: &[&Member], turns: &[Turns], now: i64) -> usize {
     let present = || members.iter().enumerate().filter(|(_, member)| member.here != Here::Trail);
-    let at_work = present().filter(|(_, member)| member.busy()).min_by_key(|(who, member)| {
+    let at_work = present().filter(|(_, member)| member.at_work(now)).min_by_key(|(who, member)| {
         let stuck = member.trace.blocked || now - member.view.last_activity_at >= QUIET_MS;
-        (stuck, work_started(turns, *who, cut).unwrap_or(member.view.started_at), *who)
+        (stuck, work_started(&turns[*who]).unwrap_or(member.view.started_at), *who)
     });
     let latest = || {
-        let last = |who: usize| turns[who].list.last().map(|turn| turn.started).filter(|at| *at >= cut);
+        let last = |who: usize| turns[who].list.last().map(|turn| turn.started);
         present().filter_map(|(who, _)| last(who).map(|at| (at, who))).max().map(|(_, who)| who)
     };
     let newest = || present().filter(|(_, m)| m.here == Here::Live).max_by_key(|(_, m)| m.view.last_activity_at);

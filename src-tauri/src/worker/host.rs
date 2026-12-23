@@ -772,7 +772,7 @@ mod tests {
         other.started_at = NOW + 50;
         env.show(vec![session("inventada", ID, NOW), other], NOW + 2_000);
         env.show(vec![session("inventada", ID, NOW)], NOW + 3_000);
-        assert!(env.book.is_copy("inventada:cerrada"));
+        assert_eq!(env.book.copy_left_at("inventada:cerrada"), Some(NOW + 100));
         let task = env.shown(NOW + 3_000).places[0].id.clone();
         assert!(office_core::place::is_task_id(&task));
 
@@ -793,7 +793,14 @@ mod tests {
         }
 
         env.show(vec![session("inventada", ID, NOW + 300)], NOW + 5_000);
+        // The first write goes to the file this link names, and the rename makes it `dismissed.json`. A second write
+        // would leave the link behind, with half of the task.
+        let first_write = env.dir.join("primera.json");
+        std::fs::write(env.dir.join("dismissed.json.tmp"), "").unwrap();
+        std::fs::hard_link(env.dir.join("dismissed.json.tmp"), &first_write).unwrap();
         let (result, delta) = env.dismiss_task(&task, NOW + 5_000);
+        assert_eq!(std::fs::read(&first_write).unwrap(), std::fs::read(env.dir.join("dismissed.json")).unwrap());
+        assert_eq!(Dismissals::load(&first_write, NOW, false).len(), 5);
         let mut delta = delta.unwrap();
         assert_eq!((result, &delta.places_removed), (DismissResult::Dismissed, &vec![task.clone()]));
         delta.sessions_removed.sort();
@@ -818,12 +825,33 @@ mod tests {
         assert_eq!(shown.places[0].started_at, NOW + 6_500);
     }
 
+    /// The copy was resumed and nobody read it yet when the user dismissed it.
+    #[test]
+    fn work_that_was_not_read_yet_brings_a_dismissed_copy_back() {
+        for whole_task in [false, true] {
+            let mut env = Env::relay("unread");
+            env.show(vec![session("inventada", ID, NOW + 100)], NOW + 2_000);
+            env.show(Vec::new(), NOW + 3_000);
+            let task = env.shown(NOW + 3_000).places[0].id.clone();
+            if whole_task {
+                assert_eq!(env.dismiss_task(&task, NOW + 5_000).0, DismissResult::Dismissed);
+            } else {
+                dismiss_copy(&mut env.office, &env.sources, &mut env.book, ID, NOW + 5_000).unwrap();
+            }
+            assert!(env.show(vec![session("inventada", ID, NOW + 100)], NOW + 6_000).is_empty(), "nothing new");
+            env.show(vec![session("inventada", ID, NOW + 4_000)], NOW + 7_000);
+            let shown = env.shown(NOW + 7_000);
+            assert!(shown.places[0].session_ids.iter().any(|id| id == ID), "whole task: {whole_task}");
+            assert!(shown.places[0].legs.iter().any(|leg| leg.session_id == ID), "whole task: {whole_task}");
+        }
+    }
+
     #[test]
     fn dismissing_one_session_leaves_the_rest_of_its_task() {
         let mut env = Env::relay("one");
         env.show(vec![session("inventada", ID, NOW + 100)], NOW + 2_000);
         env.show(Vec::new(), NOW + 3_000);
-        assert!(env.book.is_copy(ID));
+        assert!(env.book.copy_left_at(ID).is_some());
         // no reader knows a copy
         assert_eq!(env.dismiss(ID, NOW + 3_000), (DismissResult::NotFound, None));
         let gone = dismiss_copy(&mut env.office, &env.sources, &mut env.book, ID, NOW + 3_000).unwrap();
@@ -837,7 +865,7 @@ mod tests {
         let (_, delta) = env.dismiss(ID, NOW + 5_000);
         let delta = placed(&mut env.book, &env.office, &env.sources, delta, NOW + 5_000).unwrap();
         assert_eq!((delta.sessions_removed.as_slice(), delta.places_removed.len()), ([ID.to_string()].as_slice(), 0));
-        assert!(!env.book.is_copy(ID));
+        assert_eq!(env.book.copy_left_at(ID), None);
     }
 
     #[test]

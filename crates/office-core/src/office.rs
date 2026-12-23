@@ -36,6 +36,8 @@ const HEAD_TS_BYTES: usize = 16 * 1024;
 const HEAD_CWD_BYTES: u64 = 1 << 20;
 /// Model of the messages Claude Code writes by itself: nobody answered.
 const NO_MODEL: &str = "<synthetic>";
+/// How the line that Claude Code writes when the user cuts a turn begins.
+const INTERRUPTED: &str = "[Request interrupted by user";
 const MAX_DETAILS: usize = 16;
 const MAX_PENDING_REPORTS: usize = 256;
 /// S14: a registry «waiting» with no pending call is not a wait until this long after `updatedAt`.
@@ -135,6 +137,8 @@ struct Session {
     story: StoryLog,
     /// Main's turns, for the way of its task.
     turns: Turns,
+    /// The message of the last answer of Main: it takes several lines.
+    answered: Option<String>,
     /// A usage limit rejected Main's last request.
     blocked: bool,
     /// First folder of a transcript read only from its end. `cwd` can be a later one.
@@ -151,6 +155,43 @@ fn first_cwd(path: &Path, max: u64) -> Option<String> {
     let head = std::fs::File::open(path).ok()?.take(max);
     let lines = std::io::BufReader::new(head).split(b'\n').map_while(Result::ok);
     lines.filter_map(|line| serde_json::from_slice::<Line>(&line).ok()?.cwd).find(|cwd| !cwd.is_empty())
+}
+
+/// Who wrote a line that looks like a request of the user.
+#[derive(PartialEq)]
+enum Prompt {
+    User,
+    /// Claude Code, for the model: the text of a skill, a notice, the summary of a compaction.
+    Tool,
+    /// Nobody: it says that the user cut the turn.
+    Cut,
+}
+
+/// The text is only compared with the mark of an interruption, and not kept.
+fn prompt_kind(line: &[u8]) -> Prompt {
+    use serde_json::Value;
+    // most lines have none of these, and a prompt can bring whole images
+    let has = |mark: &str| line.windows(mark.len()).any(|part| part == mark.as_bytes());
+    if !["\"isMeta\"", "\"isCompactSummary\"", INTERRUPTED].into_iter().any(has) {
+        return Prompt::User;
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Line {
+        #[serde(default)]
+        is_meta: Value,
+        #[serde(default)]
+        is_compact_summary: Value,
+        #[serde(default)]
+        message: Value,
+    }
+    let Ok(line) = serde_json::from_slice::<Line>(line) else { return Prompt::User };
+    if line.is_meta == true || line.is_compact_summary == true {
+        return Prompt::Tool;
+    }
+    let content = &line.message["content"];
+    let text = content.as_str().or_else(|| content.as_array()?.iter().find_map(|block| block["text"].as_str()));
+    if text.is_some_and(|text| text.starts_with(INTERRUPTED)) { Prompt::Cut } else { Prompt::User }
 }
 
 #[derive(Deserialize)]
@@ -245,7 +286,7 @@ impl Session {
                     }
                 }
                 self.on_event(agent, &ev, now);
-                self.note_turn(agent, &ev, now);
+                self.note_turn(agent, &ev, &l, now);
             }
             last_timed = timed;
         }
@@ -285,19 +326,28 @@ impl Session {
     }
 
     /// The turns of the session: a request of the user that a model answered.
-    fn note_turn(&mut self, agent: &str, ev: &LineEvent, now: i64) {
+    fn note_turn(&mut self, agent: &str, ev: &LineEvent, line: &[u8], now: i64) {
         let main = agent == "main";
         if main && matches!(ev, LineEvent::QuotaRejected { .. }) {
             self.blocked = true;
         }
         let Some(at) = event_ts(ev).filter(|ts| *ts > 0).map(|ts| ts.min(now)) else { return };
         match ev {
-            LineEvent::UserPrompt { .. } if main => self.turns.ask(at),
-            LineEvent::AssistantMsg { model, .. } if main => {
-                if model.as_deref() != Some(NO_MODEL) {
+            LineEvent::UserPrompt { .. } if main => match prompt_kind(line) {
+                Prompt::User => self.turns.ask(at),
+                Prompt::Tool => self.turns.note(at),
+                Prompt::Cut => self.turns.interrupt(at),
+            },
+            // a limit or an error of the service, in place of an answer
+            LineEvent::AssistantMsg { model, .. } if main && model.as_deref() == Some(NO_MODEL) => self.turns.cut(),
+            LineEvent::AssistantMsg { model, msg_id, .. } if main => {
+                if msg_id.is_some() && self.answered == *msg_id {
+                    self.turns.touch(at);
+                } else {
+                    self.answered.clone_from(msg_id);
                     self.turns.answer(at, model.as_deref().and_then(clean_model).as_deref());
-                    self.blocked = false;
                 }
+                self.blocked = false;
             }
             _ => self.turns.touch(at),
         }
@@ -1607,6 +1657,7 @@ impl Office {
             content_at: 0,
             story: StoryLog::new(&files.session_id),
             turns: Turns::default(),
+            answered: None,
             blocked: false,
             head_cwd: None,
         };
@@ -2140,6 +2191,7 @@ impl Readers for Office {
             turns: Some(s.turns.clone()),
             branch: s.git_branch.clone(),
             blocked: s.blocked,
+            seen: Some(s.last_seen()),
         })
     }
 }

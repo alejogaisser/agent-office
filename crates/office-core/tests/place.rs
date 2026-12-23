@@ -376,6 +376,21 @@ fn ac46_a_project_is_the_repository() {
     assert_eq!(names(&repos.spot("todo/rama")).0, "todo");
     repos.link("dev/app/worktrees/x", "../../.git/modules/worktrees/x");
     assert_eq!(repos.spot("dev/app/worktrees/x").id, CLAUDE);
+    // deeper, inside another submodule, and checked out in a worktree of the repository
+    for (dir, target) in [
+        ("dev/app/libs/worktrees/x", "dev/app/.git/modules/libs/worktrees/x"),
+        ("dev/app/libs/sub/worktrees/x", "dev/app/.git/modules/libs/sub/modules/worktrees/x"),
+        ("wt/una/libs/worktrees/x", "dev/app/.git/worktrees/una/modules/libs/worktrees/x"),
+    ] {
+        repos.link(dir, &repos.path(target));
+        let place = repos.spot(dir);
+        assert_eq!((place.id.as_str(), names(&place).0), (CLAUDE, "x"), "{dir}");
+    }
+    // while a worktree of a submodule is a task
+    repos.link("wt/rama-de-sub", &repos.path("dev/app/.git/modules/libs/sub/worktrees/rama-de-sub"));
+    let task = repos.spot("wt/rama-de-sub");
+    assert!(task.id.starts_with("task:"));
+    assert_eq!(task.project, sub.project);
 }
 
 #[test]
@@ -393,13 +408,58 @@ fn ac48_the_folder_of_the_user_is_never_a_name() {
     assert_eq!((place.name.as_deref(), place.project), (Some("casa"), None));
 
     let disk = FakeDisk::default();
-    for (repo, hint) in [("Users/PRIV-OTRO/app", None), ("home/PRIV-OTRO/app", None), ("app", None), ("x/app", Some("x"))] {
+    for (repo, hint) in [("Users/PRIV-OTRO/app", None), ("app", None), ("x/app", Some("x"))] {
         disk.folder(&at(&format!("{repo}/.git")));
         assert_eq!(names(&spot(disk.clone(), None, &at(repo))), ("app", hint), "{repo}");
     }
     // the root of a disk has no name
     disk.folder(&at(".git"));
     assert_eq!(spot(disk, None, &at("suelta")).project, None);
+}
+
+#[test]
+fn ac48_a_user_is_hidden_however_its_folder_is_written() {
+    let project = |common: &str| {
+        let disk = FakeDisk::default();
+        disk.file(&at("wt/y/.git"), format!("gitdir: {common}/.git/worktrees/y"));
+        let place = spot(disk, None, &at("wt/y"));
+        assert_eq!(place.name.as_deref(), Some("y"), "{common}: the task stays");
+        place.project.map(|project| (project.name, project.hint))
+    };
+    for user in [
+        "/home/PRIV-U",
+        "/Users/PRIV-U",
+        "C:/Users/PRIV-U",
+        "/mnt/c/Users/PRIV-U",
+        "/mnt/D/users/PRIV-U",
+        "/cygdrive/c/Users/PRIV-U",
+        "/c/Users/PRIV-U",
+        "//servidor/Users/PRIV-U",
+        "//servidor/home/PRIV-U",
+        "//servidor/C$/Users/PRIV-U",
+        "//wsl.localhost/Ubuntu/home/PRIV-U",
+        "//wsl$/Ubuntu/mnt/c/Users/PRIV-U",
+    ] {
+        assert_eq!(project(user), None, "{user}");
+        assert_eq!(project(&format!("{user}/app")), Some(("app".into(), None)), "{user}");
+        assert_eq!(project(&format!("{user}/dev/app")), Some(("app".into(), Some("dev".into()))), "{user}");
+    }
+    // `home` in a drive of Windows is any folder
+    for home in ["C:/home/proj", "/mnt/c/home/proj"] {
+        assert_eq!(project(home), Some(("proj".into(), Some("home".into()))), "{home}");
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn ac48_a_folder_called_home_in_a_drive_is_like_any_other() {
+    let disk = FakeDisk::default();
+    disk.folder(r"C:\home\proj\.git");
+    disk.file(r"C:\home\rama\.git", r"gitdir: C:\home\proj\.git\worktrees\rama");
+    assert_eq!(names(&spot(disk.clone(), None, r"C:\home\proj")), ("proj", Some("home")));
+    let task = spot(disk, None, r"C:\home\rama");
+    assert!(task.id.starts_with("task:"));
+    assert_eq!((task.name.as_deref(), names(&task).0), (Some("rama"), "proj"));
 }
 
 #[test]
@@ -714,6 +774,82 @@ fn ac12_a_line_without_an_answer_changes_nothing() {
     assert_eq!((bench.task().holder_id.as_str(), bench.task().legs.len()), (CODEX, 3));
 }
 
+/// Codex begins between the last sign of Claude and what arrives next, in the middle of its turn.
+#[test]
+fn ac12_what_arrives_in_the_middle_of_a_turn_is_part_of_it() {
+    for (what, arrives) in [("a request", Turns::ask as fn(&mut Turns, i64)), ("a line of the tool", Turns::note)] {
+        for together in [false, true] {
+            let mut bench = Bench::new();
+            let first = working(&mut bench, CLAUDE, NOW, NOW + MIN);
+            bench.show(vec![first], NOW + MIN);
+            if together {
+                let second = working(&mut bench, CODEX, NOW + 2 * MIN, NOW + 3 * MIN);
+                bench.show(vec![second], NOW + 3 * MIN);
+            }
+            let before = bench.task().clone();
+            assert_eq!(before.legs.len(), 1 + usize::from(together));
+            arrives(bench.relay(CLAUDE), NOW + 4 * MIN);
+            bench.show(vec![session(CLAUDE, NOW, NOW + 4 * MIN, "working")], NOW + 4 * MIN);
+            assert_eq!(bench.task(), &before, "{what}, together {together}");
+            assert_eq!((before.holder_id.as_str(), before.legs[0].ended_at), (CLAUDE, None));
+            bench.relay(CLAUDE).answer(NOW + 5 * MIN, Some("m"));
+            bench.show(vec![session(CLAUDE, NOW, NOW + 5 * MIN, "working")], NOW + 5 * MIN);
+            assert_eq!(bench.task(), &before, "answered: {what}, together {together}");
+        }
+    }
+}
+
+#[test]
+fn ac12_a_turn_that_was_cut_does_not_take_the_task_back_with_its_old_hour() {
+    type Cut = fn(&mut Turns, i64);
+    // the last one leaves no trace: only the quiet time says it
+    let cuts: [(&str, Cut, i64); 3] =
+        [("limit", |turns, _| turns.cut(), 5), ("user", |turns, at| turns.interrupt(at), 5), ("silence", |_, _| {}, 11)];
+    for (name, cut, back) in cuts {
+        let mut bench = Bench::new();
+        let first = working(&mut bench, CLAUDE, NOW, NOW + MIN);
+        cut(bench.relay(CLAUDE), NOW + MIN);
+        bench.reads.traces.get_mut(CLAUDE).unwrap().blocked = name == "limit";
+        let second = working(&mut bench, CODEX, NOW + 2 * MIN, NOW + back * MIN);
+        bench.show(vec![first, second], NOW + 11 * MIN);
+        assert_eq!(bench.task().holder_id, CODEX, "{name}");
+        let at = NOW + back * MIN + 10;
+        bench.reads.traces.get_mut(CLAUDE).unwrap().blocked = false;
+        bench.relay(CLAUDE).ask(at);
+        bench.show(vec![session(CLAUDE, NOW, at, "working")], at);
+        assert_eq!(bench.task().holder_id, CODEX, "{name}, asked");
+        bench.relay(CLAUDE).answer(at + 10, Some("m"));
+        bench.show(vec![session(CLAUDE, NOW, at + 10, "working")], at + 10);
+        assert_eq!(bench.task().holder_id, CODEX, "{name}, answered");
+        assert_eq!(bench.way(), "Claude m → Codex m → Claude m", "{name}");
+        // and when Codex ends, it has it
+        bench.relay(CODEX).end();
+        bench.show(vec![session(CODEX, NOW, at + 20, "idle")], at + 20);
+        assert_eq!(bench.task().holder_id, CLAUDE, "{name}");
+    }
+}
+
+#[test]
+fn ac12_an_idle_status_before_ten_quiet_minutes_keeps_the_task() {
+    let mut bench = Bench::new();
+    let first = working(&mut bench, CLAUDE, NOW, NOW);
+    let second = working(&mut bench, CODEX, NOW + MIN, NOW + 6 * MIN);
+    bench.show(vec![SessionView { status: SessionStatus::Idle, ..first }, second], NOW + 6 * MIN);
+    assert_eq!(bench.task().holder_id, CLAUDE);
+    assert_eq!(bench.task().legs[0].ended_at, Some(NOW + 1), "the leg still says what the session shows");
+    assert_eq!(bench.book.deadline(), Some(NOW + 10 * MIN));
+    let delta = bench.book.tick(&bench.dismissals, NOW + 10 * MIN).unwrap();
+    assert_eq!(delta.places_upserted[0].holder_id, CODEX);
+
+    // one that ended its turn does not wait for that
+    let mut bench = Bench::new();
+    let first = working(&mut bench, CLAUDE, NOW, NOW);
+    bench.relay(CLAUDE).end();
+    let second = working(&mut bench, CODEX, NOW + MIN, NOW + 6 * MIN);
+    bench.show(vec![SessionView { status: SessionStatus::Idle, ..first }, second], NOW + 6 * MIN);
+    assert_eq!(bench.task().holder_id, CODEX);
+}
+
 #[test]
 fn a_live_leg_sends_nothing_on_every_line() {
     let mut bench = Bench::new();
@@ -764,7 +900,7 @@ fn ac13_the_one_that_leaves_stays_as_a_closed_copy() {
     let task = bench.task();
     assert_eq!(task.session_ids, [CODEX, CLAUDE]);
     assert_eq!((task.holder_id.as_str(), task.legs[0].ended_at, task.legs[1].ended_at), (CLAUDE, Some(NOW + MIN), None));
-    assert_eq!(bench.book.sessions_of(&task.id).unwrap(), [(CLAUDE.to_string(), true), (CODEX.to_string(), false)]);
+    assert_eq!(bench.book.sessions_of(&task.id).unwrap(), [(CLAUDE.to_string(), None), (CODEX.to_string(), Some(NOW + MIN))]);
     // the same news twice is no news
     assert!(bench.gone(CODEX, NOW + 5 * MIN).is_none());
 }
@@ -782,6 +918,7 @@ fn ac13_coming_back_leaves_no_agent_over_nor_twice() {
     assert_eq!(bench.seen.sessions[CODEX].agents, back.agents);
     assert_eq!(bench.seen.sessions[CODEX].status, SessionStatus::Working);
     assert_eq!(bench.task().legs.len(), 3, "it went on after the other one began");
+    assert_eq!(bench.task().holder_id, CLAUDE, "and does not take the task with its old hour");
 
     // out and in within one delta, as `Office` does when it finds a closed session again
     let mut both = whole(vec![with_agents(session(CODEX, NOW, NOW + 8 * MIN, "idle"), &[("c", "done")])]);
@@ -803,7 +940,7 @@ fn the_task_goes_with_its_last_live_session_and_frees_everything() {
     assert!(delta.sessions_upserted.is_empty(), "no copy is made of the last one");
     assert_eq!(bench.seen, Seen::default());
     assert_eq!(bench.book.sessions_of(&task), None);
-    assert!(!bench.book.is_copy(CODEX));
+    assert_eq!(bench.book.copy_left_at(CODEX), None);
 }
 
 #[test]
@@ -876,7 +1013,7 @@ fn following_the_deltas_is_the_same_as_asking_for_everything() {
             0..=2 => {
                 live.remove(id);
                 bench.gone(id, now);
-                copies += usize::from(bench.book.is_copy(id));
+                copies += usize::from(bench.book.copy_left_at(id).is_some());
             }
             3 => {
                 if let Some(delta) = bench.book.tick(&bench.dismissals, now) {
@@ -891,7 +1028,7 @@ fn following_the_deltas_is_the_same_as_asking_for_everything() {
                         view = with_agents(view, &[(["a", "b", "c"][n], ["done", "running"][roll(2) as usize])]);
                     }
                 }
-                returns += usize::from(bench.book.is_copy(id));
+                returns += usize::from(bench.book.copy_left_at(id).is_some());
                 // a reader sends everything the first time and only what changed after that
                 let mut delta = whole(vec![view.clone()]);
                 if let Some(old) = live.insert(id.clone(), view.clone()) {
@@ -957,6 +1094,62 @@ fn ac14_what_starts_later_begins_a_clean_way_also_after_a_restart() {
     }
 }
 
+#[test]
+fn ac14_a_dismissed_task_that_works_again_by_itself_has_a_way_from_there() {
+    let cut = NOW + 10 * MIN;
+    type Works = fn(&mut Turns, i64);
+    let cases: [(&str, Works, i64, i64); 3] = [
+        ("an answer nobody asked for", |turns, at| turns.answer(at, Some("m")), cut + MIN, cut + MIN),
+        // the work of a subagent says nothing of when it began
+        ("another sign", |turns, at| turns.touch(at), cut + MIN, cut),
+        // it worked before the dismissal, and that was read after it
+        ("a late reading", |turns, at| turns.answer(at, Some("m")), cut - MIN, cut - MIN),
+    ];
+    for (name, works, at, starts) in cases {
+        let mut bench = Bench::new();
+        turn(bench.relay(CLAUDE), NOW, NOW + MIN, "m", true);
+        bench.show(vec![session(CLAUDE, NOW, NOW + MIN, "idle")], NOW + MIN);
+        let task = bench.task().id.clone();
+        bench.dismissals.insert(CLAUDE, cut, NOW + MIN);
+        bench.dismissals.insert(&task, cut, cut);
+        bench.gone(CLAUDE, cut);
+        bench.dismissals.remove(CLAUDE);
+        works(bench.relay(CLAUDE), at);
+        bench.show(vec![session(CLAUDE, NOW, at, "idle")], cut + MIN);
+        let legs: Vec<_> = bench.task().legs.iter().map(|leg| (leg.started_at, leg.ended_at, leg.partial)).collect();
+        assert_eq!(legs, [(starts, Some(at), false)], "{name}");
+    }
+}
+
+#[test]
+fn a_copy_is_dismissed_up_to_its_last_sign() {
+    let mut bench = relayed();
+    // the reader compares with a later hour than the one of the view
+    bench.reads.traces.get_mut(CODEX).unwrap().seen = Some(NOW + MIN + 7);
+    bench.show(vec![session(CODEX, NOW, NOW + MIN, "working")], NOW + 3 * MIN);
+    assert_eq!(bench.book.copy_left_at(CODEX), None);
+    bench.gone(CODEX, NOW + 4 * MIN);
+    assert_eq!(bench.book.copy_left_at(CODEX), Some(NOW + MIN + 7));
+}
+
+#[test]
+fn dismissals_on_hold_are_written_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("dismissed.json");
+    let mut all = Dismissals::load(&file, NOW, true);
+    all.release();
+    assert!(!file.exists(), "nothing to write");
+    all.hold();
+    all.insert(CODEX, NOW, NOW);
+    all.insert(CLAUDE, NOW, NOW);
+    all.remove(CODEX);
+    assert!(!file.exists());
+    all.release();
+    assert_eq!(Dismissals::load(&file, NOW, false).ids(), [CLAUDE]);
+    all.insert(CODEX, NOW, NOW);
+    assert_eq!(Dismissals::load(&file, NOW, false).len(), 2, "and then as always");
+}
+
 // ---- AC50, AC51: branch and notices --------------------------------------------------------
 
 #[test]
@@ -1000,6 +1193,12 @@ fn ac51_a_notice_names_the_task_only_in_a_linked_worktree() {
     let named = bench.book.name_waits(vec![wait(CLAUDE), wait(CLAUDE2), wait("otra")]);
     let titles: Vec<_> = named.iter().map(|w| (w.session_id.as_str(), w.title.as_str())).collect();
     assert_eq!(titles, [(CLAUDE, "agent-office · relevo"), (CLAUDE2, "de hoy"), ("otra", "de hoy")]);
+
+    // with another clone of the same name on screen, the folder above tells them apart
+    bench.disk.folder(&at("orca/agent-office/.git"));
+    bench.reads.folders.insert(CODEX.into(), at("orca/agent-office"));
+    bench.show(vec![session(CODEX, NOW, NOW, "idle")], NOW);
+    assert_eq!(bench.book.name_waits(vec![wait(CLAUDE)])[0].title, "agent-office · dev · relevo");
 }
 
 // ---- the real readers: AC15 and a relay from end to end ----------------------------------------
@@ -1037,21 +1236,34 @@ fn answer(ts: &str, model: &str, stop: &str) -> serde_json::Value {
 
 /// Codex and then Claude in the worktree of `repos`, as their transcripts have it.
 fn relay(repos: &Repos, now: i64, claude: &[serde_json::Value]) -> (Office, IncrementalReader, Config) {
+    relay_with(repos, now, "alejo/una", &[], claude)
+}
+
+fn codex_event(ts: &str, turn: &str, mut payload: serde_json::Value) -> serde_json::Value {
+    payload["turn_id"] = json!(turn);
+    json!({"timestamp": ts, "type": "event_msg", "payload": payload})
+}
+
+fn relay_with(
+    repos: &Repos,
+    now: i64,
+    branch: &str,
+    more_codex: &[serde_json::Value],
+    claude: &[serde_json::Value],
+) -> (Office, IncrementalReader, Config) {
     let folder = repos.path("wt/una");
     let codex = repos.root.join("codex");
-    let event = |ts: &str, kind: &str| json!({"timestamp": ts, "type": "event_msg", "payload": {"type": kind, "turn_id": "t1"}});
     let id = CODEX.strip_prefix("codex:").unwrap();
-    lines(
-        &codex.join(format!("2026/12/01/rollout-2026-12-01T11-00-00-{id}.jsonl")),
-        &[
-            json!({"timestamp": "2026-12-01T11:00:00Z", "type": "session_meta", "payload": {
-                "id": id, "cwd": folder, "git": {"branch": "alejo/una", "repository_url": "https://PRIV-CLAVE@x/y"}}}),
-            event("2026-12-01T11:00:01Z", "task_started"),
-            json!({"timestamp": "2026-12-01T11:00:01Z", "type": "turn_context", "payload": {"model": "gpt-6.2-sol", "cwd": folder}}),
-            event("2026-12-01T11:00:17Z", "task_complete"),
-        ],
-        now,
-    );
+    let mut codex_rows = vec![
+        json!({"timestamp": "2026-12-01T11:00:00Z", "type": "session_meta", "payload": {
+            "id": id, "cwd": folder, "git": {"branch": branch, "repository_url": "https://PRIV-CLAVE@x/y"}}}),
+        codex_event("2026-12-01T11:00:01Z", "t1", json!({"type": "task_started"})),
+        json!({"timestamp": "2026-12-01T11:00:01Z", "type": "turn_context", "payload": {"model": "gpt-6.2-sol", "cwd": folder}}),
+        codex_usage("2026-12-01T11:00:16Z", 5),
+        codex_event("2026-12-01T11:00:17Z", "t1", json!({"type": "task_complete", "last_agent_message": "PRIV-FIN"})),
+    ];
+    codex_rows.extend_from_slice(more_codex);
+    lines(&codex.join(format!("2026/12/01/rollout-2026-12-01T11-00-00-{id}.jsonl")), &codex_rows, now);
     let mut rows = vec![json!({"type": "user", "timestamp": "2026-12-01T11:00:24Z", "cwd": folder, "gitBranch": "alejo/dos",
         "message": {"role": "user", "content": "PRIV-PEDIDO"}})];
     rows.extend_from_slice(claude);
@@ -1067,8 +1279,16 @@ fn relay(repos: &Repos, now: i64, claude: &[serde_json::Value]) -> (Office, Incr
     (office, reader, cfg)
 }
 
+fn codex_usage(ts: &str, output: u64) -> serde_json::Value {
+    let total = json!({"input_tokens": 10, "cached_input_tokens": 0, "output_tokens": output, "total_tokens": 10 + output});
+    json!({"timestamp": ts, "type": "event_msg", "payload": {"type": "token_count", "info": {"total_token_usage": total}}})
+}
+
 fn everything(repos: &Repos, now: i64, claude: &[serde_json::Value]) -> Snapshot {
-    let (office, reader, cfg) = relay(repos, now, claude);
+    joined(repos, now, relay(repos, now, claude))
+}
+
+fn joined(repos: &Repos, now: i64, (office, reader, cfg): (Office, IncrementalReader, Config)) -> Snapshot {
     let mut all = office.snapshot();
     all.sessions.extend(reader.snapshot(now, &cfg).sessions);
     let mut book = Book::new(Box::new(LocalDisk), Some(&repos.root));
@@ -1121,12 +1341,50 @@ fn ac12_a_claude_stopped_by_its_limit_or_that_did_not_answer_does_not_have_the_t
 }
 
 #[test]
+fn a_codex_turn_without_an_answer_is_no_leg() {
+    let repos = Repos::new();
+    let now = office_core::line::parse_ts("2026-12-01T11:01:00Z");
+    let claude = [answer("2026-12-01T11:00:30Z", "claude-opus-5-5", "end_turn")];
+    let start = codex_event("2026-12-01T11:00:40Z", "t2", json!({"type": "task_started"}));
+    // the counters of before, repeated
+    let same = codex_usage("2026-12-01T11:00:41Z", 5);
+    let more = codex_usage("2026-12-01T11:00:41Z", 6);
+    let null = codex_event("2026-12-01T11:00:45Z", "t2", json!({"type": "task_complete", "last_agent_message": null}));
+    let bare = codex_event("2026-12-01T11:00:45Z", "t2", json!({"type": "task_complete"}));
+    let said = codex_event("2026-12-01T11:00:45Z", "t2", json!({"type": "task_complete", "last_agent_message": "x"}));
+    for (name, rows, answered) in [
+        ("null", vec![&start, &null], false),
+        ("no message", vec![&start, &bare], false),
+        ("repeated counters", vec![&start, &same, &null], false),
+        ("still going", vec![&start, &same], false),
+        ("a message", vec![&start, &said], true),
+        ("new tokens", vec![&start, &more, &null], true),
+    ] {
+        let rows: Vec<_> = rows.into_iter().cloned().collect();
+        let place = &joined(&repos, now, relay_with(&repos, now, "alejo/una", &rows, &claude)).places[0];
+        let expected = if answered { (CODEX, 3) } else { (CLAUDE, 2) };
+        assert_eq!((place.holder_id.as_str(), place.legs.len()), expected, "{name}");
+    }
+}
+
+#[test]
+fn the_branch_of_codex_is_checked_when_it_is_read() {
+    let repos = Repos::new();
+    let now = office_core::line::parse_ts("2026-12-01T11:01:00Z");
+    let (long, fits) = ("a".repeat(5_000), "a".repeat(100));
+    for (raw, kept) in [("alejo/una", true), (&*fits, true), (&*long, false), ("a\u{202e}b", false), ("a\nb", false), ("HEAD", false)] {
+        let (_, reader, _) = relay_with(&repos, now, raw, &[], &[]);
+        assert_eq!(reader.trace(CODEX).branch.as_deref(), kept.then_some(raw));
+    }
+}
+
+#[test]
 fn ac15_no_folder_leaves_the_core() {
     let repos = Repos::new();
     let now = office_core::line::parse_ts("2026-12-01T11:01:00Z");
     let all = everything(&repos, now, &[answer("2026-12-01T11:00:30Z", "claude-opus-5-5", "end_turn")]);
     for text in [serde_json::to_string(&all.places).unwrap(), format!("{all:?}"), serde_json::to_string(&all).unwrap()] {
-        for private in ["PRIV-CASA", "PRIV-CLAVE", ".git", "worktrees", "wt\\\\una", "wt/una"] {
+        for private in ["PRIV-CASA", "PRIV-CLAVE", "PRIV-FIN", ".git", "worktrees", "wt\\\\una", "wt/una"] {
             assert!(!text.contains(private), "{private}");
         }
     }

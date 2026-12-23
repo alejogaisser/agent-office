@@ -39,6 +39,8 @@ pub struct Dismissals {
     path: Option<PathBuf>,
     writable: bool,
     map: BTreeMap<String, Dismissal>,
+    /// Between `hold` and `release`: whether there is something to write.
+    held: Option<bool>,
 }
 
 impl Dismissals {
@@ -52,8 +54,8 @@ impl Dismissals {
             .map(|f| f.sessions)
             .unwrap_or_default();
         map.retain(|_, d| now - d.at <= MAX_AGE_MS);
-        let mut d = Dismissals { path: Some(path.to_path_buf()), writable, map };
-        d.cap();
+        let mut d = Dismissals { path: Some(path.to_path_buf()), writable, map, held: None };
+        d.cap(now);
         d
     }
 
@@ -75,8 +77,20 @@ impl Dismissals {
 
     pub fn insert(&mut self, id: &str, at: i64, mark: i64) {
         self.map.insert(id.to_string(), Dismissal { at, mark });
-        self.cap();
+        self.cap(at);
         self.save();
+    }
+
+    /// From here on nothing is written until `release`, which writes everything at once: the file never has half of
+    /// a task.
+    pub fn hold(&mut self) {
+        self.held.get_or_insert(false);
+    }
+
+    pub fn release(&mut self) {
+        if self.held.take() == Some(true) {
+            self.save();
+        }
     }
 
     /// True when the id was there.
@@ -88,9 +102,10 @@ impl Dismissals {
         had
     }
 
-    fn cap(&mut self) {
+    /// Entries dated after `now` (the clock went back) go before any other: by date alone, the one just made would.
+    fn cap(&mut self, now: i64) {
         while self.map.len() > MAX_ENTRIES {
-            let oldest = self.map.iter().min_by_key(|(_, d)| d.at).map(|(k, _)| k.clone());
+            let oldest = self.map.iter().min_by_key(|(_, d)| (d.at <= now, d.at)).map(|(k, _)| k.clone());
             match oldest {
                 Some(k) => {
                     self.map.remove(&k);
@@ -101,7 +116,11 @@ impl Dismissals {
     }
 
     /// Atomic write (temp file, then rename). Failures are ignored: the list still works in memory.
-    fn save(&self) {
+    fn save(&mut self) {
+        if let Some(pending) = &mut self.held {
+            *pending = true;
+            return;
+        }
         let (Some(path), true) = (self.path.as_ref(), self.writable) else { return };
         let file = FileV1 { v: 1, sessions: self.map.clone() };
         let Ok(bytes) = serde_json::to_vec(&file) else { return };
