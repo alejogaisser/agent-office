@@ -29,7 +29,8 @@ function arrowButton(a: EdgeArrow, go: (id: string) => void): HTMLButtonElement 
   const state = el("span", "voxel-edge__state");
   state.append(el("span", "voxel-edge__mark", MARKS[a.state] ?? ""), el("span", undefined, a.stateText));
   const tool = el("span", "voxel-edge__tool", a.toolLabel); // N8B-B2: in the state line, a third one does not fit at 900x600
-  tool.style.whiteSpace = "normal"; // a long name («Herramienta sin identificar») breaks into lines inside the arrow
+  // a name of several words («Herramienta sin identificar») breaks into lines inside the arrow
+  if (a.toolLabel.includes(" ")) tool.style.whiteSpace = "normal";
   state.append(tool);
   body.append(state);
   b.append(el("span", "voxel-edge__chev"), body);
