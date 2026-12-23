@@ -1016,7 +1016,7 @@ await check("place.focus", () => {
     const all = { perm: [], ask: [], ...o };
     control.status = { state: "on", activatedAt: 0, appStartedAt: 0, holds: all.ask, readOnly: [], permHolds: all.perm, permReadOnly: [], rev: 1 };
     store.load(snap([s]));
-    chat.setWait({ sessionId: CL, speakerAgentId: "main", roleKey: "main", speaker: o.speaker ?? "Claude", kind: "permission", text: "¿Puedo?" }, (host) => panel.renderChoices(host, CL), panel.requestKey(s), o.news ?? true);
+    chat.setWait({ sessionId: CL, speakerAgentId: "main", roleKey: "main", speaker: o.speaker ?? "Claude", kind: "permission", text: "¿Puedo?", ...(o.notice && { notice: o.notice }) }, (host) => panel.renderChoices(host, CL), panel.requestKey(s), o.news ?? true);
   };
   const box = () => root.querySelector(".voxel-dialog--wait");
   const find = (fid) => root.querySelectorAll("[data-fid]").find((n) => n.dataset.fid.startsWith(fid));
@@ -1036,6 +1036,17 @@ await check("place.focus", () => {
     draw(perm, { perm: [B] });
     eq(on(), "el diálogo", `${button} the next one drawn again`);
   }
+  // the request itself, which is where it is read by key
+  draw(perm, { perm: [A, B] });
+  box().focus();
+  box().scrollTop = 30;
+  draw(perm, { perm: [A, B], speaker: "Claude · ahora" });
+  eq([on(), box().scrollTop], ["el diálogo", 30], "the request drawn again");
+  const old = box();
+  draw(perm, { perm: [A, B], notice: "Este es otro pedido de la misma tarea." });
+  eq([on(), box().scrollTop, box() !== old], ["el diálogo", 30, true], "and in another box");
+  draw(perm, { perm: [B] });
+  eq([on(), box().scrollTop], ["el diálogo", 0], "the next one");
   eq([box().tabIndex, box().attrs.role, box().attrs["aria-labelledby"], box().attrs["aria-describedby"]], [0, "dialog", "voxel-wait-speaker", "voxel-wait-question"]);
   // the button that was pressed is off while it goes out: the place is not lost, for the one that comes next
   draw(perm, { perm: [A, B] });

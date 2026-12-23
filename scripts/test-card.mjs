@@ -2395,7 +2395,11 @@ Object.assign(cases, {
         expect(o.id === id && o.on === on && o.hint === !on && o.others && !o.own, `${where} ${when}: ${JSON.stringify(o)}`);
       };
       const spot = async (fid) => { const r = await page.locator(`[data-fid^='${fid}:']`).boundingBox(); return [r.x + r.width / 2, r.y + r.height / 2]; };
-      const wheel = async (by) => { await page.mouse.wheel(0, by); await sleep(400); };
+      // a step at a time, as a hand does: one alone never goes further than what is in sight
+      const wheel = async (by) => {
+        for (let i = 0; i < Math.abs(by) / 100; i++) await page.mouse.wheel(0, Math.sign(by) * 100);
+        await sleep(400);
+      };
       try {
         await openStill(page);
         for (const [name, over] of Object.entries(LONG)) {
@@ -2465,10 +2469,11 @@ Object.assign(cases, {
     }
   },
   async "perm.pages"(browser) {
-    // ADR 0046: a page of any kind (a key, the bar) skips no line, so «Aprobar» never turns on over text that nobody saw
+    // ADR 0046: a page of any kind (a key, the bar) or a step of the wheel, also in a low window, skips no line, so «Aprobar» never turns on over text that nobody saw
     const command = Array.from({ length: 60 }, (_, i) => `echo paso-${i + 1}`).join("\n");
     const notes = [];
-    for (const size of [[900, 600], [1280, 800]]) for (const way of ["PageDown", "Space", "foot", "bar"]) {
+    const ALL = ["PageDown", "Space", "foot", "bar", "wheel", "wheel-foot"];
+    for (const [size, ways] of [[[900, 480], ALL.filter((way) => way !== "bar")], [[900, 600], ALL], [[1280, 800], ALL]]) for (const way of ways) {
       const { context, page, errors } = await taskPage(browser, "permisos", { at: 1000, size });
       const where = `${size.join("x")} ${way}`;
       const look = () => page.evaluate(() => {
@@ -2499,27 +2504,34 @@ Object.assign(cases, {
         }
         await page.clock.runFor(1000);
         let o = await next(), steps = 0;
-        expect(!o.on && !o.top && seen.size > 1 && seen.size < 60, `${where}, al llegar: ${JSON.stringify(o)}`);
+        expect(!o.on && !o.top && seen.size < 60, `${where}, al llegar: ${JSON.stringify(o)}`);
         expect(way !== "bar" || o.bar >= 8, `${where}: el navegador no dibuja la barra`);
         await page.locator(way === "foot" ? "[data-fid^='perm-reject:']" : ".voxel-dialog--wait").focus();
         for (; steps < 30 && !o.on; steps++) {
           const was = o.top;
-          if (way === "bar") await page.mouse.click(o.x, o.y); else await page.keyboard.press(way === "foot" ? "PageDown" : way);
+          if (way.startsWith("wheel")) {
+            await page.mouse.move(o.x - 60, way === "wheel" ? o.y - 10 : (await page.locator("[data-fid^='perm-reject:']").boundingBox()).y + 5);
+            await page.mouse.wheel(0, 100);
+          } else if (way === "bar") await page.mouse.click(o.x, o.y); else await page.keyboard.press(way === "foot" ? "PageDown" : way);
           await sleep(300); // it scrolls little by little
           await page.clock.runFor(20);
           o = await next();
-          const last = Math.max(...seen);
+          const last = Math.max(-1, ...seen);
           expect(seen.size === last + 1, `${where}: saltó ${Array.from({ length: last }, (_, i) => i + 1).filter((n) => !seen.has(n - 1)).slice(0, 8)}`);
           if (way === "bar" && o.top === was) break; // the thumb is under the pointer: there is no more bar to click
         }
         expect(steps >= 3 && (way === "bar" ? seen.size > 40 : o.on), `${where}: ${steps} pasos, ${seen.size} líneas, ${o.on}`);
         expect(!o.on || seen.size === 60, `${where}: se puede aprobar con ${seen.size} líneas vistas`);
-        // the wheel over the buttons scrolls the text too
+        // a touchpad, over the text and over the buttons: many small steps, each one whole
         const button = await page.locator("[data-fid^='perm-reject:']").boundingBox();
-        await page.mouse.move(button.x + 5, button.y + 5);
-        await page.mouse.wheel(0, -200);
-        await sleep(300);
-        expect((await look()).top < o.top, `${where}: la rueda sobre los botones no hace nada`);
+        for (const y of [button.y + 5, o.y - 10]) {
+          await page.mouse.move(button.x + 5, y);
+          const was = (await look()).top;
+          for (let i = 0; i < 10; i++) await page.mouse.wheel(0, -6);
+          await sleep(300);
+          const moved = was - (await look()).top;
+          expect(Math.abs(moved - 60) <= 1, `${where}: diez pasos de 6 px movieron ${moved}`);
+        }
         expect(!errors.length, errors.join("; "));
         notes.push(`${where}: ${steps} pasos`);
       } finally { await context.close(); }

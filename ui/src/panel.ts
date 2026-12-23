@@ -19,11 +19,26 @@ export interface PanelHandlers {
 
 const CMD_HINT_CHARS = 120;
 
-/** The foot of a permission is out of what scrolls: the wheel over it and the keys on its buttons go on to `dialog`. */
-function scrollFrom(foot: HTMLElement, dialog: HTMLElement): void {
-  foot.addEventListener("wheel", (e) => {
-    if (!e.ctrlKey) dialog.scrollTop += e.deltaY;
-  }, { passive: true });
+/** One line of a command, in px. */
+const LINE = 18;
+
+/**
+ * A step of the wheel over a permission never goes further than what is in sight but for a line: in a low window it would
+ * skip text (ADR 0046). The browser makes the ones that fit, but not over the foot, which is out of what scrolls.
+ */
+function wheelSteps(dialog: HTMLElement): void {
+  dialog.addEventListener("wheel", (e) => {
+    if (e.ctrlKey || !e.deltaY || dialog.dataset.kind !== "permission") return;
+    const by = e.deltaY * (e.deltaMode === WheelEvent.DOM_DELTA_PAGE ? dialog.clientHeight : e.deltaMode === WheelEvent.DOM_DELTA_LINE ? LINE : 1);
+    const most = Math.max(LINE, dialog.clientHeight - LINE);
+    if (Math.abs(by) <= most && !(e.target as Element).closest(".wfoot")) return;
+    e.preventDefault();
+    dialog.scrollTop += Math.max(-most, Math.min(most, by));
+  }, { passive: false });
+}
+
+/** The foot of a permission is out of what scrolls: the keys on its buttons go on to `dialog`. */
+function keysFrom(foot: HTMLElement, dialog: HTMLElement): void {
   foot.addEventListener("keydown", (e) => {
     if (e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
     const page = dialog.clientHeight * 0.875; // as the browser does
@@ -194,9 +209,10 @@ export class Panel {
     if (dialog !== this.dialog) {
       this.dialog = dialog;
       dialog?.addEventListener("scroll", () => this.fitHints(), { passive: true });
+      if (dialog) wheelSteps(dialog);
     }
     const foot = host.querySelector<HTMLElement>(".wfoot");
-    if (dialog && foot) scrollFrom(foot, dialog);
+    if (dialog && foot) keysFrom(foot, dialog);
     this.fitHints();
     if (focusId) host.querySelector<HTMLElement>(`[data-fid="${CSS.escape(focusId)}"]`)?.focus({ preventScroll: true });
   }
