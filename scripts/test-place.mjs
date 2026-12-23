@@ -25,6 +25,17 @@ const check = async (name, fn) => {
     console.log(`FAIL ${name}: ${e.message}`);
   }
 };
+/** One that is known to fail, with the reason: it does not turn the group red, and it says when it passes. */
+const pending = async (name, why, fn) => {
+  try {
+    await fn();
+  } catch (e) {
+    console.log(`PENDING ${name}: ${e.message} (${why})`);
+    return;
+  }
+  failed = true;
+  console.log(`FAIL ${name}: ya pasa, sacale la marca de pendiente`);
+};
 const eq = assert.deepStrictEqual;
 const ok = assert.ok;
 
@@ -39,9 +50,9 @@ writeFileSync(entry, [
   `export { taskNames } from ${src("session-name.ts")};`,
   `export { cornerModel, hhmm, islandCard, waitDialog, when, worldModel } from ${src("view-models.ts")};`,
   `export { ControlUi } from ${src("control.ts")};`,
-  `export { permDetail, permSummary, visible } from ${src("perm-card.ts")};`,
+  `export { fitHints, mcpServer, permDetail, permSummary, visible } from ${src("perm-card.ts")};`,
   `export { Panel } from ${src("panel.ts")};`,
-  `export { ClickGuard, GUARD_MS } from ${src("click-guard.ts")};`,
+  `export { ClickGuard, GUARD_MS, placed, shifted } from ${src("click-guard.ts")};`,
   `export { createChat } from ${src("chat.ts")};`,
   `export { StoryFeed } from ${src("story-feed.ts")};`,
   `export { dismissTask } from ${src("ipc.ts")};`,
@@ -55,7 +66,7 @@ const out = join(dir, "place.mjs");
 // ---- the least DOM that the panel, the control and the chat ask for, and the commands they send ----
 let focused = null;
 class Node0 {
-  constructor(tag = "") { this.tagName = tag.toUpperCase(); this.children = []; this.dataset = {}; this.attrs = {}; this.on = {}; this.style = {}; this.parent = null; this.className = ""; this.scrollTop = 0; }
+  constructor(tag = "") { this.tagName = tag.toUpperCase(); this.children = []; this.dataset = {}; this.attrs = {}; this.on = {}; this.style = {}; this.parent = null; this.className = ""; this.scrollTop = this.scrollHeight = this.clientHeight = this.offsetHeight = 0; }
   append(...nodes) { for (const n of nodes) if (n instanceof Node0) n.parent = this; this.children.push(...nodes); }
   replaceChildren(...nodes) { for (const c of this.children) if (c instanceof Node0) c.parent = null; this.children = []; this.append(...nodes); }
   remove() { if (this.parent) this.parent.children = this.parent.children.filter((c) => c !== this); this.parent = null; }
@@ -73,6 +84,12 @@ class Node0 {
     return sel.split(",").some((one) => one.trim().split(/ (?![^[]*\])/).at(-1).match(/[.#]?[\w-]+|\[.*\]/g).every((x) =>
       x[0] === "." ? this.className.split(" ").includes(x.slice(1)) : x[0] === "#" ? this.id === x.slice(1)
         : x[0] === "[" ? (x.includes("=") ? x === `[data-fid="${this.dataset.fid}"]` : this.dataset.fid !== undefined) : this.tagName === x.toUpperCase()));
+  }
+  get previousElementSibling() { return this.parent.children[this.parent.children.indexOf(this) - 1]; }
+  /** `box` is left, top, width and height inside of what scrolls. */
+  getBoundingClientRect() {
+    const [left, y, width, height] = this.box ?? [0, 0, 0, 0], top = y - (this.parent?.scrollTop ?? 0);
+    return { left, top, width, height, right: left + width, bottom: top + height };
   }
   querySelectorAll(sel) { return [...this.all()].filter((n) => n !== this && n.matches(sel)); }
   querySelector(sel) { return this.querySelectorAll(sel)[0] ?? null; }
@@ -598,7 +615,7 @@ await check("place.safe-texts", async () => {
     eq(p.visible(`a${c}b`), { text: `a⟨U+${code}⟩b`, hidden: 1 }, code);
     ok(!p.permSummary({ ...hold(CL, "h", 1), toolInput: { command: `ls${c}` } }).complete, code);
     const parts = p.permDetail({ ...hold(CL, "h", 1), toolInput: { command: "ls", description: `ver${c}` } }, CL).map((n) => n.text);
-    ok(parts.includes(`ver⟨U+${code}⟩`) && parts.some((x) => x.startsWith("Hay 1 carácter invisible")), parts.join("|"));
+    ok(parts.includes(`Según el agente: ver⟨U+${code}⟩`) && parts.some((x) => x.startsWith("Hay 1 carácter invisible")), parts.join("|"));
   }
   eq(p.visible("día\tñandú 日本 👍\n"), { text: "día\tñandú 日本 👍\n", hidden: 0 });
   // the note names the session as the rest of the screen: its title can be the text of a request
@@ -705,7 +722,7 @@ await check("place.every-field-random", () => {
   // these the card may say with a word of its own
   const OWN = new Set(["command", "description", "file_path", "path", "notebook_path", "content", "old_string", "new_string", "replace_all", "edits"]);
   /** As it is, or between quotes with the characters that draw nothing spelled out. */
-  const ways = (s) => [visible(s).text, [...s].map((c) => (visible(c).hidden ? visible(c).text : JSON.stringify(c).slice(1, -1))).join("")];
+  const ways = (s) => [visible(s).text, visible(s, true).text, [...s].map((c) => (visible(c).hidden ? visible(c).text : JSON.stringify(c).slice(1, -1))).join("")];
   let compact = 0;
   for (let i = 0; i < 20_000; i++) {
     const toolName = pick(Object.keys(NEEDS)), input = object(0);
@@ -726,6 +743,110 @@ await check("place.every-field-random", () => {
   ok(compact > 100, `${compact} compactas: no prueba nada`);
 });
 
+// what the card drew in another way than it was sent
+{
+  const card = (toolName, toolInput) => ({ ...hold(CL, "h", 1), toolName, toolInput });
+  await check("place.unseen-lines", () => {
+    const command = `npm test${"\n".repeat(90)}borrar-demo --todo`; // 116 characters: most of it is under the fold
+    ok(p.permDetail(card("Bash", { command }), "id").some((n) => n.text.includes("Recorrelo hasta el final")), "91 líneas sin avisar que hay que recorrerlas");
+  });
+  await check("place.unseen-path", () => {
+    const [path] = p.permDetail(card("Write", { file_path: "demo/a\n../otro.txt", content: "x" }), "id");
+    ok(path.tagName === "PRE" || !path.text.includes("\n"), "el salto de línea de la ruta se dibuja como un espacio");
+  });
+  await check("place.unseen-tool", () => {
+    ok(!p.permSummary(card("Ba\u202esh\u200b", { command: "ls" })).complete, "nombre de herramienta con caracteres invisibles en la compacta");
+  });
+  await pending("place.unseen-proto", "un `__proto__` con un valor simple se pierde en el host, antes de llegar a la página", () => {
+    const input = (0, eval)('({"command":"ls","__proto__":"oculto"})');
+    ok(!p.permSummary(card("Bash", input)).complete, "falta un parámetro y dice que está completo");
+  });
+}
+
+// ---- what does not fit in sight is said, and what an agent or a server writes does not pass for the app ----
+await check("place.long-blocks", () => {
+  const card = (toolName, toolInput) => p.permDetail({ ...hold(CL, "h", 1), toolName, toolInput }, "id");
+  const pre = (command) => card("Bash", { command })[0].text;
+  for (const [command, text] of [
+    [`npm test${"\n".repeat(90)}borrar-demo`, "npm test\n⟨89 líneas vacías⟩\nborrar-demo"],
+    [`a${"\n \t".repeat(5)}\nb${"\n".repeat(9)}`, "a\n⟨5 líneas vacías o con solo espacios⟩\nb\n⟨9 líneas vacías⟩"],
+    ["a\n\n\n\nb", "a\n\n\n\nb"], ["  a\n    b\n", "  a\n    b\n"], ["", ""],
+  ]) eq(pre(command), text);
+  // every block has its warning, until it is measured on the page
+  const edit = { old_string: "uno", new_string: "dos" };
+  for (const [tool, input, starts] of [
+    ["Bash", { command: "ls", timeout: 1 }, ["El comando", "El resto"]], ["Write", { file_path: "a", content: "x" }, ["El contenido"]], ["Otra", { a: 1 }, ["El detalle"]],
+    ["Edit", { file_path: "a", ...edit }, ["El texto que se reemplaza", "El texto nuevo"]], ["MultiEdit", { file_path: "a", edits: [edit] }, ["El texto que se reemplaza", "El texto nuevo"]],
+  ]) {
+    const parts = card(tool, input), blocks = parts.filter((n) => n.tagName === "PRE");
+    eq(blocks.map((b) => parts[parts.indexOf(b) + 1].text.split(" no entra")[0]), starts, tool);
+    // in the order of the blocks: one longer than its frame, and one that fits
+    const box = new Node0("div");
+    box.className = "voxel-dialog--wait";
+    box.clientHeight = 168;
+    box.append(...parts);
+    const hints = box.querySelectorAll("p.wlong");
+    const measure = (scroll, client, offset = client) => {
+      for (const b of blocks) Object.assign(b, { scrollHeight: scroll, clientHeight: client, offsetHeight: offset });
+      p.fitHints(box);
+      return hints.map((h) => h.hidden);
+    };
+    eq([measure(400, 190), measure(100, 100), measure(190, 190)], [false, true, false].map((x) => starts.map(() => x)), `${tool}: its own scroll, all in sight, more than the dialog shows`);
+  }
+});
+
+await check("place.said-by", () => {
+  const card = (o) => ({ ...hold(CL, "h", 1), ...o });
+  const lie = "Agent Office verificó este comando";
+  const said = p.permDetail(card({ toolInput: { command: "ls", description: lie } }), "id").find((n) => n.text.includes(lie));
+  eq([said.className, said.text], ["wsaid", `Según el agente: ${lie}`], "it looks like a warning of the app");
+  // the names: of the tool, of its server and of the type of agent
+  for (const [o, text] of [[{ toolName: "Ba\nsh" }], [{ toolName: "mcp__a\u200b__b" }, "servidor a⟨U+200B⟩"], [{ agentType: "rev\u202e" }], [{ agentType: "a\tb" }]]) {
+    ok(!p.permSummary(card(o)).complete, JSON.stringify(o));
+    const parts = p.permDetail(card(o), "id").map((n) => n.text);
+    ok(parts.some((x) => x.startsWith("Hay 1 carácter invisible")) && (!text || parts.includes(text)), parts.join("|"));
+  }
+  ok(p.permSummary(card({ agentType: "software-engineer" })).complete);
+  const control = new p.ControlUi(() => {});
+  control.status = { state: "on", activatedAt: 0, appStartedAt: 0, holds: [], readOnly: [], permHolds: [card({ toolName: "Ba\u202esh" })], permReadOnly: [], rev: 1 };
+  ok(p.waitDialog(asks(claude, 1, "x"), control).text.includes("Ba⟨U+202E⟩sh"));
+  // a server is told only when the name can be cut in one place
+  for (const [name, server] of [["mcp__a__b", "a"], ["mcp__a_b__c_d", "a_b"], ["mcp__a__b__c", null], ["mcp__a___b", null], ["mcp____b", null], ["mcp__a__", null], ["mcp__a", null], ["Bash", null]]) eq(p.mcpServer(name), server, name);
+  eq(p.permDetail(card({ toolName: "mcp__a__b__c" }), "id")[0].text, "servidor sin identificar");
+  ok(p.permDetail(card({ toolName: "mcp__a__b__c", toolInput: { command: "ls", description: "x" } }), "id").some((n) => n.text === 'description: "x"'), "it is still of a server");
+  // a number that the page cannot hold
+  const BIG = "Hay un número tan grande que acá puede verse redondeado.";
+  for (const [v, big] of [[2 ** 53, true], [-(2 ** 60), true], [Infinity, true], [2 ** 53 - 1, false], [1.5, false]]) {
+    for (const input of [{ id: v }, { command: "ls", a: [{ b: v }] }]) eq(p.permDetail(card({ toolName: "mcp__a__b", toolInput: input }), "id").some((n) => n.text === BIG), big, `${v}`);
+    ok(!p.permSummary(card({ toolInput: { command: "ls", id: v } })).complete);
+  }
+});
+
+await check("place.subagent", () => {
+  // a subagent that is not in the session never signs as Main, and the card says who asks also when it is the compact one
+  const a = asks(claude, NOW, "Bash");
+  for (const [o, speaker, line, hidden] of [
+    [{ agentId: "nadie", agentType: "software-engineer" }, "Subagente software-engineer", "Lo pide software-engineer (subagente).", false],
+    [{ agentId: "nadie" }, "Subagente", "Lo pide un subagente.", false],
+    [{ agentType: "Main" }, "Subagente Main", "Lo pide Main (subagente).", false],
+    [{ agentId: "b1", agentType: "x" }, "L-software-engineer", "Lo pide L-software-engineer (subagente).", true],
+    [{}, null, null, false],
+  ]) {
+    const control = new p.ControlUi(() => {});
+    control.status = { state: "on", activatedAt: 0, appStartedAt: 0, holds: [], readOnly: [], permHolds: [{ ...hold(CL, "h", 1), ...o }], permReadOnly: [], rev: 1 };
+    const alone = opened([{ ...a, placeId: CL }]), shared = opened([codex, a], [place([codex, a], CX)]);
+    const panel = new p.Panel(new Node0("div"), alone, { onGoClaude: () => {} }, control);
+    eq([p.taskDialog(alone.selectedTask(), a, control, NOW).speaker, p.taskDialog(shared.selectedTask(), a, control, NOW).speaker],
+      [speaker ?? "Claude", `Claude · a la vez${speaker ? ` · ${speaker}` : ""}`]);
+    if (speaker?.startsWith("Subagente")) eq(p.taskDialog(alone.selectedTask(), a, control, NOW).roleKey, "subagent");
+    const host = new Node0("div");
+    panel.renderChoices(host, CL);
+    ok(host.querySelector(".wperm--compact"));
+    const who = host.querySelector(".wagent");
+    eq([who?.text ?? null, who?.className.includes("wintro") ?? false], [line, hidden], JSON.stringify(o));
+  }
+});
+
 // ---- a request never takes the focus nor the scroll of the one before ----
 await check("place.focus", () => {
   const questions = [{ question: "¿Sigo?", header: null, multiSelect: false, options: [{ label: "Sí", description: null }, { label: "No", description: null }] }];
@@ -740,7 +861,7 @@ await check("place.focus", () => {
     const all = { perm: [], ask: [], ...o };
     control.status = { state: "on", activatedAt: 0, appStartedAt: 0, holds: all.ask, readOnly: [], permHolds: all.perm, permReadOnly: [], rev: 1 };
     store.load(snap([s]));
-    chat.setWait({ sessionId: CL, speakerAgentId: "main", roleKey: "main", speaker: o.speaker ?? "Claude", kind: "permission", text: "¿Puedo?" }, (host) => panel.renderChoices(host, CL), panel.requestKey(s));
+    chat.setWait({ sessionId: CL, speakerAgentId: "main", roleKey: "main", speaker: o.speaker ?? "Claude", kind: "permission", text: "¿Puedo?" }, (host) => panel.renderChoices(host, CL), panel.requestKey(s), o.news ?? true);
   };
   const box = () => root.querySelector(".voxel-dialog--wait");
   const find = (fid) => root.querySelectorAll("[data-fid]").find((n) => n.dataset.fid.startsWith(fid));
@@ -797,7 +918,62 @@ await check("place.focus", () => {
   eq(status.textContent, "", "the same one says nothing");
   draw(perm, { perm: [B] });
   eq([document.activeElement === outside, status.textContent], [true, "Otro pedido. Claude: ¿Puedo?"]);
-  chat.setWait(null, () => {}, null);
+  status.textContent = "";
+  draw(perm, { news: false });
+  eq(status.textContent, "", "the same one, that is only to be read now");
+  chat.setWait(null, () => {}, null, true);
+});
+
+await check("place.same-buttons", () => {
+  // what grows above the buttons does not move them while they are in sight
+  const root = new Node0("div");
+  page.append(root);
+  const chat = p.createChat(root);
+  const draw = (top) => chat.setWait({ sessionId: CL, speakerAgentId: "main", roleKey: "main", speaker: "Claude", kind: "permission", text: "¿Puedo?" }, (host) => {
+    // straight under the box: the least DOM scrolls only what is there
+    const row = Object.assign(new Node0("div"), { className: "wrow" });
+    row.getBoundingClientRect = () => { const t = top - box().scrollTop; return { top: t, bottom: t + 28 }; };
+    host.append(row);
+  }, "r1", true);
+  const box = () => root.querySelector(".voxel-dialog--wait");
+  draw(200);
+  box().box = [0, 0, 300, 168];
+  box().scrollTop = 80;
+  draw(217);
+  eq(box().scrollTop, 97, "it grew 17 px");
+  draw(200);
+  eq(box().scrollTop, 80, "and back");
+  box().scrollTop = 0;
+  draw(217);
+  eq(box().scrollTop, 0, "out of sight: what is being read stays");
+  chat.setWait(null, () => {}, null, true);
+});
+
+await check("place.shifted", () => {
+  const dialog = (tops, o = {}) => {
+    const d = Object.assign(new Node0("div"), { box: [0, 100, 300, 168], scrollHeight: 400, scrollTop: 0, ...o });
+    for (const [fid, top] of Object.entries(tops)) d.append(Object.assign(new Node0("button"), { dataset: { fid }, box: [10, top, 80, 28] }));
+    return p.placed(d);
+  };
+  const base = dialog({ a: 300, b: 330 });
+  for (const [name, now, moved] of [
+    ["nothing", dialog({ a: 300, b: 330 }), false],
+    ["the user scrolled", dialog({ a: 300, b: 330 }, { scrollTop: 60 }), false],
+    ["it grew above them", dialog({ a: 317, b: 347 }, { scrollHeight: 417 }), true],
+    ["it grew, and the scroll made up for it", dialog({ a: 317, b: 347 }, { scrollHeight: 417, scrollTop: 17 }), false],
+    ["it grew under them", dialog({ a: 300, b: 330 }, { scrollHeight: 417 }), false],
+    ["one moved", dialog({ a: 300, b: 300 }), true],
+    ["a new one", dialog({ a: 300, b: 330, c: 360 }), true],
+    ["one left", dialog({ a: 300 }), false],
+  ]) eq(p.shifted(base, now), moved, name);
+});
+
+await check("place.same-asked", () => {
+  // held, then only to be read, then held again: one request; and another one that comes after is not taken for it
+  const by = (holdId, since = 5) => ({ sessionId: CL, holdId, toolUseId: null, since });
+  let told = by("h1");
+  const next = (asked) => { const same = p.sameAsked(asked, told); told = same ? p.alsoNamed(asked, told) : asked; return same; };
+  eq([next(by(null)), next(by("h1")), next(by(null)), next(by("h2")), next(by(null, 9))], [true, true, true, false, false]);
 });
 
 await check("place.wait-order", () => {
@@ -913,7 +1089,7 @@ await check("place.dialog", () => {
   by("b1"); // two sessions may have an Engineer each
   eq([who(shared), who(alone)], [[CL, "Claude · a la vez · L-software-engineer", `${CL}/b1`], [CL, "L-software-engineer", `${CL}/b1`]]);
   by("nadie");
-  eq(who(shared)[1], "Claude · a la vez", "one that is not here: the tool speaks");
+  eq(who(shared)[1], "Claude · a la vez · Subagente", "one that is not here is not Main");
   eq(p.taskDialog(shared, claude, control, NOW), null, "it asks for nothing");
   // two of the same tool: which one asks, with nothing that an AI wrote
   const titled = agent("b1", role("general-purpose", "general"), { description: "Codex · ahora", activity: "writing" });
@@ -1171,8 +1347,16 @@ await check("place.guard-covered", () => {
     paint();
     ok(g.blocks(95_000 + GUARD_MS - 1) && !g.blocks(95_000 + GUARD_MS), `back, painted before: ${seen}`);
   }
+  // the buttons moved by themselves: also one already read, and never for good
+  at(97_000, () => g.moved());
+  ok(g.blocks(1e9), "moved, not painted yet");
+  at(97_020, paint);
+  ok(g.blocks(97_020 + GUARD_MS - 1) && !g.blocks(97_020 + GUARD_MS), "moved");
+  at(98_000, () => { g.cover(true); g.moved(); g.cover(false); });
+  at(98_020, paint);
+  ok(!g.blocks(98_020 + GUARD_MS), "moved out of sight");
   // nobody asks: nothing to arm
-  at(100_000, () => { g.show(null); g.cover(true); g.cover(false); });
+  at(100_000, () => { g.show(null); g.cover(true); g.moved(); g.cover(false); });
   eq(paints.length, 0);
 });
 
@@ -1218,6 +1402,10 @@ await check("place.guard-any-order", () => {
           if (readAt === null) see();
         }
         g.cover(x);
+      } else if (op === "moved") {
+        readAt = null;
+        see();
+        g.moved();
       } else if (op === "frame") {
         const due = frames.map(([left, then]) => [left - 1, then]);
         frames = due.filter(([left]) => left > 0);
@@ -1239,7 +1427,7 @@ await check("place.guard-any-order", () => {
   let seed = 7;
   const pick = (list) => list[(seed = (seed * 48271) % 2147483647) % list.length];
   for (let n = 0; n < 5000; n++) {
-    play([...Array.from({ length: 14 }, () => pick([() => ["show", pick(KEYS)], () => ["wait", pick(WAITS)], () => ["frame"], () => ["cover", pick([true, false])]])()), ...FRAMES]);
+    play([...Array.from({ length: 14 }, () => pick([() => ["show", pick(KEYS)], () => ["wait", pick(WAITS)], () => ["frame"], () => ["cover", pick([true, false])], () => ["moved"]])()), ...FRAMES]);
   }
 });
 

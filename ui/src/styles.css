@@ -94,7 +94,9 @@ label.wopt input { margin-top: 3px; accent-color: var(--accent); }
 div.wperm pre { max-height: 16em; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; margin: var(--space-2) 0; padding: var(--space-3); background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); font: inherit; font-size: 12px; }
 div.wperm p.wlabel { margin: var(--space-3) 0 var(--space-1); color: var(--muted); font-size: var(--fs-label); text-transform: uppercase; letter-spacing: .06em; }
 div.wperm p.wdanger { margin: var(--space-2) 0; padding-left: var(--space-3); border-left: 3px solid var(--ctx-warn); color: var(--ctx-warn); font-size: 12px; }
-div.wperm code.wpath { display: block; margin: var(--space-2) 0; overflow-wrap: anywhere; }
+div.wperm p.wsaid { margin: var(--space-2) 0; padding-left: var(--space-3); border-left: 3px solid var(--line-strong); color: var(--text-2); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+div.wperm .wsaid__who { color: var(--text); }
+div.wperm code.wpath { display: block; margin: var(--space-2) 0; overflow-wrap: anywhere; white-space: pre-wrap; }
 .wagent { color: var(--text-2); }
 .wcountdown time { color: var(--accent-strong); }
 .wneed { color: var(--text-2); }

@@ -9,6 +9,35 @@ export const GUARD_MS = 700;
 /** The click of a space comes with the hour it was let go; the rest is for the rounding of the clock. */
 const SAME_MS = 50;
 
+/** Where the buttons of a dialog are: on screen, and inside of what it scrolls. */
+export interface Placed {
+  /** What does not change by scrolling. */
+  layout: string;
+  /** By `data-fid`: left and top on screen. */
+  at: Map<string, [number, number]>;
+}
+
+export function placed(dialog: HTMLElement): Placed {
+  const frame = dialog.getBoundingClientRect();
+  const at = new Map<string, [number, number]>();
+  const layout = [frame.left, frame.top, frame.width, frame.height, dialog.scrollHeight].map(Math.round);
+  for (const e of dialog.querySelectorAll<HTMLElement>("button, input")) {
+    const r = e.getBoundingClientRect();
+    at.set(e.dataset.fid ?? "", [r.left, r.top]);
+    layout.push(Math.round(r.left), Math.round(r.top + dialog.scrollTop));
+  }
+  return { layout: layout.join(), at };
+}
+
+/** Whether a button is somewhere else, or is new, and not because the user scrolled. */
+export function shifted(before: Placed, now: Placed): boolean {
+  if (before.layout === now.layout) return false;
+  return [...now.at].some(([fid, [x, y]]) => {
+    const old = before.at.get(fid);
+    return !old || Math.abs(old[0] - x) > 1 || Math.abs(old[1] - y) > 1;
+  });
+}
+
 export class ClickGuard {
   private shown: string | null = null;
   /** A press that began before this is not for what is on screen; endless until the new request is painted. */
@@ -31,12 +60,17 @@ export class ClickGuard {
     this.arm();
   }
 
-  /** Whether the window is minimized or hidden, or a layer is over the dialog: what comes meanwhile waits until it is back. */
+  /** Whether the window is minimized, hidden or without the focus, or a layer is over the dialog: what comes meanwhile waits until it is back. */
   cover(covered: boolean): void {
     if (covered === this.covered) return;
     this.covered = covered;
     // one covered before its moment was over starts again when it is back; one already read does not
     if (covered ? this.clock() < this.until : this.until === Infinity) this.arm();
+  }
+
+  /** The buttons changed their place on screen by themselves: a click that was going to one could land on another. */
+  moved(): void {
+    this.arm();
   }
 
   private arm(): void {
