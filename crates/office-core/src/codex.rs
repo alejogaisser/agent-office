@@ -867,9 +867,12 @@ impl Thread {
 }
 
 /// The name the session gave to the work of a subagent, to be read: `fix_tests` is «Fix tests». The model wrote it, so
-/// only a plain name counts.
+/// only a plain name counts: not an id, nor a path written with dashes (`C--Users-…`).
 fn task_title(task: &str) -> Option<String> {
-    let plain = task.len() <= 64
+    let plain = task.len() <= 40
+        && !task.contains("--")
+        && task.split(['_', '-']).all(|word| word.len() <= 20)
+        && !line::uuid(task)
         && task.bytes().any(|b| b.is_ascii_alphabetic())
         && task.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'));
     let text = task.replace(['_', '-'], " ");
@@ -1203,8 +1206,10 @@ mod tests {
         for (task, title) in shown {
             assert_eq!(task_title(task).as_deref(), Some(title), "{task}");
         }
-        let long = "a".repeat(65);
-        for task in ["", "___", "123", "con espacio", "C:\\Users", "a.b", "ñandú", "a\nb", long.as_str()] {
+        let long = "arreglar_".repeat(5);
+        let id = "a2222222-2222-4222-8222-222222222222";
+        let key = "k".repeat(21);
+        for task in ["", "___", "123", "con espacio", "C:\\Users", "a.b", "ñandú", "a\nb", "C--Users-x-dev", id, &key, &long] {
             assert_eq!(task_title(task), None, "{task}");
         }
     }
