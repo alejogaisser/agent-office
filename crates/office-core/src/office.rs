@@ -2,13 +2,13 @@
 use crate::config::Config;
 use crate::dismiss::{DismissResult, Dismissals};
 use crate::discovery::{
-    self, created_ms, find_transcript, first_ts, list_subagents, mtime_ms, project_name, read_registry, scan_recent,
-    RegistryEntry, SessionFiles, SubFiles,
+    self, created_ms, find_transcript, first_ts, list_subagents, mtime_ms, old_transcripts, project_name, read_registry,
+    scan_recent, RegistryEntry, SessionFiles, SubFiles,
 };
 use crate::launch::Launches;
 use crate::line::{parse_into, truncate, LineEvent, ParseStats, SpawnInfo, ToolDetail, MAX_STR};
 use crate::model::*;
-use crate::place::{clean_branch, Folder, Readers, Trace, Turns};
+use crate::place::{clean_branch, Folder, OldFile, Past, Readers, Shelf, Trace, Turns};
 use crate::probe::ProcessProbe;
 use crate::reducer::{AgentTracker, ASK_TOOL};
 use crate::roles::{role_for, team_order};
@@ -2208,6 +2208,128 @@ impl Office {
     /// The story of one session (ids and numbers, oldest first), rebuilt from the transcripts after a restart.
     pub fn story(&self, id: &str) -> Option<StoryView> {
         self.sessions.get(id).filter(|s| !self.is_hidden(s)).map(|s| s.story.view())
+    }
+}
+
+/// What is read of an old transcript: the start, for its folder, and the end, for the rest.
+const PAST_HEAD: u64 = 16 * 1024;
+const PAST_TAIL: u64 = 64 * 1024;
+
+/// The old sessions of Claude: the ones of the folder of `projects/` of the root of a task.
+pub struct ClaudeShelf {
+    projects: PathBuf,
+}
+
+impl ClaudeShelf {
+    pub fn new(projects: PathBuf) -> Self {
+        Self { projects }
+    }
+}
+
+/// Up to `max` bytes from `start`, and the length of the file.
+fn read_part(path: &Path, start: u64, max: u64) -> Option<(Vec<u8>, u64)> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let mut bytes = Vec::new();
+    file.take(max).read_to_end(&mut bytes).ok()?;
+    Some((bytes, len))
+}
+
+/// What the lines of a part of a transcript add to what is known of its session.
+fn note_past<'a>(past: &mut Past, path: &Path, lines: impl Iterator<Item = &'a [u8]>) {
+    let (mut launches, mut born) = (Launches::default(), None);
+    let mut stats = ParseStats::default();
+    for line in lines {
+        for ev in parse_into(line, &mut stats) {
+            if let Some(ts) = event_ts(&ev).filter(|ts| *ts > 0) {
+                if past.started_at == 0 {
+                    past.started_at = ts;
+                }
+            }
+            // only what a model did is work: a request with no answer, or a line of the app, is not
+            let worked = match &ev {
+                LineEvent::AssistantMsg { model, ts, .. } if model.as_deref() != Some(NO_MODEL) => {
+                    if let Some(model) = model.as_deref().and_then(clean_model) {
+                        past.model = Some(model);
+                    }
+                    *ts
+                }
+                LineEvent::ToolUse { ts, .. } | LineEvent::ToolResult { ts, .. } => *ts,
+                LineEvent::LaunchCall { tool_use_id, ts } => {
+                    // a copy brings the calls of the original, older than its file
+                    if born.get_or_insert_with(|| created_ms(path)).is_some_and(|born| born <= *ts) {
+                        launches.call("main", tool_use_id, *ts);
+                    }
+                    0
+                }
+                LineEvent::LaunchMarks { tool_use_id, marks, ts } => {
+                    launches.answer("main", tool_use_id, *ts, marks);
+                    0
+                }
+                _ => 0,
+            };
+            if worked > 0 {
+                past.worked_at = past.worked_at.max(Some(worked));
+            }
+        }
+    }
+    past.launched.extend(launches.claims().iter().map(|claim| claim.mark));
+}
+
+impl Shelf for ClaudeShelf {
+    fn list(&self, roots: &[Folder], since: i64) -> Vec<OldFile> {
+        roots.iter().flat_map(|root| old_transcripts(&self.projects.join(root.slug()), since)).collect()
+    }
+
+    fn file_bytes(&self) -> usize {
+        (PAST_HEAD + PAST_TAIL) as usize
+    }
+
+    fn head(&self, path: &Path) -> (Option<Past>, usize) {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Line {
+            cwd: Option<String>,
+            #[serde(default)]
+            is_sidechain: bool,
+        }
+        let Some((bytes, len)) = read_part(path, 0, PAST_HEAD) else { return (None, 0) };
+        // without the end of its last line, which the tail reads whole
+        let whole = bytes.len() as u64 >= len;
+        let end = if whole { bytes.len() } else { bytes.iter().rposition(|b| *b == b'\n').map_or(0, |at| at + 1) };
+        let lines = || bytes[..end].split(|b| *b == b'\n').filter(|line| !line.is_empty());
+        let first = lines()
+            .filter_map(|line| serde_json::from_slice::<Line>(line).ok())
+            .find(|line| line.cwd.as_ref().is_some_and(|cwd| !cwd.is_empty()));
+        let past = first.filter(|line| !line.is_sidechain).and_then(|line| {
+            let mut past = Past {
+                id: path.file_stem()?.to_str()?.to_owned(),
+                tool: ToolTag { id: CLAUDE_ID.into(), label: claude_tool().label },
+                folder: Folder::new(line.cwd.as_deref()?)?,
+                started_at: 0,
+                worked_at: None,
+                model: None,
+                first_message: None,
+                launched: Vec::new(),
+                bytes: bytes.len(),
+                offset: end as u64,
+            };
+            note_past(&mut past, path, lines());
+            Some(past)
+        });
+        (past, bytes.len())
+    }
+
+    fn rest(&self, path: &Path, past: &mut Past) -> usize {
+        let Ok(meta) = std::fs::metadata(path) else { return 0 };
+        let start = past.offset.max(meta.len().saturating_sub(PAST_TAIL));
+        let Some((bytes, _)) = read_part(path, start, PAST_TAIL) else { return 0 };
+        // after a gap the first line is a piece of one
+        let cut = usize::from(start > past.offset);
+        note_past(past, path, bytes.split(|b| *b == b'\n').skip(cut).filter(|line| !line.is_empty()));
+        bytes.len()
     }
 }
 

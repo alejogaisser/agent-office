@@ -1,8 +1,12 @@
 //! Finding sessions on disk: transcripts, subagent files, and the registry.
 //! Never opens `*.key` files: only names matching `^\d+\.json$` are read.
+use crate::place::OldFile;
 use serde::Deserialize;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
+
+/// Old transcripts looked at in one project folder.
+const MAX_OLD: usize = 512;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RegistryEntry {
@@ -213,6 +217,29 @@ pub fn scan_recent(projects_dir: &Path, cutoff_ms: i64) -> Vec<SessionFiles> {
             });
         }
     }
+    out
+}
+
+/// Transcripts of old sessions of one project folder touched since `since`, the newest first: `<session id>.jsonl`.
+/// Neither the folder nor a file can be a link, so nothing outside of it is read.
+pub fn old_transcripts(dir: &Path, since: i64) -> Vec<OldFile> {
+    let uuid = |id: &str| id.len() == 36 && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-');
+    if !std::fs::symlink_metadata(dir).is_ok_and(|meta| meta.is_dir()) {
+        return Vec::new();
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+    let mut out: Vec<OldFile> = entries
+        .flatten()
+        .filter_map(|entry| {
+            entry.file_name().to_str()?.strip_suffix(".jsonl").filter(|id| uuid(id))?;
+            let path = entry.path();
+            let meta = std::fs::symlink_metadata(&path).ok().filter(|meta| meta.is_file())?;
+            let modified = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as i64;
+            (modified >= since).then_some(OldFile { path, len: meta.len(), modified })
+        })
+        .collect();
+    out.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.path.cmp(&b.path)));
+    out.truncate(MAX_OLD);
     out
 }
 

@@ -2,8 +2,8 @@ use super::{
     assemble, discover, is_link, line, metadata, open_rollout, rollout_id, snapshot, CodexLimits,
     ReadStats, Rollout, Thread,
 };
-use crate::model::StaleReason;
-use crate::place::{Folder, Readers, Trace};
+use crate::model::{StaleReason, ToolTag};
+use crate::place::{Folder, OldFile, Past, Readers, Shelf, Trace};
 use crate::tail::{CHUNK, MAX_LINE};
 use crate::{Config, Snapshot};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
@@ -21,6 +21,9 @@ const COLD_AGE_MS: i64 = 7 * 24 * 60 * 60_000;
 const COLD_FILES: usize = 32;
 const COLD_TAIL: usize = 256 * 1024;
 const FIVE_HOURS_MS: i64 = 5 * 60 * 60_000;
+/// An old rollout: its first line, and its end with what is left.
+const PAST_BYTES: usize = 64 * 1024;
+const PAST_CHUNK: usize = 8 * 1024;
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UpdateStats {
@@ -519,6 +522,121 @@ impl Readers for IncrementalReader {
         }
         let (branch, mark) = (thread.identity.branch.clone(), rollout.mark());
         Trace { turns: Some(turns), branch, mark, ..Trace::default() }
+    }
+}
+
+/// What the complete lines of a part of a rollout add to what is known of its session.
+fn note_past(past: &mut Past, bytes: &[u8]) {
+    for chunk in bytes.split_inclusive(|&byte| byte == b'\n') {
+        let Some(body) = chunk.strip_suffix(b"\n").filter(|body| !body.is_empty()) else { continue };
+        let Ok(record) = line::parse(body) else {
+            // it may have been the first message
+            past.first_message.get_or_insert(None);
+            continue;
+        };
+        let Some(record) = record else { continue };
+        // a fork brings the lines of the thread it comes from, and a line can name another one
+        let other = record.owner.as_ref().is_some_and(|owner| Some(owner.as_str()) != past.id.strip_prefix("codex:"));
+        if other || record.at < past.started_at {
+            continue;
+        }
+        let worked = match record.event {
+            line::Event::Message(mark) => {
+                past.first_message.get_or_insert(mark);
+                false
+            }
+            line::Event::Model { name, .. } => {
+                past.model = name.or(past.model.take());
+                false
+            }
+            line::Event::Usage { total, model, .. } => {
+                if let Some(Some(name)) = model {
+                    past.model = Some(name);
+                }
+                total.is_some_and(|total| total.output > 0)
+            }
+            line::Event::Call { .. } | line::Event::Output { .. } => true,
+            // once a model worked, the end of its turn is part of that work
+            line::Event::End { answered, .. } => answered || past.worked_at.is_some(),
+            _ => false,
+        };
+        if worked {
+            past.worked_at = past.worked_at.max(Some(record.at));
+        }
+    }
+}
+
+/// The old sessions of Codex: their rollouts do not say their folder in their names, so every recent one is listed.
+impl Shelf for IncrementalReader {
+    fn list(&self, _roots: &[Folder], since: i64) -> Vec<OldFile> {
+        if !metadata(&self.root).ok().flatten().is_some_and(|meta| meta.is_dir() && !is_link(&meta)) {
+            return Vec::new();
+        }
+        let Ok(entries) = fs::read_dir(&self.root) else { return Vec::new() };
+        let found = discover(entries, &mut ReadStats::default(), None).into_iter();
+        let recent = found.map(|(path, _, meta)| OldFile { path, len: meta.len(), modified: Stamp::new(&meta).modified_ms() });
+        recent.filter(|file| file.modified >= since).collect()
+    }
+
+    fn file_bytes(&self) -> usize {
+        PAST_BYTES
+    }
+
+    /// The first line says who it is. A subagent is no session.
+    fn head(&self, path: &Path) -> (Option<Past>, usize) {
+        let mut bytes = Vec::new();
+        let Some(id) = path_id(&self.root, path) else { return (None, 0) };
+        let Ok(Some((mut file, _))) = open_rollout(path) else { return (None, 0) };
+        let mut chunk = [0; PAST_CHUNK];
+        while !bytes.contains(&b'\n') && bytes.len() < PAST_BYTES {
+            let want = PAST_CHUNK.min(PAST_BYTES - bytes.len());
+            match file.read(&mut chunk[..want]) {
+                Ok(0) | Err(_) => break,
+                Ok(count) => bytes.extend_from_slice(&chunk[..count]),
+            }
+        }
+        let past = bytes.iter().position(|&byte| byte == b'\n').and_then(|first| {
+            let record = line::parse(&bytes[..first]).ok()??;
+            let line::Event::Identity(identity) = record.event else { return None };
+            if identity.id != id || identity.parent.is_some() || identity.inconsistent {
+                return None;
+            }
+            let end = bytes.iter().rposition(|&byte| byte == b'\n')? + 1;
+            let mut past = Past {
+                id: format!("{}:{id}", super::TOOL_ID),
+                tool: ToolTag { id: super::TOOL_ID.into(), label: super::tool().label },
+                folder: identity.folder?,
+                started_at: record.at,
+                worked_at: None,
+                model: None,
+                // the first message of a fork is the one of the thread it comes from
+                first_message: identity.forked.then_some(None),
+                launched: Vec::new(),
+                bytes: bytes.len(),
+                offset: end as u64,
+            };
+            note_past(&mut past, &bytes[first + 1..end]);
+            Some(past)
+        });
+        (past, bytes.len())
+    }
+
+    fn rest(&self, path: &Path, past: &mut Past) -> usize {
+        let Ok(Some((mut file, meta))) = open_rollout(path) else { return 0 };
+        let room = PAST_BYTES.saturating_sub(past.bytes) as u64;
+        let start = past.offset.max(meta.len().saturating_sub(room));
+        let mut bytes = Vec::new();
+        if file.seek(SeekFrom::Start(start)).is_err() || file.take(room).read_to_end(&mut bytes).is_err() {
+            return 0;
+        }
+        // after a gap the first line is a piece of one, and the first message can be in what was not read
+        let mut from = 0;
+        if start > past.offset {
+            past.first_message.get_or_insert(None);
+            from = bytes.iter().position(|&byte| byte == b'\n').map_or(bytes.len(), |at| at + 1);
+        }
+        note_past(past, &bytes[from..]);
+        bytes.len()
     }
 }
 

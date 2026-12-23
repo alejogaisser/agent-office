@@ -6,8 +6,10 @@ mod host;
 use crate::logging::log;
 use crate::toast;
 use crate::watcher::OfficeWatcher;
+use office_core::codex::IncrementalReader;
 use office_core::notify::{Flush, Notifier};
-use office_core::place::{Book, Folder, Readers, Trace};
+use office_core::office::ClaudeShelf;
+use office_core::place::{Book, Folder, History, Readers, Trace};
 use office_core::story::StoryView;
 use office_core::{Config, DismissResult, Dismissals, Delta, Office, Snapshot, SystemProbe};
 use std::collections::HashSet;
@@ -163,6 +165,16 @@ fn sources(app: &AppHandle) -> host::Sources {
     list
 }
 
+/// Where the sessions of before are looked for. A new tool adds its `Shelf` here.
+fn history(claude_dir: &std::path::Path) -> History {
+    let mut history = History::default();
+    history.add(ClaudeShelf::new(claude_dir.join("projects")));
+    if let Some(root) = crate::watcher::codex::sessions_root() {
+        history.add(IncrementalReader::new(root));
+    }
+    history
+}
+
 pub fn run(app: AppHandle, cfg: Config, rx: Receiver<WorkerMsg>, mut watcher: Option<OfficeWatcher>) {
     let poll_working = cfg.poll_fallback_ms.max(250) as i64;
     // Fase 1: the sessions dismissed by hand live in the usage folder (ids and numbers only); loaded before the scan.
@@ -175,6 +187,7 @@ pub fn run(app: AppHandle, cfg: Config, rx: Receiver<WorkerMsg>, mut watcher: Op
     let mut sources = sources(&app);
     log(&format!("initial scan sessions={}", snap.sessions.len()));
     let mut book = Book::local();
+    let mut history = history(&office.config().claude_dir);
     whole(&mut book, &office, &sources, now_ms());
     let mut notifier = Notifier::new(office.config().notify);
     notifier.seed(&office.current_waits());
@@ -208,6 +221,9 @@ pub fn run(app: AppHandle, cfg: Config, rx: Receiver<WorkerMsg>, mut watcher: Op
             wake = wake.min(dl);
         }
         if let Some(dl) = book.deadline() {
+            wake = wake.min(dl);
+        }
+        if let Some(dl) = history.deadline(&book) {
             wake = wake.min(dl);
         }
         if !pending.is_empty() {
@@ -321,6 +337,10 @@ pub fn run(app: AppHandle, cfg: Config, rx: Receiver<WorkerMsg>, mut watcher: Op
         }
         if book.deadline().is_some_and(|dl| now >= dl) {
             emit(book.tick(office.dismissals(), now), visible, &mut dirty);
+        }
+        // The sessions of before, a part in each turn so nothing waits for them.
+        if history.deadline(&book).is_some_and(|dl| now >= dl) {
+            emit(history.step(&mut book, office.dismissals(), now), visible, &mut dirty);
         }
         // Notifications keep working while the window is minimized (no emits, same detection).
         if notifier.deadline().map_or(false, |dl| dl <= now) {

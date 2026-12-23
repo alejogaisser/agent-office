@@ -39,6 +39,14 @@ const MAX_SPOTS: usize = 512;
 const MAX_PROOFS: usize = 4_096;
 /// How far from the launch a session may begin for its mark to be asked for again.
 const LAUNCH_NEAR_MS: i64 = 10 * 60_000;
+/// How far back the closed sessions of a task are looked for.
+pub const PAST_AGE_MS: i64 = 7 * 24 * 60 * 60_000;
+/// Bytes read of old files in one cycle of the worker.
+pub const CYCLE_BYTES: usize = 1 << 20;
+/// Between two cycles of a search, so the worker attends to everything else.
+const PAUSE_MS: i64 = 20;
+/// Old files remembered so they are not read again.
+const MAX_CACHED: usize = 4_096;
 
 // ---- the folder of a session -----------------------------------------------
 
@@ -49,6 +57,11 @@ pub struct Folder(String);
 impl Folder {
     pub fn new(raw: &str) -> Option<Self> {
         (!raw.trim().is_empty() && raw.len() <= MAX_PATH).then(|| Self(raw.to_owned()))
+    }
+
+    /// The name of the folder of `projects/` where Claude keeps the sessions that start here.
+    pub(crate) fn slug(&self) -> String {
+        crate::discovery::slug_for(&self.0)
     }
 
     /// The path, only when it is a plain one on a drive of this computer (on Unix, from the root). Network and
@@ -149,6 +162,12 @@ impl Route {
                 _ => self.parts.push(part.to_owned()),
             }
         }
+    }
+
+    /// Whether this folder is `above` or one under it, as text.
+    fn within(&self, above: &Route) -> bool {
+        let (here, above) = (self.key(), above.key());
+        here.strip_prefix(&above).is_some_and(|rest| rest.is_empty() || rest.starts_with('\\'))
     }
 
     /// The folder `depth` levels under the root.
@@ -328,11 +347,18 @@ impl Disk for LocalDisk {
     }
 }
 
-/// Where a session belongs. Nothing in it is a path.
+/// A linked worktree. Its root is only used to look for the sessions of before.
+#[derive(Clone, PartialEq)]
+struct Tree {
+    id: String,
+    name: Option<String>,
+    root: Route,
+}
+
+/// Where a session belongs. Only ids and names of folders leave this module.
 #[derive(Clone, Default, PartialEq)]
 struct Spot {
-    /// Id and name of the linked worktree.
-    task: Option<(String, Option<String>)>,
+    task: Option<Tree>,
     project: Option<ProjectView>,
 }
 
@@ -371,8 +397,12 @@ fn locate(folder: &Folder, disk: &dyn Disk, home: Option<&Route>) -> Spot {
                 };
                 return match common_of_worktree(&target, &here) {
                     Some(common) => Spot {
-                        task: Some((hashed(TASK_PREFIX, &here), here.parts.last().and_then(|name| folder_name(name)))),
                         project: project_of(&common, home),
+                        task: Some(Tree {
+                            id: hashed(TASK_PREFIX, &here),
+                            name: here.parts.last().and_then(|name| folder_name(name)),
+                            root: here,
+                        }),
                     },
                     // a submodule, or a repository that keeps its data somewhere else
                     None => Spot { task: None, project: project_of(&target, home) },
@@ -598,6 +628,154 @@ fn work_started(turns: &Turns) -> Option<i64> {
     list.get(first).map(|turn| turn.started)
 }
 
+// ---- the sessions of before ----------------------------------------------------
+
+/// What the file of a session that may have left the app says of it. No `Debug` nor `Serialize`: it has its folder.
+#[derive(Clone)]
+pub struct Past {
+    pub id: String,
+    pub tool: ToolTag,
+    pub folder: Folder,
+    pub started_at: i64,
+    /// The last work of a model that was read. Without it no model is known to have answered: it is no leg.
+    pub worked_at: Option<i64>,
+    pub model: Option<String>,
+    /// The mark of its first message, once it is known which one is the first.
+    pub first_message: Option<Option<Mark>>,
+    /// The marks of what it launched through Orca.
+    pub launched: Vec<Mark>,
+    /// Bytes its shelf read, and where the part that was not read begins.
+    pub bytes: usize,
+    pub offset: u64,
+}
+
+impl Past {
+    /// Its only leg: what happened inside is not known. Nothing from before the task or the session was dismissed
+    /// comes back.
+    fn turns(&self, cut: i64, dismissals: &Dismissals) -> Option<Turns> {
+        let since = dismissals.get(&self.id).map_or(cut, |entry| cut.max(entry.at).max(entry.mark));
+        let last = self.worked_at.filter(|last| *last > since)?;
+        let started = self.started_at.max(since).min(last);
+        let turn = Turn { started, last, model: self.model.as_deref().map(Arc::from), joined: false };
+        Some(Turns { list: vec![turn], partial: true, ..Turns::default() })
+    }
+}
+
+/// A file of a tool that may hold an old session.
+pub struct OldFile {
+    pub path: PathBuf,
+    pub len: u64,
+    pub modified: i64,
+}
+
+/// Where a tool keeps its old sessions. Each file is read in two parts: the one that says where the session started,
+/// and the rest only if that folder is one of a task that is looked for.
+pub trait Shelf: Send {
+    /// The files touched since `since` that may hold a session of one of these folders.
+    fn list(&self, roots: &[Folder], since: i64) -> Vec<OldFile>;
+    /// Most bytes that `head` and `rest` read of one file, together.
+    fn file_bytes(&self) -> usize;
+    /// Nothing for what is not a session of its own. With the bytes it read.
+    fn head(&self, file: &Path) -> (Option<Past>, usize);
+    /// Returns the bytes it read.
+    fn rest(&self, file: &Path, past: &mut Past) -> usize;
+}
+
+struct Cached {
+    len: u64,
+    modified: i64,
+    past: Option<Past>,
+    whole: bool,
+}
+
+struct Search {
+    /// The place of each task that is looked for, and its root.
+    roots: Vec<(String, Route)>,
+    files: VecDeque<(usize, OldFile)>,
+    found: BTreeMap<String, Vec<Past>>,
+}
+
+/// Looks on disk for the closed sessions of the tasks that are alive, a part in each cycle of the worker. A file is
+/// read once while it does not change.
+#[derive(Default)]
+pub struct History {
+    shelves: Vec<Box<dyn Shelf>>,
+    read: HashMap<PathBuf, Cached>,
+    search: Option<Search>,
+    next: i64,
+}
+
+impl History {
+    pub fn add(&mut self, shelf: impl Shelf + 'static) {
+        self.shelves.push(Box::new(shelf));
+    }
+
+    /// When it wants to run again. Nothing while there is nothing to look for.
+    pub fn deadline(&self, book: &Book) -> Option<i64> {
+        (self.search.is_some() || book.wanted().next().is_some()).then_some(self.next)
+    }
+
+    /// One cycle: it lists the files, or reads up to `CYCLE_BYTES` of them. The delta comes when a search ends.
+    pub fn step(&mut self, book: &mut Book, dismissals: &Dismissals, now: i64) -> Option<Delta> {
+        self.next = now.saturating_add(PAUSE_MS);
+        if self.search.is_none() {
+            let roots = book.take_wanted();
+            if roots.is_empty() {
+                return None;
+            }
+            let folders: Vec<Folder> = roots.iter().filter_map(|(_, root)| Folder::new(root.path().to_str()?)).collect();
+            let since = now.saturating_sub(PAST_AGE_MS);
+            let listed = self.shelves.iter().map(|shelf| shelf.list(&folders, since)).enumerate();
+            let files = listed.flat_map(|(shelf, files)| files.into_iter().map(move |file| (shelf, file))).collect();
+            self.search = Some(Search { roots, files, found: BTreeMap::new() });
+            // listing takes its own time: the reading starts in the next cycle
+            return None;
+        }
+        let search = self.search.as_mut()?;
+        let mut spent = 0;
+        while let Some((shelf, file)) = search.files.front() {
+            let shelf = &self.shelves[*shelf];
+            let known = self.read.remove(&file.path);
+            let known = known.filter(|known| known.len == file.len && known.modified == file.modified);
+            // the whole of it could be read now, and a cycle never goes over its bytes
+            let room = spent + shelf.file_bytes() <= CYCLE_BYTES;
+            let mut known = match known {
+                Some(known) => known,
+                None if room => {
+                    let (past, bytes) = shelf.head(&file.path);
+                    spent += bytes;
+                    Cached { len: file.len, modified: file.modified, past, whole: false }
+                }
+                None => return None,
+            };
+            let place = known.past.as_ref().and_then(|past| {
+                let route = past.folder.local()?;
+                // as text first: the disk is only asked about folders that are inside a task that is looked for
+                let (place, _) = search.roots.iter().find(|(_, root)| route.within(root))?;
+                (book.tree_of(&past.folder).as_ref() == Some(place)).then(|| place.clone())
+            });
+            if let (Some(place), Some(past)) = (place, known.past.as_mut()) {
+                if !known.whole {
+                    if !room {
+                        self.read.insert(file.path.clone(), known);
+                        return None;
+                    }
+                    spent += shelf.rest(&file.path, past);
+                    known.whole = true;
+                }
+                search.found.entry(place).or_default().push(past.clone());
+            }
+            if self.read.len() >= MAX_CACHED {
+                self.read.clear();
+            }
+            self.read.insert(file.path.clone(), known);
+            search.files.pop_front();
+        }
+        let found = self.search.take()?.found;
+        book.recover(found, dismissals, now)
+    }
+}
+
 // ---- the book ------------------------------------------------------------------
 
 /// What a reader knows of a session besides its view.
@@ -749,6 +927,10 @@ struct Task {
     lost: u32,
     /// When a session of the task goes quiet.
     due: Option<i64>,
+    /// Sessions found on disk. They only add their legs.
+    past: Vec<Past>,
+    /// Whether they were looked for.
+    searched: bool,
 }
 
 /// By launched session, the agent that launched it. It has no circles.
@@ -800,6 +982,11 @@ impl Proofs {
         if self.0.len() > MAX_PROOFS {
             self.0.pop_first();
         }
+    }
+
+    /// Whether a single call of another session got the mark.
+    fn claimed(&self, mark: Mark, id: &str) -> bool {
+        matches!(self.0.get(&mark), Some(Proof { call: Who::One((session, _)), .. }) if session != id)
     }
 
     /// The only call that got the mark, if it began a single session.
@@ -919,6 +1106,14 @@ impl Book {
                 }
             }
         }
+        // what is in the app says more than what was found on disk, also after it leaves again
+        for (place, task) in &mut self.tasks {
+            let found = task.past.len();
+            task.past.retain(|past| !arriving.contains(&past.id));
+            if task.past.len() != found {
+                touched.insert(place.clone());
+            }
+        }
         let mut news: BTreeSet<String> = arriving.into_iter().collect();
         for (id, agent) in &delta.agents_upserted {
             let Some(member) = self.members.get_mut(id).filter(|member| member.here == Here::Live) else { continue };
@@ -1007,6 +1202,52 @@ impl Book {
         (!delta.is_empty()).then_some(delta)
     }
 
+    /// The linked worktrees with a live session whose sessions of before were not looked for, and their roots.
+    fn wanted(&self) -> impl Iterator<Item = (&String, &Route)> {
+        self.tasks.iter().filter(|(_, task)| !task.searched).filter_map(|(place, task)| {
+            let members = || task.members.iter().filter_map(|id| self.members.get(id));
+            let live = |m: &Member| m.here == Here::Live && m.view.status != SessionStatus::Closed;
+            let tree = members().filter_map(|m| m.spot.as_ref()?.task.as_ref()).find(|tree| tree.id == *place)?;
+            members().any(live).then_some((place, &tree.root))
+        })
+    }
+
+    fn take_wanted(&mut self) -> Vec<(String, Route)> {
+        let wanted: Vec<(String, Route)> = self.wanted().map(|(place, root)| (place.clone(), root.clone())).collect();
+        for (place, _) in &wanted {
+            if let Some(task) = self.tasks.get_mut(place) {
+                task.searched = true;
+            }
+        }
+        wanted
+    }
+
+    /// The linked worktree where a folder is.
+    fn tree_of(&self, folder: &Folder) -> Option<String> {
+        locate(folder, &*self.disk, self.home.as_ref()).task.map(|tree| tree.id)
+    }
+
+    /// Adds to each task what was found on disk for it: once per session, the newest ones.
+    fn recover(&mut self, found: BTreeMap<String, Vec<Past>>, dismissals: &Dismissals, now: i64) -> Option<Delta> {
+        let mut delta = Delta::default();
+        for (place, mut past) in found {
+            let Some(task) = self.tasks.get_mut(&place) else { continue };
+            for one in &mut past {
+                one.worked_at = one.worked_at.map(|at| at.min(now));
+            }
+            let since = now.saturating_sub(PAST_AGE_MS);
+            // what is in the app says more than its file
+            past.retain(|one| !self.members.contains_key(&one.id) && one.worked_at.is_some_and(|at| at >= since));
+            past.sort_by(|a, b| b.worked_at.cmp(&a.worked_at).then_with(|| a.id.cmp(&b.id)));
+            let mut seen = HashSet::new();
+            past.retain(|one| seen.insert(one.id.clone()));
+            past.truncate(MAX_TRAIL);
+            task.past = past;
+            self.settle(&place, dismissals, now, &mut delta);
+        }
+        (!delta.is_empty()).then_some(delta)
+    }
+
     /// The sessions of a place, with the last sign each one had if it already left the app. Nothing for a place that
     /// is not there.
     pub fn sessions_of(&self, place: &str) -> Option<Vec<(String, Option<i64>)>> {
@@ -1025,7 +1266,7 @@ impl Book {
     pub fn name_waits(&self, mut waits: Vec<WaitEntry>) -> Vec<WaitEntry> {
         for wait in &mut waits {
             let spot = self.members.get(root(&self.links, &wait.session_id)).and_then(|member| member.spot.as_ref());
-            if let Some((spot, name)) = spot.and_then(|spot| Some((spot, spot.task.as_ref()?.1.as_ref()?))) {
+            if let Some((spot, name)) = spot.and_then(|spot| Some((spot, spot.task.as_ref()?.name.as_ref()?))) {
                 let project = spot.project.as_ref().map(|project| match &project.hint {
                     Some(hint) if self.has_twin(project) => format!("{} · {hint}", project.name),
                     _ => project.name.clone(),
@@ -1164,7 +1405,7 @@ impl Book {
             let link = self.links.get(&id);
             let first = root(&self.links, &id);
             let task = self.members[first].spot.as_ref().and_then(|spot| spot.task.as_ref());
-            let place = task.map_or_else(|| first.to_owned(), |(task, _)| task.clone());
+            let place = task.map_or_else(|| first.to_owned(), |tree| tree.id.clone());
             let moved = member.place != place || before.get(&id) != link;
             if !moved && !news.contains(&id) {
                 continue;
@@ -1184,7 +1425,16 @@ impl Book {
                     touched.insert(old);
                 }
             }
-            let new = || Task { members: BTreeSet::new(), shown: None, started: i64::MAX, cut: 0, lost: 0, due: None };
+            let new = || Task {
+                members: BTreeSet::new(),
+                shown: None,
+                started: i64::MAX,
+                cut: 0,
+                lost: 0,
+                due: None,
+                past: Vec::new(),
+                searched: false,
+            };
             self.tasks.entry(place.clone()).or_insert_with(new).members.insert(id);
             touched.insert(place);
         }
@@ -1242,12 +1492,22 @@ impl Book {
             }
         }
 
+        // A session found on disk only adds its leg: not if another one launched it.
+        let by_another = |one: &Past| {
+            one.first_message.flatten().is_some_and(|mark| {
+                self.proofs.claimed(mark, &one.id)
+                    || task.past.iter().any(|other| other.id != one.id && other.launched.contains(&mark))
+            })
+        };
+        let found = task.past.iter().filter(|one| !by_another(one));
+        let (found, old): (Vec<&Past>, Vec<Turns>) = found.filter_map(|one| Some((one, one.turns(cut, dismissals)?))).unzip();
+
         let started = members.iter().zip(&turns).map(|(member, turns)| {
             let first = turns.list.first().map(|turn| turn.started);
             let view = &member.view;
             if view.started_at >= cut { view.started_at } else { first.unwrap_or(view.last_activity_at.max(cut)) }
         });
-        let started = started.min().unwrap_or(now);
+        let started = started.chain(old.iter().filter_map(|turns| Some(turns.list.first()?.started))).min().unwrap_or(now);
         task.started = if task.cut == cut { task.started.min(started) } else { started };
         task.cut = cut;
 
@@ -1255,14 +1515,24 @@ impl Book {
         let quiet_at = members.iter().filter(|member| member.at_work(now)).map(|m| m.view.last_activity_at + QUIET_MS);
         task.due = if members.len() > 1 { quiet_at.filter(|at| *at > now).min() } else { None };
 
+        turns.extend(old);
         let all = legs(&turns);
         let skipped = all.len().saturating_sub(MAX_LEGS);
         let shown = all.iter().enumerate().skip(skipped).map(|(index, leg)| {
-            let member = members[leg.who];
-            let on = member.busy() && all[index + 1..].iter().all(|later| later.who != leg.who);
+            let (session_id, tool, on) = match members.get(leg.who) {
+                Some(member) => {
+                    let on = member.busy() && all[index + 1..].iter().all(|later| later.who != leg.who);
+                    let tool = ToolTag { id: member.view.tool.id.clone(), label: member.view.tool.label.clone() };
+                    (member.view.id.clone(), tool, on)
+                }
+                None => {
+                    let one = found[leg.who - members.len()];
+                    (one.id.clone(), one.tool.clone(), false)
+                }
+            };
             LegView {
-                session_id: member.view.id.clone(),
-                tool: ToolTag { id: member.view.tool.id.clone(), label: member.view.tool.label.clone() },
+                session_id,
+                tool,
                 model: leg.model.as_deref().map(str::to_owned),
                 started_at: leg.started,
                 ended_at: (!on).then_some(leg.last),
@@ -1272,7 +1542,7 @@ impl Book {
         let spot = members[holder].spot.as_ref();
         let view = PlaceView {
             id: place.to_owned(),
-            name: spot.and_then(|spot| spot.task.as_ref()).and_then(|(_, name)| name.clone()),
+            name: spot.and_then(|spot| spot.task.as_ref()).and_then(|tree| tree.name.clone()),
             branch: members[holder].trace.branch.as_deref().and_then(clean_branch),
             project: spot.and_then(|spot| spot.project.clone()),
             started_at: task.started,
