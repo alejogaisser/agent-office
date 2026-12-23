@@ -21,8 +21,13 @@ const COLD_AGE_MS: i64 = 7 * 24 * 60 * 60_000;
 const COLD_FILES: usize = 32;
 const COLD_TAIL: usize = 256 * 1024;
 const FIVE_HOURS_MS: i64 = 5 * 60 * 60_000;
-/// An old rollout: its first line, and its end with what is left.
-const PAST_BYTES: usize = 64 * 1024;
+/// Most bytes of an old rollout of a folder that is looked for: the mark of who launched it comes with its first
+/// message, which in the real rollouts ends up to 208 KB from the start. Of any other only the first line is read.
+const PAST_BYTES: usize = 256 * 1024;
+/// Of those, what is kept for its end, where the last work and model are.
+const PAST_END: usize = 32 * 1024;
+/// Most bytes read to get its first line.
+const PAST_HEAD: usize = 64 * 1024;
 const PAST_CHUNK: usize = 8 * 1024;
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
@@ -588,8 +593,8 @@ impl Shelf for IncrementalReader {
         let Some(id) = path_id(&self.root, path) else { return (None, 0) };
         let Ok(Some((mut file, _))) = open_rollout(path) else { return (None, 0) };
         let mut chunk = [0; PAST_CHUNK];
-        while !bytes.contains(&b'\n') && bytes.len() < PAST_BYTES {
-            let want = PAST_CHUNK.min(PAST_BYTES - bytes.len());
+        while !bytes.contains(&b'\n') && bytes.len() < PAST_HEAD {
+            let want = PAST_CHUNK.min(PAST_HEAD - bytes.len());
             match file.read(&mut chunk[..want]) {
                 Ok(0) | Err(_) => break,
                 Ok(count) => bytes.extend_from_slice(&chunk[..count]),
@@ -621,13 +626,29 @@ impl Shelf for IncrementalReader {
         (past, bytes.len())
     }
 
+    /// Only for a folder that is looked for: it reads on until the first message, which says whether Orca sent it,
+    /// and then the end.
     fn rest(&self, path: &Path, past: &mut Past) -> usize {
         let Ok(Some((mut file, meta))) = open_rollout(path) else { return 0 };
-        let room = PAST_BYTES.saturating_sub(past.bytes) as u64;
-        let start = past.offset.max(meta.len().saturating_sub(room));
-        let mut bytes = Vec::new();
-        if file.seek(SeekFrom::Start(start)).is_err() || file.take(room).read_to_end(&mut bytes).is_err() {
+        if file.seek(SeekFrom::Start(past.offset)).is_err() {
             return 0;
+        }
+        let room = PAST_BYTES.saturating_sub(past.bytes + PAST_END);
+        let (mut pending, mut chunk, mut read) = (Vec::new(), [0; PAST_CHUNK], 0);
+        while past.first_message.is_none() && read < room {
+            let Ok(count @ 1..) = file.read(&mut chunk[..PAST_CHUNK.min(room - read)]) else { break };
+            read += count;
+            pending.extend_from_slice(&chunk[..count]);
+            if let Some(end) = pending.iter().rposition(|&byte| byte == b'\n') {
+                note_past(past, &pending[..=end]);
+                past.offset += end as u64 + 1;
+                pending.drain(..=end);
+            }
+        }
+        let start = past.offset.max(meta.len().saturating_sub(PAST_END as u64));
+        let mut bytes = Vec::new();
+        if file.seek(SeekFrom::Start(start)).is_err() || file.take(PAST_END as u64).read_to_end(&mut bytes).is_err() {
+            return read;
         }
         // after a gap the first line is a piece of one, and the first message can be in what was not read
         let mut from = 0;
@@ -636,7 +657,7 @@ impl Shelf for IncrementalReader {
             from = bytes.iter().position(|&byte| byte == b'\n').map_or(bytes.len(), |at| at + 1);
         }
         note_past(past, &bytes[from..]);
-        bytes.len()
+        read + bytes.len()
     }
 }
 

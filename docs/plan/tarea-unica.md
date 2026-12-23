@@ -158,7 +158,7 @@ Cada tramo tiene sus archivos en [Slices](#slices). En total: `crates/office-cor
 **Tramo 7 · el recorrido después de reiniciar**
 - AC25: al abrir la app, una tarea con una sesión viva recupera los tramos de sus sesiones cerradas de los últimos 7 días, marcados como «parcial». Check: `cargo test -p office-core --test place_history`. Pass: ok.
 - AC26: no revive lo que Alejo dio por terminado ni toma subagentes de Codex como tramos. Check: mismo test. Pass: ok.
-- AC27: la búsqueda lee como mucho 64 KiB por rollout de Codex y 80 KiB por sesión de Claude, hasta 1 MiB por ciclo del worker. Check: contadores del test. Pass: dentro del tope.
+- AC27: de un rollout de Codex de otra carpeta la búsqueda lee solo la primera línea; de uno de un worktree buscado, como mucho 256 KiB, y deja de avanzar en el primer mensaje, salvo el final. De una sesión de Claude, 80 KiB. Hasta 1 MiB por ciclo del worker. Check: contadores del test. Pass: dentro del tope.
 
 **Tramo 8 · agentes lanzados por Orca**
 - AC43: antes de escribir código, P1 está hecha y el plan dice qué marca une a las dos sesiones. Check: `## Revisions`. Pass: **cumplido el 22/12**, con lanzamiento en el mismo worktree y en uno hijo.
@@ -533,7 +533,7 @@ Los tramos 3 y 4 van antes que la tarea única porque sirven solos: con una sesi
 - `Store` guarda la tarea elegida. `usageMark` sigue usando el id de la sesión actual.
 
 **Tramo 7**: `crates/office-core/src/{place.rs, discovery.rs, office.rs, codex/incremental.rs}`, `crates/office-core/tests/place_history.rs` (nuevo), `src-tauri/src/{worker.rs, commands.rs, lib.rs}`.
-- Claude: la carpeta de `projects/` que corresponde a la raíz (`slug_for`), con 16 KiB del principio y 64 KiB del final. Codex: la primera línea de cada rollout de 7 días, una vez.
+- Claude: la carpeta de `projects/` que corresponde a la raíz (`slug_for`), con 16 KiB del principio y 64 KiB del final. Codex: la primera línea de cada rollout de 7 días, una vez; si su carpeta es de un worktree buscado, hasta 256 KiB: sigue hasta el primer mensaje, que trae la marca, y lee los últimos 32 KiB.
 - Borra `dismiss_session`, que la interfaz deja de usar en el 6.
 
 **Tramo 8**: `crates/office-core/src/{launch.rs (nuevo), line.rs, office.rs, model.rs, lib.rs, place.rs, codex.rs, codex/line.rs, codex/incremental.rs}`, `crates/office-core/tests/{launched.rs, fixtures/launched/} (nuevos)`, `src-tauri/src/worker.rs`.
@@ -664,3 +664,4 @@ Los 1, 2 y 3 ya los aprobó. Los demás se aprueban con el plan.
   - Los agentes se llaman como en el plugin: «Engineer» y «Test engineer», antes «Coder» y «Tester».
   - El título que la sesión le pone a un agente se ve en el cartel, la ficha y el chat si no tiene nombre propio, y en la ficha en todos los casos. No va a flechas, avisos ni logs: lo escribe la IA y puede nombrar un proyecto. Cambian AC34 y AC36.
   - AC36: la ficha es corta. Un renglón por agente, quién los lanzó una sola vez arriba y aparte las excepciones.
+- 23/12, al cerrar el tramo 7: con 64 KiB la marca de un Codex lanzado por Orca no se leía nunca (su primer mensaje termina hasta los 208 KB) y después de reiniciar se veía como un tramo, un relevo que no existió. AC27 sube a 256 KiB solo para los rollouts de un worktree buscado.

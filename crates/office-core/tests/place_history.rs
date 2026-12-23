@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 
 const DAY: i64 = 24 * 60 * 60_000;
 const CLAUDE_CAP: usize = 80 * 1024;
-const CODEX_CAP: usize = 64 * 1024;
+const CODEX_CAP: usize = 256 * 1024;
 /// The live session of the task.
 const LIVE: &str = "11111111-aaaa-4aaa-8aaa-111111111111";
 const OLD: &str = "22222222-bbbb-4bbb-8bbb-222222222222";
@@ -627,11 +627,55 @@ fn a_codex_that_a_session_in_the_app_launched_is_no_leg() {
     assert_eq!(app.ids(), [codex_id(CX2).as_str(), LIVE]);
 }
 
+/// As in the real rollouts: a long first line, and a first message far from it.
 #[test]
-fn without_the_first_message_in_the_64_kib_there_is_no_proof() {
+fn a_launched_codex_is_read_up_to_its_first_message() {
     let mut app = App::new();
-    // as in the real rollouts: the first message is far from both ends
-    let far = launched(&app, CX, &mark(1), 100 * 1024);
+    let cwd = app.repo.path("wt/una");
+    let long = json!({"base_instructions": {"text": "x".repeat(30 * 1024)}});
+    let rows = [
+        meta(CX, LAUNCH, &cwd, long.clone()),
+        filler(LAUNCH, 180 * 1024),
+        message(LAUNCH, &mark(1)),
+        context(LAUNCH, "gpt-6.2-sol"),
+        filler(LAUNCH, 500 * 1024),
+        used("2026-12-07T10:05:00Z", 5),
+    ];
+    app.repo.codex(CX, &rows);
+    // an earlier message stops the reading there
+    let rows = [
+        meta(CX2, LAUNCH, &cwd, long.clone()),
+        filler(LAUNCH, 40 * 1024),
+        message(LAUNCH, &mark(2)),
+        context(LAUNCH, "gpt-6.2-sol"),
+        filler(LAUNCH, 500 * 1024),
+        used("2026-12-07T10:05:00Z", 5),
+    ];
+    app.repo.codex(CX2, &rows);
+    // one of another folder says who it is and nothing else is read
+    let other = "01a29fe2-3333-4333-8333-333333333333";
+    let rows = [meta(other, LAUNCH, &app.repo.path("otra"), long), message(LAUNCH, &mark(3)), filler(LAUNCH, 500 * 1024)];
+    app.repo.codex(other, &rows);
+    let mut all = (*claims(&mark(1))).clone();
+    all.extend(claims(&mark(2)).iter().cloned());
+    let trace = Trace { turns: Some(turns(at("2026-12-08T11:00:00Z"), at("2026-12-08T11:30:00Z"), "m")), launches: Arc::new(all), ..Trace::default() };
+    app.sessions.traces.insert(LIVE.into(), trace);
+    app.start();
+    app.search();
+    assert_eq!(app.ids(), [LIVE]);
+    let total = |id: &str| app.read_of(id).iter().map(|read| read.1).sum::<usize>();
+    assert!(total(CX) > 210 * 1024 && total(CX) <= CODEX_CAP, "{}", total(CX));
+    // the message at 70 KiB and the 32 KiB of the end, not the whole allowance
+    assert!(total(CX2) < 120 * 1024, "{}", total(CX2));
+    assert!(total(other) <= 40 * 1024, "{}", total(other));
+    assert_eq!(app.read_of(other).len(), 1);
+}
+
+#[test]
+fn without_the_first_message_in_the_256_kib_there_is_no_proof() {
+    let mut app = App::new();
+    // the first message is far from both ends
+    let far = launched(&app, CX, &mark(1), 240 * 1024);
     let mut rows = std::fs::read_to_string(&far).unwrap();
     rows.push_str(&format!("{}\n{}\n", filler(LAUNCH, 100 * 1024), used("2026-12-07T10:06:00Z", 9)));
     std::fs::write(&far, rows).unwrap();
@@ -640,7 +684,7 @@ fn without_the_first_message_in_the_64_kib_there_is_no_proof() {
     let cwd = app.repo.path("wt/una");
     app.repo.codex(
         CX2,
-        &[meta(CX2, LAUNCH, &cwd, json!({})), filler(LAUNCH, 200 * 1024), message(LAUNCH, &mark(2)), used("2026-12-07T10:05:00Z", 5)],
+        &[meta(CX2, LAUNCH, &cwd, json!({})), filler(LAUNCH, 400 * 1024), message(LAUNCH, &mark(2)), used("2026-12-07T10:05:00Z", 5)],
     );
     let mut both = (*claims(&mark(1))).clone();
     both.extend(claims(&mark(2)).iter().cloned());
