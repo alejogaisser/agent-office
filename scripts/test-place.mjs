@@ -675,6 +675,57 @@ await check("place.every-field", () => {
   for (const edits of [[], ["raro"], [{ old_string: 7, new_string: "x" }]]) ok(said("MultiEdit", { file_path: "a.txt", edits }).includes(JSON.stringify(edits, null, 2).split("\n").at(-2)?.trim() ?? "[]"));
 });
 
+await check("place.every-field-random", () => {
+  // as the host sends it, a literal of code, with any name and any shape: every name and every value is on the card, and
+  // the compact one says no other than the command and its description. The names are counted apart, from what was made
+  const { visible, permDetail, permSummary } = p;
+  const TEXTS = ["", "a", "uno\ndos", "x\u202ey", "z\u200b", "C:\\u001b\\n", "\\", '"', "\u001b[0m", "\r", "⟨U+0041⟩", "😀", "\u0085", "k: v", "\t"];
+  const NAMES = ["command", "description", "file_path", "path", "notebook_path", "url", "content", "old_string", "new_string", "replace_all", "edits", "timeout", "dangerouslyDisableSandbox",
+    "__proto__", "constructor", "toJSON", "raro nombre", "", "0", "a\u200bb", "ho\nst"];
+  const NEEDS = { Bash: ["command"], PowerShell: ["command"], Write: ["file_path", "content"], Edit: ["file_path", "old_string", "new_string"], MultiEdit: ["file_path"], mcp__a__b: [], WebFetch: [] };
+  let seed = 5;
+  const below = (n) => (seed = (seed * 48271) % 2147483647) % n, pick = (list) => list[below(list.length)];
+  // an object is a Map, where `__proto__` is one more name
+  const value = (deep) => {
+    const kind = below(deep > 2 ? 5 : 8);
+    if (kind < 3) return pick(TEXTS);
+    if (kind < 5) return pick([0, -1, 1.5, 600000, 1e21, true, false, null]);
+    return kind === 5 ? Array.from({ length: below(4) }, () => value(deep + 1)) : object(deep + 1);
+  };
+  const object = (deep) => {
+    const all = new Map();
+    for (let n = below(5); n > 0; n--) {
+      const [k, v] = [pick(NAMES), value(deep)];
+      if (k !== "__proto__" || (v !== null && typeof v === "object")) all.set(k, v); // a literal drops any other one
+    }
+    return all;
+  };
+  const code = (v) => (v instanceof Map ? `{${[...v].map(([k, x]) => `${JSON.stringify(k)}:${code(x)}`).join()}}` : Array.isArray(v) ? `[${v.map(code).join()}]` : JSON.stringify(v));
+  const parts = (v) => (v instanceof Map ? [...v].flatMap(([k, x]) => [k, ...parts(x)]) : Array.isArray(v) ? v.flatMap(parts) : [v]);
+  // these the card may say with a word of its own
+  const OWN = new Set(["command", "description", "file_path", "path", "notebook_path", "content", "old_string", "new_string", "replace_all", "edits"]);
+  /** As it is, or between quotes with the characters that draw nothing spelled out. */
+  const ways = (s) => [visible(s).text, [...s].map((c) => (visible(c).hidden ? visible(c).text : JSON.stringify(c).slice(1, -1))).join("")];
+  let compact = 0;
+  for (let i = 0; i < 20_000; i++) {
+    const toolName = pick(Object.keys(NEEDS)), input = object(0);
+    if (below(2)) {
+      for (const k of NEEDS[toolName]) input.set(k, pick(TEXTS));
+      if (toolName === "MultiEdit") input.set("edits", Array.from({ length: 1 + below(3) }, () => object(1).set("old_string", pick(TEXTS)).set("new_string", pick(TEXTS))));
+    }
+    const h = { ...hold(CL, "h", 1), toolName, toolInput: (0, eval)(`(${code(input)})`) };
+    const said = permDetail(h, "id").map((n) => n.text).join("\n");
+    for (const x of parts(input)) {
+      if (OWN.has(x) || (typeof x === "boolean" && said.includes("Reemplaza"))) continue;
+      ok((typeof x === "string" ? ways(x) : [String(x)]).some((w) => said.includes(w)), `${toolName} ${code(input)}: falta ${JSON.stringify(x)} en ${said}`);
+    }
+    if (!permSummary(h).complete) continue;
+    compact++;
+    ok([...input.keys()].every((k) => k === "command" || k === "description"), `compacta: ${toolName} ${code(input)}`);
+  }
+  ok(compact > 100, `${compact} compactas: no prueba nada`);
+});
+
 // ---- a request never takes the focus nor the scroll of the one before ----
 await check("place.focus", () => {
   const questions = [{ question: "¿Sigo?", header: null, multiSelect: false, options: [{ label: "Sí", description: null }, { label: "No", description: null }] }];

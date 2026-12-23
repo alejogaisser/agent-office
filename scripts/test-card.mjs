@@ -11,7 +11,8 @@
 // `&flujo=`), p6.relay, p6.parallel, p6.launched, p6.card, p6.room, p6.perms, p6.keep, p6.asker, p6.history,
 // p6.dismiss, p6.back (ADR 0038, `&tarea=`), project.list, project.perms, project.more, project.history, project.guard,
 // project.names, project.hidden, project.resize, project.tall, project.full (ADR 0038, `&proyecto=`), perm.first, perm.params,
-// perm.focus (what is approved was in sight; the last two leave PNGs in TEST_CARD_OUT, if it is given;
+// perm.focus (what is approved was in sight; the last two leave PNGs in TEST_CARD_OUT, if it is given), perm.touch, perm.random (
+// the same by finger, and with random orders of events: TEST_CARD_SEEDS=1,2,3 picks them;
 // `project.full` uses the GPU and writes its PNGs to target/qa-t9/, or TEST_CARD_OUT). TEST_CARD_GPU=1: GPU in every case.
 // Output: `CHECK <name> ok` or `FAIL <name>: <why>`; exit 1 if any fails.
 // Port: TEST_CARD_PORT (default 5173); it reuses a vite that answers there or starts one and stops it on exit. Playwright is resolved with
@@ -1604,6 +1605,161 @@ Object.assign(cases, {
       expect(!sent.length, `mandó ${sent}`);
       expect(!errors.length, errors.join("; "));
     } finally { await context.close(); }
+  },
+  async "perm.touch"(browser) {
+    // by finger: every touch is another pointer
+    const { context, page, errors } = await projectPage(browser, "lista");
+    const decided = async () => (await sentOf(page, "control_decide")).map((a) => a.holdId).join();
+    try {
+      await openStill(page);
+      const cdp = await context.newCDPSession(page);
+      const finger = async (type, at) => {
+        await cdp.send("Input.dispatchTouchEvent", { type, touchPoints: at ? [{ x: at[0], y: at[1] }] : [] });
+      };
+      const tap = async (at, held = 0) => {
+        await finger("touchStart", at);
+        await page.clock.runFor(held);
+        await finger("touchEnd");
+        await page.clock.runFor(50);
+        return decided();
+      };
+      const ask = (id) => page.evaluate((i) => { window.__aoHolds([]); window.__aoHold("fx-flechas", i, "npm test"); }, id);
+      await ask("t1");
+      const r = await page.locator("[data-fid^='perm-approve:']").boundingBox();
+      const spot = [r.x + r.width / 2, r.y + r.height / 2];
+      expect((await tap(spot)) === "", `un toque en viaje contestó: ${await decided()}`);
+      await page.clock.runFor(300);
+      expect((await tap(spot, 900)) === "", `uno que empezó antes contestó: ${await decided()}`);
+      await ask("t2");
+      expect((await tap(spot)) === "", `con el siguiente, un toque en viaje contestó: ${await decided()}`);
+      await page.clock.runFor(1000);
+      expect((await tap(spot)) === "t2", `leído, mandó «${await decided()}»`);
+      expect(!errors.length, errors.join("; "));
+    } finally { await context.close(); }
+  },
+  async "perm.random"(browser) {
+    // whatever the order: an approval is of the request on screen, with its press begun once it had been 700 ms in sight;
+    // and at the end the one on screen can be answered. The time in sight is counted here, apart from the guard
+    let approvals = 0;
+    for (const start of (process.env.TEST_CARD_SEEDS ?? "1,2,3,4,5,6").split(",").map(Number)) {
+      const { context, page, errors } = await projectPage(browser, "lista", { size: start % 2 ? [1280, 800] : [900, 600] });
+      let seed = start * 7919 + 13, now = 0, count = 0, holds = [], minimized = false, hidden = false, layer = false;
+      let seen = null, since = 0, read = null, before = 0;
+      const log = [];
+      const pick = (list) => list[(seed = (seed * 48271) % 2147483647) % list.length];
+      const fail = (why) => { throw new Check(`semilla ${start}: ${why}: ${log.slice(-15).join(" ")}`); };
+      const look = async () => {
+        const s = await page.evaluate(() => ({ id: document.querySelector(".voxel-dialog--wait [data-hold-id]")?.dataset.holdId ?? null, layer: !document.getElementById("view").hidden }));
+        layer = s.layer;
+        if (seen !== null && now - since >= 700) read = seen;
+        const inSight = minimized || hidden || layer ? null : s.id;
+        if (inSight !== seen) [seen, since] = [inSight, now];
+        if (s.id !== read) read = null; // it left: if it comes back it is new
+      };
+      const wait = async (ms) => { await page.clock.runFor(ms); now += ms; await look(); };
+      const setHolds = async (ids) => { holds = ids; await page.evaluate((h) => window.__aoHolds(h), ids); await look(); };
+      const ask = async (id, command = "npm test") => {
+        holds.push(id);
+        await page.evaluate(([i, c]) => window.__aoHold("fx-flechas", i, c), [id, command]);
+        await look();
+      };
+      const begin = () => ({ id: seen, ok: seen !== null && (read === seen || now - since >= 700) });
+      const settle = async (press) => {
+        await wait(20);
+        const all = (await sentOf(page, "control_decide")).map((a) => a.holdId);
+        for (const id of all.slice(before)) {
+          approvals++;
+          if (press.id !== id || !press.ok) fail(`aprobó ${id} sin haberlo visto`);
+        }
+        if (all.length === before) return;
+        before = all.length;
+        await setHolds(holds.filter((h) => !all.includes(h)));
+      };
+      const spot = () => page.evaluate(() => {
+        const b = document.querySelector(".voxel-dialog--wait [data-fid^='perm-approve:']");
+        b?.scrollIntoView({ block: "nearest" });
+        const r = b?.getBoundingClientRect();
+        return r ? [r.x + r.width / 2, r.y + r.height / 2] : null;
+      });
+      const click = async (held) => {
+        const at = hidden || minimized ? null : await spot();
+        if (!at) return;
+        await page.mouse.move(...at);
+        const press = begin();
+        await page.mouse.down();
+        await wait(held);
+        await page.mouse.up();
+        await settle(press);
+      };
+      // a key anywhere else goes to another world; and a window out of sight gets none
+      const inDialog = async () => !hidden && !minimized && page.evaluate(() => document.activeElement === document.body || document.activeElement?.closest(".voxel-dialog--wait") !== null);
+      const ops = {
+        ask: () => (holds.length < 4 ? ask(`h${++count}`, pick(["npm test", "echo 1\necho 2", "x".repeat(200)])) : undefined),
+        replace: async () => { await setHolds([]); await ask(`h${++count}`); },
+        solve: () => setHolds(holds.slice(1)),
+        back: async () => { const ids = holds; await setHolds([]); for (const id of ids) await ask(id); },
+        minimize: async () => { minimized = !minimized; await page.evaluate((m) => window.__aoMinimize(m), minimized); await look(); },
+        hide: async () => {
+          hidden = !hidden;
+          await page.evaluate((h) => { Object.defineProperty(document, "hidden", { configurable: true, get: () => h }); document.dispatchEvent(new Event("visibilitychange")); }, hidden);
+          await look();
+        },
+        layer: async () => {
+          if (layer) await page.keyboard.press("Escape");
+          else await page.evaluate(() => document.querySelector("[data-fid='voxel-options']").click());
+          await look();
+        },
+        task: async () => { await page.evaluate((id) => document.querySelector(`[data-fid='voxel-task:${id}']`)?.click(), pick([HOME_TASK, FIX_TASK])); await look(); },
+        click: () => click(pick([0, 30, 800])),
+        twice: async () => { await click(0); await click(0); },
+        enter: async () => {
+          if (!(await inDialog())) return;
+          const press = begin();
+          for (let i = pick([1, 4]); i > 0; i--) { await page.keyboard.down("Enter"); await settle(press); }
+          await page.keyboard.up("Enter");
+        },
+        space: async () => {
+          if (!(await inDialog())) return;
+          const press = begin();
+          await page.keyboard.down("Space");
+          await wait(pick([0, 30, 800]));
+          await page.keyboard.up("Space");
+          await settle(press);
+        },
+        tab: () => page.keyboard.press("Tab"),
+        focus: () => (layer ? undefined : page.evaluate(() => document.querySelector(".voxel-dialog--wait [data-fid^='perm-approve:']")?.focus())),
+        wait: () => wait(pick([16, 100, 400, 690, 720, 3000])),
+      };
+      const usual = ["ask", "ask", "ask", "ask", "click", "click", "click", "twice", "focus", "focus", "enter", "enter", "space", "wait", "wait", "wait", "wait", "wait", "wait", "wait"];
+      try {
+        await openStill(page);
+        for (let i = 0; i < 160; i++) {
+          // out of sight nothing else happens: not for long
+          const open = pick([true, false]);
+          const op = hidden && open ? "hide" : minimized && open ? "minimize" : layer && open ? "layer" : pick([...Object.keys(ops), ...usual]);
+          log.push(op);
+          await ops[op]();
+        }
+        if (hidden) await ops.hide();
+        if (minimized) await ops.minimize();
+        if (layer) await ops.layer();
+        await page.evaluate((id) => document.querySelector(`[data-fid='voxel-task:${id}']`)?.click(), FIX_TASK);
+        await wait(1000);
+        await ops.replace();
+        // read, or covered before that: either way it can be answered once it is back
+        await wait(pick([100, 1000]));
+        await ops.minimize();
+        await wait(1000);
+        await ops.minimize();
+        await wait(800);
+        const sent = before;
+        await click(0);
+        if (before !== sent + 1) fail("al final no se pudo contestar");
+        expect(!errors.length, errors.join("; "));
+      } finally { await context.close(); }
+    }
+    expect(approvals > 0, "sin aprobaciones: el caso no prueba nada");
+    return `${approvals} aprobaciones`;
   },
   async "project.names"(browser) {
     // AC60: two sessions of the main checkout are two rows that read apart, at both sizes, also in the tooltip
