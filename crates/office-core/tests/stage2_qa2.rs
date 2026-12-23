@@ -293,3 +293,35 @@ fn a_file_that_cannot_be_written_for_long_is_retried_and_leaves_nothing() {
     assert_eq!(calls(&dir), ["toolu_1"]);
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
 }
+
+#[test]
+fn a_drive_of_git_bash_is_only_that_drive() {
+    for (a, b) in [("/d/dev/app/lector.rs:42, leer_todo", r"C:\dev\app\lector.rs:42"), ("/dev/app/lector.rs:42, leer_todo", r"C:\dev\app\lector.rs:42")] {
+        assert!(origins(a, b).is_empty(), "{a} | {b}");
+    }
+}
+
+/// Only the temporary files of `launches.json`, plain and more than a day old, are deleted.
+#[test]
+fn the_cleaning_deletes_nothing_else() {
+    let now = now_ms();
+    let env = Env::with_main(now);
+    let dir = env.root.join("datos");
+    std::fs::create_dir_all(dir.join("launches.7-7.tmp")).unwrap();
+    std::fs::create_dir(dir.join("sub")).unwrap();
+    let kept = [
+        "launches.json", "launches.json.tmp", "launches.tmp", "launches.1-.tmp", "launches.a-1.tmp", "launches.1-2-3.tmp",
+        "launches.1-2.tmp.bak", "dismissed.1-2.tmp", "xlaunches.1-2.tmp", "sub/launches.1-2.tmp",
+    ];
+    let two_days = now - 48 * HOUR;
+    for name in kept.iter().chain(["launches.12-3.tmp", "launches.12-4.tmp"].iter()) {
+        std::fs::write(dir.join(name), "{}").unwrap();
+        set_mtime(&dir.join(name), two_days);
+    }
+    set_mtime(&dir.join("launches.12-4.tmp"), now - HOUR);
+    open_in(&env, &dir, now);
+    for name in kept.iter().chain(["launches.12-4.tmp", "launches.7-7.tmp"].iter()) {
+        assert!(dir.join(name).exists(), "{name}");
+    }
+    assert!(!dir.join("launches.12-3.tmp").exists(), "the old one of a cut write");
+}
