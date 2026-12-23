@@ -1,22 +1,28 @@
 //! Runs a reader in a thread of its own (docs/decisions/0050). The worker decides when to read, asks for it and goes
 //! on; the thread leaves the answer in a slot and wakes the worker up. There is one read at a time, so there is one
 //! thread per tool even when it hangs, and the slot never holds more than the last answer. All the time that counts
-//! is the one of the worker.
+//! is the one of the worker, and it follows the jumps of the clock.
 use super::host::Source;
 use super::{Hint, WorkerMsg};
 use crate::logging::log;
 use office_core::place::{Folder, Trace};
-use office_core::readers::{age, forget_status, Failure, Found, Reader};
+use office_core::readers::{age, forget_status, not_after, Failure, Found, Reader, Sieve};
 use office_core::{Config, SessionView};
 use std::cell::Cell;
 use std::panic::{catch_unwind, set_hook, take_hook, AssertUnwindSafe};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, Once, PoisonError};
+use std::time::{Duration, Instant};
 
 /// A read without an answer for this long counts as a failure. Its thread stays with it.
 const STUCK_MS: i64 = 30_000;
 /// Failing for this long, what its sessions were doing is no longer known.
 const LOST_MS: i64 = 60_000;
+/// The worker never comes this late unless the computer was suspended: that time is not one of failures.
+const SLEPT_MS: i64 = 15_000;
+/// What a reader has for a whole read. It is far from `STUCK_MS`, so one that respects it never looks stuck.
+const READ: Duration = Duration::from_secs(5);
+const _: () = assert!(READ.as_millis() as i64 * 3 <= STUCK_MS);
 const FIRST_RETRY_MS: i64 = 1_000;
 const MAX_PAUSE_MS: i64 = 60_000;
 /// However little a reader asks for, so it cannot keep the worker busy.
@@ -58,7 +64,12 @@ pub(super) struct Apart {
     state: State,
     /// Since when it fails, and how many times in a row.
     failing: Option<(i64, u32)>,
+    /// When it will have been failing for too long, if nothing changes.
+    lost_at: Option<i64>,
+    /// Only a good read, and on time, takes it away.
     lost: bool,
+    /// The hour of the last cycle.
+    last: Option<i64>,
     /// When time alone changes the sessions.
     ages: i64,
     found: Found,
@@ -74,23 +85,32 @@ impl Apart {
     ) -> Self {
         let (ask, asks) = channel();
         let slot = Slot::default();
-        let first = contained(|| {
-            let reader = make();
-            (reader.tool(), reader)
-        });
         // without a tool it has no sessions: no id begins with nothing
-        let tool = first.as_ref().map_or("", |(tool, _)| *tool);
-        if let Some((_, reader)) = first {
-            let slot = slot.clone();
-            let work = move || {
-                QUIET.set(true);
-                let answered = || {
-                    let _ = wake.send(WorkerMsg::Source { tool, hint: Hint::Ready });
+        let mut tool = "";
+        if let Some(reader) = contained(&make) {
+            if let Some((id, label)) = contained(|| (reader.tool(), reader.label())) {
+                tool = id;
+                let slot = slot.clone();
+                let work = move || {
+                    let answered = || {
+                        let _ = wake.send(WorkerMsg::Source { tool, hint: Hint::Ready });
+                    };
+                    let (mut sieve, mut left_out) = (Sieve::new(tool, label), 0);
+                    let clean = |found, now| {
+                        let (found, out) = sieve.pass(found, now);
+                        if left_out != out {
+                            left_out = out;
+                            log(&format!("source {tool} rejected={out}"));
+                        }
+                        found
+                    };
+                    serve(reader, make, &cfg, &asks, &slot, clean, answered);
                 };
-                serve(reader, make, &cfg, &asks, &slot, answered);
-            };
-            // if there is no thread, `asks` goes with the closure and the first read says so
-            let _ = std::thread::Builder::new().name(format!("office-{tool}")).spawn(work);
+                // if there is no thread, `asks` goes with the closure and the first read says so
+                let _ = std::thread::Builder::new().name(format!("office-{tool}")).spawn(work);
+            } else {
+                contained(|| drop(reader));
+            }
         }
         Self {
             tool,
@@ -101,7 +121,9 @@ impl Apart {
             next: 0,
             state: State::Reading,
             failing: None,
+            lost_at: None,
             lost: false,
+            last: None,
             ages: i64::MAX,
             found: Found::default(),
         }
@@ -114,9 +136,16 @@ impl Apart {
         }
     }
 
-    /// `since` is when the read that failed was asked for: what is on screen is from before.
-    fn fail(&mut self, state: State, since: i64, now: i64) {
+    /// `since` is when the read that failed was asked for: what is on screen is from before. `again` is the same read
+    /// that already counted, so it proves nothing new.
+    fn fail(&mut self, state: State, since: i64, now: i64, again: bool) {
         let (since, times) = self.failing.unwrap_or((since, 0));
+        if times == 0 {
+            self.lost_at = Some(since + LOST_MS);
+        } else if !again && now >= since + LOST_MS {
+            // it failed then and it fails now, even if the computer slept in between
+            self.lost = true;
+        }
         self.failing = Some((since, times.saturating_add(1)));
         self.next = now + (FIRST_RETRY_MS << times.min(6)).min(MAX_PAUSE_MS);
         self.say(state);
@@ -124,6 +153,8 @@ impl Apart {
 
     fn recover(&mut self, state: State, next: i64) {
         self.failing = None;
+        self.lost_at = None;
+        self.lost = false;
         self.next = next;
         self.say(state);
     }
@@ -142,24 +173,36 @@ impl Apart {
                 let news = found.is_some();
                 if let Some(found) = found {
                     self.found = found;
+                    // the clock may have gone back since it was asked for
+                    not_after(&mut self.found, now);
                 }
                 if late {
                     // what it read counts, but it is from a while ago: only one on time says the reader is well
-                    self.fail(State::Stuck, since, now);
+                    self.fail(State::Stuck, since, now, true);
                 } else {
                     self.recover(State::Reading, now + pause.clamp(MIN_PAUSE_MS, MAX_PAUSE_MS));
                 }
                 news
             }
             Answer::Read { found: Err(failure), .. } => {
-                self.fail(State::Failed(failure), since, now);
+                self.fail(State::Failed(failure), since, now, late);
                 false
             }
             Answer::Panicked => {
-                self.fail(State::Panicked, since, now);
+                self.fail(State::Panicked, since, now, late);
                 false
             }
         }
+    }
+
+    /// When a term of its own ends, whatever the thread and the sessions do.
+    fn due(&self) -> i64 {
+        let work = match self.asked {
+            Some(at) if !self.late => at + STUCK_MS,
+            Some(_) => i64::MAX,
+            None => self.next,
+        };
+        work.min(self.lost_at.filter(|_| !self.lost).unwrap_or(i64::MAX))
     }
 
     fn view(&mut self, now: i64, cfg: &Config) -> Vec<SessionView> {
@@ -177,39 +220,48 @@ impl Source for Apart {
         self.tool
     }
 
+    /// Every term is an hour of the clock, so they move with it when it jumps back. After a sleep only the ones that
+    /// measure how long something takes do: what had to be read is read now.
+    fn clock(&mut self, now: i64) -> i64 {
+        let jump = now - self.last.replace(now).unwrap_or(now);
+        if jump < 0 {
+            self.next += jump;
+            self.failing.iter_mut().for_each(|(since, _)| *since += jump);
+            not_after(&mut self.found, now);
+            // the sessions are looked at again
+            self.ages = now;
+        }
+        if jump < 0 || now > self.due().saturating_add(SLEPT_MS) {
+            self.asked.iter_mut().for_each(|at| *at += jump);
+            self.lost_at.iter_mut().for_each(|at| *at += jump);
+        }
+        (-jump).max(0)
+    }
+
     fn deadline(&self) -> i64 {
         if open(&self.slot).is_some() {
             return 0;
         }
-        let work = match self.asked {
-            Some(at) if !self.late => at + STUCK_MS,
-            Some(_) => i64::MAX,
-            None => self.next,
-        };
-        let lost = match self.failing {
-            Some((since, _)) if !self.lost => since + LOST_MS,
-            _ => i64::MAX,
-        };
-        work.min(lost).min(self.ages)
+        self.due().min(self.ages)
     }
 
     fn advance(&mut self, now: i64, cfg: &Config) -> Option<Vec<SessionView>> {
+        let was_lost = self.lost;
         let answer = open(&self.slot).take();
         let mut news = answer.is_some_and(|answer| self.settle(answer, now));
         match self.asked {
             Some(at) if !self.late && now >= at + STUCK_MS => {
                 self.late = true;
-                self.fail(State::Stuck, at, now);
+                self.fail(State::Stuck, at, now, false);
             }
             None if now >= self.next => match self.ask.send(now) {
                 Ok(()) => self.asked = Some(now),
-                Err(_) => self.fail(State::Gone, now, now),
+                Err(_) => self.fail(State::Gone, now, now, false),
             },
             _ => {}
         }
-        let lost = self.failing.is_some_and(|(since, _)| now >= since + LOST_MS);
-        news |= lost != self.lost || now >= self.ages;
-        self.lost = lost;
+        self.lost |= self.lost_at.is_some_and(|at| now >= at);
+        news |= self.lost != was_lost || now >= self.ages;
         news.then(|| self.view(now, cfg))
     }
 
@@ -220,31 +272,42 @@ impl Source for Apart {
     fn trace(&self, id: &str) -> Trace {
         let mut trace = self.found.traces.get(id).cloned().unwrap_or_default();
         if self.lost {
-            // an open turn would keep the task as if the session worked
+            // An open turn would keep the task as if the session worked. It is cut, not ended: what nobody answered
+            // yet stays that way, or it would count as work of the last model.
             if let Some(turns) = &mut trace.turns {
-                turns.end();
+                turns.cut();
             }
         }
         trace
     }
 }
 
-/// The whole life of the thread: a read for each time that is asked, until nobody can ask.
+/// The whole life of the thread: a read for each time that is asked, until nobody can ask. Only what is clean, and
+/// not too much, gets to the slot.
 fn serve<R: Reader>(
     first: R,
     make: impl Fn() -> R,
     cfg: &Config,
     asks: &Receiver<i64>,
     slot: &Slot,
+    mut clean: impl FnMut(Found, i64) -> Found,
     answered: impl Fn(),
 ) {
     let mut reader = Some(first);
     while let Ok(now) = asks.recv() {
         let read = contained(|| {
+            let until = Instant::now() + READ;
             let reader = reader.get_or_insert_with(&make);
-            Answer::Read { found: reader.read(now, cfg), pause: reader.pause_ms() }
+            (reader.read(now, until, cfg), reader.pause_ms())
         });
-        let answer = read.unwrap_or_else(|| {
+        let done = read.and_then(|(found, pause)| {
+            let found = match found {
+                Ok(Some(found)) => Ok(Some(caught(|| clean(found, now))?)),
+                other => other,
+            };
+            Some(Answer::Read { found, pause })
+        });
+        let answer = done.unwrap_or_else(|| {
             let broken = reader.take();
             contained(|| drop(broken));
             Answer::Panicked
@@ -252,10 +315,12 @@ fn serve<R: Reader>(
         *open(slot) = Some(answer);
         answered();
     }
+    contained(|| drop(reader));
+    contained(|| drop(make));
 }
 
 thread_local! {
-    /// A panic here is from a reader, and its message may carry what it was reading.
+    /// The code of a reader is running here: the message of its panic may carry what it was reading.
     static QUIET: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -271,9 +336,22 @@ fn contained<T>(work: impl FnOnce() -> T) -> Option<T> {
         }));
     });
     let before = QUIET.replace(true);
-    let done = catch_unwind(AssertUnwindSafe(work)).ok();
+    let done = caught(work);
     QUIET.set(before);
     done
+}
+
+/// A panic gives nothing. What it carries can panic too when it is dropped; what that one carries is left alone.
+fn caught<T>(work: impl FnOnce() -> T) -> Option<T> {
+    match catch_unwind(AssertUnwindSafe(work)) {
+        Ok(done) => Some(done),
+        Err(carried) => {
+            if let Err(again) = catch_unwind(AssertUnwindSafe(|| drop(carried))) {
+                std::mem::forget(again);
+            }
+            None
+        }
+    }
 }
 
 /// The clock is a number the test moves, and every wait is for a message of the reader. `HANG` only cuts a test that
@@ -281,14 +359,17 @@ fn contained<T>(work: impl FnOnce() -> T) -> Option<T> {
 #[cfg(test)]
 mod tests {
     use super::super::host::{Host, Sources};
+    use super::super::{placed, whole};
     use super::*;
-    use office_core::place::Turns;
+    use office_core::place::{Book, Turns};
     use office_core::readers::{agent, role, session};
-    use office_core::{Activity, Delta, Dismissals, Informs, SessionStatus, StaleReason, ToolView};
+    use office_core::{
+        Activity, AgentView, Delta, Dismissals, Informs, Office, SessionStatus, StaleReason, SystemProbe, ToolView,
+    };
+    use serde_json::json;
     use std::collections::VecDeque;
     use std::sync::mpsc::TryRecvError;
     use std::thread::ThreadId;
-    use std::time::Duration;
 
     const NOW: i64 = 1_796_122_800_000;
     const HANG: Duration = Duration::from_secs(60);
@@ -354,7 +435,13 @@ mod tests {
             self.0 .0
         }
 
-        fn read(&mut self, _now: i64, _cfg: &Config) -> Read {
+        fn label(&self) -> &'static str {
+            "Inventada"
+        }
+
+        fn read(&mut self, _now: i64, until: Instant, _cfg: &Config) -> Read {
+            let left = until.saturating_duration_since(Instant::now());
+            assert!(left <= READ && !left.is_zero());
             // the lock is not held while the step runs: it may panic or hang
             let step = {
                 let mut script = self.0.script();
@@ -385,7 +472,7 @@ mod tests {
         main.activity = Activity::Running;
         let mut child = agent("hijo", role(Some("explore")), NOW - 4_000, last);
         child.activity = Activity::Thinking;
-        let view = session(ToolView::new(tool, "Inventada", &informs), "ses_01", None, vec![main, child]);
+        let view = session(ToolView::new(tool, "Inventada", &informs), "ses_01", vec![main, child]);
         let mut turns = Turns::default();
         turns.ask(NOW - 5_000);
         turns.answer(last, None);
@@ -555,7 +642,7 @@ mod tests {
         let quiet = bench.host.source.trace("inventada:ses_01").turns.unwrap();
         let mut ended = working("inventada", NOW).traces.remove("inventada:ses_01").unwrap().turns.unwrap();
         assert_ne!(quiet, ended);
-        ended.end();
+        ended.cut();
         assert_eq!(quiet, ended, "its turn does not go on either");
 
         // the next try is at 63 s
@@ -694,5 +781,554 @@ mod tests {
             assert!(text.contains("source inventada Panicked") && text.contains("source inventada Reading"), "{text}");
             assert!(!text.contains("PRIV_"), "{text}");
         }
+    }
+
+    // ---- breaking it ----------------------------------------------------------
+
+    const ID: &str = "inventada:ses_01";
+
+    /// A clock set back must not bring back a status that was already given up.
+    #[test]
+    fn a_clock_set_back_does_not_revive_a_lost_source() {
+        let mut bench = Bench::new();
+        bench.tool.finds(NOW).script().rest = || Err(Failure::Busy);
+        bench.run(NOW + 62_000);
+        assert_eq!(bench.status(), UNKNOWN);
+        // the next retry is on its way when the clock goes back, and it fails too
+        let (release, gate) = channel::<()>();
+        bench.tool.then(move || {
+            let _ = gate.recv_timeout(HANG);
+            Err(Failure::Busy)
+        });
+        bench.now = bench.host.source.next;
+        bench.advance();
+        bench.now = NOW - 3_600_000;
+        release.send(()).unwrap();
+        answers(&bench.inbox, 1);
+        bench.advance();
+        assert_eq!(bench.status(), UNKNOWN, "still failing: nothing was read since");
+    }
+
+    /// A source has no watcher: only its own pause makes it read again.
+    #[test]
+    fn a_clock_set_back_does_not_stop_the_reads() {
+        let mut bench = Bench::new();
+        bench.tool.finds(NOW);
+        bench.run(NOW);
+        bench.now = NOW - 3_600_000;
+        bench.advance();
+        let wait = bench.host.deadline() - bench.now;
+        assert!(wait <= MAX_PAUSE_MS, "next read in {wait} ms");
+    }
+
+    /// The computer sleeps between a failed read and its retry: one failure is not a minute of failures.
+    #[test]
+    fn one_failure_before_a_long_sleep_is_not_a_minute_of_failures() {
+        let mut bench = Bench::new();
+        bench.tool.finds(NOW).then(|| Err(Failure::Busy)).finds(NOW);
+        bench.run(NOW + 1_000);
+        assert_eq!(bench.status(), WORKS);
+        bench.now = NOW + 600_000;
+        bench.advance();
+        assert_eq!(bench.status(), WORKS, "a single failed read, and the retry is only now asked for");
+    }
+
+    #[test]
+    fn a_reader_stuck_forever_leaves_on_time_and_is_dropped_only_when_it_returns() {
+        let cfg = Config::default();
+        let gone = NOW + cfg.stale_after_ms() + i64::from(cfg.active_window_minutes) * 60_000;
+        let mut bench = Bench::new();
+        let (tell, dropped) = channel();
+        bench.tool.finds(NOW).script().gone = Some(tell);
+        bench.run(NOW);
+        let (release, held) = channel::<()>();
+        let (enter, entered) = channel();
+        bench.tool.then(move || {
+            enter.send(()).unwrap();
+            let _ = held.recv_timeout(HANG);
+            Ok(None)
+        });
+        let mut removed = Vec::new();
+        for _ in 0..100 {
+            let at = bench.host.deadline().max(bench.now);
+            if at > gone {
+                break;
+            }
+            bench.now = at;
+            removed.extend(bench.advance().into_iter().flat_map(|delta| delta.sessions_removed));
+        }
+        assert_eq!(removed, [ID]);
+        entered.recv_timeout(HANG).unwrap();
+        assert_eq!((bench.tool.reads(), bench.host.deadline()), (2, i64::MAX), "nothing left to wake up for");
+        // closing does not wait for the thread
+        drop(bench.host);
+        assert_eq!(dropped.try_recv(), Err(TryRecvError::Empty));
+        release.send(()).unwrap();
+        dropped.recv_timeout(HANG).unwrap();
+    }
+
+    #[test]
+    fn a_first_read_that_fails_shows_nothing_and_later_recovers() {
+        let mut bench = Bench::new();
+        bench.tool.then(|| Err(Failure::Io)).script().rest = || Err(Failure::Io);
+        assert!(bench.run(NOW + 90_000).is_empty());
+        assert!(bench.host.sessions.is_empty());
+        bench.tool.finds(NOW + 100_000);
+        assert_eq!(bench.run(NOW + 150_000).len(), 1);
+        assert_eq!(bench.status(), WORKS);
+    }
+
+    #[test]
+    fn gone_while_lost_then_installed_again() {
+        let mut bench = Bench::new();
+        bench.tool.finds(NOW).script().rest = || Err(Failure::Busy);
+        bench.run(NOW + 62_000);
+        assert_eq!(bench.status(), UNKNOWN);
+        bench.tool.script().rest = || Err(Failure::Absent);
+        let removed: Vec<_> =
+            bench.run(NOW + 125_000).into_iter().flat_map(|delta| delta.sessions_removed).collect();
+        assert_eq!(removed, [ID]);
+        assert!(!bench.host.source.lost && bench.host.source.failing.is_none());
+        bench.tool.finds(NOW + 200_000).script().rest = || Ok(None);
+        bench.run(NOW + 200_000);
+        assert_eq!(bench.status(), WORKS);
+    }
+
+    #[test]
+    fn a_session_dismissed_while_its_reader_fails_stays_out_until_it_moves() {
+        let (tool, cfg, mut dismissals) = (Tool::new("inventada"), Config::default(), Dismissals::default());
+        let (wake, inbox) = channel();
+        let mut sources = Sources::default();
+        sources.add(tool.start(&wake), NOW);
+        let turn = |sources: &mut Sources, dismissals: &mut Dismissals, now: i64| {
+            let mut deltas = sources.advance(now, &cfg, dismissals);
+            // a read was asked: every one here answers at once
+            if let Ok(WorkerMsg::Source { .. }) = inbox.recv_timeout(Duration::from_millis(500)) {
+                deltas.extend(sources.advance(now + 200, &cfg, dismissals));
+            }
+            deltas
+        };
+        tool.finds(NOW).script().rest = || Err(Failure::Damaged);
+        turn(&mut sources, &mut dismissals, NOW);
+        turn(&mut sources, &mut dismissals, NOW + 2_000);
+        // still shown as working: it cannot be dismissed yet
+        assert_eq!(sources.dismiss(ID, NOW + 3_000, &mut dismissals).0, office_core::DismissResult::Busy);
+        turn(&mut sources, &mut dismissals, NOW + 70_000);
+        let (result, delta) = sources.dismiss(ID, NOW + 71_000, &mut dismissals);
+        assert_eq!(result, office_core::DismissResult::Dismissed);
+        assert_eq!(delta.unwrap().sessions_removed, [ID]);
+        // the same data again: it stays out, and nothing is published for it
+        tool.finds(NOW);
+        assert!(turn(&mut sources, &mut dismissals, NOW + 140_000).is_empty());
+        tool.finds(NOW + 150_000);
+        assert_eq!(ids(&turn(&mut sources, &mut dismissals, NOW + 210_000)), [ID]);
+    }
+
+    #[test]
+    fn no_pause_of_a_reader_keeps_the_worker_busy_or_asleep() {
+        for (asked, expected) in [(i64::MIN, MIN_PAUSE_MS), (0, MIN_PAUSE_MS), (i64::MAX, MAX_PAUSE_MS)] {
+            let mut source = Tool::new("inventada").start(&channel().0);
+            source.asked = Some(NOW);
+            source.settle(Answer::Read { found: Ok(None), pause: asked }, NOW);
+            assert_eq!(source.next, NOW + expected);
+        }
+    }
+
+    const CHILD_DROP: &str = "AGENT_OFFICE_TEST_PANIC_DROP";
+
+    /// A reader whose `Drop` panics after its `read` did, that panics when made again, and when its source goes away.
+    struct Bomb(Arc<Mutex<u32>>, Sender<()>);
+
+    impl Reader for Bomb {
+        fn tool(&self) -> &'static str {
+            "bomba"
+        }
+
+        fn label(&self) -> &'static str {
+            "Bomba"
+        }
+
+        fn read(&mut self, _now: i64, _until: Instant, _cfg: &Config) -> Read {
+            let reads = {
+                let mut reads = self.0.lock().unwrap();
+                *reads += 1;
+                *reads
+            };
+            if reads == 1 {
+                panic!("PRIV_read");
+            }
+            Ok(Some(working("bomba", NOW)))
+        }
+
+        fn pause_ms(&self) -> i64 {
+            1_000
+        }
+    }
+
+    impl Drop for Bomb {
+        fn drop(&mut self) {
+            let _ = self.1.send(());
+            panic!("PRIV_drop");
+        }
+    }
+
+    #[test]
+    fn panics_when_dropping_and_remaking_a_reader_are_contained_and_silent() {
+        if std::env::var_os(CHILD_DROP).is_some() {
+            let (reads, made) = (Arc::new(Mutex::new(0)), Arc::new(Mutex::new(0)));
+            let (tell, dropped) = channel();
+            let make = move || {
+                let mut made = made.lock().unwrap();
+                *made += 1;
+                let nth = *made;
+                drop(made);
+                if nth == 2 {
+                    panic!("PRIV_make");
+                }
+                Bomb(reads.clone(), tell.clone())
+            };
+            let (wake, inbox) = channel();
+            let mut source = Apart::start(make, Config::default(), wake);
+            let cfg = Config::default();
+            let mut now = NOW;
+            // read panics (and drop), make panics, then it is well
+            for state in [State::Panicked, State::Panicked, State::Reading] {
+                source.advance(now, &cfg);
+                answers(&inbox, 1);
+                source.advance(now, &cfg);
+                assert_eq!(source.state, state);
+                now = source.next;
+            }
+            drop(source);
+            dropped.recv_timeout(HANG).unwrap();
+            dropped.recv_timeout(HANG).unwrap();
+            // the drop at the end of the thread panics after telling: give it time to print if it were going to
+            std::thread::sleep(Duration::from_millis(200));
+            // this very thread ran the constructor under `contained`, and is heard again
+            assert!(catch_unwind(|| panic!("AJENO")).is_err());
+            return;
+        }
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["worker::apart::tests::panics_when_dropping_and_remaking_a_reader_are_contained_and_silent"])
+            .args(["--exact", "--nocapture"])
+            .envs([(CHILD_DROP, "1"), ("RUST_BACKTRACE", "1")])
+            .env_remove("AGENT_OFFICE_LOG")
+            .output()
+            .unwrap();
+        let printed = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{printed}");
+        assert!(printed.contains("AJENO"), "{printed}");
+        assert!(!printed.contains("PRIV_"), "{printed}");
+    }
+
+    /// A payload that panics when it is dropped, which `catch_unwind(..).ok()` does outside of its protection.
+    struct Nasty;
+
+    impl Drop for Nasty {
+        fn drop(&mut self) {
+            panic!("again");
+        }
+    }
+
+    #[test]
+    fn a_panic_payload_that_panics_when_dropped_is_contained() {
+        assert!(contained(|| std::panic::panic_any(Nasty)).is_none());
+    }
+
+    // ---- what no reader can skip, and the clock -----------------------------------
+
+    /// A computer that sleeps in the middle of a read, whether or not it already looked stuck.
+    #[test]
+    fn a_sleep_is_not_time_that_a_stuck_reader_failed() {
+        for before in [5_000, 31_000] {
+            let mut bench = Bench::new();
+            bench.tool.finds(NOW);
+            bench.run(NOW);
+            let (release, gate) = channel::<()>();
+            bench.tool.then(move || {
+                let _ = gate.recv_timeout(HANG);
+                Ok(None)
+            });
+            let asked = NOW + 1_000;
+            for at in [asked, asked + before.min(30_000), asked + before] {
+                bench.now = at;
+                bench.advance();
+            }
+            let woke = asked + before + 600_000;
+            bench.now = woke;
+            bench.advance();
+            assert_eq!(bench.status(), WORKS, "{before}");
+            // awake, its minute goes on from where it was
+            let end = woke + 60_000 - before;
+            for at in [end.min(woke + 30_000) - 1, end - 1] {
+                bench.now = at;
+                bench.advance();
+                assert_eq!(bench.status(), WORKS, "{before}");
+            }
+            if before == 5_000 {
+                bench.now = end;
+                bench.advance();
+                assert_eq!(bench.status(), UNKNOWN);
+                continue;
+            }
+            // the same read answering late is no second failure either
+            release.send(()).unwrap();
+            answers(&bench.inbox, 1);
+            bench.advance();
+            assert_eq!((bench.status(), bench.host.source.state), (WORKS, State::Stuck));
+            bench.run(bench.now + 5_000);
+            assert_eq!((bench.status(), bench.host.source.failing), (WORKS, None));
+        }
+    }
+
+    #[test]
+    fn a_read_that_fails_before_and_after_a_sleep_has_lost_its_status() {
+        let mut bench = Bench::new();
+        bench.tool.finds(NOW).script().rest = || Err(Failure::Busy);
+        bench.run(NOW + 3_000);
+        bench.now = NOW + 600_000;
+        bench.advance();
+        assert_eq!(bench.status(), WORKS, "nobody has tried yet");
+        answers(&bench.inbox, 1);
+        bench.advance();
+        assert_eq!(bench.status(), UNKNOWN);
+    }
+
+    /// The host has to publish too, and the sessions have to leave when they would have.
+    #[test]
+    fn a_clock_set_back_leaves_no_term_in_the_future() {
+        const HOUR: i64 = 3_600_000;
+        // what the host waits between two deltas
+        const EMIT_MS: i64 = 100;
+        let cfg = Config::default();
+        let life = cfg.stale_after_ms() + i64::from(cfg.active_window_minutes) * 60_000;
+        let mut bench = Bench::new();
+        bench.tool.finds(NOW);
+        bench.run(NOW);
+        bench.now = NOW - HOUR;
+        // the cycle in which the worker sees it
+        assert!(bench.advance().is_none());
+        let deltas = bench.run(NOW - HOUR + EMIT_MS);
+        assert_eq!(deltas.len(), 1, "it is published now, not an hour later");
+        assert_eq!(deltas[0].sessions_upserted[0].last_activity_at, NOW - HOUR, "nothing was found in the future");
+        assert!(bench.host.deadline() <= NOW - HOUR + 1_000);
+        let removed = |deltas: Vec<Delta>| deltas.into_iter().flat_map(|delta| delta.sessions_removed).count();
+        assert_eq!(removed(bench.run(NOW - HOUR + life - 1)), 0);
+        assert_eq!(removed(bench.run(NOW - HOUR + life)), 1);
+
+        // in the middle of a read, its 30 s and its minute move too
+        let mut bench = Bench::new();
+        bench.tool.finds(NOW);
+        bench.run(NOW);
+        let (_release, gate) = channel::<()>();
+        bench.tool.then(move || {
+            let _ = gate.recv();
+            Ok(None)
+        });
+        bench.run_without_answer(NOW + 1_000);
+        bench.now = NOW - HOUR;
+        bench.advance();
+        assert_eq!(bench.host.source.due(), NOW - HOUR + 30_000);
+        for (after, expected) in [(30_000, WORKS), (59_999, WORKS), (60_000, UNKNOWN)] {
+            bench.now = NOW - HOUR + after;
+            bench.advance();
+            assert_eq!(bench.status(), expected, "{after}");
+        }
+    }
+
+    impl Bench {
+        /// One cycle, in which a read is asked for that is not going to answer.
+        fn run_without_answer(&mut self, now: i64) {
+            self.now = now;
+            self.advance();
+            assert_eq!(self.host.source.asked, Some(now));
+        }
+    }
+
+    #[test]
+    fn a_session_ahead_of_time_leaves_on_time_however_often_it_is_read() {
+        let cfg = Config::default();
+        let gone = NOW + cfg.stale_after_ms() + i64::from(cfg.active_window_minutes) * 60_000;
+        let mut bench = Bench::new();
+        bench.tool.script().rest = || Ok(Some(working("inventada", NOW + 86_400_000)));
+        bench.run(gone - 1);
+        assert_eq!(bench.host.sessions[0].last_activity_at, NOW);
+        assert!(bench.tool.reads() > 1_000);
+        let removed: Vec<_> = bench.run(gone).into_iter().flat_map(|delta| delta.sessions_removed).collect();
+        assert_eq!(removed, [ID]);
+        assert!(bench.run(gone + 120_000).is_empty(), "nor does it come back");
+    }
+
+    #[test]
+    fn a_payload_that_panics_when_dropped_stops_neither_the_thread_nor_the_worker() {
+        let mut bench = Bench::new();
+        bench.tool.then(|| std::panic::panic_any(Nasty)).finds(NOW);
+        bench.run(NOW);
+        assert_eq!(bench.host.source.state, State::Panicked);
+        bench.run(NOW + 1_000);
+        assert_eq!(bench.status(), WORKS);
+        assert_eq!(bench.tool.script().made, 2);
+        let start = Apart::start(|| -> Fake { std::panic::panic_any(Nasty) }, Config::default(), channel().0);
+        assert_eq!(start.tool(), "");
+    }
+
+    #[test]
+    fn only_the_code_of_a_reader_is_silent() {
+        let tool = Tool::new("inventada");
+        let inside = Arc::new(Mutex::new(Vec::new()));
+        for _ in 0..2 {
+            let inside = inside.clone();
+            tool.then(move || {
+                inside.lock().unwrap().push(QUIET.get());
+                Ok(Some(Found::default()))
+            });
+        }
+        let ((ask, asks), slot) = (channel(), Slot::default());
+        ask.send(NOW).unwrap();
+        ask.send(NOW).unwrap();
+        drop(ask);
+        let (outside, told) = (Mutex::new(Vec::new()), Mutex::new(0));
+        let clean = |found: Found, _| {
+            outside.lock().unwrap().push(QUIET.get());
+            found
+        };
+        let answered = || {
+            outside.lock().unwrap().push(QUIET.get());
+            *told.lock().unwrap() += 1;
+        };
+        serve(Fake(tool.clone()), tool.make(), &Config::default(), &asks, &slot, clean, answered);
+        assert_eq!(*inside.lock().unwrap(), [true, true]);
+        assert_eq!((outside.into_inner().unwrap(), told.into_inner().unwrap()), (vec![false; 4], 2));
+    }
+
+    #[test]
+    fn a_lost_source_does_not_answer_what_nobody_answered() {
+        let mut bench = Bench::new();
+        let mut asked = Turns::default();
+        asked.answer(NOW - 9_000, Some("qwen3:8b"));
+        asked.end();
+        asked.ask(NOW);
+        let turns = asked.clone();
+        bench.tool.then(move || {
+            let mut found = working("inventada", NOW);
+            found.traces.insert(ID.into(), Trace { turns: Some(turns), ..Trace::default() });
+            Ok(Some(found))
+        });
+        bench.tool.script().rest = || Err(Failure::Busy);
+        bench.run(NOW + 62_000);
+        assert_eq!(bench.status(), UNKNOWN);
+        let shown = bench.host.source.trace(ID).turns.unwrap();
+        let (mut cut, mut ended) = (asked.clone(), asked);
+        cut.cut();
+        ended.end();
+        assert_eq!(shown, cut);
+        assert_ne!(shown, ended, "it would count as work of the model of before");
+    }
+
+    #[test]
+    fn what_gets_to_the_worker_has_a_top() {
+        let mut bench = Bench::new();
+        bench.tool.then(|| {
+            let mut found = Found::default();
+            for n in 0..300 {
+                let mut one = working("inventada", NOW - n);
+                let mut view = one.sessions.remove(0);
+                let agent = view.agents[1].clone();
+                view.agents.extend((0..400).map(|m| AgentView { id: format!("a{m}"), description: Some("x".repeat(999)), ..agent.clone() }));
+                view.id = format!("inventada:s{n}");
+                found.traces.insert(view.id.clone(), one.traces.remove(ID).unwrap());
+                found.sessions.push(view);
+            }
+            Ok(Some(found))
+        });
+        bench.advance();
+        answers(&bench.inbox, 1);
+        // before the worker touches it
+        match &*open(&bench.host.source.slot) {
+            Some(Answer::Read { found: Ok(Some(found)), .. }) => {
+                assert_eq!((found.sessions.len(), found.traces.len(), found.sessions[0].id.as_str()), (64, 64, "inventada:s0"));
+                assert!(found.sessions.iter().all(|view| view.agents.len() == 200 && view.agents[0].id == "main"));
+                assert!(found.sessions.iter().flat_map(|view| &view.agents).all(|agent| agent.description.is_none()));
+            }
+            _ => panic!("no answer"),
+        };
+    }
+
+    const CHILD_TEXT: &str = "AGENT_OFFICE_TEST_TEXT";
+    const PRIV: &str = "PRIV_ texto de la charla";
+
+    /// All the texts of a view, and of what comes with it. The core has a test for each field.
+    fn talkative() -> Found {
+        let mut found = working("inventada", NOW);
+        let mut view = serde_json::to_value(found.sessions.remove(0)).unwrap();
+        for field in ["title", "displayName", "project", "cwd", "gitBranch", "waitToolUseId", "placeId"] {
+            view[field] = PRIV.into();
+        }
+        view["tool"]["label"] = PRIV.into();
+        view["activeTeams"] = json!([PRIV]);
+        view["wait"] = json!({"reason": "question", "since": NOW});
+        view["waitDetail"] = json!({"kind": "tool", "tool": PRIV, "command": PRIV, "target": PRIV, "truncated": false});
+        view["roleTotals"] = json!([{"key": PRIV, "calls": 1, "doneWorkedMs": 0, "countedTenths": 0, "tokensPartial": false, "skills": [PRIV]}]);
+        view["launchedBy"] = json!({"sessionId": PRIV, "agentId": PRIV});
+        view["tasks"] = json!({"source": "todo", "items": [{"id": PRIV, "subject": PRIV, "activeForm": PRIV, "status": "pending"}],
+            "total": 1, "completed": 0, "inProgress": 0, "percent": 0, "more": 0, "partial": false, "updatedAt": NOW});
+        for at in 0..2 {
+            for field in ["description", "toolName", "target", "model", "modelVia", "askedModel"] {
+                view["agents"][at][field] = PRIV.into();
+            }
+            view["agents"][at]["skills"] = json!([PRIV]);
+            view["agents"][at]["role"] = json!({"key": PRIV, "label": PRIV, "color": PRIV, "team": PRIV, "room": PRIV, "plugin": PRIV});
+        }
+        view["agents"][1]["id"] = PRIV.into();
+        view["agents"][1]["parentId"] = "PRIV_otro".into();
+        let view: SessionView = serde_json::from_value(view).unwrap();
+        let mut turns = Turns::default();
+        turns.answer(NOW, Some(r"C:\PRIV_\x.gguf"));
+        found.traces.insert(ID.into(), Trace { turns: Some(turns), branch: Some("PRIV_rama".into()), ..Trace::default() });
+        found.folders.insert(ID.into(), Folder::new(PRIV).unwrap());
+        let stray = SessionView { id: format!("inventada:{PRIV}"), ..view.clone() };
+        found.sessions.extend([view, stray]);
+        found
+    }
+
+    #[test]
+    fn no_text_of_a_reader_leaves_the_app_nor_its_log() {
+        if std::env::var_os(CHILD_TEXT).is_some() {
+            let (tool, (wake, inbox)) = (Tool::new("inventada"), channel());
+            tool.then(|| Ok(Some(talkative()))).script().rest = || Err(Failure::Unknown);
+            let cfg = Config { claude_dir: std::env::temp_dir().join("agent-office-none"), ..Config::default() };
+            let office = Office::new(cfg.clone(), Box::new(SystemProbe));
+            let (mut book, mut sources) = (Book::local(), Sources::default());
+            sources.add(tool.start(&wake), NOW);
+            let mut sent = String::new();
+            for now in [NOW, NOW + 2_000, NOW + 70_000] {
+                let mut deltas = sources.advance(now, &cfg, &mut Dismissals::default());
+                answers(&inbox, 1);
+                deltas.extend(sources.advance(now + 200, &cfg, &mut Dismissals::default()));
+                for delta in deltas {
+                    let delta = placed(&mut book, &office, &sources, Some(delta), now).unwrap();
+                    sent += &format!("{delta:?}{}", serde_json::to_string(&delta).unwrap());
+                }
+                let all = whole(&mut book, &office, &sources, now);
+                assert_eq!((all.sessions.len(), all.places.len(), all.places[0].legs.len()), (1, 1, 1));
+                sent += &format!("{all:?}{}", serde_json::to_string(&all).unwrap());
+            }
+            assert!(!sent.contains("PRIV"), "{sent}");
+            assert!(sent.contains("sessionsUpserted") && sent.contains(ID));
+            return;
+        }
+        let logs = std::env::temp_dir().join(format!("agent-office-apart-text-{}", std::process::id()));
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["worker::apart::tests::no_text_of_a_reader_leaves_the_app_nor_its_log", "--exact", "--nocapture"])
+            .envs([(CHILD_TEXT, "1"), ("AGENT_OFFICE_LOG", "debug")])
+            .env("LOCALAPPDATA", &logs)
+            .output()
+            .unwrap();
+        let file = std::fs::read_to_string(logs.join("agent-office/agent-office.log")).unwrap_or_default();
+        let _ = std::fs::remove_dir_all(&logs);
+        let printed = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{printed}");
+        assert!(file.contains("source inventada rejected=1") && file.contains("source inventada Failed(Unknown)"), "{file}");
+        assert!(!file.contains("PRIV") && !printed.contains("PRIV"), "{printed}");
     }
 }

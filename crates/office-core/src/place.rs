@@ -70,6 +70,16 @@ impl Folder {
         crate::discovery::slug_for(&self.0)
     }
 
+    /// Its name, to be shown. Nothing for what is no full path nor for the folder of a user, which has the user's name.
+    pub(crate) fn name(&self, home: Option<&Path>) -> Option<String> {
+        let route = Route::absolute(&self.0)?;
+        let home = home.and_then(Path::to_str).and_then(Route::absolute);
+        if route.is_home(home.as_ref()) {
+            return None;
+        }
+        folder_name(route.parts.last()?)
+    }
+
     /// The path, only when it is a plain one on a drive of this computer (on Unix, from the root). Network and
     /// device paths, relative ones and names that Windows reads as something else are nothing.
     fn local(&self) -> Option<Route> {
@@ -512,8 +522,10 @@ impl Turns {
         self.unanswered |= !self.open;
     }
 
-    /// The model answered. `model` comes through `tool::clean_model`.
+    /// The model answered. A name that is no model (`tool::clean_model`) is no data.
     pub fn answer(&mut self, at: i64, model: Option<&str>) {
+        let model = model.and_then(crate::tool::clean_model);
+        let model = model.as_deref();
         let asked = self.asked.take();
         self.unanswered = false;
         self.seen = self.seen.max(at);
@@ -563,6 +575,17 @@ impl Turns {
         self.touch(at);
         self.end();
         self.unanswered = true;
+    }
+
+    /// Changes its hours, oldest turn first. `hour` gets which one it is (when a turn began, its last sign, when the
+    /// request arrived, the last sign of all) and has to keep their order.
+    pub(crate) fn map_hours(&mut self, mut hour: impl FnMut(u8, i64) -> i64) {
+        for turn in &mut self.list {
+            turn.started = hour(0, turn.started);
+            turn.last = hour(1, turn.last);
+        }
+        self.asked = self.asked.map(|at| hour(2, at));
+        self.seen = hour(3, self.seen);
     }
 
     /// The start of the session was not read.
