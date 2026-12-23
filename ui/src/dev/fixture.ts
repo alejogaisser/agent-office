@@ -17,7 +17,7 @@ import rolesRaw from "./islas-roles.ndjson?raw";
 import { informs } from "../session-presentation";
 import { Store } from "../store";
 import type {
-  AgentCard, AgentView, CodexLimits, ControlPermHold, ControlStatus, Delta, LegView, PlaceView, ProjectView, QuotaUpdate, SessionView, Snapshot, StoryEvent, StoryView, ToolInfo,
+  AgentCard, AgentView, CodexLimits, ControlHold, ControlPermHold, ControlStatus, Delta, LegView, PlaceView, ProjectView, QuotaUpdate, SessionView, Snapshot, StoryEvent, StoryView, ToolInfo,
 } from "../types";
 
 interface Msg {
@@ -360,7 +360,9 @@ const JOIN_AT = 9500; // before the first change of the script
 const places = new Map<string, PlaceView>();
 const sent: [string, unknown][] = [];
 let permHolds: ControlPermHold[] = [];
+let askHolds: ControlHold[] = [];
 let controlRev = 1;
+let minimize: ((minimized: boolean) => void) | null = null;
 const controlListeners = new Set<(s: ControlStatus) => void>();
 const permHold = (sessionId: string, holdId: string, agentId: string | null, command: string, ago: number): ControlPermHold => ({
   sessionId, holdId, agentId, agentType: agentId && "software-engineer", toolName: "Bash", toolInput: { command }, createdAt: base - ago, deadline: base + 10 * 60_000, sending: false,
@@ -368,8 +370,13 @@ const permHold = (sessionId: string, holdId: string, agentId: string | null, com
 if (placed) {
   Object.assign(window as unknown as Record<string, unknown>, {
     __aoSessions: () => structuredClone([...state.sessions.values()]),
-    /** The hook holds one more permission. */
-    __aoHold: (sessionId: string, holdId: string, command: string): void => setHolds([...permHolds, permHold(sessionId, holdId, null, command, base - Date.now())]),
+    /** The hook holds one more permission; `over` changes what it asks. */
+    __aoHold: (sessionId: string, holdId: string, command: string, over?: Partial<ControlPermHold>): void =>
+      setHolds([...permHolds, { ...permHold(sessionId, holdId, null, command, base - Date.now()), ...over }]),
+    /** The questions that the hook holds. */
+    __aoAsks: (holds: ControlHold[]): void => { askHolds = holds; setHolds(permHolds); },
+    /** The host says that the window is minimized, or back. */
+    __aoMinimize: (minimized: boolean): void => minimize?.(minimized),
     __aoTask: () => structuredClone([...state.sessions.values()].filter((s) => s.placeId === TASK_ID)),
     __aoSent: () => sent.map(([cmd, args]) => [cmd, args]),
     __aoHolds: (ids: string[]): void => setHolds(permHolds.filter((h) => ids.includes(h.holdId))),
@@ -378,8 +385,8 @@ if (placed) {
 
 function controlStatus(): ControlStatus {
   return {
-    state: permHolds.length > 0 || taskCase === "permisos" ? "active" : "off", timeoutSec: 60, timeoutInvalid: false, activatedAt: 0, appStartedAt: 0,
-    settingsPath: "", backupPath: "", portFile: "", hookExe: null, hookExeMissing: false, holds: [], readOnly: [], permHolds, permReadOnly: [], note: null, rev: controlRev,
+    state: permHolds.length + askHolds.length > 0 || taskCase === "permisos" ? "active" : "off", timeoutSec: 60, timeoutInvalid: false, activatedAt: 0, appStartedAt: 0,
+    settingsPath: "", backupPath: "", portFile: "", hookExe: null, hookExeMissing: false, holds: askHolds, readOnly: [], permHolds, permReadOnly: [], note: null, rev: controlRev,
   };
 }
 
@@ -733,6 +740,10 @@ export function fixtureListen(event: string, cb: (payload: unknown) => void): ()
     const controlFn = (s: ControlStatus): void => cb(s);
     controlListeners.add(controlFn);
     return () => { controlListeners.delete(controlFn); };
+  }
+  if (event === "office://minimized") {
+    minimize = cb;
+    return () => { minimize = null; };
   }
   if (event !== "office://delta") return () => {};
   const fn = (d: Delta): void => cb(d);

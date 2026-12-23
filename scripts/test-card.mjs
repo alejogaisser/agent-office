@@ -10,7 +10,8 @@
 // n2.frames-rest, n2.frames-ambient, n2.cost, r5.retired, t4.agents, t4.warn, t4.foreign, t4.titles, t4.signs, t4.long (ADR 0040,
 // `&flujo=`), p6.relay, p6.parallel, p6.launched, p6.card, p6.room, p6.perms, p6.keep, p6.asker, p6.history,
 // p6.dismiss, p6.back (ADR 0038, `&tarea=`), project.list, project.perms, project.more, project.history, project.guard,
-// project.names, project.hidden, project.resize, project.tall, project.full (ADR 0038, `&proyecto=`;
+// project.names, project.hidden, project.resize, project.tall, project.full (ADR 0038, `&proyecto=`), perm.first, perm.params,
+// perm.focus (what is approved was in sight; the last two leave PNGs in TEST_CARD_OUT, if it is given;
 // `project.full` uses the GPU and writes its PNGs to target/qa-t9/, or TEST_CARD_OUT). TEST_CARD_GPU=1: GPU in every case.
 // Output: `CHECK <name> ok` or `FAIL <name>: <why>`; exit 1 if any fails.
 // Port: TEST_CARD_PORT (default 5173); it reuses a vite that answers there or starts one and stops it on exit. Playwright is resolved with
@@ -276,6 +277,12 @@ const onTop = (page, selector) => page.evaluate((s) => {
 const openList = async (page) => {
   if (!(await taskRows(page)).open) await page.click("[data-fid='voxel-tasks']");
   await page.clock.runFor(500);
+};
+/** Goes to the task of fx-flechas: the script changes nothing of it, however long the clock runs. */
+const openStill = async (page) => {
+  await openList(page);
+  await page.click(`[data-fid='voxel-task:${FIX_TASK}']`);
+  await arrive(page);
 };
 /** The list of tasks as it is on screen. */
 const taskRows = (page) => page.evaluate(() => {
@@ -1402,6 +1409,201 @@ Object.assign(cases, {
       expect((await decided(opening.page)) === JSON.stringify([{ sessionId: "fx-flechas", holdId: "perm-ya", allow: true }]), `mandó ${await decided(opening.page)}`);
       expect(!opening.errors.length, opening.errors.join("; "));
     } finally { await opening.context.close(); }
+  },
+  async "perm.first"(browser) {
+    // the first request takes nobody's place, but it comes on screen under the pointer all the same
+    const { context, page, errors } = await projectPage(browser, "lista");
+    const approve = page.locator(".voxel-dialog--wait button", { hasText: /^Aprobar/ });
+    const decided = async () => (await sentOf(page, "control_decide")).map((a) => a.holdId).join();
+    const ask = (id) => page.evaluate((i) => window.__aoHold("fx-flechas", i, "npm test"), id);
+    const minimize = (on) => page.evaluate((v) => window.__aoMinimize(v), on);
+    try {
+      await openStill(page);
+      await ask("p0");
+      const spot = await approve.boundingBox();
+      await page.evaluate(() => window.__aoHolds([]));
+      await page.clock.runFor(20_000);
+      await page.mouse.move(spot.x + spot.width / 2, spot.y + spot.height / 2);
+      const click = async () => {
+        expect(await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.textContent, [spot.x + spot.width / 2, spot.y + spot.height / 2]) === "Aprobar", "«Aprobar» no quedó bajo el puntero");
+        await page.mouse.down();
+        await page.mouse.up();
+        await page.clock.runFor(50);
+        return decided();
+      };
+      await ask("p1");
+      expect((await click()) === "", `un clic en viaje contestó el primero: ${await decided()}`);
+      await page.clock.runFor(200);
+      await approve.focus();
+      await page.keyboard.press("Enter");
+      await page.clock.runFor(50);
+      expect((await decided()) === "", "una tecla en viaje contestó el primero");
+      await page.clock.runFor(1000);
+      // drawn again it does not wait again
+      await ask("p2");
+      expect((await click()) === "p1", `leído, mandó «${await decided()}»`);
+      await page.evaluate(() => window.__aoHolds([]));
+      await page.clock.runFor(20_000);
+      // it came with the window minimized, long ago
+      await minimize(true);
+      await ask("p3");
+      await page.clock.runFor(20_000);
+      await minimize(false);
+      await page.clock.runFor(20);
+      expect((await click()) === "p1", `al restaurar, un clic contestó: ${await decided()}`);
+      await page.clock.runFor(1000);
+      // minimized after having read it: at once
+      await minimize(true);
+      await page.clock.runFor(5000);
+      await minimize(false);
+      await page.clock.runFor(20);
+      expect((await click()) === "p1,p3", `ya leído y restaurado, mandó «${await decided()}»`);
+      await page.clock.runFor(20_000);
+      // it came with a layer over the world
+      await page.click("[data-fid='voxel-options']");
+      expect(await page.evaluate(() => !document.getElementById("view").hidden), "no abrió Opciones");
+      await ask("p4");
+      await page.clock.runFor(20_000);
+      await page.keyboard.press("Escape");
+      await page.mouse.move(spot.x + spot.width / 2, spot.y + spot.height / 2);
+      expect((await click()) === "p1,p3", `al cerrar Opciones, un clic contestó: ${await decided()}`);
+      await page.clock.runFor(1000);
+      expect((await click()) === "p1,p3,p4", `mandó «${await decided()}»`);
+      expect(!errors.length, errors.join("; "));
+    } finally { await context.close(); }
+  },
+  async "perm.params"(browser) {
+    // everything that is sent is on the card, within reach at both sizes; a simple command is the compact one
+    for (const size of [[1280, 800], [900, 600]]) {
+      const { context, page, errors } = await projectPage(browser, "lista", { size });
+      const where = size.join("x");
+      const card = () => page.evaluate(() => {
+        const d = document.querySelector(".voxel-dialog--wait");
+        return { text: d.innerText, compact: d.querySelector(".wperm--compact") !== null, toggle: d.querySelector("[data-fid^='detail:']")?.textContent ?? null, wide: d.scrollWidth - d.clientWidth };
+      });
+      const show = async (id, over) => {
+        await page.evaluate(() => window.__aoHolds([]));
+        await page.evaluate(([i, o]) => window.__aoHold("fx-islas", i, "", o), [id, over]);
+        await page.clock.runFor(1500);
+        const c = await card();
+        expect(c.wide <= 0, `${where} ${id}: desborda ${c.wide} px`);
+        return c;
+      };
+      const shot = async (name) => {
+        if (!process.env.TEST_CARD_OUT) return;
+        const file = (part) => ({ path: path.join(OUT, `${name}-${where}${part}.png`), animations: "disabled" });
+        await page.evaluate(() => { document.querySelector(".voxel-dialog--wait").scrollTop = 0; });
+        await page.screenshot(file(""));
+        const more = await page.evaluate(() => { const d = document.querySelector(".voxel-dialog--wait"); d.scrollTop = d.scrollHeight; return d.scrollTop > 0; });
+        if (more) await page.screenshot(file("-abajo"));
+      };
+      try {
+        const simple = await show("simple", { toolInput: { command: "npm test", description: "Corre las pruebas" } });
+        expect(simple.compact && simple.toggle === "Ver detalle" && simple.text.includes("Corre las pruebas") && !/otros parámetros/i.test(simple.text), `${where}: ${JSON.stringify(simple)}`);
+        await shot("simple");
+        const bash = await show("bash", { toolInput: { command: "npm run deploy", description: "Publica la demo", dangerouslyDisableSandbox: true, run_in_background: true, timeout: 600000 } });
+        for (const x of ["Pide correr sin sandbox", "npm run deploy", "Publica la demo", "dangerouslyDisableSandbox: true", "run_in_background: true", "timeout: 600000"]) expect(bash.text.includes(x), `${where}: falta «${x}» en ${bash.text}`);
+        expect(!bash.compact && bash.toggle === null, `${where}: ${JSON.stringify(bash)}`);
+        await shot("sin-sandbox");
+        const mcp = await show("mcp", { toolName: "mcp__ssh__run", toolInput: { command: "uptime", host: "servidor-inventado", user: "ro\u202eot" } });
+        for (const x of ['host: "servidor-inventado"', 'user: "ro⟨U+202E⟩ot"', "Hay 1 carácter invisible"]) expect(mcp.text.includes(x), `${where}: falta «${x}» en ${mcp.text}`);
+        expect(!mcp.compact, `${where}: compacta con otros parámetros`);
+        await shot("mcp");
+        const edit = await show("edit", { toolName: "Edit", toolInput: { file_path: "src/demo.ts", old_string: "uno", new_string: "dos", replace_all: true, modo: "forzar" } });
+        for (const x of ["src/demo.ts", "Reemplaza todas las apariciones.", 'modo: "forzar"']) expect(edit.text.includes(x), `${where}: falta «${x}» en ${edit.text}`);
+        await shot("edit");
+        // the buttons are still within reach, by keyboard too
+        await page.evaluate(() => { document.querySelector(".voxel-dialog--wait").scrollTop = 0; });
+        for (let i = 0; i < 40 && !(await page.evaluate(() => document.activeElement?.dataset?.fid?.startsWith("perm-approve:"))); i++) await page.keyboard.press("Tab");
+        expect((await onTop(page, "[data-fid^='perm-approve:']")) === "", `${where}: «Aprobar» no se ve`);
+        await page.keyboard.press("Enter");
+        await page.clock.runFor(50);
+        expect((await sentOf(page, "control_decide")).map((a) => a.holdId).join() === "edit", `${where}: mandó ${JSON.stringify(await sentOf(page, "control_decide"))}`);
+        expect(!errors.length, errors.join("; "));
+      } finally { await context.close(); }
+    }
+  },
+  async "perm.focus"(browser) {
+    // the one on screen was solved outside and another one of the same session takes its place, asked with the same words
+    const { context, page, errors } = await projectPage(browser, "lista", { size: [900, 600] });
+    const focus = () => page.evaluate(() => { const a = document.activeElement; return a?.classList.contains("voxel-dialog--wait") ? "el diálogo" : (a?.dataset?.fid ?? a?.tagName); });
+    const decided = async () => (await sentOf(page, "control_decide")).map((a) => a.holdId).join();
+    const ask = (id, command) => page.evaluate(([i, c]) => window.__aoHold("fx-flechas", i, c), [id, command]);
+    const said = () => page.evaluate(() => document.querySelector(".voxel-dialog--wait .voxel-dialog__question").textContent);
+    const scrolled = () => page.evaluate(() => document.querySelector(".voxel-dialog--wait pre").scrollTop);
+    try {
+      await openStill(page);
+      await coreAsks(page, "fx-flechas");
+      await ask("p1", Array.from({ length: 60 }, (_, i) => `echo ${i}`).join("\n"));
+      await ask("p2", Array.from({ length: 60 }, (_, i) => `rm demo-${i}`).join("\n"));
+      await page.clock.runFor(2000);
+      const words = await said();
+      await page.focus("[data-fid^='perm-approve:']");
+      await page.evaluate(() => { document.querySelector(".voxel-dialog--wait pre").scrollTop = 200; });
+      await sleep(100); // the scroll event is of the browser, not of the clock
+      const own = await focus(), at = await page.evaluate(() => document.querySelector(".voxel-dialog--wait").scrollTop);
+      expect(at > 0, "sin desplazar: el caso no prueba nada");
+      // drawn again: the focus and both scrolls stay
+      await ask("p3", "echo otro");
+      expect((await focus()) === own && (await scrolled()) === 200, `al redibujar: ${await focus()}, ${await scrolled()}`);
+      expect((await page.evaluate(() => document.querySelector(".voxel-dialog--wait").scrollTop)) === at, "al redibujar, el diálogo se movió");
+      await page.evaluate(() => window.__aoHolds(["p2", "p3"]));
+      expect((await said()) === words, "otras palabras: el caso no prueba nada");
+      expect((await focus()) === "el diálogo" && (await scrolled()) === 0, `con el siguiente: ${await focus()}, ${await scrolled()}`);
+      if (process.env.TEST_CARD_OUT) await page.screenshot({ path: path.join(OUT, "foco-en-el-siguiente-900x600.png"), animations: "disabled" });
+      // what a screen reader gets: a dialog with who asks and what
+      const dialog = page.getByRole("dialog", { name: /Claude|Main/ });
+      expect((await dialog.count()) === 1 && (await dialog.evaluate((d) => d === document.activeElement)), "el foco no está en un diálogo con nombre");
+      expect(await page.evaluate(() => { const d = document.activeElement; return document.getElementById(d.getAttribute("aria-describedby")).textContent.length > 0; }), "sin descripción");
+      // neither at once nor after its moment
+      await page.keyboard.press("Enter");
+      await page.clock.runFor(2000);
+      await page.keyboard.press("Enter");
+      await page.keyboard.press("Space");
+      await page.clock.runFor(50);
+      expect((await decided()) === "", `una tecla aprobó el siguiente: ${await decided()}`);
+      await page.keyboard.press("Tab");
+      expect((await focus()).startsWith("cmd:"), `Tab llevó a ${await focus()}`);
+      await page.keyboard.press("Tab");
+      expect((await focus()).startsWith("perm-approve:"), `Tab llevó a ${await focus()}`);
+      await page.keyboard.press("Enter");
+      await page.clock.runFor(50);
+      expect((await decided()) === "p2", `mandó «${await decided()}»`);
+      // decided by keyboard, the next one keeps the keyboard in the dialog
+      expect((await focus()) === "el diálogo", `tras decidir, foco en ${await focus()}`);
+      // with the focus in the world, it stays there and the change is told
+      await page.focus("#scene").catch(() => {});
+      await page.evaluate(() => { if (document.activeElement?.closest(".voxel-dialog--wait")) document.activeElement.blur(); });
+      const away = await focus();
+      await ask("p4", "echo cuatro");
+      await page.evaluate(() => window.__aoHolds(["p4"]));
+      expect((await focus()) === away, `le sacó el foco a ${away}`);
+      const told = await page.evaluate(() => document.querySelector(".voxel-chat__status").textContent);
+      expect(told.startsWith("Otro pedido. "), `anunció «${told}»`);
+      // the questions: one takes the place of another
+      const question = (id) => page.evaluate((i) => {
+        const questions = [{ question: "¿Sigo con la demo?", header: null, multiSelect: false, options: [{ label: "Sí", description: null }, { label: "No", description: null }] }];
+        window.__aoHolds([]);
+        const s = window.__aoSessions().find((x) => x.id === "fx-flechas");
+        window.__aoDelta({ sessionsUpserted: [{ ...s, status: "waiting", wait: { reason: "question", since: Date.now() }, waitToolUseId: i, waitDetail: { kind: "questions", questions }, agents: [] }],
+          sessionsRemoved: [], agentsUpserted: [], agentsRemoved: [], spawned: [], handoffs: [] });
+        window.__aoAsks([{ sessionId: "fx-flechas", toolUseId: i, questions, deadline: Date.now() + 600_000, sending: false }]);
+      }, id);
+      await question("q1");
+      await page.clock.runFor(1000);
+      for (const [target, before] of [["pick:q1:0:1", "q2"], ["send:q2", "q3"], ["release:q3", "q4"]]) {
+        if (target.startsWith("send:")) await page.check(`[data-fid='pick:${target.slice(5)}:0:0']`);
+        await page.focus(`[data-fid='${target}']`);
+        expect((await focus()) === target, `no tomó el foco: ${target}`);
+        await question(before);
+        expect((await focus()) === "el diálogo", `de ${target} pasó a ${await focus()}`);
+        await page.clock.runFor(1000);
+        await page.keyboard.press("Enter");
+      }
+      const sent = await page.evaluate(() => window.__aoSent().map(([c]) => c).filter((c) => /^control_(answer|release)/.test(c)));
+      expect(!sent.length, `mandó ${sent}`);
+      expect(!errors.length, errors.join("; "));
+    } finally { await context.close(); }
   },
   async "project.names"(browser) {
     // AC60: two sessions of the main checkout are two rows that read apart, at both sizes, also in the tooltip

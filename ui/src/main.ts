@@ -222,9 +222,11 @@ function renderHud(): void {
   hud.render(corner, bar, hudHandlers);
 }
 
-/** The buttons of a request that takes the place of another one ignore a click that was meant for the one before. */
+/** The buttons of a request that has just come on screen ignore a click that was on its way. */
 const guard = new ClickGuard((then) => requestAnimationFrame(() => requestAnimationFrame(then)), () => performance.now());
 guard.watch(document, ".voxel-dialog--wait");
+/** A layer covers the whole window, the dialog too. */
+const syncGuard = (): void => guard.cover(isHidden() || layerKey !== null);
 let dialogSig = "";
 /** The request on screen: it keeps its place until it is solved, or can only be read and another one can be answered. */
 let shownWait: Asked | null = null;
@@ -237,12 +239,14 @@ function syncDialog(force = false): void {
   const waiting = waitOf(task, panel.cards(), shownWait, (s) => panel.asked(s), (s) => panel.answers(s));
   shownWait = waiting ? panel.asked(waiting) : null;
   const dialog = task && waiting ? taskDialog(task, waiting, control, Date.now()) : null;
-  guard.show(dialog && waiting ? panel.requestKey(waiting) : null);
-  const sig = JSON.stringify([dialog, dialog ? waiting?.waitDetail : null, waiting?.wait?.since, panel.choicesSignature()]);
+  const request = dialog && waiting ? panel.requestKey(waiting) : null;
+  syncGuard();
+  guard.show(request);
+  const sig = JSON.stringify([request, dialog, dialog ? waiting?.waitDetail : null, waiting?.wait?.since, panel.choicesSignature()]);
   if (!force && sig === dialogSig) return;
   dialogSig = sig;
   // a tool that does not answer from the app gets the question, without buttons
-  chat.setWait(dialog, dialog && waiting && informs(waiting, "answers") ? (host) => panel.renderChoices(host, dialog.sessionId) : () => {});
+  chat.setWait(dialog, dialog && waiting && informs(waiting, "answers") ? (host) => panel.renderChoices(host, dialog.sessionId) : () => {}, request);
 }
 
 function refreshWaits(): void {
@@ -408,7 +412,6 @@ function selectTask(id: string): void {
   void usageMark("card", task.holder.id);
   card.close();
   store.select(id);
-  guard.screenChanged();
   refreshAll();
   relayWatch.see(store.selectedTask()); // whoever takes it from now on is news
   drawHistory();
@@ -461,6 +464,7 @@ function openLayer(k: LayerKey): void {
   void usageMark("tab", null, k);
   layerKey = k;
   layerSig = "";
+  syncGuard();
   viewEl.hidden = false;
   viewEl.dataset.view = k;
   drawLayer();
@@ -472,6 +476,7 @@ function closeLayer(): void {
   if (layerKey === null) return;
   layerKey = null;
   layerSig = "";
+  syncGuard();
   viewEl.hidden = true;
   viewEl.replaceChildren();
   layerOpener?.focus();
@@ -516,9 +521,7 @@ function onDeltaMsg(d: Delta): void {
     store.pendingHandoffs = [];
     return;
   }
-  const shown = store.selectedTaskId;
   store.apply(d);
-  if (store.selectedTaskId !== shown) guard.screenChanged(); // another one opened by itself
   store.pendingHandoffs = [];
   feed.forget(d.sessionsRemoved);
   feed.meet(d.sessionsUpserted);
@@ -546,9 +549,7 @@ function onDeltaMsg(d: Delta): void {
 
 async function reloadSnapshot(): Promise<void> {
   const snap = await getSnapshot();
-  const shown = store.selectedTaskId;
   store.load(snap);
-  if (store.selectedTaskId !== shown) guard.screenChanged(); // also when the app opens
   feed.invalidate();
   feed.meet(store.sessions.values());
   for (const s of store.sessions.values()) sayPermission(null, s); // what already waits is not news
@@ -589,6 +590,7 @@ document.addEventListener("keydown", wakeIfStuck, { capture: true, passive: true
 
 document.addEventListener("visibilitychange", () => {
   void setVisible(!document.hidden);
+  syncGuard();
   if (document.hidden) {
     store.pendingHandoffs = [];
     syncWaitClock(false);
@@ -621,6 +623,7 @@ async function start(): Promise<void> {
   await onMinimized((m) => {
     minimized = m;
     setWaitsMinimized(m);
+    syncGuard();
     world.setMinimized(m);
     if (m) syncWaitClock(false);
     updateAmbient();

@@ -37,6 +37,32 @@ function str(v: unknown): string | null {
   return typeof v === "string" ? v : null;
 }
 
+/**
+ * The fields of `o`, all of them. The host sends a hold as a literal of code, where one called `__proto__` is the
+ * prototype and no list of fields has it.
+ */
+function fields(o: object): [string, unknown][] {
+  const proto: unknown = Object.getPrototypeOf(o);
+  return proto === Object.prototype ? Object.entries(o) : [["__proto__", proto], ...Object.entries(o)];
+}
+
+const ESCAPED: Record<string, string> = { b: "\b", f: "\f", r: "\r" };
+
+/** `v` as JSON, with the characters it would write its own way (`\u001b`) left as they are: `visible` spells them out. */
+function json(v: unknown): string {
+  const whole = (_: string, x: unknown): unknown => (x && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(fields(x)) : x);
+  const text = JSON.stringify(v, whole, 2) ?? "null";
+  return text.replace(/\\(?:u([0-9a-f]{4})|([bfr\\]))/g, (all: string, code?: string, c?: string) =>
+    code ? String.fromCharCode(parseInt(code, 16)) : (ESCAPED[c ?? ""] ?? all),
+  );
+}
+
+/** The fields that are not in `said`, one after the other, or null without any. */
+function others(o: Rec | null, said: readonly string[]): string | null {
+  const rest = o ? fields(o).filter(([k]) => !said.includes(k)) : [];
+  return rest.length > 0 ? rest.map(([k, v]) => `${/^[\w.-]+$/.test(k) ? k : json(k)}: ${json(v)}`).join("\n") : null;
+}
+
 /** A focusable, scrollable block of text. `fid` lets a redraw keep the focus and the scroll. */
 function block(cls: string, label: string, fid: string, raw: string, flag: { hidden: number }): HTMLPreElement {
   const v = visible(raw);
@@ -66,78 +92,114 @@ export function isCommandTool(h: ControlPermHold): boolean {
 }
 
 /**
+ * What a command says of itself, and the fields the card draws with it. Only of a tool of Claude: there it changes
+ * nothing of what runs. To the one of a server it is a parameter like any other.
+ */
+function commandNote(h: ControlPermHold, input: Rec | null): { note: string | null; said: string[] } {
+  const note = mcpServer(h.toolName) === null ? str(input?.description) : null;
+  return note ? { note, said: ["command", "description"] } : { note: null, said: ["command"] };
+}
+
+/** One line that is read at a glance: short, without a line break and without a hidden character. */
+function oneLine(s: string): boolean {
+  return s.length <= LONG_CHARS && !/[\r\n]/.test(s) && visible(s).hidden === 0;
+}
+
+/**
  * S21: the one line a compact decision card shows for a permission. `complete` is true only when the
- * whole action is that one visible line: a command of at most `LONG_CHARS` characters with no line
- * break and no hidden character. Anything else (files, URLs, long or invisible text) opens the full card.
+ * whole request is in sight: a command of one line (`oneLine`), with a description of one line or none, and
+ * nothing else sent. Anything else (files, URLs, another parameter, long or invisible text) opens the full card.
  */
 export function permSummary(h: ControlPermHold): { text: string; complete: boolean } {
   const input = rec(h.toolInput);
   const command = str(input?.command);
   if (command !== null) {
-    const v = visible(command);
-    return { text: v.text, complete: v.hidden === 0 && !/[\r\n]/.test(command) && command.length <= LONG_CHARS };
+    const { note, said } = commandNote(h, input);
+    return { text: visible(command).text, complete: oneLine(command) && oneLine(note ?? "") && others(input, said) === null };
   }
   const target = str(input?.file_path) ?? str(input?.path) ?? str(input?.notebook_path) ?? str(input?.url);
   return { text: target !== null ? visible(target).text : h.toolName, complete: false };
 }
 
 /**
- * The detail of the permission, in full. `sid` makes the `data-fid`s of this card
- * (`cmd:`, `content:`, `old:`, `new:` and `params:`).
+ * The detail of the permission, in full: what a card does not draw in its own way goes as it was sent, so nothing is
+ * approved unseen. `id` is of this request and no other: it makes the `data-fid`s of its blocks (`cmd:`, `content:`,
+ * `old:`, `new:` and `params:`), which keep the focus and the scroll.
  */
-export function permDetail(h: ControlPermHold, sid: string): HTMLElement[] {
+export function permDetail(h: ControlPermHold, id: string): HTMLElement[] {
   const out: HTMLElement[] = [];
   const flag = { hidden: 0 };
   const input = rec(h.toolInput);
   const tool = h.toolName;
   const server = mcpServer(tool);
+  // first of all, so that it is not left under a long command
+  if (input && "dangerouslyDisableSandbox" in input && input.dangerouslyDisableSandbox !== false) {
+    out.push(el("p", "wdanger", "Pide correr sin sandbox, o sea, sin los límites que protegen tus archivos y la red."));
+  }
   if (server !== null) out.push(el("p", "wlabel", `servidor ${server}`));
 
   const command = str(input?.command);
-  const filePath = str(input?.file_path) ?? str(input?.path) ?? str(input?.notebook_path);
+  const pathKey = ["file_path", "path", "notebook_path"].find((k) => str(input?.[k]) !== null) ?? "";
+  const filePath = pathKey ? str(input?.[pathKey]) : null;
   const path = (p: string): HTMLElement => {
     const c = el("code", "wpath", visible(p).text);
     flag.hidden += visible(p).hidden;
     return c;
   };
+  const rest = (o: Rec | null, said: readonly string[], label = "Otros parámetros", fid = `params:${id}`): void => {
+    const text = others(o, said);
+    if (text === null) return;
+    out.push(el("p", "wlabel", label), block("wparams", label, fid, text, flag));
+    const hint = bigHint(text.length, "el resto");
+    if (hint) out.push(hint);
+  };
+  /** Says `replace_all`, and gives back the fields of an edit that the card draws. */
+  const replaces = (o: Rec): string[] => {
+    if (typeof o.replace_all !== "boolean") return ["old_string", "new_string"];
+    out.push(el("p", "whint", o.replace_all ? "Reemplaza todas las apariciones." : "Reemplaza una sola aparición."));
+    return ["old_string", "new_string", "replace_all"];
+  };
+  const edits = Array.isArray(input?.edits) ? input.edits.map(rec) : [];
   if (command !== null) {
-    out.push(block("wcmd", "Comando completo", `cmd:${sid}`, command, flag));
+    out.push(block("wcmd", "Comando completo", `cmd:${id}`, command, flag));
     const hint = bigHint(command.length, "el comando");
     if (hint) out.push(hint);
-    const desc = str(input?.description);
-    if (desc) {
-      const v = visible(desc);
+    const { note, said } = commandNote(h, input);
+    if (note) {
+      const v = visible(note);
       flag.hidden += v.hidden;
       out.push(el("p", "whint", v.text));
     }
+    rest(input, said);
   } else if (tool === "Write" && filePath !== null && typeof input?.content === "string") {
     out.push(path(filePath));
     out.push(el("p", "wlabel", "Contenido"));
-    out.push(block("wcontent", "Contenido completo", `content:${sid}`, input.content as string, flag));
+    out.push(block("wcontent", "Contenido completo", `content:${id}`, input.content as string, flag));
     const hint = bigHint((input.content as string).length, "el contenido");
     if (hint) out.push(hint);
+    rest(input, [pathKey, "content"]);
   } else if (tool === "Edit" && filePath !== null && typeof input?.old_string === "string" && typeof input?.new_string === "string") {
     out.push(path(filePath));
     out.push(el("p", "wlabel", "Antes"));
-    out.push(block("wold", "Texto que se reemplaza", `old:${sid}:0`, input.old_string as string, flag));
+    out.push(block("wold", "Texto que se reemplaza", `old:${id}:0`, input.old_string as string, flag));
     out.push(el("p", "wlabel", "Después"));
-    out.push(block("wnew", "Texto nuevo", `new:${sid}:0`, input.new_string as string, flag));
-    if (input.replace_all === true) out.push(el("p", "whint", "Reemplaza todas las apariciones."));
-  } else if (tool === "MultiEdit" && filePath !== null && Array.isArray(input?.edits)) {
+    out.push(block("wnew", "Texto nuevo", `new:${id}:0`, input.new_string as string, flag));
+    rest(input, [pathKey, ...replaces(input)]);
+  } else if (tool === "MultiEdit" && filePath !== null && edits.length > 0 && edits.every((e) => typeof e?.old_string === "string" && typeof e.new_string === "string")) {
     out.push(path(filePath));
-    const edits = input.edits as unknown[];
     edits.forEach((e, i) => {
-      const r = rec(e);
-      out.push(el("p", "wlabel", `Cambio ${i + 1} de ${edits.length}: antes`));
-      out.push(block("wold", "Texto que se reemplaza", `old:${sid}:${i}`, str(r?.old_string) ?? "", flag));
-      out.push(el("p", "wlabel", `Cambio ${i + 1} de ${edits.length}: después`));
-      out.push(block("wnew", "Texto nuevo", `new:${sid}:${i}`, str(r?.new_string) ?? "", flag));
-      if (r?.replace_all === true) out.push(el("p", "whint", "Reemplaza todas las apariciones."));
+      const one = `Cambio ${i + 1} de ${edits.length}`;
+      out.push(el("p", "wlabel", `${one}: antes`));
+      out.push(block("wold", "Texto que se reemplaza", `old:${id}:${i}`, e!.old_string as string, flag));
+      out.push(el("p", "wlabel", `${one}: después`));
+      out.push(block("wnew", "Texto nuevo", `new:${id}:${i}`, e!.new_string as string, flag));
+      rest(e, replaces(e!), `${one}: otros parámetros`, `params:${id}:${i}`);
     });
+    rest(input, [pathKey, "edits"]);
   } else {
-    const json = JSON.stringify(h.toolInput ?? null, null, 2) ?? "null";
-    out.push(block("wparams", "Parámetros completos", `params:${sid}`, json, flag));
-    const hint = bigHint(json.length, "el detalle");
+    const all = json(h.toolInput ?? null);
+    out.push(block("wparams", "Parámetros completos", `params:${id}`, all, flag));
+    const hint = bigHint(all.length, "el detalle");
     if (hint) out.push(hint);
   }
   if (flag.hidden > 0) {
