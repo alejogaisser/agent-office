@@ -206,22 +206,173 @@ fn an_unanswered_message_does_not_begin_the_round_of_a_later_one() {
     assert_eq!(role(&office, CODER).done_worked_ms, 12 * MIN);
 }
 
-/// A long wait (a permission, a long command) makes the file old, and nobody saw the end: it goes on without a message,
-/// in the same round, and the wait is not counted.
+/// A long wait makes the file old, and nobody saw the end: it goes on without a message, in the same round. What a tool
+/// that gave its result took is work, as it is live. A silence is not, and neither is what was not read.
 #[test]
 fn one_that_looked_finished_only_by_its_age_goes_on() {
     let now = now_ms();
-    for read in [1, 0] {
+    let start = now - 9 * HOUR;
+    let tool = call(start + 10 * MIN, "t", "Bash", json!({"command": "x"}));
+    for (last, back, read, worked, report) in [
+        (&tool, result(now + MIN, "t", "x"), 1, 9 * 60 + 3, Some(9 * 60 + 3)),
+        (&tool, result(now + MIN, "t", "x"), 0, 2, None),
+        (&step(start + 10 * MIN, "m1"), step(now + MIN, "m1b"), 1, 12, None),
+        (&step(start + 10 * MIN, "m1"), step(now + MIN, "m1b"), 0, 2, None),
+    ] {
         let env = Env::with_main(now);
-        let start = now - 9 * HOUR;
-        env.sub("a", CODER, 1, &[prompt(start), call(start + 10 * MIN, "t", "Bash", json!({"command": "x"}))], start + 10 * MIN);
+        env.sub("a", CODER, 1, &[prompt(start), last.clone()], start + 10 * MIN);
         let mut office = env.office_with(now, |cfg| cfg.max_done_shown = read);
         assert_eq!(agent(&office, "a").activity, DONE);
-        env.sub_live(&mut office, "a", &[result(now + MIN, "t", "x"), step(now + MIN, "m2")], now + MIN);
+        env.sub_live(&mut office, "a", &[back], now + MIN);
         assert_eq!(agent(&office, "a").activity, Activity::Thinking);
         env.sub_live(&mut office, "a", &[handback(now + 3 * MIN, "h", "x")], now + 3 * MIN);
-        assert_eq!(role(&office, CODER).done_worked_ms, if read == 1 { 12 } else { 2 } * MIN);
-        assert_eq!(reports(&office, "a"), [None], "its round was not seen whole");
+        assert_eq!((role(&office, CODER).done_worked_ms / MIN, reports(&office, "a")), (worked, vec![report]));
+    }
+}
+
+/// What is told of an agent in the end: when it began and went back to work, its minutes of work and its reports.
+type Told = (Activity, i64, Option<i64>, i64, Vec<Option<i64>>);
+
+fn told(office: &Office, now: i64) -> Told {
+    let a = agent(office, "a");
+    let round = a.round_started_at.map(|at| (at - now) / MIN);
+    (a.activity, (a.started_at - now) / MIN, round, role(office, CODER).done_worked_ms / MIN, reports(office, "a"))
+}
+
+/// The app sees the first `n` lines when it opens, just before the next one, and the others live.
+fn opened_after(n: usize, now: i64, lines: &[(i64, String)]) -> Told {
+    let env = Env::with_main(now);
+    let text: Vec<String> = lines.iter().map(|(_, line)| line.clone()).collect();
+    let at = |n: usize| now + lines[n].0 * MIN;
+    env.sub("a", CODER, 1, &text[..n], at(n - 1));
+    let mut clock = if n < lines.len() { at(n) - 1 } else { at(n - 1) + 1 };
+    env.main(&[step(clock, "k")]);
+    set_mtime(&env.main_path(), clock);
+    let mut office = env.office(clock);
+    for next in n..lines.len() {
+        // Main goes on, so the session stays
+        while clock < at(next) {
+            clock = (clock + 10 * MIN).min(at(next));
+            env.main_live(&mut office, &[step(clock, &format!("k{clock}"))], clock);
+            office.tick(clock);
+        }
+        env.sub_live(&mut office, "a", &text[next..next + 1], clock);
+    }
+    told(&office, now)
+}
+
+/// ADR 0042: whenever the app is opened, the rounds are the same.
+#[test]
+fn the_rounds_are_the_same_whenever_the_app_opens() {
+    let now = now_ms();
+    let tool = |at: i64, id: &str| (at, call(now + at * MIN, id, "Bash", json!({"command": "x"})));
+    let back = |at: i64, id: &str| (at, result(now + at * MIN, id, "x"));
+    let write = |at: i64| (at, prompt(now + at * MIN));
+    let works = |at: i64| (at, step(now + at * MIN, &format!("m{at}")));
+    let gives = |at: i64| (at, handback(now + at * MIN, &format!("h{at}"), "x"));
+    let cut = |at: i64| {
+        let content = json!([{"type": "text", "text": "[Request interrupted by user for tool use]"}]);
+        (at, json!({"type": "user", "timestamp": iso(now + at * MIN), "message": {"role": "user", "content": content}}).to_string())
+    };
+    for (name, lines, round, worked, reports) in [
+        (
+            "two messages in a long tool",
+            vec![write(0), tool(1, "t"), write(5), write(50), back(90, "t"), works(91), gives(92)],
+            None, 92, vec![Some(92)],
+        ),
+        (
+            "a message at once, and another one later",
+            vec![write(0), tool(1, "t"), write(1), write(45), back(80, "t"), gives(82)],
+            None, 82, vec![Some(82)],
+        ),
+        (
+            "two tools at once",
+            vec![write(0), tool(1, "t"), tool(1, "u"), back(2, "u"), write(50), back(90, "t"), gives(91)],
+            None, 91, vec![Some(91)],
+        ),
+        (
+            "cut in the middle of a long tool, and written to later",
+            vec![write(0), tool(1, "t"), cut(41), write(120), works(121), gives(125)],
+            Some(120), 46, vec![Some(5)],
+        ),
+        (
+            "a tool that never gave its result",
+            vec![write(0), tool(10, "t"), write(120), works(121), gives(125)],
+            Some(120), 15, vec![Some(5)],
+        ),
+        (
+            "cut when it was already quiet",
+            vec![write(0), works(10), cut(60), write(120), works(121), gives(125)],
+            Some(120), 15, vec![Some(5)],
+        ),
+        (
+            "a late result after its end",
+            vec![write(0), tool(1, "t"), gives(2), back(60, "t"), write(100), works(101), gives(103)],
+            Some(100), 5, vec![Some(2), Some(3)],
+        ),
+    ] {
+        for n in 1..=lines.len() {
+            assert_eq!(opened_after(n, now, &lines), (DONE, 0, round, worked, reports.clone()), "{name}, opened after {n} lines");
+        }
+    }
+}
+
+/// The user stopped it, and then it got a message: with no answer it is finished, live and when the app opens. If it
+/// answers, that is another round.
+#[test]
+fn a_message_to_a_stopped_one_is_the_same_whenever_the_app_opens() {
+    let now = now_ms();
+    let (start, stop, wrote) = (now - 50 * MIN, now - 10 * MIN, now - 5 * MIN);
+    let env = Env::with_main(now);
+    env.sub("a", CODER, 1, &[prompt(start), call(start + MIN, "t", "Bash", json!({"command": "x"}))], start + MIN);
+    let mut live = env.office(stop);
+    let meta = json!({"agentType": CODER, "toolUseId": "tu_a", "spawnDepth": 1, "stoppedByUser": true});
+    std::fs::write(env.meta_path("a"), meta.to_string()).unwrap();
+    set_mtime(&env.meta_path("a"), stop);
+    live.on_paths_changed(&[env.meta_path("a")], stop);
+    env.sub_live(&mut live, "a", &[prompt(wrote)], wrote);
+    let mut opened = env.office(now);
+    assert_eq!((told(&live, start), told(&opened, start)), ((DONE, 0, None, 1, vec![]), (DONE, 0, None, 1, vec![])));
+    env.sub_live(&mut opened, "a", &[step(now, "m2"), handback(now + MIN, "h", "x")], now + MIN);
+    live.on_paths_changed(&[env.sub_path("a")], now + MIN);
+    let answered = (DONE, 0, Some(45), 7, vec![Some(6)]);
+    assert_eq!((told(&live, start), told(&opened, start), told(&env.office(now + MIN), start)), (answered.clone(), answered.clone(), answered));
+}
+
+/// A silence of less than a minute ends no round, even if an agent is asleep before that.
+#[test]
+fn a_short_silence_is_not_the_end_of_a_round() {
+    let now = now_ms();
+    for (silence, round) in [(50_000, None), (60_000, Some(now + 60_000))] {
+        let env = Env::with_main(now);
+        env.sub("a", CODER, 1, &[prompt(now)], now);
+        let mut office = env.office_with(now, |cfg| cfg.sleep_after_seconds = 10);
+        let at = now + silence;
+        env.sub_live(&mut office, "a", &[prompt(at), step(at + 1_000, "m1")], at + 1_000);
+        assert_eq!(agent(&office, "a").round_started_at, round);
+    }
+}
+
+/// A launch in the foreground that never gave its result (the app was closed) gives none any more once Main writes to
+/// the agent: the round that begins there tells its own report. If it is the user who writes, the launch still waits.
+#[test]
+fn a_round_that_main_began_is_told_without_the_result_of_the_launch() {
+    let now = now_ms();
+    for (by_main, expected) in [(true, vec![Some(3)]), (false, vec![])] {
+        let env = Env::new();
+        env.main(&[prompt(now), launch(now, "tu_a", CODER, false)]);
+        env.sub("a", CODER, 1, &[prompt(now), step(now + MIN, "m1")], now + MIN);
+        let mut office = env.office(now + MIN);
+        let at = now + 20 * MIN;
+        if by_main {
+            let send = call(at - 2, "t_m", "SendMessage", json!({"to": "a", "message": "x"}));
+            env.main_live(&mut office, &[send, result(at - 1, "t_m", "x")], at - 1);
+        }
+        let second = [prompt(at), step(at + MIN, "m2"), handback(at + 3 * MIN, "h", "x")];
+        let events = env.sub_live(&mut office, "a", &second, at + 3 * MIN).reports.len();
+        assert_eq!((events, reports(&office, "a")), (expected.len(), expected.clone()), "by Main: {by_main}");
+        set_mtime(&env.main_path(), at + 3 * MIN);
+        assert_eq!(reports(&env.office(at + 4 * MIN), "a"), expected, "when the app opens, by Main: {by_main}");
     }
 }
 

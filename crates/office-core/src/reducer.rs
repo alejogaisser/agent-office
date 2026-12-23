@@ -184,6 +184,11 @@ impl AgentTracker {
         self.activity_since = t;
     }
 
+    /// It never stopped: only its file was old.
+    pub fn go_on(&mut self, t: i64) {
+        self.set(Activity::Thinking, None, None, t);
+    }
+
     /// Works again since `t`. Its start does not move.
     pub fn resume(&mut self, t: i64) {
         self.pending.clear();

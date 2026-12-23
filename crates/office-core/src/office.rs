@@ -1,7 +1,7 @@
 //! The office: owns every tracked session, turns file changes into deltas.
 mod launchers;
 
-use self::launchers::Launchers;
+use self::launchers::{Denied, Launch, Launchers};
 use crate::config::{Config, PEOPLE_MAX};
 use crate::dismiss::{DismissResult, Dismissals};
 use crate::discovery::{
@@ -14,7 +14,7 @@ use crate::metrics::{auto_kind, AutoKind};
 use crate::model::*;
 use crate::place::{clean_branch, elsewhere, Folder, Listing, Past, Readers, Shelf, Trace, Turns};
 use crate::probe::ProcessProbe;
-use crate::reducer::{AgentTracker, ASK_TOOL};
+use crate::reducer::{AgentTracker, ASK_TOOL, PENDING_CAP};
 use crate::roles::{role_for, team_order};
 use crate::story::relay::{Author, People, Relays, Said};
 use crate::story::{milestone_at, StoryKind, StoryLog, StoryView};
@@ -25,7 +25,7 @@ use crate::tool::{clean_model, Informs, ToolView, CLAUDE_ID};
 use serde::Deserialize;
 use std::cell::OnceCell;
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs::{File, Metadata, OpenOptions};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -37,6 +37,8 @@ const MAX_SPAWNS: usize = 2048;
 const BG_SETTLE_MS: i64 = 15_000;
 /// How long the first line of the answer to a message can take (ADR 0042): it was up to 31 s in 95 % of the real ones.
 const ANSWER_MS: i64 = 60_000;
+/// ADR 0042: a shorter silence never ends a round, whatever `sleep_after` says.
+const MIN_SILENCE_MS: i64 = 60_000;
 /// Tolerance between Main's turn end and a subagent's last write.
 const BG_EPS_MS: i64 = 1_000;
 /// Tail read for stale sessions probed for a wait.
@@ -100,14 +102,14 @@ struct Sub {
     /// Whether its first round and the one in course were seen from their start and without a gap.
     first_whole: bool,
     round_whole: bool,
-    /// The last message it got since it finished. Nobody knows yet if it will answer.
-    asked: Option<i64>,
     /// Finished only because its file is old: nobody saw its end.
     aged: bool,
-    /// Its last sign before a message that found it quiet for `sleep_after`, and the tools it had open then: until it
-    /// does something, nobody knows if its round was over.
-    quiet: Option<i64>,
-    open: Vec<String>,
+    /// The last thing that it did itself, 0 before its first line. A message to it is not one.
+    sign: i64,
+    /// The last message it got since then. Nobody knows yet if it will answer.
+    asked: Option<i64>,
+    /// The tools of the round in course without a result. A message does not close them.
+    open: VecDeque<String>,
     /// The user stopped it: the hour of the file that says so.
     stopped_at: Option<i64>,
     /// When its file was created, read at its first launch.
@@ -172,62 +174,95 @@ impl Sub {
             worked_ms: 0,
             first_whole: whole,
             round_whole: true,
-            asked: None,
             aged: false,
-            quiet: None,
-            open: Vec::new(),
+            sign: 0,
+            asked: None,
+            open: VecDeque::new(),
             stopped_at: None,
             born: OnceCell::new(),
         }
     }
 
-    /// The only rule that begins a round (ADR 0042), whether the agent was read or not: it got a message after its end,
-    /// or after `sleep_ms` without a sign, and it answers. The hours of the lines say it and not the clock, so it is
-    /// the same live and when the app opens. If nobody saw its end and there is no message, what it does is still the
-    /// same round. The gap is never its time.
-    fn hear(&mut self, ev: &LineEvent, line: &[u8], now: i64, sleep_ms: i64) {
+    /// The only rule that begins a round (ADR 0042), whether the agent was read or not: it answers a message that came
+    /// after its end, or after `silence_ms` without a sign of it. The result of a tool that was open says that it was at
+    /// work until then, however many messages came before. The hours of the lines say it and not the clock, so it is
+    /// the same live and when the app opens. The gap before a round is never its time.
+    fn hear(&mut self, ev: &LineEvent, line: &[u8], now: i64, silence_ms: i64) {
         let Some(ts) = event_ts(ev).filter(|ts| *ts > 0).map(|ts| ts.min(now)) else { return };
-        let last = self.last_sign();
-        if self.tracker.activity != Activity::Done && self.quiet.is_none() {
-            if !matches!(ev, LineEvent::UserPrompt { .. }) || ts - last < sleep_ms {
-                return;
-            }
-            self.quiet = Some(last);
-            self.open = self.tracker.pending.iter().map(|tool| tool.id.clone()).collect();
-        }
-        if ts <= last || self.asked.is_some_and(|asked| ts < asked) {
-            return; // a late line
-        }
-        if matches!(ev, LineEvent::ToolResult { tool_use_id, .. } if self.open.contains(&truncate(tool_use_id, MAX_STR))) {
-            // the message came in the middle of a long tool: it was at work all the time
-            (self.quiet, self.asked) = (None, None);
+        let done = self.tracker.activity == Activity::Done;
+        let over = done && !self.aged;
+        if over {
             self.open.clear();
-            return;
         }
-        if matches!(ev, LineEvent::UserPrompt { .. }) {
+        match ev {
+            LineEvent::ToolResult { tool_use_id, .. } if self.close_tool(tool_use_id) => {
+                if self.skipped {
+                    self.wake(ts, false);
+                } else if done {
+                    self.tracker.go_on(ts);
+                }
+                (self.aged, self.sign) = (false, self.sign.max(ts));
+                self.asked = self.asked.filter(|asked| ts < *asked);
+            }
+            _ if ts < self.sign.max(self.asked.unwrap_or(0)) => {} // a late line
+            LineEvent::UserPrompt { .. } if self.sign == 0 && !done => self.sign = ts,
+            LineEvent::UserPrompt { .. } if prompt_kind(line) == Prompt::Cut => {
+                let at_work = !self.open.is_empty() || (self.asked.is_none() && ts - self.sign < silence_ms);
+                if at_work && !over {
+                    self.sign = ts;
+                }
+                self.asked = None;
+                self.open.clear();
+            }
             // the last one: what passed since another that had no answer was not work
-            self.asked = (prompt_kind(line) != Prompt::Cut).then_some(ts);
-            return;
+            LineEvent::UserPrompt { .. } => self.asked = Some(ts),
+            _ if shows_work(ev) => {
+                let asked = self.asked.take().filter(|asked| over || asked - self.sign >= silence_ms);
+                if over && asked.is_none() {
+                    return;
+                }
+                if asked.is_some() || done {
+                    self.wake(asked.unwrap_or(ts), asked.is_some());
+                }
+                self.sign = ts;
+            }
+            _ if !done && self.asked.is_none() => self.sign = ts,
+            _ => {}
         }
-        let ended = !self.aged && self.quiet.is_none();
-        if !shows_work(ev) || (self.asked.is_none() && ended) {
-            return;
+        if let LineEvent::ToolUse { id, .. } = ev {
+            self.open.push_back(truncate(id, MAX_STR));
+            if self.open.len() > PENDING_CAP {
+                self.open.pop_front();
+            }
         }
+    }
+
+    /// Whether that tool was open.
+    fn close_tool(&mut self, id: &str) -> bool {
+        let id = truncate(id, MAX_STR);
+        let open = self.open.len();
+        self.open.retain(|tool| *tool != id);
+        self.open.len() < open
+    }
+
+    /// Back at work since `at`, in a new round or in the same one after a time that was not seen.
+    fn wake(&mut self, at: i64, new: bool) {
         self.worked_ms += self.stretch_ms();
         // of a first round whose end nobody saw, nothing says how long it took
-        self.first_whole &= ended || self.round > 0;
-        match self.asked {
-            Some(_) => (self.round, self.round_whole) = (self.round + 1, true),
-            None => self.round_whole = false,
-        }
-        self.tracker.resume(self.asked.unwrap_or(ts));
-        (self.asked, self.aged, self.quiet, self.skipped) = (None, false, None, false);
+        self.first_whole &= self.round > 0 || (self.tracker.activity == Activity::Done && !self.aged);
+        self.round += u32::from(new);
+        self.round_whole = new;
+        self.tracker.resume(at);
+        (self.aged, self.skipped) = (false, false);
         self.open.clear();
     }
 
-    /// The last thing it did: a message that found it quiet is not one.
-    fn last_sign(&self) -> i64 {
-        self.quiet.unwrap_or(self.tracker.last_activity_at)
+    /// Ends it at its last sign.
+    fn finish(&mut self) {
+        if self.sign == 0 {
+            self.sign = self.tracker.last_activity_at;
+        }
+        self.tracker.finish_at(self.sign);
     }
 
     /// The time from the last time it went to work until its last sign.
@@ -237,7 +272,7 @@ impl Sub {
             return 0;
         }
         let from = self.tracker.round_started_at.unwrap_or(self.tracker.started_at.max(self.since));
-        (self.last_sign() - from).max(0)
+        (self.sign - from).max(0)
     }
 
     /// The time it worked in the rounds that are over.
@@ -256,13 +291,13 @@ impl Sub {
     fn close(&mut self) {
         self.aged = false;
         if self.tracker.activity != Activity::Done {
-            self.tracker.finish_at(self.last_sign());
+            self.finish();
         }
     }
 
     /// Whether it did nothing after `at`.
     fn quiet_since(&self, at: i64) -> bool {
-        self.tracker.last_activity_at <= at + BG_EPS_MS
+        self.sign <= at + BG_EPS_MS
     }
 }
 
@@ -341,12 +376,14 @@ struct Session {
     launches: Launches,
     /// By agent, the other one that launched it, as another run saved it. For the ones whose call is not read.
     recalled_parents: BTreeMap<String, String>,
-    /// A launch was proven since the last time they were saved.
+    /// The launches through Orca that another run saved.
+    recalled: Vec<Launch>,
+    /// A launch was proven, or denied, since the last time they were saved.
     launch_news: bool,
     /// When the file of Main was created, read at its first launch.
     born: OnceCell<Option<i64>>,
-    /// Without a sign for this long, an agent is asleep.
-    sleep_ms: i64,
+    /// Without a sign for this long, a message to an agent begins another round.
+    silence_ms: i64,
 }
 
 /// First `cwd` of a transcript, within its first `max` bytes.
@@ -478,7 +515,7 @@ impl Session {
                     timed = true;
                 }
                 if let Some(s) = self.subs.get_mut(agent) {
-                    s.hear(&ev, &l, now, self.sleep_ms);
+                    s.hear(&ev, &l, now, self.silence_ms);
                 }
                 if let Some(ts) = event_ts(&ev).filter(|t| *t > 0 && *t <= now) {
                     self.first_ts = Some(self.first_ts.map_or(ts, |f| f.min(ts)));
@@ -739,10 +776,12 @@ impl Session {
                 let launch = self.subs.get(agent).and_then(|s| s.tool_use_id.clone());
                 let foreground = launch.as_deref().filter(|t| self.spawns.contains_key(*t) && !self.is_background(t));
                 let result = foreground.map(|t| self.results.get(t).copied());
+                // while it waits for the launch, Main cannot write: that launch will give no result
+                let left = result == Some(None) && self.relays.main_wrote_to(agent);
                 let Some(sub) = self.subs.get_mut(agent) else { return };
                 if let Some(result) = result {
                     // the result of the launch reports the round it was given in
-                    let told = result.map_or(true, |at| match sub.tracker.round_started_at {
+                    let told = result.map_or(!left || (sub.round == 0 && sub.first_whole), |at| match sub.tracker.round_started_at {
                         Some(began) if sub.round > 0 => began < at,
                         _ => sub.round == 0 && (sub.first_whole || clamp(*ts) <= at + BG_EPS_MS),
                     });
@@ -922,6 +961,7 @@ impl Session {
             LineEvent::TaskCreated { tool_use_id, task_id } => self.tasks.created(tool_use_id, task_id, now),
             LineEvent::LaunchCall { tool_use_id, ts } => {
                 self.launches.reread(agent, tool_use_id);
+                self.launch_news |= self.recalled.iter().any(|(_, who, call)| who == agent && call == tool_use_id);
                 if self.wrote(agent, *ts) {
                     self.launches.call(agent, tool_use_id, *ts);
                 }
@@ -970,7 +1010,17 @@ impl Session {
         subs.sort_by_key(|sub| std::cmp::Reverse(sub.tracker.started_at));
         let pair = |sub: &Sub| Some((sub.tracker.id.clone(), sub.tracker.parent_id.clone()?));
         let parents = subs.into_iter().take(launchers::MAX_PARENTS).filter_map(pair).collect();
-        launchers.note(&self.id, &self.launches.claims(), parents, now);
+        // what was saved and the transcripts say in another way
+        let claims = self.launches.claims();
+        let said = |(mark, who, call): &Launch| claims.iter().any(|c| c.mark == *mark && c.agent == *who && c.call() == call);
+        let other = |(agent, by): &(&String, &String)| {
+            self.subs.get(*agent).is_some_and(|sub| sub.tracker.parent_known && sub.tracker.parent_id.as_ref() != Some(*by))
+        };
+        let denied = Denied {
+            orca: self.recalled.iter().filter(|launch| !said(launch)).cloned().collect(),
+            parents: self.recalled_parents.iter().filter(other).map(|(agent, by)| (agent.clone(), by.clone())).collect(),
+        };
+        launchers.note(&self.id, &claims, parents, denied, now);
     }
 
     /// Parents, descriptions and foreground completion from the spawn table.
@@ -1039,7 +1089,7 @@ impl Session {
         }
         if mode == SubRead::Skip {
             (sub.skipped, sub.first_whole) = (true, false);
-            sub.tracker.finish_at(sf.mtime_ms);
+            sub.finish();
         }
         self.subs.insert(id.clone(), sub);
         if parse {
@@ -1058,7 +1108,7 @@ impl Session {
                     s.skipped = !any && s.tail.offset > 0;
                     s.tracker.tokens.partial |= s.skipped;
                     s.aged = s.tracker.activity != Activity::Done;
-                    s.tracker.finish_at(s.last_sign());
+                    s.finish();
                 }
             }
         } else {
@@ -1092,11 +1142,14 @@ impl Session {
         let mut end = Sub::new(AgentTracker::new(id, false, s.mtime), tail, s.mtime, true);
         for line in lines {
             for ev in parse_into(&line, &mut ParseStats::default()) {
-                end.hear(&ev, &line, s.mtime, self.sleep_ms);
+                end.hear(&ev, &line, s.mtime, self.silence_ms);
                 end.tracker.apply(&ev, s.mtime);
             }
         }
-        s.asked = end.asked;
+        (s.asked, s.open) = (end.asked, end.open);
+        if end.sign > 0 {
+            s.sign = end.sign;
+        }
         s.aged = end.tracker.activity != Activity::Done;
         s.tracker.model = end.tracker.model;
     }
@@ -1874,6 +1927,7 @@ impl Office {
         self.removed.clear();
         self.last_scan_ms = now_ms;
         self.error = None;
+        self.launchers.clean(now_ms);
         self.launchers.expire(now_ms);
         self.launchers.save(now_ms);
         if !self.cfg.claude_dir.is_dir() {
@@ -2041,13 +2095,15 @@ impl Office {
             head_cwd: None,
             launches: Launches::default(),
             recalled_parents: BTreeMap::new(),
+            recalled: Vec::new(),
             launch_news: false,
             born: OnceCell::new(),
-            sleep_ms: self.cfg.sleep_after_seconds as i64 * 1000,
+            silence_ms: (self.cfg.sleep_after_seconds as i64 * 1000).max(MIN_SILENCE_MS),
         };
         if let Some(known) = self.launchers.recall(&files.session_id) {
             let is_here = |agent: &str| agent == "main" || files.subagents.iter().any(|sub| sub.agent_id == agent);
-            for (mark, agent, call) in known.orca.iter().filter(|(_, agent, _)| is_here(agent)) {
+            s.recalled = known.orca.iter().filter(|(_, agent, _)| is_here(agent)).cloned().collect();
+            for (mark, agent, call) in &s.recalled {
                 s.launches.recall(*mark, agent, call);
             }
             s.recalled_parents.clone_from(&known.parents);

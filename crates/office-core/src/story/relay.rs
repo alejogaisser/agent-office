@@ -308,7 +308,11 @@ fn path(word: &str) -> Option<(Vec<String>, usize)> {
     let from = names.iter().rposition(|name| matches!(*name, "." | ".." | "~")).map_or(0, |n| n + 1);
     let mut path: Vec<String> = names[from..].iter().map(|name| name.to_lowercase()).collect();
     if rooted && from == 0 {
-        path.insert(0, String::new());
+        match path[0].as_bytes() {
+            // Git Bash writes `/c/dev` for `C:\dev`
+            [drive] if drive.is_ascii_alphabetic() => path[0].push(':'),
+            _ => path.insert(0, String::new()),
+        }
     }
     let common = !of_file || GENERIC.contains(&stem.to_lowercase().as_str());
     (!path.is_empty()).then_some((path, if common { 2 } else { 1 }))
@@ -431,6 +435,12 @@ impl Relays {
         self.sent.push((message, at));
     }
 
+    /// Whether a message of Main reached that agent.
+    pub fn main_wrote_to(&self, agent: &str) -> bool {
+        let to = |message: &Message| message.from == "main" && (message.to == agent || message.woke.as_deref() == Some(agent));
+        self.last_to.contains_key(agent) || self.sent.iter().any(|(message, _)| to(message))
+    }
+
     /// The messages that arrived since the last time, with their hour. One without a proven recipient is none.
     pub fn settle(&mut self, people: &dyn People) -> Vec<(StoryKind, i64)> {
         let mut sent = std::mem::take(&mut self.sent);
@@ -512,6 +522,7 @@ mod tests {
             ("../src/index.ts#L42", "/dev/app/src/index.ts:42", 2),
             ("en src/lector.rs falla; lector.rs:42", "src/lector.rs:42", 2),
             ("`Sesion::leer_todo()`", "self.leer_todo", 1),
+            ("/c/dev/app/lector.rs:42", r"C:\dev\app\lector.rs:42", 2),
             ("commit 1a2b3c4", "**1a2b3c4**", 1),
             ("en crates/office-core/tests/", r"C:\dev\crates\office-core\tests", 1),
         ] {
@@ -528,6 +539,8 @@ mod tests {
             ("ui/panel/index.ts:10", "server/api/index.ts:10"),
             ("ui/lector.rs:42", "core/lector.rs:42"),
             ("/api/lector.rs:42", "/dev/api/lector.rs:42"),
+            ("/d/dev/lector.rs:42", r"C:\dev\lector.rs:42"),
+            ("/c/dev/lector.rs:42", "/dev/lector.rs:42"),
             ("index.ts:10", "ui/panel/index.ts:10"),
             ("mod.rs:10", "mod.rs:10"),
             ("lib.rs, línea 10", "src/lib.rs, línea 10"),
