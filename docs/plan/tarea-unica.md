@@ -345,6 +345,7 @@ La tercera condición es la que descarta a quien mira el id después. Del result
 - El agente puede verse como otra tarea unos segundos, hasta que Orca devuelve el resultado (3,8 s en P1).
 - Después de reiniciar, el vínculo se pierde si la sesión que lo lanzó ya no está o si el lanzamiento quedó lejos del final de su transcript.
 - Si el perfil se restauró de una copia que no conserva la hora de creación, todo parece copiado y los lanzamientos de antes quedan sin vínculo.
+- Si el mismo comando imprime antes del JSON de Orca una línea que termina en `{`, `[` o `,`, el resultado no se lee y el agente queda sin vínculo.
 
 ### Qué significa cada cosa con varias sesiones
 
@@ -631,7 +632,7 @@ Los 1, 2 y 3 ya los aprobó. Los demás se aprueban con el plan.
 | D1 | Checkout principal y Home: cada sesión aparte; las del checkout principal comparten proyecto | Aprobada |
 | D2 | Flujo de la tarea dibujado, sin tocar la escena | Aprobada con el requisito de estética |
 | D3 | F1 y F2 en la base; después F4, F3 y F5; F6 afuera | Aprobada |
-| D5 | Dos carriles y reparto de agentes y modelos por el coordinador | Aprobado el reparto. Los commits locales y un PR por tramo se aprueban con este plan |
+| D5 | Dos carriles y reparto de agentes y modelos por el coordinador | Aprobado el reparto. Aprobado con dos PR: tramos 1 a 4 y tramos 5 a 9. Los commits locales van con este plan; push, PR y merge se piden siempre |
 | D6 | Prueba P1 | Hecha |
 | D7 | Una flecha por proyecto y cartel de tareas | Aprobada |
 | **D4** | **Opción O**: leer la lista de Orca para herramientas sin lector | **Abierta.** Recomiendo decidirla al terminar; no frena nada |
