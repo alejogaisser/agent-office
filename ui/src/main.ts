@@ -28,7 +28,7 @@ import {
   usageMark,
 } from "./ipc";
 import { createChat } from "./chat";
-import { ClickGuard } from "./click-guard";
+import { ClickGuard, placed, shifted, type Placed } from "./click-guard";
 import { createEdges } from "./edge-arrows"; // N7
 import { createHud } from "./hud";
 import { IslandCard } from "./island-card"; // N2
@@ -42,7 +42,7 @@ import { sessionNames } from "./session-name"; // codex: use display names in th
 import { Store } from "./store";
 import { StoryFeed } from "./story-feed";
 import {
-  arrivals, cornerTrail, isNews, isShared, RelayWatch, speakerIsland, speakerRef, taskBar, taskCard, taskDialog, taskRelay, taskWorld, waitOf, type Asked, type Task,
+  alsoNamed, arrivals, cornerTrail, isNews, isShared, RelayWatch, sameAsked, speakerIsland, speakerRef, taskBar, taskCard, taskDialog, taskRelay, taskWorld, waitOf, type Asked, type Task,
 } from "./task-place";
 import type { CodexLimits, Delta, QuotaSnapshot, QuotaUpdate, ResourceUsage, SessionView } from "./types";
 import { el } from "./ui-kit";
@@ -225,11 +225,47 @@ function renderHud(): void {
 /** The buttons of a request that has just come on screen ignore a click that was on its way. */
 const guard = new ClickGuard((then) => requestAnimationFrame(() => requestAnimationFrame(then)), () => performance.now());
 guard.watch(document, ".voxel-dialog--wait");
-/** A layer covers the whole window, the dialog too. */
-const syncGuard = (): void => guard.cover(isHidden() || layerKey !== null);
+/** Where the buttons were the last time they were in sight. */
+let buttons: Placed | null = null;
+/** A layer covers the whole window, the dialog too; without the focus, another window may. */
+const outOfSight = (): boolean => isHidden() || layerKey !== null || !document.hasFocus();
+function syncGuard(): void {
+  const covered = outOfSight();
+  guard.cover(covered);
+  if (!covered) syncButtons();
+}
+/** `own`: what the user did moved them. */
+function syncButtons(own = false): void {
+  if (outOfSight()) return; // compared once it is back
+  const dialog = document.querySelector<HTMLElement>(".voxel-dialog--wait");
+  const now = dialog && placed(dialog);
+  if (!own && buttons && now && shifted(buttons, now)) guard.moved();
+  buttons = now;
+}
+const inDialog = (e: Event): boolean => e.target instanceof Element && e.target.closest(".voxel-dialog--wait") !== null;
+/** What moves them without a redraw: the size of the window, or of what is inside of the dialog. */
+const sizes = new ResizeObserver(() => {
+  panel.fitHints();
+  syncButtons();
+});
+window.addEventListener("resize", () => {
+  panel.fitHints();
+  syncButtons();
+});
+document.addEventListener("scroll", (e) => {
+  if (inDialog(e)) syncButtons();
+}, { capture: true, passive: true });
+document.addEventListener("change", (e) => {
+  if (inDialog(e)) syncButtons(true); // choosing an answer changes the text next to the buttons
+});
+for (const type of ["focus", "blur"]) window.addEventListener(type, syncGuard, { passive: true });
+// in case one of those was missed: the press is dropped all the same, and the next one is good
+for (const type of ["pointerdown", "keydown"]) document.addEventListener(type, syncGuard, { capture: true, passive: true });
 let dialogSig = "";
 /** The request on screen: it keeps its place until it is solved, or can only be read and another one can be answered. */
 let shownWait: Asked | null = null;
+/** The same, with every name it had: held, and then only to be read, it is one request. */
+let toldWait: Asked | null = null;
 /**
  * One wait of the task on screen as a dialog; the options come from the panel. Redraws only when it changed. The answer
  * goes to `waiting`, the session that asked, which may not be the one that has the task (ADR 0038).
@@ -245,8 +281,14 @@ function syncDialog(force = false): void {
   const sig = JSON.stringify([request, dialog, dialog ? waiting?.waitDetail : null, waiting?.wait?.since, panel.choicesSignature()]);
   if (!force && sig === dialogSig) return;
   dialogSig = sig;
+  const news = !toldWait || !shownWait || !sameAsked(shownWait, toldWait);
+  toldWait = dialog && shownWait && (news || !toldWait ? shownWait : alsoNamed(shownWait, toldWait));
+  syncButtons();
   // a tool that does not answer from the app gets the question, without buttons
-  chat.setWait(dialog, dialog && waiting && informs(waiting, "answers") ? (host) => panel.renderChoices(host, dialog.sessionId) : () => {}, request);
+  chat.setWait(dialog, dialog && waiting && informs(waiting, "answers") ? (host) => panel.renderChoices(host, dialog.sessionId) : () => {}, request, news);
+  sizes.disconnect();
+  for (const e of document.querySelectorAll(".voxel-dialog--wait, .voxel-dialog--wait > .voxel-dialog__body")) sizes.observe(e);
+  syncButtons();
 }
 
 function refreshWaits(): void {

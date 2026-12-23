@@ -2,7 +2,7 @@ import type { Store } from "./store";
 import type { FocusResult } from "./ipc";
 import type { SessionView, WaitDetail } from "./types";
 import { ALERT_REASONS, RO_PERM_TEXT, RO_TEXT, withHeldPerms, type ControlUi } from "./control"; // S13, S14
-import { permSummary } from "./perm-card"; // S21: a one-line command shows the compact card
+import { fitHints, permSummary, visible } from "./perm-card"; // S21: a one-line command shows the compact card
 import { REASON_LABEL } from "./waits";
 import { sessionName } from "./session-name"; // codex: shared presentation.
 import { informs } from "./session-presentation";
@@ -173,8 +173,14 @@ export class Panel {
     const body = el("div", "wbody dcard__body");
     this.choicesBody(body, s);
     host.append(body);
+    fitHints(host);
     this.control.restoreScroll(host); // S14: keep the scroll of a permission's blocks
     if (focusId) host.querySelector<HTMLElement>(`[data-fid="${CSS.escape(focusId)}"]`)?.focus();
+  }
+
+  /** The options have another size: what fits now may not have, and the other way round. */
+  fitHints(): void {
+    if (this.choicesHost) fitHints(this.choicesHost);
   }
 
   private button(label: string, fid: string, onClick: () => void, primary = false): HTMLButtonElement {
@@ -284,7 +290,7 @@ export class Panel {
       return;
     }
     const intro = el("p", "whint", "Pide permiso para usar ");
-    intro.append(el("strong", undefined, d.tool), ":");
+    intro.append(el("strong", undefined, visible(d.tool, true).text), ":");
     const text = d.command ?? d.target ?? "";
     const pre = el("pre", "wcmd", text);
     pre.tabIndex = 0;
