@@ -143,6 +143,7 @@ check("crew.apart", () => {
   for (const recipe of ROLES) for (const n of [2, 6, 7, 12, 24, 44, P.peoplePlaces(recipe).length]) {
     nearest = Math.min(nearest, watch(recipe, crowd(n), n > 60 ? 2 : 60).nearest);
   }
+  ok(nearest >= 2 - 1e-6, `sin llegadas, dos personas a ${nearest.toFixed(2)} bloques: las zonas se tocan`);
   return `7 recetas, de 2 personas a todos los lugares llenos, 60 s: nunca a menos de ${nearest.toFixed(2)} bloques`;
 });
 
