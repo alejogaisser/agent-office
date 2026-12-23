@@ -307,6 +307,58 @@ const cases = {
       return `${held}; ${says.find((t) => t.includes("Pide permiso"))}`;
     } finally { await context.close(); }
   },
+  // The open card follows the permission as it comes and as it is solved, and keeps the focus, the marked row and its scroll.
+  async "asks.card"(browser) {
+    const notes = [];
+    for (const size of [[1280, 800], [900, 600]]) {
+      const { context, page, errors } = await open(browser, "fixture=islas&proyecto=lista", { size, at: 76000 });
+      try {
+        const where = size.join("x"), n = 20;
+        await change(page, "fx-islas", helpers(n, (i) => ({ activity: i % 4 ? "running" : "done", description: `Tarea de prueba ${i}` })));
+        await page.clock.runFor(4000);
+        const id = "role:general-purpose";
+        await page.evaluate((i) => window.__aoCard.open(i, null), id);
+        await page.clock.runFor(500);
+        await page.focus(".voxel-card__persons");
+        for (let k = 0; k < 9; k++) await page.keyboard.press("ArrowDown");
+        const read = () => page.evaluate((i) => {
+          const list = document.querySelector(".voxel-card__persons"), rows = [...list.querySelectorAll(".voxel-card__agent")], marked = rows.filter((r) => r.getAttribute("aria-selected") === "true");
+          const text = (r) => `${r.querySelector(".voxel-card__agent-title").textContent}: ${r.querySelector(".voxel-card__agent-head").textContent.split(" · ").at(-1)}`;
+          return {
+            meta: document.querySelector(".voxel-card__meta").textContent.split(" · ")[0], rows: rows.map(text), focus: document.activeElement === list, scroll: [list.scrollTop, document.querySelector(".voxel-card__body").scrollTop],
+            marked: marked.map((r) => r.querySelector(".voxel-card__agent-title").textContent), active: list.getAttribute("aria-activedescendant") === marked[0]?.id,
+            sign: [...document.querySelectorAll(`.voxel-label[data-agent-id="${i}"] .voxel-label-people i`)].filter((x) => x.dataset.state === "ask").length,
+          };
+        }, id);
+        await page.evaluate(() => { document.querySelector(".voxel-card__body").scrollTop = 7; });
+        const before = await read();
+        expect(before.focus && before.marked.length === 1 && before.scroll[0] > 0, `${where}, de entrada: ${JSON.stringify(before)}`);
+        const steady = (now, when) => expect(now.focus && now.active && now.marked.join() === before.marked.join() && now.scroll.join() === before.scroll.join(), `${where}, ${when}: foco ${now.focus}, fila ${now.marked} (era ${before.marked}), desplazamiento ${now.scroll} (era ${before.scroll})`);
+        for (const [who, meta] of [[["ay-2"], "20 agentes: 1 pide permiso, 14 trabajan, 5 terminaron"], [["ay-7", "ay-3"], "20 agentes: 2 piden permiso, 13 trabajan, 5 terminaron"]]) {
+          await holdOnly(page, who);
+          await page.clock.runFor(300);
+          const now = await read(), asks = now.rows.filter((r) => r.endsWith("Pide permiso"));
+          expect(now.meta === meta && now.sign === who.length, `${where}, pide ${who}: «${now.meta}», ${now.sign} «!» en el cartel`);
+          expect(asks.map((r) => r.match(/\d+/)[0]).sort().join() === who.map((x) => x.slice(3)).sort().join() && now.rows.slice(0, who.length).join() === asks.join(), `${where}, pide ${who}: ${now.rows.slice(0, 4)}`);
+          steady(now, `pide ${who}`);
+        }
+        await holdOnly(page, []);
+        await page.clock.runFor(300);
+        const solved = await read();
+        expect(solved.meta === before.meta && solved.rows.join() === before.rows.join() && solved.sign === 0, `${where}, resuelto: «${solved.meta}», ${solved.rows.slice(0, 4)}`);
+        steady(solved, "resuelto");
+        await page.evaluate(() => window.__aoCard.open("main", null));
+        const meta = async () => (await page.textContent(".voxel-card__meta")).split(" · ")[0], quiet = await meta();
+        await holdOnly(page, [null]);
+        expect(await meta() === "Pide permiso", `${where}, ficha de Main: ${await meta()}`);
+        await holdOnly(page, []);
+        expect(await meta() === quiet, `${where}, ficha de Main resuelta: ${await meta()} (era ${quiet})`);
+        expect(!errors.length, errors.join("; "));
+        notes.push(`${where}: ${before.marked} marcada a ${before.scroll[0]} px`);
+      } finally { await context.close(); }
+    }
+    return notes.join("; ");
+  },
   // ADR 0032: a held permission asks for the frames of its change and no more; one that changes nothing here, for none.
   async "asks.rest"(browser) {
     const notes = [];

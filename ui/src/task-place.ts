@@ -10,7 +10,7 @@ import { taskNames } from "./session-name";
 import { informs, isWorking, toolLabel } from "./session-presentation";
 import type { ControlStatus, LaunchedBy, LegView, PlaceView, SessionView, StoryEvent } from "./types";
 import {
-  agentCalled, agentRole, clock, islandCard, islandIdOf, islandRelay, shortModel, waitDialog, when, worldModel,
+  agentCalled, agentRole, ASKING_TEXT, clock, islandCard, islandIdOf, islandRelay, shortModel, waitDialog, when, worldModel,
   type CardPlace, type HotbarModel, type IslandCardModel, type IslandModel, type Mark, type WaitDialog, type WorldModel,
 } from "./view-models";
 import type { RelayEvent } from "./world-api";
@@ -325,21 +325,19 @@ export function taskWorld(t: Task, now: number): WorldModel {
   };
 }
 
-/** What an agent with a held permission says instead of «En ejecución»: the core does not know that it is stopped. */
-const ASKING_TEXT = "Pide permiso";
-
 /**
- * The world with the agents whose permission the hook holds now marked as asking (ADR 0044). The core has them at work,
- * and so do their marks. A hold of an agent that its session does not have marks nobody.
+ * The agents of a session whose permission the hook holds now (ADR 0044): the only place that says it, for the signs and
+ * for the card. A hold of an agent that its session does not have is of nobody.
  */
+function askers(s: SessionView, st: ControlStatus | null): ReadonlySet<string> {
+  if (!st || st.state === "off" || s.status === "closed") return new Set();
+  const ids = st.permHolds.filter((h) => h.sessionId === s.id).map((h) => h.agentId ?? "main");
+  return new Set(ids.filter((id) => id === "main" || s.agents.some((a) => a.id === id)));
+}
+
+/** The world with the agents that ask marked as such. The core has them at work, and so do their marks. */
 export function withHolds(w: WorldModel, t: Task, st: ControlStatus | null): WorldModel {
-  if (!st || st.state === "off") return w;
-  const asking = new Set<string>();
-  for (const { sessionId, agentId } of st.permHolds) {
-    const s = member(t, sessionId);
-    if (!s || s.status === "closed" || (agentId !== null && !s.agents.some((a) => a.id === agentId))) continue;
-    asking.add(islandId(t, s.id, agentId ?? "main"));
-  }
+  const asking = new Set(t.sessions.flatMap((s) => [...askers(s, st)].map((id) => islandId(t, s.id, id))));
   if (asking.size === 0) return w;
   const marked = (island: IslandModel): IslandModel => {
     if (!island.people.some((p) => asking.has(p.id))) return island;
@@ -349,11 +347,11 @@ export function withHolds(w: WorldModel, t: Task, st: ControlStatus | null): Wor
   return { ...w, main: marked(w.main), islands: w.islands.map(marked) };
 }
 
-/** The card of any island of the task, or null when the island is not there. */
-export function taskCard(t: Task | null, id: string, now: number): IslandCardModel | null {
+/** The card of any island of the task, or null when the island is not there; it says who asks, as its sign does. */
+export function taskCard(t: Task | null, id: string, now: number, st: ControlStatus | null = null): IslandCardModel | null {
   const spot = t && islandSpot(t, id);
   if (!t || !spot) return null;
-  const card = islandCard(spot.session, spot.local, clockOf(t, spot.session, now), t.toolNames);
+  const card = islandCard(spot.session, spot.local, clockOf(t, spot.session, now), t.toolNames, askers(spot.session, st));
   if (!card) return null;
   const place = spot.local === "main" ? cardPlace(t, spot.session, now) : undefined;
   const agents = card.agents.map((a) => ({ ...a, id: islandId(t, spot.session.id, a.id) }));

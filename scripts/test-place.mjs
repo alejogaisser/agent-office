@@ -1312,6 +1312,60 @@ await check("place.asks", () => {
   eq(JSON.stringify(p.withHolds(plain, t, status())), JSON.stringify(plain));
 });
 
+// ADR 0044: the card says who asks from the same data as the sign: its row, the count and the order.
+await check("place.asks-card", () => {
+  const status = (...permHolds) => ({ state: "active", activatedAt: 0, appStartedAt: 0, holds: [], readOnly: [], permHolds, permReadOnly: [], rev: 1 });
+  const by = (sessionId, agentId) => ({ ...hold(sessionId, `h-${sessionId}-${agentId}`, 1), agentId });
+  const eng = (id, k, activity = "running") => agent(id, role("software-engineer"), { activity, startedAt: NOW - k * MIN });
+  const a = { ...claude, agents: [claude.agents[0], agent("a1", role("software-architect"), { activity: "running" }), eng("e1", 9), eng("e11", 3), eng("e2", 1, "done")] };
+  const b = { ...codex, agents: [codex.agents[0], agent("a1", role("software-architect"), { activity: "running" }), eng("e1", 9)] };
+  const t = opened([b, a], [place([b, a], CL)]).selectedTask();
+  const at = (sessionId, local) => p.islandId(t, sessionId, local);
+  const card = (sessionId, local, st) => p.taskCard(t, at(sessionId, local), NOW, st);
+  const rows = (c) => c.agents.map((x) => `${x.id.split("/").at(-1)} ${x.head.split(" · ").at(-1)}`);
+  /** On every island, whoever has «!» on the sign is who asks on the card, and it goes first. */
+  const same = (st, label) => {
+    const w = p.withHolds(p.taskWorld(t, NOW), t, st), out = [];
+    for (const i of [w.main, ...w.islands]) {
+      const c = p.taskCard(t, i.agentId, NOW, st), asks = i.people.filter((x) => x.asks).map((x) => x.id).sort();
+      const says = c.agents.length ? c.agents.filter((x) => x.head.endsWith("Pide permiso")).map((x) => x.id).sort() : c.statusText === "Pide permiso" ? [i.agentId] : [];
+      eq(says, asks, `${label}, ${i.agentId}`);
+      eq(c.agents.slice(0, asks.length).map((x) => x.id).sort(), c.agents.length ? asks : [], `${label}, ${i.agentId}: who asks goes first`);
+      if (i.people.length === 1) eq(c.statusText, i.statusText, `${label}, ${i.agentId}: one text for the sign and the card`);
+      eq(c.mark, i.mark);
+      out.push(...asks);
+    }
+    return out.sort();
+  };
+  const free = JSON.stringify(["main", "role:software-engineer", "role:software-architect"].flatMap((x) => [CL, CX].map((s) => card(s, x, null))));
+  // several of a role, one asks: which one, and how many go on
+  let st = status(by(CL, "e1"));
+  eq(same(st, "one of three"), [at(CL, "e1")]);
+  let c = card(CL, "role:software-engineer", st);
+  eq([c.statusText, rows(c)], ["3 agentes: 1 pide permiso, 1 trabaja, 1 terminó", ["e1 Pide permiso", "e11 En ejecución", "e2 Terminó"]]);
+  eq(card(CX, "role:software-engineer", st).statusText, "En ejecución", "the e1 of the other session goes on");
+  // two at once, and it changes who asks
+  st = status(by(CL, "e1"), by(CL, "e11"));
+  same(st, "two of a role");
+  c = card(CL, "role:software-engineer", st);
+  eq([c.statusText, rows(c)], ["3 agentes: 2 piden permiso, 1 terminó", ["e11 Pide permiso", "e1 Pide permiso", "e2 Terminó"]]);
+  eq(rows(card(CL, "role:software-engineer", status(by(CL, "e11")))), ["e11 Pide permiso", "e1 En ejecución", "e2 Terminó"]);
+  // one agent on its island, in the two sessions with the same id, and each Main
+  for (const s of [CL, CX]) {
+    eq(same(status(by(s, "a1")), "one alone"), [at(s, "a1")]);
+    c = card(s, "role:software-architect", status(by(s, "a1")));
+    eq([c.statusText, rows(c)], ["Pide permiso", ["a1 Pide permiso"]]);
+    eq(same(status(by(s, null)), "Main"), [at(s, "main")]);
+    eq(card(s, "main", status(by(s, null))).statusText, "Pide permiso");
+  }
+  eq(same(status(by(CL, null), by(CX, "e1")), "Main and an agent").length, 2);
+  // solved, off, or of nobody here: the card as it was
+  for (const x of [null, status(), { ...status(by(CL, "e1")), state: "off" }, status(by(CL, "nadie"), by(CL2, "e1"))]) {
+    eq(same(x, "nobody"), []);
+    eq(JSON.stringify(["main", "role:software-engineer", "role:software-architect"].flatMap((i) => [CL, CX].map((s) => card(s, i, x)))), free);
+  }
+});
+
 await check("place.dialog", () => {
   const control = new p.ControlUi(() => {});
   const by = (agentId) => { control.status = { state: "on", activatedAt: 0, appStartedAt: 0, holds: [], readOnly: [], permHolds: [{ ...hold(CL, "h", 1), agentId }], permReadOnly: [], rev: 1 }; };
