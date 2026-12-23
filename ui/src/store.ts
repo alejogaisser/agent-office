@@ -1,5 +1,7 @@
+import { groupProjects, pickTask, projectKey, type Project } from "./project-view";
 import { informs, isWorking } from "./session-presentation";
-import type { AgentView, Delta, Handoff, SessionView, Snapshot } from "./types";
+import { groupTasks, type Task } from "./task-place";
+import type { AgentView, Delta, Handoff, PlaceView, SessionView, Snapshot } from "./types";
 
 export interface Changes {
   /** Sessions whose header or agents changed. */
@@ -14,20 +16,114 @@ export interface Changes {
 
 export class Store {
   sessions = new Map<string, SessionView>();
-  selectedId: string | null = null;
+  /** ADR 0038: the tasks as the core sent them; empty with a core that has none. */
+  private places = new Map<string, PlaceView>();
+  /** The task on screen (`Task.id`). */
+  selectedTaskId: string | null = null;
+  private grouped: Map<string, Task> | null = null;
+  /** The session in the middle of the world on screen: it stays there while that world is open. */
+  private middle: { taskId: string; sessionId: string } | null = null;
+  /** The start seen first of each project and task: the order of the arrows and of the list stays while the app is open. */
+  private readonly firstSeen = new Map<string, number>();
+  /** The tasks looked at, the last one at the end. */
+  private readonly viewed: string[] = [];
+  private loaded = false;
+  /** The person picked a task. Until then, the first snapshot picks again: a delta may arrive before it. */
+  private picked = false;
+  /** Who waits for the user, oldest first. main.ts puts the panel's, which also has what the hook holds. */
+  waits: () => SessionView[] = () => this.waitingForUser();
   /** Handoffs of the delta being processed; cleared when the window is hidden. */
   pendingHandoffs: Handoff[] = [];
   error: string | null = null;
 
   load(snap: Snapshot): void {
+    const was = this.selectedTask();
     this.sessions.clear();
     for (const s of snap.sessions) this.sessions.set(s.id, s);
+    this.places = new Map((snap.places ?? []).map((p) => [p.id, p]));
     this.error = snap.error;
-    if (!this.selectedId || !this.sessions.has(this.selectedId)) this.selectedId = this.defaultId();
+    if (!this.loaded) {
+      this.loaded = true;
+      // what a delta showed before was only a part of the sessions
+      this.firstSeen.clear();
+      if (!this.picked) {
+        this.viewed.length = 0;
+        this.selectedTaskId = null;
+        this.middle = null;
+        this.grouped = null;
+        this.regroup(null);
+        return;
+      }
+    }
+    this.regroup(was);
   }
 
-  select(id: string): void {
-    if (this.sessions.has(id)) this.selectedId = id;
+  /** Every task with a session, by id. A session without one is its own. */
+  tasks(): ReadonlyMap<string, Task> {
+    return (this.grouped ??= groupTasks(this.sessions.values(), this.places, this.middle));
+  }
+
+  selectedTask(): Task | null {
+    return this.tasks().get(this.selectedTaskId ?? "") ?? null;
+  }
+
+  /** The task a session is in, launched ones included. */
+  taskOf(sessionId: string): Task | undefined {
+    return [...this.tasks().values()].find((t) => t.sessions.some((s) => s.id === sessionId));
+  }
+
+  /** The tasks by project, oldest first. */
+  projects(): Project[] {
+    const list = groupProjects(this.tasks().values(), this.firstSeen);
+    for (const p of list) {
+      this.firstSeen.set(p.id, p.startedAt);
+      for (const t of p.tasks) if (!this.firstSeen.has(t.id)) this.firstSeen.set(t.id, t.place.startedAt);
+    }
+    return list;
+  }
+
+  /** The task that a project opens on; without one, the one to open among all of them. */
+  openIn(projectId: string | null = null): string | null {
+    const projects = this.projects();
+    const tasks = projectId === null ? projects.flatMap((p) => p.tasks) : (projects.find((p) => p.id === projectId)?.tasks ?? []);
+    return pickTask(tasks, this.waits(), this.lastViewed(tasks))?.id ?? null;
+  }
+
+  /** Of `among`, the one looked at last. */
+  private lastViewed(among: readonly Task[]): string | undefined {
+    for (let i = this.viewed.length - 1; i >= 0; i--) if (among.some((t) => t.id === this.viewed[i])) return this.viewed[i];
+    return undefined;
+  }
+
+  select(taskId: string): void {
+    if (!this.tasks().has(taskId)) return;
+    this.picked = true;
+    if (taskId === this.selectedTaskId) return;
+    this.selectedTaskId = taskId;
+    this.keepMiddle();
+  }
+
+  private keepMiddle(): void {
+    const t = this.selectedTask();
+    this.middle = t && { taskId: t.id, sessionId: t.center.id };
+    if (!t || this.viewed.at(-1) === t.id) return;
+    const at = this.viewed.indexOf(t.id);
+    if (at >= 0) this.viewed.splice(at, 1);
+    this.viewed.push(t.id);
+  }
+
+  /**
+   * After the data changed: the screen stays in its task. If that one is gone, it follows its sessions to another; if
+   * they are gone too, another of its project opens, and with none left, one of any.
+   */
+  private regroup(was: Task | null): void {
+    this.grouped = null;
+    if (!this.selectedTask()) {
+      const moved = was ? [was.holder, ...was.sessions].map((s) => this.taskOf(s.id)).find((t) => t !== undefined) : undefined;
+      this.selectedTaskId = moved?.id ?? (was && this.openIn(projectKey(was))) ?? this.openIn();
+    }
+    this.keepMiddle();
+    this.projects(); // the starts are seen before a session leaves
   }
 
   /** Sessions that wait on a question or a permission, longest wait first; only of tools that inform waits. */
@@ -52,19 +148,6 @@ export class Store {
     return [...live, ...this.pausedOrDone()];
   }
 
-  /** The session the world shows by default: the one that works, then one that waits, else the latest. */
-  private defaultId(): string | null {
-    const all = [...this.sessions.values()].filter((s) => s.status !== "closed");
-    const latest = (a: SessionView, b: SessionView): number => b.lastActivityAt - a.lastActivityAt || a.id.localeCompare(b.id);
-    const pick = (f: (s: SessionView) => boolean): SessionView | undefined => all.filter(f).sort(latest)[0];
-    const chosen =
-      pick((s) => isWorking(s) && !s.stale) ??
-      pick((s) => !!s.wait && s.wait.reason !== "finished") ??
-      pick((s) => !s.stale) ??
-      [...all].sort(latest)[0];
-    return chosen?.id ?? null;
-  }
-
   /** Newest first. */
   sorted(): SessionView[] {
     return [...this.sessions.values()].sort(
@@ -72,8 +155,9 @@ export class Store {
     );
   }
 
+  /** The session that has the task on screen now. Not who asked for a permission: see `waitOf`. */
   selected(): SessionView | null {
-    return this.selectedId ? (this.sessions.get(this.selectedId) ?? null) : null;
+    return this.selectedTask()?.holder ?? null;
   }
 
   apply(d: Delta): Changes {
@@ -84,6 +168,7 @@ export class Store {
       removedSessions: new Set(),
       structural: false,
     };
+    const was = this.selectedTask();
     for (const id of d.sessionsRemoved) {
       if (this.sessions.delete(id)) {
         ch.removedSessions.add(id);
@@ -116,7 +201,10 @@ export class Store {
       if (!set) ch.removedAgents.set(sid, (set = new Set()));
       set.add(aid);
     }
-    if (!this.selectedId || !this.sessions.has(this.selectedId)) this.selectedId = this.defaultId();
+    // what goes away first: the same delta may bring another task in its place
+    for (const id of d.placesRemoved ?? []) this.places.delete(id);
+    for (const p of d.placesUpserted ?? []) this.places.set(p.id, p);
+    this.regroup(was);
     this.pendingHandoffs = d.handoffs ?? [];
     return ch;
   }

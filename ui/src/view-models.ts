@@ -3,8 +3,9 @@
 // words) lives here and nowhere else; the scene, the HUD and the chat only draw these models. No state, no DOM,
 // no parsing. (The card models of the old dashboard went away with the cards.)
 import type { ControlUi } from "./control";
-import { sessionName, sessionNames } from "./session-name";
-import { informs, isWorking, toolLabel } from "./session-presentation";
+import { sessionName } from "./session-name";
+import { informs, toolLabel } from "./session-presentation";
+import type { TrailRow } from "./task-place";
 import type { RelayEvent } from "./world-api";
 import {
   WORKING,
@@ -36,6 +37,16 @@ const startTime = new Intl.DateTimeFormat("es-AR", {
 export function hhmm(ms: number): string {
   if (!Number.isFinite(new Date(ms).getTime())) return "-";
   return startTime.format(ms);
+}
+
+const sameDay = (a: number, b: number): boolean => new Date(a).toDateString() === new Date(b).toDateString();
+
+/** The hour, after the day and the month when it is not of the same day as `near` («22/12 19:32»). */
+export function when(ms: number, near: number): string {
+  const hour = hhmm(ms);
+  if (hour === "-" || sameDay(ms, near)) return hour;
+  const at = new Date(ms);
+  return `${[at.getDate(), at.getMonth() + 1].map((n) => String(n).padStart(2, "0")).join("/")} ${hour}`;
 }
 
 /** `<1 min`, `N min`, `H h MM min` or `D d H h`; the same strings as the F3 «transcurrido» line. */
@@ -109,12 +120,47 @@ export interface HotbarModel {
   visible: boolean;
   active: HotbarSlot[];
   paused: { sessionId: string; title: string; meta: string }[];
+  /** ADR 0038: the tasks of the project on screen; absent with one, or without a project. */
+  tasks?: TaskListModel;
+}
+
+/** One task of the project on screen, as a row of «Tareas». */
+export interface TaskRowModel {
+  taskId: string;
+  /** `EdgeState` (session-edges.ts) as text, for the color of the mark. */
+  state: string;
+  /** «●», «!», «?», «○» or nothing. */
+  mark: string;
+  name: string;
+  /** What tells it apart from another row with the same name; `""` when none has it. */
+  suffix: string;
+  /** «Codex → Claude · opus-5-5 · 4 agentes». */
+  meta: string;
+  /** The whole name, for the tooltip. */
+  hint: string;
+  aria: string;
+  selected: boolean;
+  blink: boolean;
+}
+
+export interface TaskListModel {
+  /** Whose tasks they are: «+N» opens the list of that project only. */
+  projectId: string;
+  /** All the tasks of the project, also the ones behind «+N». */
+  count: number;
+  rows: TaskRowModel[];
+  /** The ones that do not fit: `all` are every row, in order, for when «+N» is pressed. */
+  more: { count: number; blink: boolean; all: TaskRowModel[] } | null;
+  /** What another task of the project asks for: «Tareas» blinks and says it, with the list open or closed. */
+  asks: "permission" | "question" | null;
 }
 
 /** «Sesión 1 h 12 m» · «Engineer 17 m» · «412k tokens» · «Claude 5 h: ~38 % estimado · se libera ~18:40» (null if the quota is unknown). */
 export interface CornerModel {
   sessionText: string;
   activeText: string | null;
+  /** ADR 0038: «Recorrido: Codex → Claude»; null for a session that shares its task with nobody. */
+  trailText: string | null;
   /** Null when the session's tool does not inform tokens: the line is left out. */
   tokensText: string | null;
   windowText: string | null;
@@ -153,6 +199,8 @@ export interface WaitDialog {
   speaker: string;
   kind: "question" | "permission";
   text: string;
+  /** Several sessions share the task: `speaker` starts by which one asks, and stays on one line so the buttons do not move. */
+  several?: boolean;
 }
 
 /** `17 m`, `1 h 12 m`, `2 d 3 h`; `recién` under a minute. Compact form for the corner, the island signs and the hotbar. */
@@ -247,8 +295,11 @@ const FULL_PATH = new RegExp(
   ].join("|"),
   "iu",
 );
-/** Characters that draw nothing or reorder what is around them: controls, bidi, fillers, variation selectors. */
-const UNSEEN = /[\p{C}\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\ufe00-\ufe0f\uffa0\u{e0000}-\u{e0fff}]/gu;
+/**
+ * Characters that draw nothing or reorder what is around them: controls, bidi, line separators, fillers, variation
+ * selectors. The one list of the app: perm-card.ts uses it too.
+ */
+export const UNSEEN = /[\p{C}\u2028\u2029\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\ufe00-\ufe0f\uffa0\u{e0000}-\u{e0fff}]/gu;
 const bare = (text: string): string => text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
 
 /** The title ready to be drawn; null on Main, without one, with a path in it, or when it only says the agent's name again. */
@@ -265,20 +316,23 @@ function titleOf(a: AgentView): string | null {
   return said && !FULL_PATH.test(line) && !names.some((n) => bare(n) === said) ? clip(line, NAME_MAX) : null;
 }
 
-/** What one agent is called: the title when its role names nobody, else the role's name. */
-function calledName(a: AgentView | undefined, tool: string): string {
+/** What one agent is called: the title when its role names nobody, else the role's name. `others`: see `isTaken`. */
+function calledName(a: AgentView | undefined, tool: string, others: readonly string[] = []): string {
   const title = a && UNNAMED_KEYS.includes(a.role.key) ? titleOf(a) : null;
-  return title !== null && !isTaken(title, tool) ? title : agentName(a, tool);
+  return title !== null && !isTaken(title, [tool, ...others]) ? title : agentName(a, tool);
 }
 
-/** Whether a title is how the screen calls Main, the tool or a role of ours: as a name it would pass for one of them. */
-function isTaken(title: string, tool: string): boolean {
+/**
+ * Whether a title is how the screen calls Main, a role of ours or one of `tools` (the one of the session and the ones
+ * of the other sessions at hand): as a name it would pass for one of them.
+ */
+function isTaken(title: string, tools: readonly string[]): boolean {
   const said = bare(title);
-  return [tool, ...Object.keys(VOICE_KEYS), ...Object.values(CORE_LABELS)].some((name) => bare(name) === said);
+  return [...tools, ...Object.keys(VOICE_KEYS), ...Object.values(CORE_LABELS)].some((name) => bare(name) === said);
 }
 
 /** The model as a sign says it: no date and no `claude-` (`claude-sonnet-5-5-20261201` -> `sonnet-5-5`). */
-function shortModel(id: string | null | undefined): string | null {
+export function shortModel(id: string | null | undefined): string | null {
   return modelLabel(id)?.replace(/^claude-/, "") ?? null;
 }
 
@@ -376,12 +430,12 @@ function callsOf(group: AgentView[], rt: RoleTotal | undefined): number {
 const counted = (name: string, calls: number): string => (calls > 1 ? `${name} x${calls}` : name);
 
 /** The name on a role's sign and card: one call is that agent; several share the role's general name. */
-function roleName(s: SessionView, rep: AgentView, calls: number): string {
-  return calls > 1 ? agentName(rep, toolLabel(s)) : calledName(rep, toolLabel(s));
+function roleName(s: SessionView, rep: AgentView, calls: number, others: readonly string[]): string {
+  return calls > 1 ? agentName(rep, toolLabel(s)) : calledName(rep, toolLabel(s), others);
 }
 
 /** One island per role: the state of its representative, a «x4» counter, and the time, tokens and model of its calls. */
-function roleIsland(s: SessionView, key: string, group: AgentView[], rt: RoleTotal | undefined, now: number): IslandModel {
+function roleIsland(s: SessionView, key: string, group: AgentView[], rt: RoleTotal | undefined, now: number, others: readonly string[]): IslandModel {
   const rep = representative(group);
   const visibleTenths = group.reduce((acc, a) => acc + (a.countedTenths ?? 0), 0);
   const tenths = rt ? Math.max(rt.countedTenths, visibleTenths) : visibleTenths;
@@ -397,7 +451,7 @@ function roleIsland(s: SessionView, key: string, group: AgentView[], rt: RoleTot
     parentId: islandIdOf(s, rep.parentId ?? "main"),
     // the scene picks the island's shape from words in this key: the plugin's name must not be one of them
     roleKey: bareKey(rep.role),
-    name: counted(clipLabel(roleName(s, rep, calls), NAME_MAX), calls),
+    name: counted(clipLabel(roleName(s, rep, calls, others), NAME_MAX), calls),
     ...stateOf(s, mark, rep.activity),
     timeText: clock(doneWorked + open),
     tokensText: model ? `${tokensOf(s, tenths)}\n${model}` : tokensOf(s, tenths),
@@ -406,7 +460,8 @@ function roleIsland(s: SessionView, key: string, group: AgentView[], rt: RoleTot
   };
 }
 
-export function worldModel(s: SessionView, now: number): WorldModel {
+/** `others`: the names of the other tools at hand, which no agent may take. The same in the card, the chat and the dialog. */
+export function worldModel(s: SessionView, now: number, others: readonly string[] = []): WorldModel {
   const mainAgent = agentOf(s, "main");
   const main: IslandModel = mainAgent
     ? islandOf(s, mainAgent, now)
@@ -422,7 +477,7 @@ export function worldModel(s: SessionView, now: number): WorldModel {
     else groups.set(a.role.key, [a]);
   }
   const islands = [...groups.entries()]
-    .map(([key, group]) => roleIsland(s, key, group, s.roleTotals?.find((r) => r.key === key), now))
+    .map(([key, group]) => roleIsland(s, key, group, s.roleTotals?.find((r) => r.key === key), now, others))
     .sort((a, b) => a.startedAt - b.startedAt || a.agentId.localeCompare(b.agentId));
   const ids = new Set(islands.map((i) => i.agentId));
   for (const i of islands) if (i.parentId && i.parentId !== "main" && !ids.has(i.parentId)) i.parentId = "main";
@@ -478,6 +533,16 @@ export interface CardAgent {
 
 export const CARD_AGENTS_MAX = 8;
 
+/** ADR 0038: what the card of a session's island says of its part in the task. */
+export interface CardPlace {
+  /** The way of the task on the island in the middle, the legs of the session on the others; oldest first. */
+  legs: TrailRow[];
+  /** Older legs that the core left out. */
+  moreLegs: number;
+  /** «Lo lanzó Main» on a session launched through Orca, which is an agent and has no legs; null on the others. */
+  launched: string | null;
+}
+
 export interface IslandCardModel {
   islandId: string;
   title: string;
@@ -504,6 +569,8 @@ export interface IslandCardModel {
   /** Said once above them: the tool and, when most of the listed ones share it, who launched them. */
   agentsNote: string;
   moreAgents: number;
+  /** Absent on the island of a role, and on a session that shares its task with nobody. */
+  place?: CardPlace;
 }
 
 /**
@@ -558,19 +625,31 @@ function inLoop(s: SessionView, a: AgentView): boolean {
 }
 
 /** Who launched an agent, as far as the data says: `by` is null when it does not, and it is never turned into Main. */
-function launcherOf(s: SessionView, a: AgentView): { by: string | null; text: string } {
+function launcherOf(s: SessionView, a: AgentView, others: readonly string[]): { by: string | null; text: string } {
   if (a.parentKnown === false || !a.parentId || inLoop(s, a)) return { by: null, text: "No sé quién lo lanzó" };
   const parent = agentOf(s, a.parentId);
-  const by = a.parentId === "main" ? "Main" : parent ? calledName(parent, toolLabel(s)) : null;
+  const by = a.parentId === "main" ? "Main" : parent ? calledName(parent, toolLabel(s), others) : null;
   return { by, text: by === null ? "Lo lanzó un agente que ya no está" : `Lo lanzó ${by}` };
+}
+
+/** What an agent of the session is called on its card and in the chat; null when it is not there. */
+export function agentCalled(s: SessionView, agentId: string, others: readonly string[] = []): string | null {
+  const a = agentOf(s, agentId);
+  return a ? calledName(a, toolLabel(s), others) : null;
+}
+
+/** The general name of an agent of the session, never its title: nothing of it was written by an AI. */
+export function agentRole(s: SessionView, agentId: string): string | null {
+  const a = agentOf(s, agentId);
+  return a ? agentName(a, toolLabel(s)) : null;
 }
 
 /**
  * The lines of a role's agents and the note above them. Who launched most of the listed ones is said once, and only
  * of them: the others say their own, and the ones left out of the list are not spoken for.
  */
-function cardAgents(s: SessionView, listed: AgentView[], more: number, header: string): { agentsNote: string; agents: CardAgent[] } {
-  const launchers = listed.map((a) => launcherOf(s, a));
+function cardAgents(s: SessionView, listed: AgentView[], more: number, header: string, now: number, others: readonly string[]): { agentsNote: string; agents: CardAgent[] } {
+  const launchers = listed.map((a) => launcherOf(s, a, others));
   const count = (by: string): number => launchers.filter((l) => l.by === by).length;
   const common = launchers.find((l) => l.by !== null && count(l.by) * 2 > listed.length)?.by ?? null;
   let agentsNote = toolLabel(s);
@@ -590,7 +669,7 @@ function cardAgents(s: SessionView, listed: AgentView[], more: number, header: s
     return {
       mark,
       task: title === header ? null : title,
-      head: `${hhmm(a.startedAt)} · ${statusText}`,
+      head: `${when(a.startedAt, now)} · ${statusText}`,
       model: warnModel ? `Pidió ${asked}, usó ${used}` : (used ?? unused),
       warnModel,
       launcher: common !== null && by === common ? null : text,
@@ -601,9 +680,9 @@ function cardAgents(s: SessionView, listed: AgentView[], more: number, header: s
 }
 
 /** What the card of an island shows, or null when the island is not in the session (Main always is). Hubs have no card. */
-export function islandCard(s: SessionView | null, islandId: string, now: number): IslandCardModel | null {
+export function islandCard(s: SessionView | null, islandId: string, now: number, others: readonly string[] = []): IslandCardModel | null {
   if (!s) return null;
-  const w = worldModel(s, now);
+  const w = worldModel(s, now, others);
   const defs = informs(s, "agentDefs");
   const skillsInformed = informs(s, "skills");
   const tool = { toolLabel: toolLabel(s), toolDeclared: !!s.tool, skillsInformed };
@@ -632,7 +711,7 @@ export function islandCard(s: SessionView | null, islandId: string, now: number)
   const why = newest.some(differs) ? undefined : byAge.find(differs);
   if (why) newest.splice(-1, 1, why);
   const calls = callsOf(group, rt);
-  const header = roleName(s, rep, calls);
+  const header = roleName(s, rep, calls, others);
   // one of each model as the sign tells them apart, so the card never says other than its own header
   const models = [...new Map(group.flatMap((a) => (a.model && modelLabel(a.model) ? [[shortModel(a.model), modelLabel(a.model)!] as const] : []))).values()];
   return {
@@ -641,34 +720,8 @@ export function islandCard(s: SessionView | null, islandId: string, now: number)
     kind: !defs ? "nodef" : plugin ? "plugin" : "builtin", plugin, agentName: name, usedModel: models.length > 1 ? `${models.length} modelos` : (models[0] ?? null),
     retired: plugin === "gaisser-agents" ? (RETIRED.get(name) ?? null) : null,
     skills: skillNames(rt?.skills, ...group.map((a) => a.skills)), skillsPartial: skillsInformed && (rt?.tokensPartial ?? false),
-    ...cardAgents(s, newest, calls - newest.length, header), moreAgents: calls - newest.length, ...tool,
+    ...cardAgents(s, newest, calls - newest.length, header, now, others), moreAgents: calls - newest.length, ...tool,
   };
-}
-
-export function hotbarModel(all: SessionView[], selectedId: string | null, now: number): HotbarModel {
-  const active: HotbarSlot[] = [];
-  const paused: HotbarModel["paused"] = [];
-  const names = sessionNames(all);
-  const sorted = [...all].sort((a, b) => a.startedAt - b.startedAt || a.id.localeCompare(b.id));
-  for (const s of sorted) {
-    if (s.stale || s.status === "closed") continue;
-    if (s.wait?.reason === "finished") {
-      const name = names.get(s.id)!;
-      const twin = name.detail.startsWith("Inicio ") ? ` · ${name.detail.toLowerCase()}` : ""; // two sessions of one folder
-      const since = now - s.wait.since < 60_000 ? "en pausa recién" : `en pausa hace ${clock(now - s.wait.since)}`;
-      paused.push({ sessionId: s.id, title: name.title, meta: `${toolLabel(s)} · ${since}${twin}` });
-    } else if (isWorking(s) || s.wait) {
-      active.push({
-        sessionId: s.id,
-        title: sessionName(s).title,
-        working: isWorking(s),
-        waiting: s.wait != null,
-        elapsedText: clock(now - s.startedAt),
-        selected: s.id === selectedId,
-      });
-    }
-  }
-  return { visible: active.length > 1 || paused.length > 0, active, paused };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -910,10 +963,10 @@ export function permissionText(key: string, tool: string | null): string {
 const QUESTION_FALLBACK = "Antes de seguir necesito tu palabra.";
 
 /** The template of each story event (see the table in docs/plan.md). `live` is true: the caller clears it for replayed history. */
-export function chatLine(ev: StoryEvent, s: SessionView): ChatLine {
+export function chatLine(ev: StoryEvent, s: SessionView, others: readonly string[] = []): ChatLine {
   const name = (id: string | null | undefined, fallback = "Agente"): string => {
     const a = agentOf(s, id);
-    return a ? calledName(a, toolLabel(s)) : fallback;
+    return a ? calledName(a, toolLabel(s), others) : id === "main" ? toolLabel(s) : fallback; // a session may come without its Main
   };
   const voiceFor = (id: string): VoiceKey => voiceOf(agentOf(s, id)?.role.key ?? (id === "main" ? "main" : "subagent"));
   let speakerAgentId: string;
@@ -931,8 +984,7 @@ export function chatLine(ev: StoryEvent, s: SessionView): ChatLine {
       const ask = VOICES[voiceOf(dest?.role.key ?? ev.toRole)].ask;
       // not there yet: an earlier agent of the same role already carries the core's label for it
       // a title belongs to one agent: it is said only when the event names it (a lone candidate can be a later one)
-      const called = dest && named ? calledName : agentName;
-      const label = dest ? called(dest, toolLabel(s)) : s.agents.find((a) => a.id !== "main" && a.role.key === ev.toRole)?.role.label;
+      const label = dest ? (named ? calledName(dest, toolLabel(s), others) : agentName(dest, toolLabel(s))) : s.agents.find((a) => a.id !== "main" && a.role.key === ev.toRole)?.role.label;
       body = fill(pick(DELEGATED, ev), { To: label ?? roleKeyLabel(ev.toRole), ask });
       break;
     }
@@ -1017,19 +1069,20 @@ function codexLines(limits: CodexLimits | null, now: number): string[] {
     window ? `Codex ${name}: ${String(window.usedTenths / 10).replace(".", ",")} % observado` : `Codex ${name}: sin dato`);
 }
 
-export function cornerModel(s: SessionView | null, quota: QuotaSnapshot | null, now: number, res: ResourceUsage | null = null, codex: CodexLimits | null = null): CornerModel {
+export function cornerModel(s: SessionView | null, quota: QuotaSnapshot | null, now: number, res: ResourceUsage | null = null, codex: CodexLimits | null = null, trailText: string | null = null): CornerModel {
   let windowText: string | null = null;
   if (quota && quota.estimatedPercent != null) {
     const tail = quota.resetsAt != null ? ` · se libera ~${hhmm(quota.resetsAt)}` : "";
     windowText = `Claude 5 h: ~${Math.round(quota.estimatedPercent)} % estimado${tail}`;
   }
-  if (!s) return { sessionText: "Sin sesión", activeText: null, tokensText: "0 tokens", windowText, codexLines: codexLines(codex, now), resourceLines: resourceLines(res), context: null };
+  if (!s) return { sessionText: "Sin sesión", activeText: null, trailText: null, tokensText: "0 tokens", windowText, codexLines: codexLines(codex, now), resourceLines: resourceLines(res), context: null };
   const active = activeAgent(s);
   const tool = toolLabel(s);
   const age = now - s.startedAt < 60_000 ? "Sesión recién iniciada" : `Sesión ${clock(now - s.startedAt)}`;
   return {
     sessionText: `${tool} · ${age}`,
     activeText: active ? `${clipLabel(agentName(active, tool), CORNER_NAME_MAX)} ${clock(now - active.startedAt)}` : null,
+    trailText,
     tokensText: informs(s, "tokens") ? `${tokensShort((s.countedTenths ?? 0) / 10)} tokens` : null,
     windowText,
     codexLines: codexLines(codex, now),
@@ -1039,7 +1092,7 @@ export function cornerModel(s: SessionView | null, quota: QuotaSnapshot | null, 
 }
 
 /** The dialog of a question or permission the session waits on; null when it waits on nothing the user decides. */
-export function waitDialog(s: SessionView, control: ControlUi): WaitDialog | null {
+export function waitDialog(s: SessionView, control: ControlUi, others: readonly string[] = []): WaitDialog | null {
   const reason = s.wait?.reason;
   if (reason !== "question" && reason !== "permission") return null;
   let speakerAgentId = "main";
@@ -1049,16 +1102,19 @@ export function waitDialog(s: SessionView, control: ControlUi): WaitDialog | nul
     text = d?.kind === "questions" ? (d.questions[0]?.question ?? QUESTION_FALLBACK) : QUESTION_FALLBACK;
   } else {
     const m = control.permModeFor(s);
-    if (m.kind === "interactive" && m.hold.agentId) speakerAgentId = m.hold.agentId;
+    const hold = m.kind === "interactive" ? m.hold : null;
+    if (hold?.agentId) speakerAgentId = hold.agentId;
     const d = s.waitDetail;
-    text = permissionText(`${s.id}:${s.wait?.since ?? 0}`, d?.kind === "tool" ? d.tool : null);
+    // what gets the answer is the permission held, and the core may still tell of another one
+    text = permissionText(`${s.id}:${s.wait?.since ?? 0}`, hold?.toolName ?? (d?.kind === "tool" ? d.tool : null));
   }
   const a = agentOf(s, speakerAgentId);
+  const who = a ?? agentOf(s, "main");
   return {
     sessionId: s.id,
     speakerAgentId,
     roleKey: a?.role.key ?? "main",
-    speaker: calledName(a ?? agentOf(s, "main"), toolLabel(s)),
+    speaker: who ? calledName(who, toolLabel(s), others) : toolLabel(s), // a session may come without its Main
     kind: reason,
     text,
   };

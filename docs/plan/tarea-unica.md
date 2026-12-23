@@ -145,7 +145,7 @@ Cada tramo tiene sus archivos en [Slices](#slices). En total: `crates/office-cor
 - AC17: una tarea con dos sesiones es un mundo, una entrada en «Pausa» y una sola flecha. Check: `npm --prefix ui run test:place`, caso `place.one`. Pass: ok.
 - AC18: cuando la tarea pasa de Codex a Claude no hay viaje y las islas que estaban no se mueven. Aparece la isla «Claude», marcada «ahora», y la esquina dice «Recorrido: Codex → Claude». Check: `place.handoff`. Pass: 0 viajes y mismas posiciones.
 - AC19: la ficha de la isla central lista los tramos con herramienta, modelo y horas, y marca «ahora» o «a la vez». Un dato ausente dice «sin dato». Check: `place.trail`. Pass: ok.
-- AC20: con dos sesiones vivas que piden permiso se ve un diálogo por vez, el más viejo primero, con el nombre de su herramienta. Aprobar manda el id de esa sesión y no el de la otra. Check: `place.perms`, mirando el argumento del comando. Pass: ok en los dos órdenes.
+- AC20: con dos sesiones vivas que piden permiso o preguntan se ve un diálogo por vez, con el nombre de su herramienta. Va primero lo que se puede contestar desde la app, lo más viejo antes; después lo de solo lectura, igual. El que está en pantalla se queda mientras se pueda contestar; si pasa a solo lectura y hay otro contestable, pasa a ese. Aprobar manda el id de esa sesión y no el de la otra. Check: `place.perms`, mirando el argumento del comando, y `place.answerable-first`. Pass: ok en los dos órdenes.
 - AC21: los agentes de cada sesión cuelgan de la isla de su sesión: una isla por rol y por sesión. Un rol que trabajó en dos sesiones son dos islas, sin mezclar tiempos ni tokens. Check: `test:world`. Pass: ok.
 - AC22: una sesión que no comparte tarea se ve igual que antes. Check: `test:edges`, `test:card` y `test:codex-view` sin editar sus casos. Pass: ok.
 - AC23: 0 px de diferencia en el mundo y nada tapado a 900×600. Check: `scripts/compare-ref.mjs` contra la base de una sesión sola, y capturas de `place.*`. Pass: 0 px y sin solapes.
@@ -153,24 +153,24 @@ Cada tramo tiene sus archivos en [Slices](#slices). En total: `crates/office-cor
 - AC40: volver a una sesión anterior o cambiar de modelo no crea islas. Check: `test:place`, caso `place.stable`. Pass: mismas islas y posiciones.
 - AC41: una sesión que corre a la vez y sin vínculo probado dice «a la vez». Ningún texto dice que otra la lanzó. Check: `place.parallel`. Pass: ok.
 - AC42: con 2 sesiones de 8 agentes y con 3 de 5 no hay puentes que crucen islas, usando el layout real. Check: `place.layout`. Pass: 0 cruces.
-- AC45: una sesión con `launchedBy` se dibuja como un agente que cuelga de su lanzador: sin flecha, entrada en «Pausa», «ahora» ni «a la vez». Si su herramienta informa esperas, el diálogo sale en la tarea que la lanzó y la respuesta va a su id real. Check: `test:place`, caso `place.launched`, con una fuente que las informa. Pass: ok.
+- AC45: una sesión con `launchedBy` se dibuja como un agente que cuelga de su lanzador: sin flecha, entrada en «Pausa», «ahora» ni «a la vez». Si su herramienta informa esperas, el diálogo sale en la tarea que la lanzó y la respuesta va a su id real. Si el agente de `launchedBy.agentId` ya no está en pantalla, cuelga de `main`. Check: `test:place`, caso `place.launched`, con una fuente que las informa y con un `agentId` que no está. Pass: ok.
 
 **Tramo 7 · el recorrido después de reiniciar**
 - AC25: al abrir la app, una tarea con una sesión viva recupera los tramos de sus sesiones cerradas de los últimos 7 días, marcados como «parcial». Check: `cargo test -p office-core --test place_history`. Pass: ok.
 - AC26: no revive lo que Alejo dio por terminado ni toma subagentes de Codex como tramos. Check: mismo test. Pass: ok.
-- AC27: la búsqueda lee como mucho 64 KiB por rollout de Codex y 80 KiB por sesión de Claude, hasta 1 MiB por ciclo del worker. Check: contadores del test. Pass: dentro del tope.
+- AC27: de un rollout de Codex de otra carpeta la búsqueda lee solo la primera línea; de uno de un worktree buscado, como mucho 256 KiB, y deja de avanzar en el primer mensaje, salvo el final. De una sesión de Claude, el principio hasta la primera línea completa con `cwd` (hasta 256 KiB) y los últimos 64 KiB. Hasta 1 MiB por ciclo del worker, y un ciclo no toma otro archivo pasados 30 ms ni 64 archivos, al listar y al leer. Check: contadores del test y un reloj inyectado. Pass: dentro del tope.
 
 **Tramo 8 · agentes lanzados por Orca**
 - AC43: antes de escribir código, P1 está hecha y el plan dice qué marca une a las dos sesiones. Check: `## Revisions`. Pass: **cumplido el 22/12**, con lanzamiento en el mismo worktree y en uno hijo.
 - AC44: con la marca, la sesión lanzada es un agente de la tarea que la lanzó, también desde un worktree hijo: sin tarea propia, sin tramo y sin quedarse con la tarea. Un solo resultado con dos lanzamientos une a los dos. Check: `cargo test -p office-core --test launched`, con datos inventados que copian la forma de P1. Pass: ok.
-- AC52: no se une en ninguno de estos casos: la llamada no es un lanzamiento; el valor aparece en un texto o en otra llamada; la hora del id cae fuera de la llamada; el resultado está cortado, dio error o no es JSON; el `client_id` es del segundo mensaje; dos sesiones traen el mismo id; dos llamadas reclaman el mismo id; una sesión se nombra a sí misma o se arma un círculo. Check: mismo test, una tabla. Pass: 0 uniones.
+- AC52: no se une en ninguno de estos casos: la llamada no es un lanzamiento; el valor aparece en un texto o en otra llamada; la hora del id cae fuera de la llamada; el resultado está cortado, dio error o no es JSON; el `client_id` es del segundo mensaje; dos sesiones traen el mismo id; dos llamadas reclaman el mismo id, aunque después quede una sola; la sesión que reclama es una copia de la que lanzó, esté o no la original, también después de reiniciar; una sesión se nombra a sí misma o se arma un círculo. Check: mismo test, una tabla. Pass: 0 uniones.
 - AC53: funciona con un lanzamiento real. Check: durante la segunda revisión visual, uno en el mismo worktree y otro en uno hijo; `office-dump`. Pass: una tarea, dos agentes, ninguna fila ni flecha de más.
 
 **Tramo 9 · el proyecto en la interfaz**
 - AC54: un proyecto con varias tareas es una flecha, con el estado más urgente de todas y «3 tareas» donde va la herramienta. Con una sola tarea dice la herramienta, como hoy. Una sesión sin git conserva su flecha. Check: `npm --prefix ui run test:project`, caso `project.arrow`. Pass: ok.
 - AC55: las flechas no cambian de orden mientras la app está abierta, aunque se vaya la sesión más vieja del proyecto. Check: `project.order`. Pass: mismo orden.
 - AC56: al entrar a un proyecto se abre la tarea que indica [la regla](#proyecto-en-pantalla). Check: `project.enter`, una tabla. Pass: ok.
-- AC57: mientras mirás una tarea y otra pide permiso, no hay viaje ni diálogo. Parpadea su fila, o el botón «Tareas» si la lista está cerrada, o la flecha si es de otro proyecto. Al entrar aparece su diálogo. Check: `project.perms`. Pass: 0 viajes y el id correcto.
+- AC57: mientras mirás una tarea y otra pide permiso, no hay viaje ni diálogo. Parpadean su fila y el botón «Tareas» (con la lista abierta o cerrada, y su etiqueta accesible lo dice), o la flecha si es de otro proyecto. Al entrar aparece su diálogo. Check: `project.perms`. Pass: 0 viajes y el id correcto.
 - AC58: con dos o más tareas hay una lista en la barra: rama, recorrido, modelo y estado, hasta 4 filas y «+N». Se usa con teclado, y cambiar de tarea es el viaje que ya existe. Con una sola tarea no aparece. Check: `project.list`. Pass: ok.
 - AC59: «Pausa» y «Dar por terminada» son por tarea. Terminar una no toca a las demás, y si era la que mirabas se abre otra del mismo proyecto. Check: `project.dismiss`. Pass: ok.
 - AC60: dos proyectos con el mismo nombre se distinguen por la carpeta de arriba; si también se repite, por «· 2». Sin repetidos no se muestra. Dos sesiones del checkout principal son dos filas y ningún texto dice que sean la misma tarea. Check: `project.names`. Pass: ok.
@@ -219,11 +219,11 @@ La rama sale de lo que informan los transcripts (`gitBranch` en Claude, `git.bra
 | Tema | Decisión |
 | --- | --- |
 | Flecha | Una por proyecto. Nombre, estado más urgente y «N tareas» |
-| Orden de flechas | Por el inicio más viejo que la app vio en ese proyecto. No se recalcula cuando una sesión se va, así no saltan |
+| Orden de flechas | Por el primer inicio que la app vio de ese proyecto (de cada tarea, en la lista). Queda fijo mientras la app está abierta: no cambia cuando una sesión se va ni cuando el core encuentra después una más vieja, así no saltan |
 | Qué se abre al entrar | 1) La tarea que espera hace más tiempo un permiso o una respuesta. 2) La última que miraste, si trabaja. 3) La que trabaja con actividad más reciente. 4) La de actividad más reciente. Vale también al abrir la app |
 | Viaje | El de hoy, entre dos mundos cualesquiera. Entre proyectos va hacia el lado de la flecha; entre tareas, según el orden de la lista |
 | Ctrl+izquierda y Ctrl+derecha | Cambian de proyecto |
-| Otra tarea pide permiso | No te mueve y no abre su diálogo. Parpadea su fila. Si es de otro proyecto, su flecha, como hoy |
+| Otra tarea pide permiso | No te mueve y no abre su diálogo. Parpadean su fila y el botón «Tareas», con la lista abierta o cerrada: la fila puede quedar fuera de la vista. Si es de otro proyecto, su flecha, como hoy |
 | Aparece una tarea nueva | Se suma una fila. No te mueve |
 | Se va la tarea que mirás | Se abre otra del mismo proyecto. Si no queda ninguna, la regla de «qué se abre» sobre todos |
 | Avisos de Windows | Uno por espera, agrupados como hoy: «agent-office · Test-Orca». El clic abre esa tarea con su diálogo |
@@ -336,13 +336,16 @@ Un worktree hijo que solo tiene agentes enlazados no es una tarea del proyecto. 
 1. La llamada es de `Bash` o `PowerShell` y su comando contiene `agent launch` o `worktree create`. No alcanza con buscar `orca`: en P1 el programa se llamó por una variable.
 2. El resultado, sin error, trae un objeto JSON con `ok: true` y el id en `result.prompt.messageId` o en `result.launch.prompt.messageId`. Puede haber varios objetos.
 3. El id tiene la forma `<13 dígitos>-<32 hexadecimales>` y su hora cae entre la llamada y su resultado, con 2 s de margen.
-4. Es el `client_id` del **primer** mensaje de una sola sesión, que no es subagente, y una sola llamada lo reclama.
+4. Es el `client_id` del **primer** mensaje de una sola sesión, que no es subagente, y una sola llamada lo reclama. Si alguna vez tuvo dos sesiones o dos llamadas, no une más hasta reiniciar.
+5. La llamada no es anterior a la creación del transcript que la contiene. Una sesión copiada trae las líneas de la original con sus horas, y su archivo es posterior: esas llamadas no son suyas. Si no se sabe la creación, no se une.
 
 La tercera condición es la que descarta a quien mira el id después. Del resultado se guarda solo el id. El prompt, la ruta y los demás ids se descartan ahí mismo.
 
 **Lo que no cubre.** Está probado con Claude → Codex en modo chat, con `--prompt` y `--json`, en Orca 1.4.319. Sin comprobar: Codex → Claude, modo terminal, salida sin `--json`, `orchestration`, y `codex exec` o `claude -p` desde una terminal. Todos caen en las filas «sin prueba». Tampoco se informa el modelo pedido.
 - El agente puede verse como otra tarea unos segundos, hasta que Orca devuelve el resultado (3,8 s en P1).
 - Después de reiniciar, el vínculo se pierde si la sesión que lo lanzó ya no está o si el lanzamiento quedó lejos del final de su transcript.
+- Si el perfil se restauró de una copia que no conserva la hora de creación, todo parece copiado y los lanzamientos de antes quedan sin vínculo.
+- Si el mismo comando imprime antes del JSON de Orca una línea que termina en `{`, `[` o `,`, el resultado no se lee y el agente queda sin vínculo.
 
 ### Qué significa cada cosa con varias sesiones
 
@@ -449,7 +452,7 @@ Reglas:
 
 Claude informa todo. Codex: `status`, `subagents`, `tokens` y `model`.
 
-En código: el worker recorre una lista de fuentes con una interfaz chica: avanzar y devolver el delta, dar el snapshot, decir cuándo quiere volver a correr, ocultar una sesión, dar carpeta y turnos de una sesión, y buscar sesiones viejas de una carpeta. No supone JSONL ni archivos. Codex es el primero que la usa. `Office` conserva su camino: solo da carpeta, turnos y sesiones viejas. Pasarlo entero sería mucho riesgo sin mejora visible.
+En código: el worker recorre una lista de fuentes con una interfaz chica: avanzar y devolver el delta, dar el snapshot, decir cuándo quiere volver a correr, ocultar una sesión, y dar carpeta y turnos de una sesión. No supone JSONL ni archivos. Codex es el primero que la usa. `Office` conserva su camino: solo da carpeta y turnos. Pasarlo entero sería mucho riesgo sin mejora visible. Las sesiones viejas se buscan con otra interfaz, aparte (`Shelf`: listar archivos, leer el principio y leer el final), que cada herramienta registra en el worker.
 
 ### Prueba en papel con datos de esta PC
 
@@ -530,8 +533,8 @@ Los tramos 3 y 4 van antes que la tarea única porque sirven solos: con una sesi
 - `Store` guarda la tarea elegida. `usageMark` sigue usando el id de la sesión actual.
 
 **Tramo 7**: `crates/office-core/src/{place.rs, discovery.rs, office.rs, codex/incremental.rs}`, `crates/office-core/tests/place_history.rs` (nuevo), `src-tauri/src/{worker.rs, commands.rs, lib.rs}`.
-- Claude: la carpeta de `projects/` que corresponde a la raíz (`slug_for`), con 16 KiB del principio y 64 KiB del final. Codex: la primera línea de cada rollout de 7 días, una vez.
-- Borra `dismiss_session`, que la interfaz deja de usar en el 6.
+- Claude: la carpeta de `projects/` que corresponde a la raíz (`slug_for`), con el principio hasta la primera línea con `cwd` (hasta 256 KiB) y 64 KiB del final. Codex: la primera línea de cada rollout de 7 días, una vez; si su carpeta es de un worktree buscado, hasta 256 KiB: sigue hasta el primer mensaje, que trae la marca, y lee los últimos 32 KiB.
+- `dismiss_session` se conserva: la interfaz lo usa si una sesión llega sin tarea.
 
 **Tramo 8**: `crates/office-core/src/{launch.rs (nuevo), line.rs, office.rs, model.rs, lib.rs, place.rs, codex.rs, codex/line.rs, codex/incremental.rs}`, `crates/office-core/tests/{launched.rs, fixtures/launched/} (nuevos)`, `src-tauri/src/worker.rs`.
 - `launch.rs` es puro: recibe comando, resultado y horas, y devuelve ids. Mira hasta 256 KiB del resultado y hasta 16 lanzamientos por llamada. Hoy del resultado se guarda solo la primera línea; esto lee la salida entera y la descarta.
@@ -554,6 +557,7 @@ Los tramos 3 y 4 van antes que la tarea única porque sirven solos: con una sesi
 - **Leer un relevo como un lanzamiento**: el puente se parece al de un agente. Lo evitan el nudo propio y el cartel (AC41).
 - **Carteles más largos**: el modelo suma texto donde ya hay poco lugar. Lo cubre AC39.
 - **Tramo parcial**: un tramo recuperado del disco no muestra idas y vueltas internas. Dice «parcial».
+- **Límite conocido: sesión restaurada.** Una sesión restaurada de una copia que conserva solo la fecha de modificación puede no recuperarse si se vuelve a abrir.
 - **Volver atrás**: hasta el 4, revertir el PR alcanza. Después, una versión anterior ignora la entrada `task:` de `dismissed.json`.
 
 ## Para elegir aparte
@@ -629,7 +633,7 @@ Los 1, 2 y 3 ya los aprobó. Los demás se aprueban con el plan.
 | D1 | Checkout principal y Home: cada sesión aparte; las del checkout principal comparten proyecto | Aprobada |
 | D2 | Flujo de la tarea dibujado, sin tocar la escena | Aprobada con el requisito de estética |
 | D3 | F1 y F2 en la base; después F4, F3 y F5; F6 afuera | Aprobada |
-| D5 | Dos carriles y reparto de agentes y modelos por el coordinador | Aprobado el reparto. Los commits locales y un PR por tramo se aprueban con este plan |
+| D5 | Dos carriles y reparto de agentes y modelos por el coordinador | Aprobado el reparto. Aprobado con dos PR: tramos 1 a 4 y tramos 5 a 9. Los commits locales van con este plan; push, PR y merge se piden siempre |
 | D6 | Prueba P1 | Hecha |
 | D7 | Una flecha por proyecto y cartel de tareas | Aprobada |
 | **D4** | **Opción O**: leer la lista de Orca para herramientas sin lector | **Abierta.** Recomiendo decidirla al terminar; no frena nada |
@@ -656,7 +660,14 @@ Los 1, 2 y 3 ya los aprobó. Los demás se aprueban con el plan.
   - Cambian AC15 (nombre de la carpeta de arriba), AC17 (una sola flecha), AC44 y AC45. Nuevos: AC46 a AC62.
   - Tramo nuevo: el 9. El 8 va antes que el 7. `README.md` pasa al 9.
   - La estética es requisito duro, con su criterio (AC62).
+- 23/12, tras la revisión del tramo 8: una sesión copiada podía quedarse con el agente que lanzó la original. «La marca» suma la hora de creación del transcript y la memoria de las marcas repetidas; AC52, el caso de la copia; AC45, el agente que ya no está en pantalla.
 - 23/12, por pedido de Alejo al ver los carteles:
   - Los agentes se llaman como en el plugin: «Engineer» y «Test engineer», antes «Coder» y «Tester».
   - El título que la sesión le pone a un agente se ve en el cartel, la ficha y el chat si no tiene nombre propio, y en la ficha en todos los casos. No va a flechas, avisos ni logs: lo escribe la IA y puede nombrar un proyecto. Cambian AC34 y AC36.
   - AC36: la ficha es corta. Un renglón por agente, quién los lanzó una sola vez arriba y aparte las excepciones.
+- 23/12, al cerrar el tramo 7: con 64 KiB la marca de un Codex lanzado por Orca no se leía nunca (su primer mensaje termina hasta los 208 KB) y después de reiniciar se veía como un tramo, un relevo que no existió. AC27 sube a 256 KiB solo para los rollouts de un worktree buscado.
+- 23/12, tras las revisiones del tramo 7: un ciclo de la búsqueda se corta también a los 30 ms o a los 64 archivos, y el listado va por ciclos, con los 512 archivos más nuevos de cada herramienta. El principio de una sesión de Claude llega hasta su `cwd`, con tope de 256 KiB. Lo recuperado no pasa de la última modificación de su archivo ni, en Claude, empieza antes de su creación. Si el final de una sesión de Claude no deja ver trabajo, el tramo termina en el último trabajo leído: estirarlo hasta la modificación del archivo revivía lo dado por terminado.
+- 23/12, tras la revisión del tramo 9: el orden de las flechas y de la lista se fija con el primer inicio visto y no cambia aunque el core encuentre después una sesión más vieja («Orden de flechas», AC55). «+N» despliega todas las filas en la misma lista y vuelve a 4 al cerrarla.
+- 23/12, tras probar el tramo 9: «Tareas» parpadea siempre que otra tarea del proyecto pida permiso o pregunte, también con la lista abierta, porque su fila puede quedar fuera de la vista; cambia AC57. Las filas que se llamarían igual dicen primero lo que cambia entre ellas (la hora de inicio, con fecha si no es de hoy), y el tooltip también. La lista arranca según el alto de la ventana, y eso se vuelve a decidir al cambiar el tamaño, nunca con un dato nuevo ni con el foco adentro.
+- 23/12, tras las pruebas del tramo 6: un pedido de solo lectura tapaba los que sí se podían contestar de otras sesiones de la tarea. Cambia AC20: primero lo que se puede contestar desde la app. Vale también al entrar desde un aviso.
+- 23/12, al cerrar el tramo 9: `dismiss_session` no se borra. La interfaz lo usa si una sesión llega sin tarea.

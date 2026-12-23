@@ -1,0 +1,1144 @@
+#!/usr/bin/env node
+// ADR 0038 (tramo 6): a task with several sessions is one place (ui/src/task-place.ts, store.ts, session-edges.ts).
+// Pure, no browser: bundles those files with the esbuild that Vite brings, and the real layout of the scene with its
+// baked recipes. Synthetic data only, in the shape of `crates/office-core/src/model.rs`. The answer to a permission goes
+// through the real panel and control over a tiny DOM, up to the argument of the command.
+// Output: `CHECK <name> ok` or `FAIL <name>: <why>`; exit 1 if any fails.
+//
+//   node scripts/test-place.mjs        (or `npm run test:place` from ui/)
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { decodeGrid } from "../ui/src/scene/baked/grid.mjs";
+
+const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+let failed = false;
+const check = async (name, fn) => {
+  try {
+    const note = await fn();
+    console.log(`CHECK ${name} ok${note ? ` (${note})` : ""}`);
+  } catch (e) {
+    failed = true;
+    console.log(`FAIL ${name}: ${e.message}`);
+  }
+};
+const eq = assert.deepStrictEqual;
+const ok = assert.ok;
+
+const esbuild = createRequire(join(root, "ui", "package.json"))("esbuild");
+const dir = mkdtempSync(join(tmpdir(), "test-place-"));
+const src = (file) => JSON.stringify(join(root, "ui/src", file));
+const entry = join(dir, "entry.ts");
+writeFileSync(entry, [
+  `export * from ${src("task-place.ts")};`,
+  `export { Store } from ${src("store.ts")};`,
+  `export { edgeModel, taskInputs } from ${src("session-edges.ts")};`,
+  `export { taskNames } from ${src("session-name.ts")};`,
+  `export { cornerModel, hhmm, islandCard, waitDialog, when, worldModel } from ${src("view-models.ts")};`,
+  `export { ControlUi } from ${src("control.ts")};`,
+  `export { permDetail, permSummary, visible } from ${src("perm-card.ts")};`,
+  `export { Panel } from ${src("panel.ts")};`,
+  `export { ClickGuard, GONE_MS, GUARD_MS } from ${src("click-guard.ts")};`,
+  `export { StoryFeed } from ${src("story-feed.ts")};`,
+  `export { dismissTask } from ${src("ipc.ts")};`,
+  `export { createIsland, hubModels, isHub, layoutStats, makeRoute } from ${src("scene/voxel-layout.ts")};`,
+  `export { recipeId } from ${src("scene/voxel-recipes.ts")};`,
+  `export { buildRoleBatch } from ${src("scene/voxel-mesh-batch.ts")};`,
+  `export { voxelKinds } from ${src("scene/voxel-materials.ts")};`,
+].join("\n"));
+const out = join(dir, "place.mjs");
+
+// ---- the least DOM that the panel and the control ask for, and the commands they send ----
+class Node0 {
+  constructor(tag = "") { this.tagName = tag.toUpperCase(); this.children = []; this.dataset = {}; this.attrs = {}; this.on = {}; this.style = {}; }
+  append(...nodes) { this.children.push(...nodes); }
+  replaceChildren(...nodes) { this.children = nodes; }
+  setAttribute(k, v) { this.attrs[k] = v; }
+  addEventListener(type, fn) { (this.on[type] ??= []).push(fn); }
+  contains() { return false; }
+  querySelector() { return null; }
+  querySelectorAll() { return []; }
+  focus() {}
+  click() { if (!this.disabled) for (const fn of this.on.click ?? []) fn({}); }
+  *all() { yield this; for (const c of this.children) if (c instanceof Node0) yield* c.all(); }
+  get text() { return [this.textContent ?? "", ...this.children.map((c) => (c instanceof Node0 ? c.text : String(c)))].join(""); }
+}
+const sent = [];
+globalThis.HTMLPreElement = class {};
+globalThis.document = { createElement: (tag) => new Node0(tag), createTextNode: (text) => Object.assign(new Node0(), { textContent: text }), activeElement: null, hidden: false };
+globalThis.location = { search: "" };
+globalThis.window = Object.assign(globalThis, { __TAURI_INTERNALS__: { invoke: async (cmd, args) => { sent.push([cmd, args]); return true; } } });
+
+await esbuild.build({ entryPoints: [entry], bundle: true, format: "esm", platform: "neutral", mainFields: ["module", "main"], outfile: out, logLevel: "error",
+  nodePaths: [join(root, "ui", "node_modules")], define: { "import.meta.env.DEV": "false" } });
+const p = await import(pathToFileURL(out).href);
+rmSync(dir, { recursive: true, force: true });
+const { Store } = p;
+
+// ---- data ----
+const MIN = 60_000;
+const NOW = 1_800_000_000_000;
+const CLAUDE = { id: "claude", label: "Claude", informs: ["status", "model", "subagents", "tokens", "contextLimit", "steps", "waits", "story", "skills", "agentDefs", "answers"] };
+const CODEX = { id: "codex", label: "Codex", informs: ["status", "subagents", "tokens", "model"] };
+const OTHER = { id: "otra", label: "Otra", informs: ["status", "subagents", "tokens", "model", "waits"] };
+const CX = "codex:00000000-0000-4000-8000-000000000001";
+const CX2 = "codex:00000000-0000-4000-8000-000000000002";
+const CL = "11111111-1111-4111-8111-111111111111";
+const CL2 = "22222222-2222-4222-8222-222222222222";
+const T = "task:1f0c9a5be2d47733";
+const T2 = "task:2f0c9a5be2d47733";
+const MAIN = { key: "main", label: "Main", color: "#fff", team: null, room: "boss" };
+const role = (key, team = "software") => ({ key, label: `L-${key}`, color: "#0f0", team, room: key });
+const agent = (id, r = MAIN, o = {}) => ({
+  id, parentId: id === "main" ? null : "main", role: r, description: null, activity: "done", toolName: null, target: null,
+  activitySince: NOW - 10 * MIN, startedAt: NOW - 20 * MIN, lastActivityAt: NOW - 10 * MIN,
+  tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, context: 0, partial: false }, model: null, spawnDepth: 1, countedTenths: 10_000, ...o,
+});
+const session = (id, tool, startedAt, o = {}, agents = []) => ({
+  id, title: "PRIV-title", displayName: null, project: "relevo", cwd: "", gitBranch: null, status: "idle", wait: null, waitDetail: null,
+  source: "mtime", tool, startedAt, lastActivityAt: startedAt + 5 * MIN, archivedDone: 0, activeTeams: [],
+  agents: [agent("main", MAIN, { activity: "sleeping", startedAt, model: tool === CODEX ? "gpt-6.2-sol" : "claude-opus-5-5" }), ...agents], ...o,
+});
+const leg = (s, startedAt, endedAt, o = {}) => ({
+  sessionId: s.id, tool: { id: s.tool.id, label: s.tool.label }, model: s.agents[0].model, startedAt, endedAt, partial: false, ...o,
+});
+const place = (sessions, holderId, legs = [], o = {}) => ({
+  id: T, name: "quota-relevo", branch: "alejo/quota", project: { id: "proj:1", name: "agent-office", hint: "dev" },
+  startedAt: Math.min(...sessions.map((s) => s.startedAt)), holderId, sessionIds: sessions.map((s) => s.id), legs, moreLegs: 0, ...o,
+});
+const within = (id, s) => ({ ...s, placeId: id });
+const launchedBy = (sessionId, agentId, s) => ({ ...s, launchedBy: { sessionId, agentId } });
+const snap = (sessions, places) => structuredClone({ generatedAt: NOW, sessions, ...(places ? { places } : {}), error: null });
+const delta = (o) => structuredClone({ sessionsUpserted: [], sessionsRemoved: [], agentsUpserted: [], agentsRemoved: [], spawned: [], handoffs: [], ...o });
+/** A session as a delta brings it: the header, and its agents apart. */
+const arrive = (...sessions) => ({
+  sessionsUpserted: sessions.map((s) => ({ ...s, agents: [] })), agentsUpserted: sessions.flatMap((s) => s.agents.map((a) => [s.id, a])),
+});
+const opened = (sessions, places) => {
+  const store = new Store();
+  store.load(snap(sessions, places));
+  return store;
+};
+const world = (store) => p.taskWorld(store.selectedTask(), NOW);
+const arrows = (store) => {
+  const m = p.edgeModel(p.taskInputs(store.tasks().values()), store.selectedTaskId);
+  return [...m.left, ...m.right].map((a) => a.sessionId);
+};
+const island = (w, id) => w.islands.find((i) => i.agentId === id);
+const texts = (v) => (Array.isArray(v) ? v.flatMap(texts) : v && typeof v === "object"
+  ? Object.entries(v).flatMap(([k, x]) => (["sessionId", "agentId", "parentId", "activeAgentId", "islandId", "id", "source", "order", "moreLeftId", "moreRightId"].includes(k) ? [] : texts(x)))
+  : typeof v === "string" ? [v] : []);
+
+const working = { status: "working", lastActivityAt: NOW };
+const closed = { status: "closed" };
+const codex = within(T, session(CX, CODEX, NOW - 60 * MIN, {}, [agent("a1", role("software-architect"), { model: "gpt-6.2-sol" })]));
+const claude = within(T, session(CL, CLAUDE, NOW - 30 * MIN, working, [agent("a1", role("software-architect")), agent("b1", role("software-engineer"), { activity: "writing" })]));
+const lone = session(CL2, CLAUDE, NOW - 10 * MIN, { ...working, project: "otra", placeId: CL2 });
+
+/** Another session launched through Orca by the Engineer of `claude`. */
+const worker = (o = {}, by = "b1") => launchedBy(CL, by, within(T, session(CX2, OTHER, NOW - 5 * MIN, { ...working, ...o }, [agent("w1", role("software-test-engineer"))])));
+
+const REL = `@${CL}/main`;
+
+// ---- one place ----
+await check("place.one", () => {
+  const paused = { status: "waiting", wait: { reason: "finished", since: NOW - 5 * MIN } };
+  const pair = [{ ...codex, ...paused }, { ...claude, ...paused }];
+  const places = [place(pair, CL)];
+  const store = opened([...pair, lone], places);
+  eq(store.tasks().size, 2);
+  eq(store.selectedTaskId, CL2, "the one that works");
+  eq(arrows(store), [T], "one arrow");
+  const bar = p.taskBar(store.tasks().values(), store.selectedTaskId, NOW);
+  eq(bar.paused, [{ sessionId: T, title: "quota-relevo", meta: "Claude · en pausa hace 5 m" }]);
+  store.select(T);
+  const w = world(store);
+  eq([w.sessionId, w.title, w.islands.filter((i) => i.team === p.RELAY_TEAM).length], [T, "quota-relevo", 1]);
+  const [input] = p.taskInputs([store.selectedTask()]);
+  eq([input.title, input.detail, input.toolLabel, input.startedAt], ["quota-relevo", "agent-office", "Claude", codex.startedAt]);
+});
+
+await check("place.state", () => {
+  const wait = (reason) => ({ status: "waiting", wait: { reason, since: NOW - MIN } });
+  const of = (a, b, holder = CL, c = []) => p.taskState(opened([{ ...codex, ...a }, { ...claude, ...b }, ...c], [place([codex, claude, ...c], holder)]).tasks().get(T));
+  eq(of(wait("permission"), working), "permission", "of the one that does not have it");
+  eq(of(wait("question"), working), "question");
+  eq(of(working, wait("finished")), "working", "it is not paused while another one works");
+  eq(of({}, wait("finished")), "paused");
+  eq(of(wait("finished"), closed), "paused", "who had it is gone: the paused one can still be reached");
+  eq(of(wait("finished"), { status: "idle" }), "paused");
+  eq(of({}, { status: "idle" }), "idle");
+  const agentOf = (o) => [launchedBy(CL, "main", within(T, session(CX2, OTHER, NOW - 5 * MIN, o)))];
+  eq(of({}, { status: "idle" }, CL, agentOf(wait("finished"))), "idle", "a launched one that finished does not pause the task");
+  eq(of({}, wait("finished"), CL, agentOf(working)), "working");
+  eq(of({}, wait("finished"), CL, agentOf(wait("permission"))), "permission");
+});
+
+// ---- the handover ----
+const grids = p.buildRoleBatch(p.voxelKinds, (id) => decodeGrid(readFileSync(join(root, `ui/src/scene/baked/roles/${id}.rle`))));
+const byId = new Map(grids.recipes.map((r) => [r.id, r]));
+/** What `setWorld` does with the islands: hubs first, parents before children, the placed ones stay. */
+function layOut(w, islands = new Map()) {
+  const all = [w.main, ...p.hubModels(w.main, w.islands), ...w.islands];
+  const ids = new Set(all.map((i) => i.agentId));
+  eq(ids.size, all.length, "two islands share an id");
+  for (const id of [...islands.keys()]) if (!ids.has(id)) islands.delete(id);
+  while (all.length) {
+    const at = all.findIndex((i) => !i.parentId || islands.has(i.parentId) || !ids.has(i.parentId));
+    const [i] = all.splice(Math.max(0, at), 1);
+    const recipe = byId.get(p.isHub(i.agentId) ? "plaza" : p.recipeId(i.roleKey, i.agentId === "main"));
+    islands.set(i.agentId, p.createIsland(islands, i, recipe, 0));
+  }
+  return islands;
+}
+const spots = (islands) => Object.fromEntries([...islands].map(([id, i]) => [id, [i.center.x, i.center.z]]));
+function crossings(islands) {
+  const found = [];
+  for (const to of islands.values()) {
+    const from = islands.get(to.anchor ?? "");
+    if (!from) continue;
+    const route = p.makeRoute(from, to);
+    for (const other of islands.values()) {
+      if (other === from || other === to) continue;
+      const { center: c, recipe: r } = other;
+      if (route.points.some((q) => Math.abs(q.x - c.x) <= r.halfX && Math.abs(q.z - c.z) <= r.halfZ)) found.push(`${to.model.agentId} por ${other.model.agentId}`);
+    }
+  }
+  return found;
+}
+
+await check("place.handoff", () => {
+  const before = opened([{ ...codex, ...working }], [place([codex], CX, [leg(codex, NOW - 60 * MIN, null)])]);
+  const w0 = world(before);
+  const islands = layOut(w0);
+  const was = spots(islands);
+  before.apply(delta({
+    ...arrive({ ...claude, agents: claude.agents.slice(0, 1) }),
+    placesUpserted: [place([codex, claude], CL, [leg(codex, NOW - 60 * MIN, NOW - 31 * MIN), leg(claude, NOW - 30 * MIN, null)])],
+  }));
+  const w1 = world(before);
+  eq(w1.sessionId, w0.sessionId, "the scene travels only when this changes");
+  const now = spots(layOut(w1, islands));
+  for (const [id, at] of Object.entries(was)) eq(now[id], at, `${id} moved`);
+  const c = island(w1, REL);
+  eq([c.name, c.parentId, c.team, c.timeText, c.tokensText], ["Claude", "main", p.RELAY_TEAM, "30 m", "1k tokens\nopus-5-5 · ahora"]);
+  eq(p.recipeId(c.roleKey, false), "refugio");
+  eq(p.trailLine(before.selectedTask()), "Recorrido: Codex → Claude");
+  eq(before.selected().id, CL, "the corner follows who has it");
+  ok(p.cornerModel(before.selected(), null, NOW).sessionText.startsWith("Claude · "));
+  eq(p.arrivals(w0, w1, NOW), [{ kind: "spawn", fromAgentId: "main", toAgentId: REL, atMs: NOW }]);
+  eq(p.arrivals(w1, w1, NOW), []);
+  eq(p.arrivals({ ...w0, sessionId: "x" }, w1, NOW), [], "a world just opened builds nothing");
+});
+
+await check("place.roles", () => {
+  const w = world(opened([codex, claude], [place([codex, claude], CL)]));
+  eq(w.islands.map((i) => [i.agentId, i.parentId]), [
+    [REL, "main"], [`@${CL}/role:software-architect`, REL], [`@${CL}/role:software-engineer`, REL],
+    ["role:software-architect", "main"],
+  ]);
+  eq(w.activeAgentId, `@${CL}/role:software-engineer`);
+  const t = opened([codex, claude], [place([codex, claude], CL)]).tasks().get(T);
+  const ev = { kind: "return", fromAgentId: "b1", toAgentId: "main", atMs: 1 };
+  eq(p.taskRelay(t, CL, ev), { ...ev, fromAgentId: `@${CL}/role:software-engineer`, toAgentId: REL });
+  eq(p.taskRelay(t, CX, { ...ev, fromAgentId: "a1" }), { ...ev, fromAgentId: "role:software-architect", toAgentId: "main" });
+  eq(p.taskRelay(t, CL2, ev), null, "a session of another task");
+  eq(p.speakerIsland(t, p.speakerRef(CL, "main")), REL);
+  eq(p.speakerIsland(t, p.speakerRef(CX, "main")), "main");
+  eq(p.speakerIsland(t, p.speakerRef(CL, "b1")), `@${CL}/role:software-engineer`);
+  for (const i of [w.main, ...w.islands]) {
+    const card = p.taskCard(t, i.agentId, NOW);
+    eq([card.islandId, card.statusText], [i.agentId, i.statusText]);
+  }
+  eq(p.taskCard(t, `@${CL}/role:software-engineer`, NOW).usedModel, null);
+  eq(p.taskCard(t, REL, NOW).title, "Claude");
+  for (const gone of [`@${CL2}/main`, "@", "@x", "role:nadie"]) eq(p.taskCard(t, gone, NOW), null, gone);
+});
+
+// ---- the trail ----
+await check("place.trail", () => {
+  const h = (min) => p.hhmm(NOW - min * MIN);
+  const both = (legs, holder = CL, o = {}) => opened([codex, claude], [place([codex, claude], holder, legs, o)]).tasks().get(T);
+  const relay = both([leg(codex, NOW - 60 * MIN, NOW - 31 * MIN), leg(claude, NOW - 30 * MIN, null, { model: null })]);
+  eq(p.trailRows(relay, NOW), [
+    { tool: "Codex", model: "gpt-6.2-sol", hours: `${h(60)} – ${h(31)}`, mark: null, partial: false },
+    { tool: "Claude", model: "sin dato", hours: `desde ${h(30)}`, mark: "ahora", partial: false },
+  ]);
+  eq(p.trailRows(relay, NOW, CX).length, 1, "the ones of one session");
+  const back = [leg(codex, NOW - 60 * MIN, NOW - 40 * MIN), leg(claude, NOW - 39 * MIN, NOW - 20 * MIN), leg(codex, NOW - 19 * MIN, null)];
+  eq(p.trailText(both(back, CX)), "Codex → Claude → Codex");
+  eq(p.trailText(both(back, CX), 2), "… → Claude → Codex");
+  eq(p.trailText(both(back, CX, { moreLegs: 3 })), "… → Codex → Claude → Codex");
+  const models = [leg(claude, NOW - 60 * MIN, NOW - 40 * MIN), leg(claude, NOW - 39 * MIN, null, { model: "claude-sonnet-5-5-20261201" })];
+  eq(p.trailText(both(models)), "Claude opus-5-5 → Claude sonnet-5-5");
+  // the corner: as many steps as fit, and the last one always
+  eq(p.cornerTrail(both(back, CX)), "Recorrido: Codex → Claude → Codex");
+  eq(p.cornerTrail(both(models)), "Recorrido: … → Claude sonnet-5-5");
+  eq(p.trailText(both([leg(claude, NOW - 60 * MIN, NOW - 40 * MIN, { sessionId: CL2 }), leg(claude, NOW - 39 * MIN, null)])), "Claude → Claude");
+  eq(p.trailText(both([leg(codex, NOW - 60 * MIN, NOW - 40 * MIN, { tool: { id: "x", label: " " } })], CX)), "Herramienta sin identificar");
+});
+
+// AC19: what the card of each session's island gets; test:card looks at how it is drawn
+await check("place.card", () => {
+  const h = (min) => p.hhmm(NOW - min * MIN);
+  const kid = worker();
+  const legs = [leg(codex, NOW - 60 * MIN, NOW - 31 * MIN, { partial: true }), leg(claude, NOW - 30 * MIN, null, { model: null })];
+  const all = [codex, claude, kid];
+  const t = opened(all, [place(all, CL, legs, { moreLegs: 4 })]).selectedTask();
+  const cx = { tool: "Codex", model: "gpt-6.2-sol", hours: `${h(60)} – ${h(31)}`, mark: null, partial: true };
+  const cl = { tool: "Claude", model: "sin dato", hours: `desde ${h(30)}`, mark: "ahora", partial: false };
+  eq(p.taskCard(t, "main", NOW).place, { legs: [cx, cl], moreLegs: 4, launched: null });
+  eq(p.taskCard(t, REL, NOW).place, { legs: [cl], moreLegs: 0, launched: null }, "the ones left out may not be of this session");
+  eq(p.taskCard(t, `@${CX2}/main`, NOW).place, { legs: [], moreLegs: 0, launched: "Lo lanzó L-software-engineer" });
+  for (const id of ["role:software-architect", `@${CL}/role:software-engineer`]) ok(!("place" in p.taskCard(t, id, NOW)), id);
+  // with nobody but an agent of its own, the middle one has no way to tell
+  const near = launchedBy(CX, "main", within(T, session(CX2, OTHER, NOW - 5 * MIN, working)));
+  ok(!("place" in p.taskCard(opened([codex, near], [place([codex, near], CX, legs.slice(0, 1))]).selectedTask(), "main", NOW)));
+});
+
+await check("place.no-legs", () => {
+  const t = opened([codex, claude], [place([codex, claude], CL)]).tasks().get(T);
+  eq([p.trailText(t), p.trailLine(t), p.trailRows(t, NOW)], ["sin dato", "Recorrido: sin dato", []]);
+  const w = p.taskWorld(t, NOW);
+  eq(island(w, REL).tokensText.split(" · ").at(-1), "ahora");
+  ok(!w.elapsedText.includes("ahora"));
+});
+
+await check("place.recovered", () => {
+  const gone = leg(codex, NOW - 90 * MIN, NOW - 70 * MIN, { sessionId: "codex:gone", partial: true });
+  const t = opened([claude], [place([claude], CL, [gone, leg(claude, NOW - 30 * MIN, null)])]).tasks().get(T);
+  eq(p.trailLine(t), "Recorrido: Codex → Claude");
+  eq(p.trailRows(t, NOW).map((r) => r.partial), [true, false]);
+  eq(p.taskWorld(t, NOW).islands.length, 2, "only the agents of the session that is here");
+  // a leg without its start says nothing about who worked inside it
+  const wide = leg(codex, NOW - 90 * MIN, NOW, { sessionId: "codex:gone", partial: true });
+  const inside = opened([claude], [place([claude], CL2, [wide, leg(claude, NOW - 30 * MIN, NOW - 20 * MIN)])]).tasks().get(T);
+  ok(!p.trailText(inside).includes("a la vez"));
+});
+
+await check("place.parallel", () => {
+  const store = opened([{ ...codex, ...working }, claude], [place([codex, claude], CX, [leg(codex, NOW - 60 * MIN, null), leg(claude, NOW - 30 * MIN, null)])]);
+  const t = store.selectedTask();
+  eq(p.trailLine(t), "Recorrido: Codex, con Claude a la vez");
+  eq(p.trailRows(t, NOW).map((r) => r.mark), ["ahora", "a la vez"]);
+  const w = world(store);
+  eq(island(w, REL).tokensText, "1k tokens\nopus-5-5 · a la vez");
+  ok(w.elapsedText.endsWith("· ahora"));
+  ok(!texts([w, p.trailRows(t, NOW), p.taskCard(t, REL, NOW)]).some((x) => /lanz/i.test(x)), "says that somebody launched it");
+  eq(p.launchedText(t, t.sessions[1]), null);
+  // the same once the other one ended
+  const over = opened([{ ...codex, ...working }, { ...claude, status: "idle" }], [place([codex, claude], CX, [leg(codex, NOW - 60 * MIN, null), leg(claude, NOW - 30 * MIN, NOW - 20 * MIN)])]);
+  eq(p.trailText(over.selectedTask()), "Codex, con Claude a la vez");
+  // a tool without state is never said to work
+  const mute = { ...claude, tool: { id: "x", label: "X", informs: [] } };
+  const quiet = opened([{ ...codex, ...working }, mute], [place([codex, mute], CX)]);
+  ok(!/a la vez/.test(island(world(quiet), REL).timeText + island(world(quiet), REL).tokensText));
+});
+
+// The core splits the leg of a session when its model changes mid-turn (place.rs `legs`), also while another one runs
+// along: that one was never handed the task.
+await check("place.parallel-model-change", () => {
+  const legs = [leg(codex, NOW - 60 * MIN, NOW - 10 * MIN), leg(claude, NOW - 30 * MIN, null), leg(codex, NOW - 10 * MIN, null, { model: "gpt-6.1-sol" })];
+  const t = opened([{ ...codex, ...working }, claude], [place([codex, claude], CX, legs)]).selectedTask();
+  eq(p.trailLine(t), "Recorrido: Codex gpt-6.2-sol → Codex gpt-6.1-sol, con Claude a la vez");
+  eq(p.trailRows(t, NOW).map((r) => r.mark), [null, "a la vez", "ahora"]);
+  eq(island(p.taskWorld(t, NOW), REL).tokensText.split(" · ").at(-1), "a la vez");
+});
+
+await check("place.model-change", () => {
+  const legs = (...own) => [leg(codex, NOW - 60 * MIN, NOW - own[0] * MIN), leg(claude, NOW - 30 * MIN, own[3] ?? null), leg(codex, NOW - own[1] * MIN, own[2] ?? null, { model: "gpt-6.1-sol" })];
+  const text = (list, holder = CX, change = {}) => p.trailText(opened([{ ...codex, ...working }, { ...claude, ...change }], [place([codex, claude], holder, list)]).selectedTask());
+  const along = "Codex gpt-6.2-sol → Codex gpt-6.1-sol, con Claude a la vez", back = "Codex → Claude → Codex";
+  eq(text(legs(10, 9, null, NOW - 5 * MIN), CX, { status: "idle" }), along, "the other one ended");
+  eq(text(legs(20, 19, NOW - 2 * MIN, NOW - 5 * MIN), CX, { status: "idle" }), along, "both ended");
+  // three models: the one in the middle is not somebody else's
+  eq(text([leg(codex, NOW - 60 * MIN, NOW - 20 * MIN), leg(claude, NOW - 30 * MIN, null), leg(codex, NOW - 20 * MIN, NOW - 10 * MIN, { model: "gpt-6.1-sol" }), leg(codex, NOW - 10 * MIN, null, { model: "gpt-6-mini" })]),
+    "Codex gpt-6.2-sol → Codex gpt-6.1-sol → Codex gpt-6-mini, con Claude a la vez");
+  // the one that runs along is the one that changes
+  eq(text([leg(codex, NOW - 60 * MIN, null), leg(claude, NOW - 30 * MIN, NOW - 20 * MIN), leg(claude, NOW - 19 * MIN, null, { model: "claude-sonnet-5-5" })]), "Codex, con Claude a la vez");
+  // these were relays: it began while the first one was at rest, the same model cut by the core, or quiet for too long
+  eq(text(legs(31, 25)), back);
+  eq(text([leg(codex, NOW - 60 * MIN, NOW - 20 * MIN), leg(claude, NOW - 30 * MIN, NOW - 15 * MIN), leg(codex, NOW - 14 * MIN, null)]), back);
+  eq(text(legs(25, 14, null, NOW - 15 * MIN)), back);
+});
+
+// ---- what stays ----
+await check("place.stable", () => {
+  const legs = [leg(codex, NOW - 60 * MIN, NOW - 40 * MIN), leg(claude, NOW - 39 * MIN, NOW - 20 * MIN)];
+  const store = opened([codex, claude], [place([codex, claude], CL, legs)]);
+  const islands = layOut(world(store));
+  const was = spots(islands);
+  store.apply(delta({ placesUpserted: [place([codex, claude], CX, [...legs, leg(codex, NOW - 19 * MIN, null)])] }));
+  store.apply(delta({
+    agentsUpserted: [[CX, { ...codex.agents[0], model: "gpt-6.1-sol" }]],
+    placesUpserted: [place([codex, claude], CX, [...legs, leg(codex, NOW - 19 * MIN, NOW - 9 * MIN), leg(codex, NOW - 8 * MIN, null, { model: "gpt-6.1-sol" })])],
+  }));
+  eq(spots(layOut(world(store), islands)), was);
+  // an older session that comes back does not take the middle of the world on screen
+  const late = opened([claude], [place([claude], CL)]);
+  const alone = layOut(world(late));
+  const at = spots(alone);
+  late.apply(delta({ ...arrive(codex), placesUpserted: [place([codex, claude], CL)] }));
+  eq(late.selectedTask().center.id, CL);
+  const now = spots(layOut(world(late), alone));
+  for (const id of Object.keys(at)) eq(now[id], at[id], `${id} moved`);
+  late.load(snap([codex, claude], [place([codex, claude], CL)]));
+  eq(late.selectedTask().center.id, CL, "nor when the window comes back");
+  eq(opened([codex, claude], [place([codex, claude], CL)]).selectedTask().center.id, CX, "a world just opened starts at the first one");
+});
+
+await check("place.closed", () => {
+  const store = opened([codex, { ...claude }, lone], [place([codex, claude], CL)]);
+  store.select(T);
+  const copy = { ...claude, ...closed, lastActivityAt: NOW - 8 * MIN };
+  store.apply(delta({ ...arrive({ ...copy, agents: copy.agents.map((a) => (a.activity === "done" ? a : { ...a, activity: "sleeping" })) }) }));
+  eq(store.selectedTaskId, T);
+  const w = world(store);
+  eq([island(w, REL).mark, island(w, REL).statusText, island(w, REL).timeText, island(w, REL).tokensText], ["done", "Sesión cerrada", "22 m", `1k tokens\nopus-5-5 · ${p.hhmm(claude.startedAt)}`]);
+  eq(island(w, `@${CL}/role:software-architect`).statusText, "Terminó");
+  eq(island(w, `@${CL}/role:software-engineer`).statusText, "Sesión cerrada");
+  eq(p.taskWorld(store.selectedTask(), NOW + 60 * MIN).islands.find((i) => i.agentId === REL).timeText, island(w, REL).timeText, "its clock stopped");
+  eq(p.taskCard(store.selectedTask(), REL, NOW).statusText, "Sesión cerrada");
+  // it leaves the app and the other one goes on
+  store.apply(delta({ sessionsRemoved: [CL], placesUpserted: [place([codex], CX)] }));
+  eq([store.selectedTaskId, store.selected().id, world(store).islands.length], [T, CX, 1]);
+  store.apply(delta({ sessionsRemoved: [CX], placesRemoved: [T] }));
+  eq(store.selectedTaskId, CL2, "nothing is left: another task");
+  store.apply(delta({ sessionsRemoved: [CL2], placesRemoved: [CL2] }));
+  eq([store.selectedTaskId, store.selected(), store.tasks().size], [null, null, 0]);
+});
+
+await check("place.swap", () => {
+  const next = within(T2, session(CX2, CODEX, NOW - MIN, working));
+  const p2 = place([next], CX2, [], { id: T2, name: "nueva" });
+  const store = opened([codex, claude, lone], [place([codex, claude], CL), place([lone], CL2, [], { id: CL2, name: null, project: null })]);
+  store.select(CL2);
+  store.apply(delta({ sessionsRemoved: [CX, CL], placesRemoved: [T], ...arrive(next), placesUpserted: [p2] }));
+  eq([...store.tasks().keys()].sort(), [CL2, T2].sort());
+  eq(arrows(store), [T2]);
+  eq(store.selectedTaskId, CL2);
+  // the task on screen goes and its session shows up in another one: the screen goes with it
+  const moved = opened([lone, codex], [place([codex], CX), place([lone], CL2, [], { id: CL2, name: null })]);
+  moved.select(CL2);
+  moved.apply(delta({ sessionsUpserted: [{ ...launchedBy(CX, "main", within(T, lone)), agents: [] }], placesRemoved: [CL2], placesUpserted: [place([codex, lone], CX)] }));
+  eq([moved.selectedTaskId, moved.tasks().size, arrows(moved)], [T, 1, []]);
+  // the same id leaves and comes in one delta
+  moved.apply(delta({ sessionsRemoved: [CL2], placesRemoved: [T], placesUpserted: [place([codex], CX)] }));
+  eq([moved.selectedTaskId, moved.selectedTask().sessions.length], [T, 1]);
+});
+
+// ---- launched by Orca ----
+await check("place.launched", () => {
+  const kid = worker();
+  const store = opened([codex, claude, kid], [place([codex, claude, kid], CL, [leg(codex, NOW - 60 * MIN, NOW - 31 * MIN), leg(claude, NOW - 30 * MIN, null)])]);
+  eq([store.tasks().size, arrows(store)], [1, []]);
+  eq(p.taskBar(store.tasks().values(), T, NOW).paused, []);
+  const t = store.selectedTask();
+  const w = world(store);
+  const id = `@${CX2}/main`;
+  const i = island(w, id);
+  eq([i.name, i.team, i.parentId, i.timeText], ["Otra", "general", `@${CL}/role:software-engineer`, "5 m"]);
+  eq(island(w, `@${CX2}/role:software-test-engineer`).parentId, id, "its own agents hang from it");
+  eq(p.launchedText(t, kid), "Lo lanzó L-software-engineer");
+  eq(p.trailText(t), "Codex → Claude");
+  // its launcher is gone, or it is Main
+  for (const by of ["nadie", "main"]) {
+    const s = worker({}, by);
+    const u = opened([codex, claude, s], [place([codex, claude, s], CL)]).selectedTask();
+    eq(island(p.taskWorld(u, NOW), id).parentId, REL, by);
+    eq(p.launchedText(u, s), by === "main" ? "Lo lanzó Main" : "Lo lanzó un agente que ya no está");
+  }
+  // launched by the session in the middle
+  const near = launchedBy(CX, "nadie", within(T, session(CX2, OTHER, NOW - 5 * MIN, working)));
+  eq(island(world(opened([codex, near], [place([codex, near], CX)])), id).parentId, "main");
+  // it never has the task, whatever the place says
+  eq(opened([codex, near], [place([codex, near], CX2)]).selected().id, CX);
+  // alone with who launched it, nothing says «ahora» nor shows a trail
+  const pair = opened([codex, near], [place([codex, near], CX, [leg(codex, NOW - 60 * MIN, null)])]).selectedTask();
+  eq(p.trailLine(pair), null);
+  ok(!texts(p.taskWorld(pair, NOW)).some((x) => /ahora|a la vez/.test(x)));
+  // bad data: a circle, a launcher that is not here. Nobody is lost and nothing hangs
+  const loop = [launchedBy(CL, "main", codex), launchedBy(CX, "main", claude)];
+  const orphan = launchedBy("otra", "main", within(T, session(CX2, CODEX, NOW, working)));
+  for (const list of [loop, [codex, orphan], [orphan]]) {
+    const x = opened(list, [place(list, list[0].id)]);
+    const wx = world(x);
+    const ids = new Set(["main", ...wx.islands.map((j) => j.agentId)]);
+    ok(wx.islands.every((j) => ids.has(j.parentId)), "an island hangs from nothing");
+    eq(x.selectedTask().sessions.length, list.length);
+  }
+});
+
+// ---- permissions: the answer goes to the session that asked ----
+const asks = (s, since, tool) => ({ ...s, status: "waiting", wait: { reason: "permission", since }, waitDetail: { kind: "tool", tool, command: null, target: null, truncated: false } });
+const hold = (sessionId, holdId, createdAt) => ({ sessionId, holdId, agentId: null, agentType: null, toolName: "Bash", toolInput: { command: "ls" }, createdAt, deadline: Date.now() + MIN, sending: false });
+/** The dialog as main.ts makes it, with a click on one of its buttons; gives back what the command got. */
+async function answer(store, permHolds, button, keep = null) {
+  const control = new p.ControlUi(() => {});
+  control.status = { state: "on", activatedAt: 0, appStartedAt: 0, holds: [], readOnly: [], permHolds, permReadOnly: [], rev: 1 };
+  const panel = new p.Panel(new Node0("div"), store, { onGoClaude: () => {} }, control);
+  const waiting = p.waitOf(store.selectedTask(), panel.cards(), keep);
+  const dialog = p.taskDialog(store.selectedTask(), waiting, control, NOW);
+  const host = new Node0("div");
+  panel.renderChoices(host, dialog.sessionId);
+  sent.length = 0;
+  [...host.all()].find((n) => n.dataset.fid?.startsWith(`perm-${button}:`)).click();
+  await new Promise((r) => setTimeout(r, 0));
+  return { speaker: dialog.speaker, args: sent[0] };
+}
+
+await check("place.perms", async () => {
+  // two that answer from the app; the one that does not have the task asks too
+  const first = { ...codex, tool: { ...CLAUDE, label: "Uno" } };
+  const t0 = Date.now() - 10 * MIN;
+  for (const [a, b] of [[1, 2], [2, 1]]) {
+    const pair = [asks(first, t0 + a, "Bash"), asks(claude, t0 + b, "Bash")];
+    const holds = [hold(CL, "perm-cl", t0 + b), hold(CX, "perm-cx", t0 + a)];
+    for (const holder of [CX, CL]) for (const button of ["approve", "reject"]) {
+      const store = opened(pair, [place(pair, holder)]);
+      const got = await answer(store, holds, button);
+      const [who, tool, id] = a < b ? [CX, "Uno", "perm-cx"] : [CL, "Claude", "perm-cl"];
+      const name = `${tool} · ${who === holder ? "ahora" : "a la vez"}`;
+      eq(got, { speaker: name, args: ["control_decide", { sessionId: who, holdId: id, allow: button === "approve" }] });
+      // solved: now the other one
+      store.apply(delta({ sessionsUpserted: [{ ...pair.find((s) => s.id === who), ...working, wait: null, waitDetail: null, agents: [] }] }));
+      const rest = holds.filter((h) => h.sessionId !== who);
+      eq((await answer(store, rest, button)).args[1].sessionId, rest[0].sessionId);
+    }
+  }
+  // a launched one asks: in the task of who launched it, and the answer is for it
+  const kid = asks(worker(), t0, "Bash");
+  const store = opened([codex, claude, kid], [place([codex, claude, kid], CL)]);
+  const got = await answer(store, [hold(CX2, "perm-kid", t0)], "approve");
+  eq(got, { speaker: "Otra · lo lanzó L-software-engineer", args: ["control_decide", { sessionId: CX2, holdId: "perm-kid", allow: true }] });
+});
+
+// ---- what is asked is read as it is, and no text of a request leaves the dialog ----
+await check("place.safe-texts", async () => {
+  // characters that draw nothing or turn the text around are spelled out, in the command and in its description
+  for (const c of ["\u061c", "\u200b", "\u2028", "\u2029", "\u202e", "\u2066", "\ufeff", "\u{e0000}", "\u{e0041}", "\u{e01ef}", "\u{e0fff}",
+    ...[0, 8, 0x0b, 0x0d, 0x7f, 0x9f, 0xad, 0x34f, 0x115f, 0x1160, 0x17b4, 0x17b5, 0x180b, 0x180e, 0x180f, 0x2064, 0x2065, 0x206a, 0x206f, 0x2800, 0x3164, 0xfe00, 0xfe0f, 0xffa0, 0xfff9, 0xfffb].map((n) => String.fromCodePoint(n))]) {
+    const code = c.codePointAt(0).toString(16).toUpperCase().padStart(4, "0");
+    eq(p.visible(`a${c}b`), { text: `a⟨U+${code}⟩b`, hidden: 1 }, code);
+    ok(!p.permSummary({ ...hold(CL, "h", 1), toolInput: { command: `ls${c}` } }).complete, code);
+    const parts = p.permDetail({ ...hold(CL, "h", 1), toolInput: { command: "ls", description: `ver${c}` } }, CL).map((n) => n.text);
+    ok(parts.includes(`ver⟨U+${code}⟩`) && parts.some((x) => x.startsWith("Hay 1 carácter invisible")), parts.join("|"));
+  }
+  eq(p.visible("día\tñandú 日本 👍\n"), { text: "día\tñandú 日本 👍\n", hidden: 0 });
+  // the note names the session as the rest of the screen: its title can be the text of a request
+  const control = new p.ControlUi(() => {});
+  const notes = [];
+  control.onNote = (text) => notes.push(text);
+  await control.decide(claude, hold(CL, "n1", 1), true);
+  await control.decide(claude, hold(CL, "n2", 1), false);
+  await control.send(claude, { toolUseId: "q", sessionId: CL, questions: [{ options: [{ label: "Sí" }] }] }, [[0]]);
+  eq([notes.length, notes.every((x) => x.includes(" en relevo.")), notes.some((x) => x.includes("PRIV"))], [3, true, false], notes.join("|"));
+  // the sentence names the tool of the permission that gets the answer, not the one the core tells of
+  control.status = { state: "on", activatedAt: 0, appStartedAt: 0, holds: [], readOnly: [], permHolds: [{ ...hold(CL, "h", 1), toolName: "Write" }], permReadOnly: [], rev: 1 };
+  const text = p.waitDialog(asks(claude, NOW, "Bash"), control).text;
+  ok(text.includes("Write") && !text.includes("Bash"), text);
+  control.status.permHolds = [];
+  ok(p.waitDialog(asks(claude, NOW, "Bash"), control).text.includes("Bash"));
+});
+
+await check("place.wait-order", () => {
+  const a = asks(codex, 200, "Bash"), b = asks(claude, 100, "Bash"), c = asks(lone, 50, "Bash");
+  const store = opened([{ ...a, tool: OTHER }, b, c], [place([a, b], CL)]);
+  store.select(T);
+  const waits = store.waitingForUser();
+  eq(waits.map((s) => s.id), [CL2, CL, CX]);
+  const t = store.selectedTask();
+  eq(p.waitOf(t, waits, null).id, CL, "the oldest one of this task, never of another");
+  eq(p.waitOf(t, waits, p.askedBy(a)).id, CX, "the one on screen stays under the pointer");
+  eq(p.waitOf(t, waits, p.askedBy({ ...a, wait: { reason: "permission", since: 1 } })).id, CL, "the one on screen was solved");
+  eq(p.waitOf(t, waits, p.askedBy(c)).id, CL, "one of another task is not kept");
+  eq(p.waitOf(t, [c], null), undefined);
+  eq(p.waitOf(null, waits, null), undefined);
+  // the hook dates a permission and then the core does it again: the same one stays, though an older one is there
+  const control = new p.ControlUi(() => {});
+  control.status = { state: "on", activatedAt: 0, appStartedAt: 0, holds: [], readOnly: [], permHolds: [hold(CX, "h1", 90)], permReadOnly: [], rev: 1 };
+  const held = opened([codex, b], [place([codex, b], CL)]);
+  const panel = new p.Panel(new Node0("div"), held, { onGoClaude: () => {} }, control);
+  const shown = (keep) => p.waitOf(held.selectedTask(), panel.cards(), keep, (s) => panel.asked(s));
+  eq([shown(null).id, shown(null).wait.since], [CX, 90]);
+  const keep = panel.asked(shown(null)); // on screen, or just chosen from a notice
+  held.apply(delta({ sessionsUpserted: [{ ...codex, ...asks(codex, 500, "Bash"), tool: { ...CLAUDE, label: "Uno" }, agents: [] }] }));
+  eq([shown(null).id, shown(keep).id, shown(keep).wait.since], [CL, CX, 500], "the dialog went to another session with its request alive");
+  // solved, with another one of that session behind it: now the oldest
+  control.status.permHolds = [hold(CX, "h2", 95)];
+  eq(shown(keep).id, CL);
+  // the same words for one without a hold: by its tool use, else by its hour
+  const by = (o) => ({ sessionId: CX, holdId: null, toolUseId: null, since: 5, ...o });
+  for (const [x, y, one] of [
+    [{ toolUseId: "t", since: 1 }, { toolUseId: "t" }, true], [{ toolUseId: "t" }, { toolUseId: "u" }, false], [{}, {}, true], [{}, { since: 6 }, false],
+    [{}, { holdId: "h" }, true], [{ holdId: "h", toolUseId: "t" }, { holdId: "h", toolUseId: "u", since: 9 }, true], [{}, { sessionId: CL }, false],
+  ]) eq(p.sameAsked(by(x), by(y)), one, JSON.stringify([x, y]));
+  // a closed one asks for nothing
+  eq(opened([{ ...b, ...closed }], [place([b], CL)]).waitingForUser(), []);
+});
+
+await check("place.answerable-first", () => {
+  // one that can only be read never covers one that can be answered; permissions and questions count the same
+  const since = Date.now() - 5 * MIN;
+  const first = { ...codex, tool: { ...CLAUDE, label: "Uno" } };
+  const questions = [{ header: null, question: "¿Cuál?", multiSelect: false, options: [{ label: "A" }] }];
+  const wants = (s, kind, at) => kind === "perm" ? asks(s, since + at, "Bash")
+    : { ...s, status: "waiting", wait: { reason: "question", since: since + at }, waitToolUseId: `q-${s.id}`, waitDetail: { kind: "questions", questions } };
+  for (const [ka, kb] of [["perm", "perm"], ["perm", "question"], ["question", "perm"], ["question", "question"]]) {
+    const name = `${ka} y ${kb}`;
+    const a = wants(first, ka, 1), b = wants(claude, kb, 2), kinds = { [CX]: ka, [CL]: kb };
+    const store = opened([a, b], [place([a, b], CX)]);
+    const control = new p.ControlUi(() => {});
+    const panel = new p.Panel(new Node0("div"), store, { onGoClaude: () => {} }, control);
+    /** `held` can be answered; `released` went to Claude; the others never came through the hook. */
+    const set = (held, released = []) => {
+      const of = (ids, kind) => ids.filter((id) => kinds[id] === kind);
+      control.status = {
+        state: "on", activatedAt: 0, appStartedAt: 0, rev: 1,
+        holds: of(held, "question").map((id) => ({ toolUseId: `q-${id}`, sessionId: id, questions, createdAt: since, deadline: Date.now() + MIN, sending: false })),
+        readOnly: of(released, "question").map((id) => ({ toolUseId: `q-${id}`, reason: "released", at: Date.now() })),
+        permHolds: of(held, "perm").map((id) => hold(id, `h-${id}`, since)),
+        permReadOnly: of(released, "perm").map((id) => ({ sessionId: id, reason: "timeout", at: Date.now() })),
+      };
+    };
+    const shown = (keep = null) => p.waitOf(store.selectedTask(), panel.cards(), keep, (s) => panel.asked(s), (s) => panel.answers(s));
+    set([CL]);
+    eq(shown().id, CL, `${name}: the oldest one can only be read`);
+    set([CX, CL]);
+    eq(shown().id, CX, `${name}: the oldest of two`);
+    const onA = panel.asked(shown()), onB = panel.asked(store.sessions.get(CL));
+    eq(shown(onB).id, CL, `${name}: the one on screen stays while it can be answered`);
+    set([CL], [CX]);
+    eq(shown(onA).id, CL, `${name}: the one on screen went to Claude or ran out`);
+    ok(panel.requestKey(store.sessions.get(CX)) !== panel.requestKey(store.sessions.get(CL)), "the guard has to see it change");
+    set([], [CX, CL]);
+    eq([shown().id, shown(onB).id], [CX, CL], `${name}: none can be answered, as before`);
+    // the tool does not take answers from here, whatever the hook holds
+    const mute = opened([{ ...a, tool: OTHER }, b], [place([a, b], CX)]);
+    set([CX, CL]);
+    const other = new p.Panel(new Node0("div"), mute, { onGoClaude: () => {} }, control);
+    eq(p.waitOf(mute.selectedTask(), other.cards(), null, (s) => other.asked(s), (s) => other.answers(s)).id, CL, `${name}: OTHER`);
+  }
+});
+
+await check("place.perm-news", () => {
+  // two permissions held in one wait are two lines of the history, also with a moment without a hold between them
+  const seen = [], feed = new p.StoryFeed(async () => null), s = asks(claude, 100, "Bash");
+  const told = [null, "h1", null, "h2", null, "h1"].map((holdId, i) => {
+    const asked = p.askedBy({ ...s, wait: { ...s.wait, since: i < 2 ? 100 : 105 } }, holdId);
+    if (i === 2) p.isNews(seen, { ...asked, holdId: "h1" }); // the core dates it again while it is held
+    const news = p.isNews(seen, asked);
+    if (news) feed.addLocal(CL, feed.permissionLine(s, p.waitDialog(s, new p.ControlUi(() => {})), holdId));
+    return news;
+  });
+  eq([told, feed.lines(s, NOW).length], [[true, false, false, true, false, false], 2]);
+});
+
+await check("place.dismiss", async () => {
+  sent.length = 0;
+  await p.dismissTask(T);
+  eq(sent, [["dismiss_task", { placeId: T }]]);
+  const store = opened([codex, claude, lone], [place([codex, claude], CL)]);
+  eq([store.tasks().get(T).known, store.tasks().get(CL2).known], [true, false], "a made up place is not a task of the core");
+});
+
+await check("place.dialog", () => {
+  const control = new p.ControlUi(() => {});
+  const by = (agentId) => { control.status = { state: "on", activatedAt: 0, appStartedAt: 0, holds: [], readOnly: [], permHolds: [{ ...hold(CL, "h", 1), agentId }], permReadOnly: [], rev: 1 }; };
+  const a = asks(claude, NOW, "Bash");
+  const shared = opened([codex, a], [place([codex, a], CX)]).selectedTask();
+  const alone = opened([{ ...a, placeId: CL }]).selectedTask();
+  const who = (t) => { const d = p.taskDialog(t, a, control, NOW); return [d.sessionId, d.speaker, d.speakerAgentId]; };
+  by(null);
+  eq([who(shared), who(alone)], [[CL, "Claude · a la vez", `${CL}/main`], [CL, "Claude", `${CL}/main`]]);
+  by("b1"); // two sessions may have an Engineer each
+  eq([who(shared), who(alone)], [[CL, "Claude · a la vez · L-software-engineer", `${CL}/b1`], [CL, "L-software-engineer", `${CL}/b1`]]);
+  by("nadie");
+  eq(who(shared)[1], "Claude · a la vez", "one that is not here: the tool speaks");
+  eq(p.taskDialog(shared, claude, control, NOW), null, "it asks for nothing");
+  // two of the same tool: which one asks, with nothing that an AI wrote
+  const titled = agent("b1", role("general-purpose", "general"), { description: "Codex · ahora", activity: "writing" });
+  const first = asks({ ...claude, agents: [claude.agents[0], titled] }, NOW, "Bash");
+  const second = asks(within(T, session(CL2, CLAUDE, NOW - 20 * MIN, working)), NOW, "Bash");
+  const third = { ...second, id: "s3" };
+  const names = (list, t) => list.map((s) => p.taskDialog(t, s, control, NOW).speaker);
+  const pairs = (list, places) => names(list, opened(list, places).selectedTask());
+  control.status.permHolds = [];
+  eq(pairs([first, second], [place([first, second], CL)]), ["Claude · ahora", "Claude · a la vez"]);
+  const kid = launchedBy(CL, "main", second), kid2 = launchedBy(CL, "main", third), sub = launchedBy(CL, "b1", second);
+  eq(pairs([first, kid], [place([first, kid], CL)]), ["Claude · ahora", "Claude · lo lanzó Main"]);
+  eq(pairs([first, sub], [place([first, sub], CL)])[1], "Claude · lo lanzó L-general-purpose", "the role of who launched it, not its title");
+  const h = p.hhmm(second.startedAt);
+  eq(pairs([first, kid, kid2], [place([first, kid, kid2], CL)]).slice(1), [`Claude · lo lanzó Main, ${h} (1)`, `Claude · lo lanzó Main, ${h} (2)`]);
+  const late = { ...kid2, startedAt: NOW - 5 * MIN };
+  eq(pairs([first, kid, late], [place([first, kid, late], CL)])[2], `Claude · lo lanzó Main, ${p.hhmm(late.startedAt)}`);
+  // the title of an agent goes after who asks, and none of these says the title of the session
+  by("b1");
+  eq(pairs([first, second], [place([first, second], CL)])[0], "Claude · ahora · Codex · ahora");
+  ok(!pairs([first, kid, kid2], [place([first, kid, kid2], CL)]).some((x) => x.includes("PRIV")));
+  // a session that came without its Main speaks with the name of its tool
+  by(null);
+  eq(p.taskDialog(alone, { ...a, agents: [] }, control, NOW).speaker, "Claude");
+  eq(p.taskDialog(alone, { ...a, agents: [], tool: undefined }, control, NOW).speaker, "Herramienta sin identificar");
+});
+
+await check("place.request", () => {
+  const control = new p.ControlUi(() => {});
+  const panel = new p.Panel(new Node0("div"), opened([codex], []), { onGoClaude: () => {} }, control);
+  const set = (...permHolds) => { control.status = { state: "on", activatedAt: 0, appStartedAt: 0, holds: [], readOnly: [], permHolds, permReadOnly: [], rev: 1 }; };
+  const at = (since) => panel.requestKey(asks(claude, since, "Bash"));
+  set(hold(CL, "h1", 1), hold(CL, "h2", 2));
+  const first = at(5);
+  eq(at(9), first, "the core dates the same permission later than the hook");
+  set(hold(CL, "h2", 2));
+  ok(at(5) !== first, "the next permission of the same session");
+  set();
+  ok(at(5) !== at(9), "another wait");
+  ok(panel.requestKey(asks(codex, 5, "Bash")) !== at(5), "another session");
+});
+
+// ---- an agent does not pass for the tool of another session ----
+await check("place.names", () => {
+  const posing = (description) => ({ ...claude, agents: [claude.agents[0], agent("g1", role("general-purpose", "general"), { description, activity: "writing" })] });
+  const name = (store, id = `@${CL}/role:general-purpose`) => island(world(store), id)?.name;
+  const near = (s, ...others) => opened([codex, s, ...others], [place([codex, s], CX)]);
+  eq(name(near(posing("Medir el arranque"))), "Medir el arranque");
+  for (const title of ["Codex", " codex. ", "CÓDEX".normalize("NFC").replace("Ó", "O")]) eq(name(near(posing(title))), "L-general-purpose", title);
+  // whatever the tool is called, and also when it is of another task
+  const s = posing("Otra");
+  eq(name(near(s)), "Otra", "no session of it is here");
+  const elsewhere = near(s, { ...lone, tool: OTHER });
+  elsewhere.select(T);
+  eq(name(elsewhere), "L-general-purpose");
+  const t = elsewhere.selectedTask();
+  eq(p.taskCard(t, `@${CL}/role:general-purpose`, NOW).title, "L-general-purpose");
+  const control = new p.ControlUi(() => {});
+  control.status = { state: "on", activatedAt: 0, appStartedAt: 0, holds: [], readOnly: [], permHolds: [{ ...hold(CL, "h", 1), agentId: "g1" }], permReadOnly: [], rev: 1 };
+  eq(p.taskDialog(t, asks(s, 1, "Bash"), control, NOW).speaker, "Claude · a la vez · L-general-purpose");
+});
+
+// ---- who has the task ----
+await check("place.relay-watch", () => {
+  const w = new p.RelayWatch();
+  const at = (holder, o = {}) => opened([codex, { ...claude, ...o }], [place([codex, claude], holder)]).selectedTask();
+  eq(w.next(at(CX)), null, "what was there is not news");
+  eq(w.next(at(CL)).text, "Ahora sigue Claude.");
+  eq(w.next(at(CL)), null, "once");
+  // it came on screen with one session, and the first delta is the relay
+  const other = opened([lone]).selectedTask();
+  w.see(other);
+  w.see(at(CX));
+  const relay = w.next(at(CL));
+  eq([relay.from.id, relay.text], [CX, "Ahora sigue Claude."]);
+  // the new one is not at it yet: it is said when it is
+  w.see(at(CX));
+  eq(w.next(at(CL, { status: "idle" })), null);
+  eq(w.next(at(CL)).text, "Ahora sigue Claude.");
+  eq([w.next(null), w.next(at(CL))], [null, null]);
+});
+
+// ---- an hour of another day ----
+await check("place.days", () => {
+  const day = 24 * 60 * MIN;
+  const noon = new Date(2026, 11, 23, 12, 0).getTime();
+  eq([p.when(noon, noon + MIN), p.when(noon - day, noon), p.when(NaN, noon)], ["12:00", "22/12 12:00", "-"]);
+  const legs = [leg(codex, noon - 2 * day, noon - 2 * day + 13 * MIN), leg(codex, noon - day, noon - MIN), leg(claude, noon - MIN, null), leg(claude, noon - day, null)];
+  const t = opened([codex, claude], [place([codex, claude], CL, legs)]).selectedTask();
+  eq(p.trailRows(t, noon).map((r) => r.hours), ["21/12 12:00 – 12:13", "22/12 12:00 – 23/12 11:59", "desde 11:59", "desde 22/12 12:00"]);
+  eq(p.taskCard(t, "main", noon).place.legs[0].hours, "21/12 12:00 – 12:13");
+  const gone = opened([codex, { ...claude, startedAt: noon - day, status: "closed" }], [place([codex, claude], CX)]).selectedTask();
+  ok(island(p.taskWorld(gone, noon), REL).tokensText.endsWith(" · 22/12 12:00"), "the sign of a session of yesterday");
+  const old = opened([{ ...lone, agents: [agent("main"), agent("a", role("Explore", "general"), { startedAt: noon - day })] }]).selectedTask();
+  ok(p.taskCard(old, "role:Explore", noon).agents[0].head.startsWith("22/12 12:00 · "));
+  ok(p.taskCard(old, "role:Explore", noon - day + MIN).agents[0].head.startsWith("12:00 · "));
+});
+
+// test:card tries it with the pointer and the keys
+await check("place.guard", () => {
+  const { GUARD_MS, GONE_MS } = p;
+  let now = 0, paints = [];
+  const paint = () => { for (const then of paints.splice(0)) then(); };
+  const fresh = () => { paints = []; return new p.ClickGuard((then) => paints.push(then), () => now); };
+  const show = (g, key, at) => { now = at; g.show(key); };
+  let g = fresh();
+  show(g, null, 0);
+  show(g, "a", 10);
+  ok(!g.blocks(10), "the first one takes nobody's place");
+  show(g, "a", 5000);
+  ok(!g.blocks(5000), "the same one drawn again");
+  show(g, "b", 6000);
+  ok(g.blocks(9000), "not painted yet: nobody read it");
+  now = 9000;
+  paint();
+  ok(g.blocks(9000 + GUARD_MS - 1) && !g.blocks(9000 + GUARD_MS), "it counts from the paint");
+  // it left, and the next one came in another delta
+  show(g, null, 10_000);
+  show(g, "c", 10_000 + GONE_MS - 1);
+  ok(g.blocks(1e9));
+  paint();
+  show(g, null, 20_000);
+  show(g, "d", 20_000 + GONE_MS);
+  ok(!g.blocks(20_000 + GONE_MS), "long after, nobody was about to click");
+  // the screen changed by itself: what it asks next replaces what was under the pointer
+  show(g, null, 40_000);
+  now = 50_000;
+  g.screenChanged();
+  show(g, "g", 50_000 + GONE_MS + 1); // drawing it took longer than the wait
+  ok(g.blocks(1e9), "the first one of a world that opened by itself");
+  paint();
+  ok(!g.blocks(50_000 + GONE_MS + 1 + GUARD_MS));
+  show(g, null, 60_000);
+  g.screenChanged();
+  show(g, null, 65_000); // nobody asks there yet
+  show(g, "h", 65_000 + GONE_MS - 1);
+  ok(g.blocks(1e9), "just after it opened");
+  paint();
+  show(g, null, 66_000 + GONE_MS);
+  show(g, "i", 66_000 + 2 * GONE_MS);
+  ok(!g.blocks(66_000 + 2 * GONE_MS), "a change is used once");
+  // one after the other: the paint of the first does not count for the second
+  show(g, "e", 70_000);
+  const [first] = paints.splice(0);
+  show(g, "f", 70_010);
+  first();
+  ok(g.blocks(1e9), "the paint of one that is gone");
+  paint();
+  ok(!g.blocks(70_010 + GUARD_MS));
+
+  // the events, as the page gives them: a press, and the click it ends in, each with its own hour
+  class Element0 { constructor(inside = true) { this.inside = inside; } closest(sel) { return sel === "button" || this.inside ? this : null; } }
+  class Key0 { constructor(o) { Object.assign(this, { repeat: false, key: "" }, o); } }
+  Object.assign(globalThis, { Element: Element0, KeyboardEvent: Key0 });
+  const on = {};
+  const send = (type, at, o = {}) => {
+    let dropped = false;
+    const e = Object.assign(type === "keydown" ? new Key0(o) : { ...o }, { type, timeStamp: at, target: o.target ?? new Element0(), preventDefault() {}, stopImmediatePropagation() { dropped = true; } });
+    for (const fn of on[type] ?? []) fn(e);
+    return !dropped;
+  };
+  const start = () => {
+    for (const k of Object.keys(on)) delete on[k];
+    g = fresh();
+    g.watch({ addEventListener: (type, fn) => (on[type] ??= []).push(fn) }, ".x");
+    show(g, "old", 0);
+    show(g, "new", 10_000);
+  };
+  // pressed at 100 ms and let go at 750, by pointer and by key
+  for (const [type, o] of [["pointerdown", {}], ["keydown", { key: " " }]]) {
+    start();
+    paint();
+    send(type, 10_100, o);
+    const click = (at) => {
+      if (type === "keydown") send("keyup", at, o); // a space presses when it is let go
+      return send("click", at, { detail: type === "keydown" ? 0 : 1 });
+    };
+    ok(!click(10_750), `${type}: a press from before the limit`);
+    send(type, 10_800, o);
+    ok(click(10_850), `${type}: the next one is good`);
+  }
+  // the page was stuck 900 ms before it could paint: the press made meanwhile is heard later
+  start();
+  now = 10_900;
+  paint();
+  send("pointerdown", 10_300);
+  ok(!send("click", 10_350), "made before anything was painted");
+  send("pointerdown", 11_500);
+  ok(!send("click", 11_590), "700 ms after the change, but not of having it in sight");
+  send("pointerdown", 11_600);
+  ok(send("click", 11_650));
+  // a press from before the change, let go long after; a click without a press; one outside the dialog
+  start();
+  paint();
+  send("pointerdown", 9_990);
+  ok(!send("click", 60_000));
+  ok(send("click", 61_000));
+  start();
+  ok(!send("click", 10_001) && send("click", 10_002, { target: new Element0(false) }));
+  // a key held down repeats: none of those presses a button, and its hour is the one of the first
+  start();
+  paint();
+  send("keydown", 10_100, { key: "Enter" });
+  ok(!send("keydown", 10_900, { key: "Enter", repeat: true }));
+  ok(!send("click", 10_901, { detail: 0 }));
+
+  // each click against its own press, whatever else is pressed meanwhile; and one that ended in no click stops nobody
+  const down = (at, pointerId = 1) => send("pointerdown", at, { pointerId }), click = (at, pointerId = 1) => send("click", at, { detail: 1, pointerId });
+  const key = (type, at, k = " ") => send(type, at, { key: k }), byKey = (at) => send("click", at, { detail: 0 });
+  for (const [name, steps] of Object.entries({
+    "an Enter while the mouse is down": () => { down(10_100); key("keydown", 11_500, "Enter"); return [byKey(11_500), click(11_600)]; },
+    "the mouse while a space is down": () => { key("keydown", 10_100); down(11_500); const mouse = click(11_600); key("keyup", 11_700); return [mouse, byKey(11_700)]; },
+    "an Enter while a space is down": () => { key("keydown", 10_100); key("keydown", 11_500, "Enter"); const enter = byKey(11_500); key("keyup", 11_600, "Enter"); key("keyup", 11_700); return [enter, byKey(11_700)]; },
+    "two fingers": () => { down(10_100, 5); down(11_500, 6); return [click(11_600, 6), click(11_700, 5)]; },
+  })) {
+    start();
+    paint();
+    eq(steps(), [true, false], name);
+  }
+  for (const [name, stale] of Object.entries({
+    "let go outside": () => down(10_100),
+    "a space that pressed nothing": () => { key("keydown", 10_100); key("keyup", 10_200); },
+    "an Enter that pressed nothing": () => { key("keydown", 10_100, "Enter"); key("keyup", 10_200, "Enter"); },
+  })) {
+    for (const next of [() => { down(11_500); return click(11_600); }, () => { key("keydown", 11_500); key("keyup", 11_600); return byKey(11_600); }, () => { key("keydown", 11_500, "Enter"); return byKey(11_500); }, () => byKey(11_600)]) {
+      start();
+      paint();
+      stale();
+      ok(next(), `${name}: it stopped the next one, ${next}`);
+    }
+  }
+});
+
+// found by random clicks and keys in the browser: a key pressed while the mouse is down must not renew the press
+await check("place.guard-key-while-held", () => {
+  class Element0 { closest() { return this; } }
+  class Key0 { constructor(o) { Object.assign(this, { repeat: false, key: "" }, o); } }
+  Object.assign(globalThis, { Element: Element0, KeyboardEvent: Key0 });
+  let now = 0, paints = [];
+  const on = {}, g = new p.ClickGuard((then) => paints.push(then), () => now);
+  g.watch({ addEventListener: (type, fn) => (on[type] ??= []).push(fn) }, ".x");
+  const send = (type, at, o = {}) => {
+    let dropped = false;
+    const e = Object.assign(type === "keydown" ? new Key0(o) : { ...o }, { type, timeStamp: at, target: new Element0(), preventDefault() {}, stopImmediatePropagation() { dropped = true; } });
+    for (const fn of on[type] ?? []) fn(e);
+    return !dropped;
+  };
+  g.show("old");
+  now = 10_000;
+  g.show("new");
+  for (const then of paints.splice(0)) then();
+  send("pointerdown", 10_100); // nobody read it yet, and the button stays down
+  send("keydown", 11_500, { key: "Shift" });
+  ok(!send("click", 11_600), "the click of a press made 100 ms after the change went through");
+});
+
+await check("place.guard-any-order", () => {
+  // whatever came before, a request takes a press 700 ms after it was painted; and never sooner if it replaced another
+  const { GUARD_MS, GONE_MS } = p, KEYS = ["a", "b", "c", null], WAITS = [0, 5, 16, 300, GUARD_MS, GONE_MS - 1, GONE_MS, 5000];
+  const play = (steps) => {
+    let now = 0, frames = [], shown = null, goneAt = -Infinity, turn = 0, paintedAt = null, replaced = false, moved = false;
+    const g = new p.ClickGuard((then) => frames.push([2, then]), () => now);
+    steps.forEach((step, i) => {
+      const [op, x] = step;
+      if (op === "wait") now += x;
+      else if (op === "moved") {
+        moved = true; // another world: for the next one it is as if one had just left
+        g.screenChanged();
+      } else if (op === "frame") {
+        const due = frames.map(([left, then]) => [left - 1, then]);
+        frames = due.filter(([left]) => left > 0);
+        for (const [left, then] of due) if (left === 0) then();
+      } else if (x !== shown) {
+        if (moved) goneAt = now;
+        moved = false;
+        replaced = x !== null && (shown !== null || now - goneAt < GONE_MS);
+        if (x === null) goneAt = now;
+        [shown, paintedAt] = [x, null];
+        const mine = ++turn;
+        frames.push([2, () => { if (mine === turn) paintedAt = now; }]); // when it is in sight
+        g.show(x);
+      } else {
+        if (moved) goneAt = now;
+        moved = false;
+        g.show(x);
+      }
+      if (shown === null) return;
+      const said = `paso ${i}: ${JSON.stringify(steps.slice(0, i + 1))}`;
+      if (paintedAt !== null) ok(!g.blocks(paintedAt + GUARD_MS), `no se puede apretar: ${said}`);
+      if (replaced) ok(g.blocks(paintedAt === null ? 1e12 : paintedAt + GUARD_MS - 1), `se puede apretar antes de leerlo: ${said}`);
+    });
+  };
+  const FRAMES = [["frame"], ["frame"]];
+  play([["show", "h1"], ...FRAMES, ["show", "h2"], ["show", null], ...FRAMES, ["wait", GONE_MS + 1], ["show", "c"], ...FRAMES]);
+  let seed = 7;
+  const pick = (list) => list[(seed = (seed * 48271) % 2147483647) % list.length];
+  for (let n = 0; n < 5000; n++) {
+    play([...Array.from({ length: 14 }, () => pick([() => ["show", pick(KEYS)], () => ["wait", pick(WAITS)], () => ["frame"], () => ["moved"]])()), ...FRAMES]);
+  }
+});
+
+// ---- a core without tasks, or a session alone: as before ----
+await check("place.alone", () => {
+  const { placeId: _, ...bare } = lone;
+  const many = [
+    bare,
+    { ...bare, id: CL, startedAt: NOW - 9 * MIN, status: "waiting", wait: { reason: "finished", since: NOW - MIN } },
+    { ...bare, id: CX, tool: CODEX, displayName: "Con nombre", startedAt: NOW - 8 * MIN, agents: codex.agents },
+    { ...bare, id: CX2, tool: CODEX, startedAt: NOW - 7 * MIN, status: "closed" },
+    { ...bare, id: "s5", startedAt: NOW - 6 * MIN, stale: "quiet" },
+    { ...asks(bare, NOW - 2 * MIN, "Bash"), id: "s6", startedAt: NOW - 5 * MIN },
+  ];
+  const own = many.map((s) => ({ ...s, placeId: s.id }));
+  const ownPlaces = own.map((s) => place([s], s.id, [leg(s, s.startedAt, null)], { id: s.id, name: null }));
+  for (const [label, store] of [["old core", opened(many)], ["own places", opened(own, ownPlaces)], ["places missing", opened(many.map((s) => ({ ...s, placeId: T })), [])]]) {
+    eq(store.tasks().size, many.length, label);
+    for (const t of store.tasks().values()) {
+      const s = store.sessions.get(t.id);
+      eq(p.taskWorld(t, NOW), p.worldModel(s, NOW), label);
+      eq(p.trailLine(t), null, label);
+    }
+    const slot = (sessionId, title, elapsedText, o = {}) => ({ sessionId, title, working: true, waiting: false, elapsedText, selected: false, ...o });
+    const bar = p.taskBar(store.tasks().values(), CL2, NOW);
+    eq(bar.active, [slot(CL2, "otra", "10 m", { selected: true }), slot(CX, "Con nombre", "8 m"), slot("s6", "otra", "5 m", { working: false, waiting: true })], label);
+    eq([bar.visible, bar.paused.map((x) => [x.sessionId, x.title])], [true, [[CL, "otra"]]], label);
+    ok(/^Claude · en pausa hace 1 m · inicio \d\d:\d\d:\d\d$/.test(bar.paused[0].meta), bar.paused[0].meta); // a twin of the folder
+    eq(p.taskCard(store.selectedTask(), "main", NOW), p.islandCard(store.selected(), "main", NOW), label);
+    eq(p.taskInputs(store.tasks().values()), p.taskInputs(p.groupTasks(many).values()), label);
+    eq(store.selectedTaskId, "s6", label); // the one that waits for the user, also when the app opens
+    // a session that closes and leaves
+    store.select(CX);
+    store.apply(delta({ sessionsRemoved: [CX], placesRemoved: [CX] }));
+    eq(store.selectedTaskId, "s6", label);
+  }
+});
+
+// ---- the deltas in any order against a snapshot ----
+function random(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+await check("place.random", () => {
+  const ROLES = ["software-architect", "software-engineer", "Explore"];
+  let steps = 0;
+  for (let seed = 1; seed <= 150; seed++) {
+    const next = random(seed);
+    const any = (list) => list[Math.floor(next() * list.length)];
+    const mix = (list) => list.map((x) => [next(), x]).sort((a, b) => a[0] - b[0]).map(([, x]) => x);
+    /** A whole state of the core: up to 6 sessions in up to 3 places, each place with who has it. */
+    const state = () => {
+      const sessions = [CX, CX2, CL, CL2, "s5", "s6"].filter(() => next() < 0.7).map((id, i) => {
+        const tool = id.startsWith("codex:") ? CODEX : any([CLAUDE, OTHER]);
+        const s = session(id, tool, NOW - (60 - i) * MIN, any([working, closed, {}, { status: "waiting", wait: { reason: any(["finished", "permission", "question"]), since: NOW - i } }]),
+          mix(ROLES).slice(0, Math.floor(next() * 3)).map((r, k) => agent(`a${k}`, role(r), { activity: any(["done", "writing"]), activitySince: NOW - k * MIN })));
+        return within(any([T, T2, id]), s);
+      });
+      const places = [...new Set(sessions.map((s) => s.placeId))].map((id) => {
+        const list = sessions.filter((s) => s.placeId === id);
+        for (const s of list.slice(1)) if (next() < 0.3) s.launchedBy = { sessionId: list[0].id, agentId: any(["main", "a0", "nadie"]) };
+        const own = list.filter((s) => !s.launchedBy);
+        const legs = next() < 0.2 ? [] : own.map((s) => leg(s, s.startedAt, any([null, s.lastActivityAt])));
+        return place([...own, ...list.filter((s) => s.launchedBy)], any(own).id, legs, { id, name: id.startsWith("task:") ? "tarea" : null });
+      });
+      return { sessions, places };
+    };
+    let old = state();
+    const live = opened(old.sessions, old.places);
+    for (let step = 0; step < 8; step++, steps++) {
+      const now = state();
+      const has = (list, id) => list.some((x) => x.id === id);
+      const parts = mix([
+        ...mix(now.sessions).map((s) => ({
+          ...arrive({ ...s, agents: mix(s.agents) }),
+          agentsRemoved: (old.sessions.find((x) => x.id === s.id)?.agents ?? []).filter((a) => !has(s.agents, a.id)).map((a) => [s.id, a.id]),
+        })),
+        { sessionsRemoved: old.sessions.filter((s) => !has(now.sessions, s.id)).map((s) => s.id) },
+        { placesRemoved: old.places.filter((x) => !has(now.places, x.id)).map((x) => x.id) },
+        ...mix(now.places).map((x) => ({ placesUpserted: [x] })),
+      ]);
+      // half of the times in one delta, as the core sends them
+      const whole = parts.reduce((all, part) => { for (const k of Object.keys(part)) all[k] = [...(all[k] ?? []), ...part[k]]; return all; }, {});
+      const kept = live.selectedTaskId;
+      const inOne = next() < 0.5;
+      for (const part of inOne ? [whole] : parts) live.apply(delta(part));
+      const why = `seed ${seed}, step ${step}`;
+      if (inOne && has(now.places, kept)) eq(live.selectedTaskId, kept, `${why}: left its task`);
+      if (now.sessions.some((s) => s.status !== "closed")) ok(live.selectedTask(), `${why}: nothing on screen`);
+      const fresh = opened(now.sessions, now.places);
+      // the same middle on both sides: the world on screen may keep an older one
+      if (live.selectedTaskId) {
+        fresh.select(live.selectedTaskId);
+        fresh.middle = { taskId: live.selectedTaskId, sessionId: live.selectedTask().center.id };
+        fresh.grouped = null;
+        live.middle = { ...fresh.middle };
+        live.grouped = null;
+      }
+      const view = (store) => {
+        const tasks = [...store.tasks().values()].sort((a, b) => a.id.localeCompare(b.id));
+        for (const t of tasks) {
+          const w = p.taskWorld(t, NOW), ids = new Set(["main", ...w.islands.map((i) => i.agentId)]);
+          eq(ids.size, w.islands.length + 1, `${why}: an island twice`);
+          ok(w.islands.every((i) => ids.has(i.parentId)), `${why}: an island hangs from nothing`);
+        }
+        return {
+          tasks: tasks.map((t) => [t.id, t.known, t.holder.id, t.center.id, t.sessions.map((s) => s.id), [...t.launched].sort(), p.trailRows(t, NOW), p.trailText(t)]),
+          worlds: tasks.map((t) => p.taskWorld(t, NOW)),
+          edges: p.edgeModel(p.taskInputs(tasks), live.selectedTaskId),
+          bar: p.taskBar(tasks, live.selectedTaskId, NOW),
+          waits: p.waitOf(live.selectedTaskId ? store.tasks().get(live.selectedTaskId) : null, store.waitingForUser(), null)?.id,
+        };
+      };
+      eq(view(live), view(fresh), why);
+      old = now;
+    }
+  }
+  return `${steps} pasos`;
+});
+
+// ---- the bridges, with the real layout ----
+const CATALOGUE = [
+  ...["architect", "engineer", "test-engineer", "code-reviewer", "debugger", "security-reviewer"].map((k) => role(`software-${k}`)),
+  ...["Explore", "general-purpose", "Plan", "otro:tester"].map((k) => role(k, "general")), role("product-discovery", "product"), role("content-scout", "content"),
+];
+/** With the team whose hub the sessions of a task share (`RELAY_TEAM`). */
+const WITH_GAME = [...CATALOGUE, role("game-designer", "game"), role("game-programmer", "game")];
+/** Sessions of `size` agents with different roles, taken at random. */
+function crowd(count, size, seed, catalogue = CATALOGUE) {
+  const next = random(seed);
+  return [CX, CL, CX2].slice(0, count).map((id, i) => {
+    const roles = catalogue.map((r) => [next(), r]).sort((a, b) => a[0] - b[0]).slice(0, size);
+    const start = NOW - (90 - i * 30) * MIN;
+    return within(T, session(id, i % 2 ? CLAUDE : CODEX, start, {}, roles.map(([, r], k) => agent(`a${k}`, r, { startedAt: start + (k + 1) * MIN }))));
+  });
+}
+const SEEDS = 20;
+await check("place.layout", () => {
+  for (const roles of [CATALOGUE, WITH_GAME]) for (const [count, size] of [[2, 3], [2, 5], [2, 8], [3, 3], [3, 5]]) for (let seed = 1; seed <= SEEDS; seed++) {
+    const list = crowd(count, size, seed, roles);
+    const cross = crossings(layOut(world(opened(list, [place(list, list.at(-1).id)]))));
+    eq(cross, [], `${count} sesiones de ${size}, semilla ${seed}`);
+  }
+  return `${SEEDS} mezclas de roles por tamaño`;
+});
+
+// The same places while they fill, agent by agent: what is placed does not move, so the last ones take what is left.
+await check("place.layout-grown", () => {
+  let tight = 0;
+  for (const roles of [CATALOGUE, WITH_GAME]) for (const [count, size] of [[2, 5], [3, 5], [2, 8]]) for (let seed = 1; seed <= SEEDS; seed++) {
+    const list = crowd(count, size, seed, roles);
+    const store = opened([{ ...list[0], agents: list[0].agents.slice(0, 1) }], [place([list[0]], CX)]);
+    const islands = new Map();
+    for (let i = 0; i < count; i++) for (let k = 0; k <= size; k++) {
+      store.apply(delta({ ...arrive({ ...list[i], agents: list[i].agents.slice(0, k + 1) }), placesUpserted: [place(list.slice(0, i + 1), list[i].id)] }));
+      const was = spots(islands);
+      const now = spots(layOut(world(store), islands));
+      for (const id of Object.keys(was)) eq(now[id], was[id], `${id} moved`);
+    }
+    const cross = crossings(islands);
+    // agents of that team take room on the hub of the sessions: a few bridges may cross until the task is opened again
+    if (roles === CATALOGUE) eq(cross, [], `${count} sesiones de ${size}, semilla ${seed}`);
+    else ok(cross.length <= 3, `${count} sesiones de ${size}, semilla ${seed}: ${cross.join("; ")}`);
+    tight += Number(cross.length > 0);
+  }
+  return `con roles de game, ${tight} de ${3 * SEEDS} mezclas con algún cruce; sin ellos, ninguna`;
+});
+
+await check("place.privacy", () => {
+  const list = [codex, claude, worker()];
+  const store = opened([...list, lone], [place(list, CL, [leg(codex, NOW - 60 * MIN, NOW - 31 * MIN), leg(claude, NOW - 30 * MIN, null)])]);
+  store.select(T);
+  const t = store.selectedTask();
+  const w = world(store);
+  const shown = texts([w, p.trailRows(t, NOW), p.trailLine(t), p.taskBar(store.tasks().values(), T, NOW), p.edgeModel(p.taskInputs(store.tasks().values()), T),
+    [w.main, ...w.islands].map((i) => p.taskCard(t, i.agentId, NOW))]).join(" | ");
+  for (const bad of ["PRIV-", "codex:", CL, CX2.slice(6), "task:", "proj:"]) ok(!shown.includes(bad), `shows ${bad}`);
+});
+
+process.exit(failed ? 1 : 0);

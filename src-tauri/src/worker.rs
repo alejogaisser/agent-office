@@ -6,7 +6,10 @@ mod host;
 use crate::logging::log;
 use crate::toast;
 use crate::watcher::OfficeWatcher;
+use office_core::codex::IncrementalReader;
 use office_core::notify::{Flush, Notifier};
+use office_core::office::ClaudeShelf;
+use office_core::place::{Book, Folder, History, Readers, Trace};
 use office_core::story::StoryView;
 use office_core::{Config, DismissResult, Dismissals, Delta, Office, Snapshot, SystemProbe};
 use std::collections::HashSet;
@@ -28,6 +31,8 @@ pub enum WorkerMsg {
     Snapshot(Sender<Snapshot>),
     /// Fase 1: «Dar por terminada». Replies true only when the session was hidden.
     Dismiss { session_id: String, reply: Sender<bool> },
+    /// «Dar por terminada» for a whole task. Replies true only when every session of it was hidden.
+    DismissTask { place_id: String, reply: Sender<bool> },
     /// Fase 1: the story of one session (ids and numbers), for the history.
     Story { session_id: String, reply: Sender<Option<StoryView>> },
 }
@@ -42,11 +47,99 @@ fn count(d: &Delta) -> usize {
         + d.agents_upserted.len()
         + d.agents_removed.len()
         + d.spawned.len()
+        + d.places_upserted.len()
+        + d.places_removed.len()
 }
 
-fn reply_snapshot(mut snapshot: Snapshot, sources: &host::Sources, reply: Sender<Snapshot>) {
+/// Every reader at once. The id says whose session it is.
+struct Known<'a> {
+    office: &'a Office,
+    sources: &'a host::Sources,
+}
+
+impl Readers for Known<'_> {
+    fn folder(&self, id: &str) -> Option<Folder> {
+        let claude = office_core::tool::split_session_id(id).is_none();
+        if claude { self.office.folder(id) } else { self.sources.folder(id) }
+    }
+
+    fn trace(&self, id: &str) -> Trace {
+        let claude = office_core::tool::split_session_id(id).is_none();
+        if claude { self.office.trace(id) } else { self.sources.trace(id) }
+    }
+}
+
+/// Puts the tasks in a delta of any reader.
+fn placed(book: &mut Book, office: &Office, sources: &host::Sources, delta: Option<Delta>, now: i64) -> Option<Delta> {
+    book.apply(delta?, &Known { office, sources }, office.dismissals(), now)
+}
+
+/// The deltas the sources were holding back. The book has to be up to date before a snapshot or a whole task.
+fn flush(book: &mut Book, office: &Office, sources: &mut host::Sources, now: i64) -> Vec<Delta> {
+    let held = sources.flush(now);
+    held.into_iter().filter_map(|delta| placed(book, office, sources, Some(delta), now)).collect()
+}
+
+/// The snapshot of every reader, with its tasks. `flush` goes before.
+fn whole(book: &mut Book, office: &Office, sources: &host::Sources, now: i64) -> Snapshot {
+    let mut snapshot = office.snapshot();
     sources.append_to(&mut snapshot);
-    let _ = reply.send(snapshot);
+    book.snapshot(&mut snapshot, &Known { office, sources }, office.dismissals(), now);
+    snapshot
+}
+
+/// «Dar por terminada» for a whole task: every session of it, or none. `flush` goes before.
+fn dismiss_task(
+    office: &mut Office,
+    sources: &mut host::Sources,
+    book: &mut Book,
+    place: &str,
+    now: i64,
+) -> (DismissResult, Option<Delta>) {
+    let Some(sessions) = book.sessions_of(place) else { return (DismissResult::NotFound, None) };
+    let live = || sessions.iter().filter(|(_, left)| left.is_none()).map(|(id, _)| id.as_str());
+    let answer = |id: &str| match office_core::tool::split_session_id(id) {
+        Some(_) => sources.can_dismiss(id),
+        None => office.can_dismiss(id, now),
+    };
+    if let Some(refusal) = live().map(answer).find(|answer| *answer != DismissResult::Dismissed) {
+        return (refusal, None);
+    }
+    // Nothing runs between the check and this: the readers live in this thread. The file is written once, at the end.
+    office.config_and_dismissals().1.hold();
+    let mut all = Delta::default();
+    for id in live() {
+        let Some(mut delta) = dismiss(office, sources, id, now).1 else { continue };
+        // these sessions leave, so what a reader adds besides belongs to others
+        all.sessions_removed.append(&mut delta.sessions_removed);
+        all.sessions_upserted.append(&mut delta.sessions_upserted);
+        all.agents_upserted.append(&mut delta.agents_upserted);
+        all.agents_removed.append(&mut delta.agents_removed);
+        all.spawned.append(&mut delta.spawned);
+        all.handoffs.append(&mut delta.handoffs);
+        all.reports.append(&mut delta.reports);
+        all.story.append(&mut delta.story);
+    }
+    let dismissals = office.config_and_dismissals().1;
+    for (id, left) in &sessions {
+        // up to its last sign: it may be working again and nobody read it yet
+        if let Some(left) = left {
+            dismissals.insert(id, now, *left);
+        }
+    }
+    if office_core::place::is_task_id(place) {
+        dismissals.insert(place, now, now);
+    }
+    dismissals.release();
+    (DismissResult::Dismissed, placed(book, office, sources, Some(all), now))
+}
+
+/// A closed copy is known only to the book: hiding it is writing it down and taking it off the task.
+fn dismiss_copy(office: &mut Office, sources: &host::Sources, book: &mut Book, id: &str, now: i64) -> Option<Delta> {
+    let left = book.copy_left_at(id)?;
+    office.config_and_dismissals().1.insert(id, now, left);
+    let gone = Delta { sessions_removed: vec![id.to_owned()], ..Delta::default() };
+    placed(book, office, sources, Some(gone), now)
 }
 
 /// «Dar por terminada». The id says whose session it is: without a prefix it is Claude's.
@@ -72,6 +165,16 @@ fn sources(app: &AppHandle) -> host::Sources {
     list
 }
 
+/// Where the sessions of before are looked for. A new tool adds its `Shelf` here.
+fn history(claude_dir: &std::path::Path) -> History {
+    let mut history = History::default();
+    history.add(ClaudeShelf::new(claude_dir.join("projects")));
+    if let Some(root) = crate::watcher::codex::sessions_root() {
+        history.add(IncrementalReader::new(root));
+    }
+    history
+}
+
 pub fn run(app: AppHandle, cfg: Config, rx: Receiver<WorkerMsg>, mut watcher: Option<OfficeWatcher>) {
     let poll_working = cfg.poll_fallback_ms.max(250) as i64;
     // Fase 1: the sessions dismissed by hand live in the usage folder (ids and numbers only); loaded before the scan.
@@ -83,6 +186,9 @@ pub fn run(app: AppHandle, cfg: Config, rx: Receiver<WorkerMsg>, mut watcher: Op
     let snap = office.initial_scan(now_ms());
     let mut sources = sources(&app);
     log(&format!("initial scan sessions={}", snap.sessions.len()));
+    let mut book = Book::local();
+    let mut history = history(&office.config().claude_dir);
+    whole(&mut book, &office, &sources, now_ms());
     let mut notifier = Notifier::new(office.config().notify);
     notifier.seed(&office.current_waits());
     let toasts = toast::Toasts::start(app.clone());
@@ -112,6 +218,12 @@ pub fn run(app: AppHandle, cfg: Config, rx: Receiver<WorkerMsg>, mut watcher: Op
             wake = wake.min(dl);
         }
         if let Some(dl) = notifier.deadline() {
+            wake = wake.min(dl);
+        }
+        if let Some(dl) = book.deadline() {
+            wake = wake.min(dl);
+        }
+        if let Some(dl) = history.deadline(&book) {
             wake = wake.min(dl);
         }
         if !pending.is_empty() {
@@ -158,11 +270,32 @@ pub fn run(app: AppHandle, cfg: Config, rx: Receiver<WorkerMsg>, mut watcher: Op
             }
             Ok(WorkerMsg::Source { tool, change }) => sources.changed(tool, change, now_ms()),
             Ok(WorkerMsg::Snapshot(reply)) => {
-                reply_snapshot(office.snapshot(), &sources, reply);
+                let now = now_ms();
+                for delta in flush(&mut book, &office, &mut sources, now) {
+                    emit(Some(delta), visible, &mut dirty);
+                }
+                let _ = reply.send(whole(&mut book, &office, &sources, now));
             }
             Ok(WorkerMsg::Dismiss { session_id, reply }) => {
-                let (result, delta) = dismiss(&mut office, &mut sources, &session_id, now_ms());
+                let now = now_ms();
+                let (mut result, delta) = dismiss(&mut office, &mut sources, &session_id, now);
+                let mut delta = placed(&mut book, &office, &sources, delta, now);
+                if result == DismissResult::NotFound {
+                    delta = dismiss_copy(&mut office, &sources, &mut book, &session_id, now);
+                    result = if delta.is_some() { DismissResult::Dismissed } else { result };
+                }
                 log(&format!("dismiss {result:?}"));
+                emit(delta, visible, &mut dirty);
+                notifier.observe(&office.current_waits(), now_ms());
+                let _ = reply.send(result == DismissResult::Dismissed);
+            }
+            Ok(WorkerMsg::DismissTask { place_id, reply }) => {
+                let now = now_ms();
+                for delta in flush(&mut book, &office, &mut sources, now) {
+                    emit(Some(delta), visible, &mut dirty);
+                }
+                let (result, delta) = dismiss_task(&mut office, &mut sources, &mut book, &place_id, now);
+                log(&format!("dismiss task {result:?}"));
                 emit(delta, visible, &mut dirty);
                 notifier.observe(&office.current_waits(), now_ms());
                 let _ = reply.send(result == DismissResult::Dismissed);
@@ -176,7 +309,7 @@ pub fn run(app: AppHandle, cfg: Config, rx: Receiver<WorkerMsg>, mut watcher: Op
         let now = now_ms();
         let (cfg, dismissals) = office.config_and_dismissals();
         for delta in sources.advance(now, cfg, dismissals) {
-            emit(Some(delta), visible, &mut dirty);
+            emit(placed(&mut book, &office, &sources, Some(delta), now), visible, &mut dirty);
         }
         // N4: Codex rate limits go out with the quota, on the same revision and event.
         for limits in sources.take_limits(now) {
@@ -187,21 +320,31 @@ pub fn run(app: AppHandle, cfg: Config, rx: Receiver<WorkerMsg>, mut watcher: Op
         }
         if !pending.is_empty() && now - first_pending >= DEBOUNCE_MS {
             let paths: Vec<PathBuf> = pending.drain().collect();
-            emit(office.on_paths_changed(&paths, now), visible, &mut dirty);
+            let delta = office.on_paths_changed(&paths, now);
+            emit(placed(&mut book, &office, &sources, delta, now), visible, &mut dirty);
             notifier.observe(&office.current_waits(), now);
         }
         if now >= next_poll {
             let interval = if visible && office.any_working() { poll_working } else { IDLE_POLL_MS };
             next_poll = now + interval;
-            emit(office.poll(now), visible, &mut dirty);
+            let delta = office.poll(now);
+            emit(placed(&mut book, &office, &sources, delta, now), visible, &mut dirty);
             notifier.observe(&office.current_waits(), now);
         } else if office.next_deadline_ms().map_or(false, |dl| now >= dl) {
-            emit(office.tick(now), visible, &mut dirty);
+            let delta = office.tick(now);
+            emit(placed(&mut book, &office, &sources, delta, now), visible, &mut dirty);
             notifier.observe(&office.current_waits(), now);
+        }
+        if book.deadline().is_some_and(|dl| now >= dl) {
+            emit(book.tick(office.dismissals(), now), visible, &mut dirty);
+        }
+        // The sessions of before, a part in each turn so nothing waits for them.
+        if history.deadline(&book).is_some_and(|dl| now >= dl) {
+            emit(history.step(&mut book, office.dismissals(), now), visible, &mut dirty);
         }
         // Notifications keep working while the window is minimized (no emits, same detection).
         if notifier.deadline().map_or(false, |dl| dl <= now) {
-            match notifier.flush(&office.current_waits(), now, toast::app_has_focus(&app)) {
+            match notifier.flush(&book.name_waits(office.current_waits()), now, toast::app_has_focus(&app)) {
                 Flush::Toast(t) => toasts.show(t),
                 Flush::Suppressed(k) => log(&format!("notify suppressed focused n={k}")),
                 Flush::NotDue | Flush::Empty => {}
@@ -293,4 +436,120 @@ fn quota_local_hour(ms: i64) -> Option<String> {
 fn quota_local_hour(ms: i64) -> Option<String> {
     let minutes = ms.div_euclid(60_000).rem_euclid(24 * 60);
     Some(format!("{:02}:{:02}", minutes / 60, minutes % 60))
+}
+
+/// A task with an agent launched through Orca, as the commands of the window reach it.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use office_core::launch::Mark;
+    use office_core::{Informs, SessionStatus, SessionView, ToolView};
+    use serde_json::json;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    const NOW: i64 = 1_796_122_800_000;
+    const CLAUDE: &str = "33333333-3333-4333-8333-333333333333";
+    const LAUNCHED: &str = "inventada:ses_01";
+
+    /// A tool that says the mark of its only session.
+    struct Fake(Rc<RefCell<Option<Vec<SessionView>>>>, Mark);
+
+    impl host::Source for Fake {
+        fn tool(&self) -> &'static str {
+            "inventada"
+        }
+
+        fn deadline(&self) -> i64 {
+            if self.0.borrow().is_some() { 0 } else { i64::MAX }
+        }
+
+        fn advance(&mut self, _: i64, _: &Config) -> Option<Vec<SessionView>> {
+            self.0.borrow_mut().take()
+        }
+
+        fn trace(&self, _: &str) -> Trace {
+            Trace { mark: Some(self.1), ..Trace::default() }
+        }
+    }
+
+    fn launched(last: i64, status: SessionStatus) -> SessionView {
+        let mut view: SessionView = serde_json::from_value(json!({
+            "id": LAUNCHED, "tool": ToolView::new("inventada", "Inventada", &[Informs::Status]), "title": "x",
+            "project": "x", "cwd": "", "status": "idle", "source": "mtime", "startedAt": NOW, "lastActivityAt": last,
+            "agents": [], "archivedDone": 0,
+        }))
+        .unwrap();
+        view.status = status;
+        view
+    }
+
+    #[test]
+    fn a_task_is_dismissed_with_what_it_launched_or_not_at_all() {
+        let tmp = std::env::temp_dir().join(format!("agent-office-launched-{}", std::process::id()));
+        let project = tmp.join("claude/projects/C--inventado");
+        std::fs::create_dir_all(&project).unwrap();
+        let id = format!("{NOW}-{:032x}", 1);
+        let answer = json!({"ok": true, "result": {"prompt": {"messageId": id}}}).to_string();
+        let ts = "2026-12-01T11:00:00Z";
+        let said = |stop: &str, content: serde_json::Value| {
+            json!({"type": "assistant", "timestamp": ts,
+                "message": {"id": stop, "model": "claude-opus-5-5", "stop_reason": stop, "content": content}})
+        };
+        let rows = [
+            json!({"type": "user", "timestamp": ts, "message": {"role": "user", "content": "x"}}),
+            said("tool_use", json!([{"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": {"command": "orca agent launch"}}])),
+            json!({"type": "user", "timestamp": ts, "message": {"role": "user",
+                "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": answer}]}}),
+            said("end_turn", json!([])),
+        ];
+        let transcript = project.join(format!("{CLAUDE}.jsonl"));
+        std::fs::write(&transcript, rows.map(|row| format!("{row}\n")).concat()).unwrap();
+        // its lines have an invented hour, and a file made after them is a copy
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::FileTimesExt;
+            let at = std::time::UNIX_EPOCH + std::time::Duration::from_millis(NOW as u64);
+            let file = std::fs::OpenOptions::new().write(true).open(&transcript).unwrap();
+            file.set_times(std::fs::FileTimes::new().set_created(at)).unwrap();
+        }
+        let cfg = Config { claude_dir: tmp.join("claude"), use_session_registry: false, ..Config::default() };
+        let mut office = Office::new(cfg, Box::new(SystemProbe));
+        office.initial_scan(NOW + 1_000);
+        let news = Rc::new(RefCell::new(None));
+        let mut sources = host::Sources::default();
+        sources.add(Fake(news.clone(), Mark::parse(&id).unwrap()), NOW);
+        let mut book = Book::local();
+        let show = |view: SessionView, office: &mut Office, sources: &mut host::Sources, book: &mut Book, now: i64| {
+            *news.borrow_mut() = Some(vec![view]);
+            let (cfg, dismissals) = office.config_and_dismissals();
+            let found = sources.advance(now, cfg, dismissals);
+            found.into_iter().filter_map(|delta| placed(book, office, sources, Some(delta), now)).count()
+        };
+
+        show(launched(NOW + 500, SessionStatus::Working), &mut office, &mut sources, &mut book, NOW + 1_000);
+        let all = whole(&mut book, &office, &sources, NOW + 1_000);
+        assert_eq!((all.places.len(), all.places[0].id.as_str(), all.sessions.len()), (1, CLAUDE, 2));
+        let by = all.sessions.iter().find(|s| s.id == LAUNCHED).unwrap().launched_by.clone().unwrap();
+        assert_eq!((by.session_id.as_str(), by.agent_id.as_str()), (CLAUDE, "main"));
+
+        // Claude finished, and what it launched did not: nothing is hidden
+        let busy = dismiss_task(&mut office, &mut sources, &mut book, CLAUDE, NOW + 2_000);
+        assert_eq!(busy, (DismissResult::Busy, None));
+        assert!(office.dismissals().is_empty());
+
+        show(launched(NOW + 600, SessionStatus::Idle), &mut office, &mut sources, &mut book, NOW + 3_000);
+        let (result, delta) = dismiss_task(&mut office, &mut sources, &mut book, CLAUDE, NOW + 4_000);
+        let delta = delta.unwrap();
+        assert_eq!((result, delta.sessions_removed.len(), delta.places_removed.len()), (DismissResult::Dismissed, 2, 1));
+        assert!(delta.sessions_upserted.is_empty() && delta.places_upserted.is_empty());
+        assert_eq!(office.dismissals().ids(), [CLAUDE, LAUNCHED]);
+        assert!(whole(&mut book, &office, &sources, NOW + 4_000).sessions.is_empty());
+
+        // it works again: it is seen, with a task of its own while Claude is hidden
+        show(launched(NOW + 5_000, SessionStatus::Working), &mut office, &mut sources, &mut book, NOW + 5_000);
+        let all = whole(&mut book, &office, &sources, NOW + 5_000);
+        assert_eq!((all.sessions.len(), &all.sessions[0].launched_by, all.places[0].id.as_str()), (1, &None, LAUNCHED));
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
 }

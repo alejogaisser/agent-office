@@ -1,4 +1,5 @@
-import type { SessionView } from "./types";
+import type { Task } from "./task-place";
+import type { ProjectView, SessionView } from "./types";
 
 export interface SessionName {
   title: string;
@@ -58,4 +59,47 @@ export function sessionNames(sessions: Iterable<SessionView>): Map<string, Sessi
     }
   }
   return names;
+}
+
+/** ADR 0038: a task is named after the folder of its worktree; without one, after its session, as always. */
+export function taskNames(tasks: Iterable<Task>): Map<string, SessionName> {
+  const names = new Map<string, SessionName>();
+  const bySession = new Map<string, string>();
+  const alone: SessionView[] = [];
+  for (const t of tasks) {
+    const title = clean(t.place.name);
+    if (title) {
+      const project = clean(t.place.project?.name);
+      names.set(t.id, { title, detail: project.toLocaleLowerCase() === title.toLocaleLowerCase() ? "" : project });
+    } else {
+      alone.push(t.center);
+      bySession.set(t.center.id, t.id);
+    }
+  }
+  for (const [session, name] of sessionNames(alone)) names.set(bySession.get(session)!, name);
+  return names;
+}
+
+export interface ProjectName {
+  name: string;
+  /** «orca-prueba», «dev · 2»: what tells it apart from another one with its name; `""` when none has it. */
+  suffix: string;
+}
+
+/**
+ * Two projects with one name take the folder above; if that repeats too, «· 2» for the later ones. In the order given:
+ * the first one seen keeps the shorter name.
+ */
+export function projectNames(projects: Iterable<{ id: string; info: ProjectView }>): Map<string, ProjectName> {
+  const list = [...projects].map(({ id, info }) => ({ id, name: clean(info.name) || "Proyecto sin nombre", hint: clean(info.hint) }));
+  const count = new Map<string, number>();
+  for (const p of list) count.set(p.name.toLocaleLowerCase(), (count.get(p.name.toLocaleLowerCase()) ?? 0) + 1);
+  const seen = new Map<string, number>();
+  return new Map(list.map((p) => {
+    if (count.get(p.name.toLocaleLowerCase())! < 2) return [p.id, { name: p.name, suffix: "" }];
+    const key = `${p.name}\n${p.hint}`.toLocaleLowerCase();
+    const nth = (seen.get(key) ?? 0) + 1;
+    seen.set(key, nth);
+    return [p.id, { name: p.name, suffix: [p.hint, nth > 1 ? String(nth) : ""].filter(Boolean).join(" · ") }];
+  }));
 }

@@ -1,8 +1,9 @@
 use super::{
-    assemble, discover, is_link, line, metadata, open_rollout, rollout_id, snapshot, CodexLimits,
-    ReadStats, Rollout, Thread,
+    assemble, dated_dirs, discover, is_link, line, metadata, open_rollout, rollout_id, snapshot,
+    CodexLimits, ReadStats, Rollout, Thread,
 };
-use crate::model::StaleReason;
+use crate::model::{StaleReason, ToolTag};
+use crate::place::{Folder, Listing, OldFile, Past, Readers, Shelf, Trace};
 use crate::tail::{CHUNK, MAX_LINE};
 use crate::{Config, Snapshot};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
@@ -20,6 +21,14 @@ const COLD_AGE_MS: i64 = 7 * 24 * 60 * 60_000;
 const COLD_FILES: usize = 32;
 const COLD_TAIL: usize = 256 * 1024;
 const FIVE_HOURS_MS: i64 = 5 * 60 * 60_000;
+/// Most bytes of an old rollout of a folder that is looked for: the mark of who launched it comes with its first
+/// message, which in the real rollouts ends up to 208 KB from the start. Of any other only the first line is read.
+const PAST_BYTES: usize = 256 * 1024;
+/// Of those, what is kept for its end, where the last work and model are.
+const PAST_END: usize = 32 * 1024;
+/// Most bytes read to get its first line.
+const PAST_HEAD: usize = 64 * 1024;
+const PAST_CHUNK: usize = 8 * 1024;
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UpdateStats {
@@ -381,11 +390,19 @@ impl IncrementalReader {
                 continue;
             };
             let id = thread.identity.id.as_str();
-            if threads.get(id).map_or(true, |old| thread.last > old.last) {
+            if threads.get(id).map_or(true, |old| stands_over(thread, old)) {
                 threads.insert(id, thread);
             }
         }
         threads
+    }
+
+    /// The rollout that stands for a session id (`codex:…`), and its thread.
+    fn rollout(&self, session: &str) -> Option<(&Rollout, &Thread)> {
+        let id = session.strip_prefix("codex:")?;
+        let rollouts = self.files.values().filter_map(Tracked::rollout);
+        let same = rollouts.filter_map(|rollout| Some((rollout, rollout.thread().filter(|thread| thread.identity.id == id)?)));
+        same.reduce(|old, next| if stands_over(next.1, old.1) { next } else { old })
     }
 
     /// Serve the reduced state without filesystem I/O.
@@ -494,6 +511,171 @@ impl IncrementalReader {
                 || !tracked.stamp.older_than(cutoff)
         });
     }
+}
+
+impl Readers for IncrementalReader {
+    fn folder(&self, id: &str) -> Option<Folder> {
+        self.rollout(id)?.1.identity.folder.clone()
+    }
+
+    /// A Codex that stops for its limits says nothing about it: it ends its turn or goes quiet.
+    fn trace(&self, id: &str) -> Trace {
+        let Some((rollout, thread)) = self.rollout(id) else { return Trace::default() };
+        let mut turns = thread.turns.clone();
+        if thread.history_partial {
+            turns.set_partial();
+        }
+        let (branch, mark) = (thread.identity.branch.clone(), rollout.mark());
+        Trace { turns: Some(turns), branch, mark, ..Trace::default() }
+    }
+}
+
+/// What the complete lines of a part of a rollout add to what is known of its session.
+fn note_past(past: &mut Past, bytes: &[u8]) {
+    for chunk in bytes.split_inclusive(|&byte| byte == b'\n') {
+        let Some(body) = chunk.strip_suffix(b"\n").filter(|body| !body.is_empty()) else { continue };
+        let Ok(record) = line::parse(body) else {
+            // it may have been the first message
+            past.first_message.get_or_insert(None);
+            continue;
+        };
+        let Some(record) = record else { continue };
+        // a fork brings the lines of the thread it comes from, and a line can name another one
+        let other = record.owner.as_ref().is_some_and(|owner| Some(owner.as_str()) != past.id.strip_prefix("codex:"));
+        if other || record.at < past.started_at {
+            continue;
+        }
+        let worked = match record.event {
+            line::Event::Message(mark) => {
+                past.first_message.get_or_insert(mark);
+                false
+            }
+            line::Event::Model { name, .. } => {
+                past.model = name.or(past.model.take());
+                false
+            }
+            line::Event::Usage { total, model, .. } => {
+                if let Some(Some(name)) = model {
+                    past.model = Some(name);
+                }
+                total.is_some_and(|total| total.output > 0)
+            }
+            line::Event::Call { .. } | line::Event::Output { .. } => true,
+            // once a model worked, the end of its turn is part of that work
+            line::Event::End { answered, .. } => answered || past.worked_at.is_some(),
+            _ => false,
+        };
+        if worked {
+            past.worked_at = past.worked_at.max(Some(record.at));
+        }
+    }
+}
+
+/// The folders of a date level, listed when they are reached.
+fn under(dir: PathBuf, width: usize) -> impl Iterator<Item = PathBuf> {
+    let found = fs::read_dir(dir).map(|entries| dated_dirs(entries, width, &mut ReadStats::default()));
+    found.unwrap_or_default().into_iter().map(|(path, _)| path)
+}
+
+/// The old sessions of Codex: their rollouts do not say their folder in their names, so every recent one is listed.
+impl Shelf for IncrementalReader {
+    fn list(&self, _roots: &[Folder], since: i64) -> Listing {
+        let plain = metadata(&self.root).ok().flatten().is_some_and(|meta| meta.is_dir() && !is_link(&meta));
+        let years = plain.then(|| under(self.root.clone(), 4)).into_iter().flatten();
+        let days = years.flat_map(|year| under(year, 2)).flat_map(|month| under(month, 2));
+        let entries = days.flat_map(|day| fs::read_dir(day).into_iter().flatten());
+        Box::new(entries.map(move |entry| {
+            let entry = entry.ok()?;
+            entry.file_name().to_str().and_then(rollout_id)?;
+            let path = entry.path();
+            let meta = metadata(&path).ok().flatten().filter(|meta| meta.is_file() && !is_link(meta))?;
+            let modified = Stamp::new(&meta).modified_ms();
+            (modified >= since).then_some(OldFile { path, len: meta.len(), modified })
+        }))
+    }
+
+    fn file_bytes(&self) -> usize {
+        PAST_BYTES
+    }
+
+    /// The first line says who it is. A subagent is no session.
+    fn head(&self, path: &Path) -> (Option<Past>, usize) {
+        let mut bytes = Vec::new();
+        let Some(id) = path_id(&self.root, path) else { return (None, 0) };
+        let Ok(Some((mut file, _))) = open_rollout(path) else { return (None, 0) };
+        let mut chunk = [0; PAST_CHUNK];
+        while !bytes.contains(&b'\n') && bytes.len() < PAST_HEAD {
+            let want = PAST_CHUNK.min(PAST_HEAD - bytes.len());
+            match file.read(&mut chunk[..want]) {
+                Ok(0) | Err(_) => break,
+                Ok(count) => bytes.extend_from_slice(&chunk[..count]),
+            }
+        }
+        let past = bytes.iter().position(|&byte| byte == b'\n').and_then(|first| {
+            let record = line::parse(&bytes[..first]).ok()??;
+            let line::Event::Identity(identity) = record.event else { return None };
+            if identity.id != id || identity.parent.is_some() || identity.inconsistent {
+                return None;
+            }
+            let end = bytes.iter().rposition(|&byte| byte == b'\n')? + 1;
+            let mut past = Past {
+                id: format!("{}:{id}", super::TOOL_ID),
+                tool: ToolTag { id: super::TOOL_ID.into(), label: super::tool().label },
+                folder: identity.folder?,
+                started_at: record.at,
+                worked_at: None,
+                model: None,
+                // the first message of a fork is the one of the thread it comes from
+                first_message: identity.forked.then_some(None),
+                launched: Vec::new(),
+                bytes: bytes.len(),
+                offset: end as u64,
+            };
+            note_past(&mut past, &bytes[first + 1..end]);
+            Some(past)
+        });
+        (past, bytes.len())
+    }
+
+    /// Only for a folder that is looked for: it reads on until the first message, which says whether Orca sent it,
+    /// and then the end.
+    fn rest(&self, path: &Path, past: &mut Past) -> usize {
+        let Ok(Some((mut file, meta))) = open_rollout(path) else { return 0 };
+        if file.seek(SeekFrom::Start(past.offset)).is_err() {
+            return 0;
+        }
+        let room = PAST_BYTES.saturating_sub(past.bytes + PAST_END);
+        let (mut pending, mut chunk, mut read) = (Vec::new(), [0; PAST_CHUNK], 0);
+        while past.first_message.is_none() && read < room {
+            let Ok(count @ 1..) = file.read(&mut chunk[..PAST_CHUNK.min(room - read)]) else { break };
+            read += count;
+            pending.extend_from_slice(&chunk[..count]);
+            if let Some(end) = pending.iter().rposition(|&byte| byte == b'\n') {
+                note_past(past, &pending[..=end]);
+                past.offset += end as u64 + 1;
+                pending.drain(..=end);
+            }
+        }
+        let start = past.offset.max(meta.len().saturating_sub(PAST_END as u64));
+        let mut bytes = Vec::new();
+        if file.seek(SeekFrom::Start(start)).is_err() || file.take(PAST_END as u64).read_to_end(&mut bytes).is_err() {
+            return read;
+        }
+        // after a gap the first line is a piece of one, and the first message can be in what was not read
+        let mut from = 0;
+        if start > past.offset {
+            past.first_message.get_or_insert(None);
+            from = bytes.iter().position(|&byte| byte == b'\n').map_or(bytes.len(), |at| at + 1);
+        }
+        note_past(past, &bytes[from..]);
+        read + bytes.len()
+    }
+}
+
+/// Which of two rollouts of one thread counts, `next` being the one with the later path: the one with the latest sign
+/// and, if they tie, the later path, which begins with its date.
+fn stands_over(next: &Thread, old: &Thread) -> bool {
+    next.last >= old.last
 }
 
 fn retention_ms(cfg: &Config) -> i64 {
@@ -711,6 +893,7 @@ impl Cursor {
                     clear_line(&mut self.partial);
                     self.skipping = true;
                     stats.oversized += 1;
+                    self.rollout.lost_line();
                 } else {
                     self.partial.extend_from_slice(body);
                 }

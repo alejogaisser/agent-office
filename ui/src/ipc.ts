@@ -64,6 +64,11 @@ export function dismissSession(sessionId: string): Promise<boolean> {
   return invoke<boolean>("dismiss_session", { sessionId });
 }
 
+/** ADR 0038: the same for a whole task (`PlaceView.id`): the core hides all of its sessions or none. */
+export function dismissTask(placeId: string): Promise<boolean> {
+  return invoke<boolean>("dismiss_task", { placeId });
+}
+
 /** Fase 1: the story of one session (ids and numbers; the chat lines are templates). Null when unknown. */
 export function getStory(sessionId: string): Promise<StoryView | null> {
   return invoke<StoryView | null>("get_story", { sessionId });

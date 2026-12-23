@@ -2,6 +2,7 @@
 //! what it found; ids, deltas and «Dar por terminada» are the same for all of them.
 use crate::watcher::codex::Change;
 use office_core::codex::CodexLimits;
+use office_core::place::{Folder, Readers, Trace};
 use office_core::tool::{clean_model, clean_model_via, split_session_id};
 use office_core::{
     Config, Delta, DismissResult, Dismissals, SessionStatus, SessionView, Snapshot, WaitReason,
@@ -27,6 +28,16 @@ pub(super) trait Source {
 
     /// A hint from its own watcher.
     fn changed(&mut self, _change: Change, _now: i64) {}
+
+    /// The folder where a session started, if the tool says it. It joins the sessions of a task.
+    fn folder(&self, _id: &str) -> Option<Folder> {
+        None
+    }
+
+    /// The turns of a session and its branch, as far as the tool says them.
+    fn trace(&self, _id: &str) -> Trace {
+        Trace::default()
+    }
 
     /// Usage limits to publish with the quota, only when they changed.
     fn take_limits(&mut self, _now: i64) -> Option<CodexLimits> {
@@ -82,7 +93,15 @@ impl<S: Source + ?Sized> Host<S> {
             self.dirty |= sessions != self.sessions;
             self.sessions = sessions;
         }
-        if !self.dirty || now < self.next_emit {
+        if now < self.next_emit {
+            return None;
+        }
+        self.publish(now)
+    }
+
+    /// The delta that was waiting for its turn, if any.
+    fn publish(&mut self, now: i64) -> Option<Delta> {
+        if !self.dirty {
             return None;
         }
         self.dirty = false;
@@ -126,6 +145,17 @@ impl<S: Source + ?Sized> Host<S> {
         }
     }
 
+    fn can_dismiss(&self, id: &str) -> DismissResult {
+        let Some(session) = self.sessions.iter().find(|s| s.id == id) else {
+            return DismissResult::NotFound;
+        };
+        let asks = matches!(&session.wait, Some(w) if w.reason != WaitReason::Finished);
+        if asks || session.status == SessionStatus::Working {
+            return DismissResult::Busy;
+        }
+        DismissResult::Dismissed
+    }
+
     /// «Dar por terminada», with the rules of `Office::dismiss`.
     pub(super) fn dismiss(
         &mut self,
@@ -133,15 +163,12 @@ impl<S: Source + ?Sized> Host<S> {
         now: i64,
         dismissals: &mut Dismissals,
     ) -> (DismissResult, Option<Delta>) {
-        let Some(index) = self.sessions.iter().position(|s| s.id == id) else {
-            return (DismissResult::NotFound, None);
+        let answer = self.can_dismiss(id);
+        let index = match self.sessions.iter().position(|s| s.id == id) {
+            Some(index) if answer == DismissResult::Dismissed => index,
+            _ => return (answer, None),
         };
-        let session = &self.sessions[index];
-        let asks = matches!(&session.wait, Some(w) if w.reason != WaitReason::Finished);
-        if asks || session.status == SessionStatus::Working {
-            return (DismissResult::Busy, None);
-        }
-        dismissals.insert(id, now, session.last_activity_at);
+        dismissals.insert(id, now, self.sessions[index].last_activity_at);
         self.sessions.remove(index);
         self.dirty = false;
         let mut delta = diff(&self.published, &self.sessions);
@@ -199,6 +226,15 @@ impl Sources {
             .filter_map(move |host| host.source.take_limits(now))
     }
 
+    /// What every source was holding back, so the snapshot and the next deltas start from the same point.
+    pub(super) fn flush(&mut self, now: i64) -> Vec<Delta> {
+        self.0.iter_mut().filter_map(|host| host.publish(now)).collect()
+    }
+
+    pub(super) fn can_dismiss(&self, id: &str) -> DismissResult {
+        self.host(id).map_or(DismissResult::NotFound, |host| host.can_dismiss(id))
+    }
+
     pub(super) fn append_to(&self, snapshot: &mut Snapshot) {
         for host in &self.0 {
             snapshot.sessions.extend(host.sessions.iter().cloned());
@@ -217,11 +253,26 @@ impl Sources {
         }
     }
 
+    fn host(&self, id: &str) -> Option<&Host<dyn Source>> {
+        let (tool, _) = split_session_id(id)?;
+        self.0.iter().map(|host| &**host).find(|host| host.source.tool() == tool)
+    }
+
     fn of(&mut self, tool: &str) -> Option<&mut Host<dyn Source>> {
         self.0
             .iter_mut()
             .find(|host| host.source.tool() == tool)
             .map(|host| &mut **host)
+    }
+}
+
+impl Readers for Sources {
+    fn folder(&self, id: &str) -> Option<Folder> {
+        self.host(id)?.source.folder(id)
+    }
+
+    fn trace(&self, id: &str) -> Trace {
+        self.host(id).map_or_else(Trace::default, |host| host.source.trace(id))
     }
 }
 
@@ -292,8 +343,9 @@ fn header(session: &SessionView) -> SessionView {
 /// A third tool that lives only here: neither `Office` nor the Codex reader know it.
 #[cfg(test)]
 mod tests {
-    use super::super::{dismiss, reply_snapshot};
+    use super::super::{dismiss, dismiss_copy, dismiss_task, flush, placed, whole};
     use super::*;
+    use office_core::place::Book;
     use office_core::{Informs, Office, SystemProbe, ToolView};
     use serde_json::{json, Value};
     use std::cell::RefCell;
@@ -302,12 +354,15 @@ mod tests {
 
     const NOW: i64 = 1_796_122_800_000;
     const ID: &str = "inventada:ses_01";
+    const CLAUDE: &str = "33333333-3333-4333-8333-333333333333";
     const CODEX_ID: &str = "codex:11111111-1111-4111-8111-111111111111";
 
     #[derive(Default)]
     struct Store {
         news: Option<Vec<SessionView>>,
         hints: usize,
+        /// Where every session of the tool started, if it says it.
+        folder: Option<String>,
     }
 
     struct Fake {
@@ -335,6 +390,10 @@ mod tests {
         fn changed(&mut self, _change: Change, _now: i64) {
             self.store.borrow_mut().hints += 1;
         }
+
+        fn folder(&self, _id: &str) -> Option<Folder> {
+            Folder::new(self.store.borrow().folder.as_deref()?)
+        }
     }
 
     /// The least a source can say, with an agent for its own island.
@@ -358,6 +417,7 @@ mod tests {
         office: Office,
         sources: Sources,
         store: Rc<RefCell<Store>>,
+        book: Book,
     }
 
     impl Env {
@@ -379,7 +439,7 @@ mod tests {
             let mut sources = Sources::default();
             let tool = "inventada";
             sources.add(Fake { tool, store: store.clone() }, NOW);
-            Self { dir, office, sources, store }
+            Self { dir, office, sources, store, book: Book::local() }
         }
 
         fn found(&mut self, sessions: Vec<SessionView>, now: i64) -> Vec<Delta> {
@@ -393,13 +453,64 @@ mod tests {
         }
 
         fn snapshot(&self) -> Value {
-            let (tx, rx) = std::sync::mpsc::channel();
-            reply_snapshot(self.office.snapshot(), &self.sources, tx);
-            serde_json::to_value(rx.recv().unwrap()).unwrap()
+            serde_json::to_value(whole(&mut Book::local(), &self.office, &self.sources, NOW)).unwrap()
         }
 
         fn listed(&self) -> usize {
             self.snapshot()["sessions"].as_array().unwrap().len()
+        }
+
+        /// A worktree with a Claude session that finished its turn; the other tool says it started there too.
+        fn relay(name: &str) -> Self {
+            let mut env = Self::new(name);
+            let tree = env.dir.join("relevo");
+            std::fs::create_dir_all(&tree).unwrap();
+            std::fs::write(tree.join(".git"), "gitdir: ../agent-office/.git/worktrees/relevo\n").unwrap();
+            env.store.borrow_mut().folder = tree.to_str().map(str::to_owned);
+            let ts = "2026-12-01T11:00:00Z";
+            assert_eq!(office_core::line::parse_ts(ts), NOW);
+            let rows = [
+                json!({"type": "user", "timestamp": ts, "cwd": tree, "message": {"role": "user", "content": "x"}}),
+                json!({"type": "assistant", "timestamp": ts,
+                    "message": {"id": "m", "model": "claude-opus-5-5", "stop_reason": "end_turn", "content": []}}),
+            ];
+            let project = env.dir.join("claude/projects/C--inventado");
+            std::fs::create_dir_all(&project).unwrap();
+            std::fs::write(project.join(format!("{CLAUDE}.jsonl")), rows.map(|row| format!("{row}\n")).concat()).unwrap();
+            env.restart();
+            env
+        }
+
+        /// The app again, over the same files.
+        fn restart(&mut self) {
+            let cfg = Config { claude_dir: self.dir.join("claude"), use_session_registry: false, ..Config::default() };
+            self.office = Office::new(cfg, Box::new(SystemProbe));
+            self.office.set_dismissals(Dismissals::load(&self.dir.join("dismissed.json"), NOW, true));
+            self.office.initial_scan(NOW + 1_000);
+            self.sources = Sources::default();
+            self.sources.add(Fake { tool: "inventada", store: self.store.clone() }, NOW);
+            self.book = Book::local();
+            self.shown(NOW + 1_000);
+        }
+
+        fn show(&mut self, sessions: Vec<SessionView>, now: i64) -> Vec<Delta> {
+            let found = self.found(sessions, now);
+            found.into_iter().filter_map(|d| placed(&mut self.book, &self.office, &self.sources, Some(d), now)).collect()
+        }
+
+        /// What the window gets when it asks for everything.
+        fn shown(&mut self, now: i64) -> Snapshot {
+            flush(&mut self.book, &self.office, &mut self.sources, now);
+            whole(&mut self.book, &self.office, &self.sources, now)
+        }
+
+        fn dismiss_task(&mut self, place: &str, now: i64) -> (DismissResult, Option<Delta>) {
+            flush(&mut self.book, &self.office, &mut self.sources, now);
+            dismiss_task(&mut self.office, &mut self.sources, &mut self.book, place, now)
+        }
+
+        fn hidden(&self) -> Vec<String> {
+            Dismissals::load(&self.dir.join("dismissed.json"), NOW, false).ids()
         }
     }
 
@@ -637,6 +748,136 @@ mod tests {
                 assert_eq!(norm(seen.clone()), norm(held.sessions), "step {step}");
             }
         }
+    }
+
+    #[test]
+    fn a_task_joins_a_third_tool_that_only_says_its_folder() {
+        let mut env = Env::relay("joined");
+        let deltas = env.show(vec![session("inventada", ID, NOW + 500)], NOW + 2_000);
+        let place = &deltas[0].places_upserted[0];
+        assert_eq!((place.name.as_deref(), place.session_ids.len(), place.legs.len()), (Some("relevo"), 2, 2));
+        assert_eq!(deltas[0].sessions_upserted[0].place_id.as_ref(), Some(&place.id));
+        // and one that says nothing is its own task
+        env.store.borrow_mut().folder = None;
+        let alone = env.show(vec![session("inventada", ID, NOW), session("inventada", "inventada:sola", NOW)], NOW + 4_000);
+        let place = &alone[0].places_upserted.iter().find(|place| place.id == "inventada:sola").unwrap();
+        assert_eq!((&place.name, &place.project, place.legs.len()), (&None, &None, 1));
+    }
+
+    #[test]
+    fn a_task_is_dismissed_whole_or_not_at_all() {
+        let mut env = Env::relay("whole");
+        env.office.config_and_dismissals().1.insert("ajena", NOW - 9, 7);
+        let mut other = session("inventada", "inventada:cerrada", NOW + 100);
+        other.started_at = NOW + 50;
+        env.show(vec![session("inventada", ID, NOW), other], NOW + 2_000);
+        env.show(vec![session("inventada", ID, NOW)], NOW + 3_000);
+        assert_eq!(env.book.copy_left_at("inventada:cerrada"), Some(NOW + 100));
+        let task = env.shown(NOW + 3_000).places[0].id.clone();
+        assert!(office_core::place::is_task_id(&task));
+
+        // the busy one is not the first that is looked at, and its news may still be on hold
+        let file = std::fs::read(env.dir.join("dismissed.json")).unwrap();
+        let mut now = NOW + 3_000;
+        for reason in [None, Some("question"), Some("permission")] {
+            now += 10;
+            let mut busy = session("inventada", ID, NOW + 200);
+            match reason {
+                None => busy.status = SessionStatus::Working,
+                Some(reason) => busy.wait = serde_json::from_value(json!({"reason": reason, "since": NOW})).unwrap(),
+            }
+            env.show(vec![busy], now);
+            assert_eq!(env.dismiss_task(&task, now), (DismissResult::Busy, None), "{reason:?}");
+            assert_eq!(env.shown(now).sessions.len(), 3);
+            assert_eq!(std::fs::read(env.dir.join("dismissed.json")).unwrap(), file);
+        }
+
+        env.show(vec![session("inventada", ID, NOW + 300)], NOW + 5_000);
+        // The first write goes to the file this link names, and the rename makes it `dismissed.json`. A second write
+        // would leave the link behind, with half of the task.
+        let first_write = env.dir.join("primera.json");
+        std::fs::write(env.dir.join("dismissed.json.tmp"), "").unwrap();
+        std::fs::hard_link(env.dir.join("dismissed.json.tmp"), &first_write).unwrap();
+        let (result, delta) = env.dismiss_task(&task, NOW + 5_000);
+        assert_eq!(std::fs::read(&first_write).unwrap(), std::fs::read(env.dir.join("dismissed.json")).unwrap());
+        assert_eq!(Dismissals::load(&first_write, NOW, false).len(), 5);
+        let mut delta = delta.unwrap();
+        assert_eq!((result, &delta.places_removed), (DismissResult::Dismissed, &vec![task.clone()]));
+        delta.sessions_removed.sort();
+        assert_eq!(delta.sessions_removed, [CLAUDE, "inventada:cerrada", ID]);
+        assert!(delta.places_upserted.is_empty() && delta.sessions_upserted.is_empty());
+        let mut hidden = [CLAUDE, "ajena", "inventada:cerrada", ID, task.as_str()];
+        hidden.sort_unstable();
+        assert_eq!(env.hidden(), hidden);
+        assert_eq!(env.shown(NOW + 5_000).places.len(), 0);
+        assert_eq!(env.dismiss_task(&task, NOW + 5_000).0, DismissResult::NotFound);
+
+        // after a restart they stay hidden, and a new one in that folder starts from zero
+        env.restart();
+        let old = vec![session("inventada", ID, NOW + 300), session("inventada", "inventada:cerrada", NOW + 100)];
+        assert!(env.show(old, NOW + 6_000).is_empty());
+        let mut new = session("inventada", "inventada:nueva", NOW + 7_000);
+        new.started_at = NOW + 6_500;
+        env.show(vec![new], NOW + 7_000);
+        let shown = env.shown(NOW + 7_000);
+        assert_eq!((shown.places.len(), shown.places[0].id.as_str()), (1, task.as_str()));
+        assert_eq!((shown.places[0].session_ids.len(), shown.places[0].legs.len()), (1, 1));
+        assert_eq!(shown.places[0].started_at, NOW + 6_500);
+    }
+
+    /// The copy was resumed and nobody read it yet when the user dismissed it.
+    #[test]
+    fn work_that_was_not_read_yet_brings_a_dismissed_copy_back() {
+        for whole_task in [false, true] {
+            let mut env = Env::relay("unread");
+            env.show(vec![session("inventada", ID, NOW + 100)], NOW + 2_000);
+            env.show(Vec::new(), NOW + 3_000);
+            let task = env.shown(NOW + 3_000).places[0].id.clone();
+            if whole_task {
+                assert_eq!(env.dismiss_task(&task, NOW + 5_000).0, DismissResult::Dismissed);
+            } else {
+                dismiss_copy(&mut env.office, &env.sources, &mut env.book, ID, NOW + 5_000).unwrap();
+            }
+            assert!(env.show(vec![session("inventada", ID, NOW + 100)], NOW + 6_000).is_empty(), "nothing new");
+            env.show(vec![session("inventada", ID, NOW + 4_000)], NOW + 7_000);
+            let shown = env.shown(NOW + 7_000);
+            assert!(shown.places[0].session_ids.iter().any(|id| id == ID), "whole task: {whole_task}");
+            assert!(shown.places[0].legs.iter().any(|leg| leg.session_id == ID), "whole task: {whole_task}");
+        }
+    }
+
+    #[test]
+    fn dismissing_one_session_leaves_the_rest_of_its_task() {
+        let mut env = Env::relay("one");
+        env.show(vec![session("inventada", ID, NOW + 100)], NOW + 2_000);
+        env.show(Vec::new(), NOW + 3_000);
+        assert!(env.book.copy_left_at(ID).is_some());
+        // no reader knows a copy
+        assert_eq!(env.dismiss(ID, NOW + 3_000), (DismissResult::NotFound, None));
+        let gone = dismiss_copy(&mut env.office, &env.sources, &mut env.book, ID, NOW + 3_000).unwrap();
+        assert_eq!((gone.sessions_removed.as_slice(), gone.places_upserted.len()), ([ID.to_string()].as_slice(), 1));
+        assert_eq!(gone.places_upserted[0].session_ids, [CLAUDE]);
+        assert_eq!(env.hidden(), [ID]);
+        assert_eq!(dismiss_copy(&mut env.office, &env.sources, &mut env.book, CLAUDE, NOW), None, "a live one is not a copy");
+
+        // a live one leaves no copy either
+        env.show(vec![session("inventada", ID, NOW + 4_000)], NOW + 4_000);
+        let (_, delta) = env.dismiss(ID, NOW + 5_000);
+        let delta = placed(&mut env.book, &env.office, &env.sources, delta, NOW + 5_000).unwrap();
+        assert_eq!((delta.sessions_removed.as_slice(), delta.places_removed.len()), ([ID.to_string()].as_slice(), 0));
+        assert_eq!(env.book.copy_left_at(ID), None);
+    }
+
+    #[test]
+    fn a_session_on_its_own_is_dismissed_as_a_task_like_today() {
+        let mut env = Env::new("alone");
+        env.show(vec![session("inventada", ID, NOW)], NOW);
+        assert_eq!(env.dismiss_task("inventada:otra", NOW).0, DismissResult::NotFound);
+        assert_eq!(env.dismiss_task("task:0123456789abcdef", NOW).0, DismissResult::NotFound);
+        let (result, delta) = env.dismiss_task(ID, NOW + 10);
+        assert_eq!(result, DismissResult::Dismissed);
+        assert_eq!(delta.unwrap().places_removed, [ID]);
+        assert_eq!(env.hidden(), [ID]);
     }
 
     /// `dismissed.json` written before this change: same ids, same file, both tools stay hidden.

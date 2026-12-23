@@ -2,6 +2,7 @@
 use super::host::Source;
 use crate::watcher::codex::{Change, CodexWatcher};
 use office_core::codex::{CodexLimits, CodexWindow, IncrementalReader, TOOL_ID, UPDATE_BYTES};
+use office_core::place::{Folder, Readers, Trace};
 use office_core::{Config, SessionView};
 use std::path::PathBuf;
 
@@ -51,6 +52,14 @@ impl CodexSource {
 impl Source for CodexSource {
     fn tool(&self) -> &'static str {
         TOOL_ID
+    }
+
+    fn folder(&self, id: &str) -> Option<Folder> {
+        self.reader.folder(id)
+    }
+
+    fn trace(&self, id: &str) -> Trace {
+        self.reader.trace(id)
     }
 
     fn changed(&mut self, change: Change, now: i64) {
@@ -241,7 +250,9 @@ mod tests {
         let mut sources = Sources::default();
         sources.add(CodexSource::new(tmp.clone(), time, |_| {}), time);
         sources.advance(time, &cfg, &mut Dismissals::default());
-        super::super::reply_snapshot(legacy_snapshot, &sources, reply);
+        let mut joined = legacy_snapshot;
+        sources.append_to(&mut joined);
+        reply.send(joined).unwrap();
         drop(sources);
         let joined = result.recv().unwrap();
         assert_eq!(joined.sessions.len(), 2);

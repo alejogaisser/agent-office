@@ -798,6 +798,24 @@ body:has(.voxel-canvas) dialog.odialog .oactions::before {
 .voxel-card__agent[data-mark="done"] .voxel-card__mark { color: var(--text); }
 .voxel-card__warn { color: var(--ctx-warn); }
 
+/* ADR 0038: the legs of a task on the card of its sessions, and the line of the corner block with the same. */
+.voxel-card__leg { display: grid; font-size: var(--fs-label); }
+.voxel-card__leg-who { color: var(--text); }
+.voxel-card__leg-tag { color: var(--text-2); }
+.voxel-card__leg[data-mark="ahora"] .voxel-card__leg-tag { color: var(--text); }
+.voxel-corner__trail {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--text-2);
+  font-size: var(--fs-label);
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+/* Which session asks and then its agent, on one line: a second one would push the buttons down. */
+.voxel-dialog__name--session { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The card ends above the corner block, which is two lines taller with the trail. */
+body:has(.voxel-corner__trail:not([hidden])) .voxel-card { max-height: calc(100vh - 240px); }
+
 .voxel-card__summary { color: var(--text); cursor: pointer; }
 .voxel-card__prompt {
   margin: var(--space-2) 0 0;
@@ -897,6 +915,7 @@ body:has(.voxel-history:not([hidden])) .voxel-edges--right { right: calc(16px + 
    starts at the top and never leaves the window. */
 @media (max-height: 743px) {
   .voxel-edges { top: 16px; height: calc(100vh - 279px); transform: none; justify-content: safe flex-end; }
+  body:has(.voxel-corner__trail:not([hidden])) .voxel-edges { height: calc(100vh - 319px); } /* two lines more */
 }
 @media (max-width: 660px) {
   .voxel-edges { --edge-w: 132px; }
@@ -921,3 +940,53 @@ body:has(.voxel-history:not([hidden])) .voxel-edges--right { right: calc(16px + 
 /* N8B-B2: the tool of each session, always as text (never a color or an icon alone). */
 .voxel-edge__state:has(.voxel-edge__tool) { flex-wrap: wrap; column-gap: var(--space-2); }
 .voxel-edge__tool { color: var(--text-2); white-space: nowrap; }
+
+/* ---- ADR 0038: one arrow per project and the tasks of the one on screen --------------------------------------- */
+/* The list is an entry list like «Pausa» and the button a slot of the bar; the blink is the one of the arrows. */
+/* The folder that tells two projects apart goes to a line of its own when it does not fit beside the name. */
+.voxel-edge__title:has(> .voxel-edge__suffix) { display: flex; flex-wrap: wrap; column-gap: var(--space-2); }
+.voxel-edges--right .voxel-edge__title:has(> .voxel-edge__suffix) { justify-content: flex-end; }
+.voxel-edge__name, .voxel-edge__suffix { overflow: hidden; text-overflow: ellipsis; min-width: 0; max-width: 100%; }
+/* The column never grows past the bar's max-width: without this a list would leave the window on the right. */
+.voxel-hud .voxel-sessions { grid-template-columns: minmax(0, 1fr); }
+.voxel-paused.voxel-tasks { width: 320px; max-width: 100%; max-height: min(280px, 42vh); }
+.voxel-tasks .voxel-paused__entry { padding-block: 1px; } /* four rows and «+N» fit, also with two lines of data */
+.voxel-tasks .voxel-paused__select[aria-current="true"] { border-color: var(--text); background: var(--surface-2); }
+.voxel-tasks .voxel-tasks__head { display: flex; flex-wrap: wrap; column-gap: var(--space-2); }
+.voxel-tasks .voxel-tasks__mark { flex: none; min-width: 1ch; color: var(--text-2); }
+.voxel-tasks [data-state="working"] .voxel-tasks__mark { color: var(--accent-strong); }
+.voxel-tasks [data-state="permission"] .voxel-tasks__mark { color: var(--text); }
+/* The name is cut beside its mark; what tells two rows apart is read whole, on a line of its own if it does not fit. */
+.voxel-tasks .voxel-tasks__name { flex: 0 1 auto; min-width: 0; max-width: calc(100% - 2ch); }
+.voxel-tasks .voxel-paused__select .voxel-tasks__suffix { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+/* The way, the model and the agents are all read: in a narrow window they take a second line. */
+.voxel-tasks .voxel-paused__select small { color: var(--text-2); white-space: normal; }
+/* «Pausa»: in a narrow column «Dar por terminada» goes under the name instead of cutting it. */
+.voxel-hud .voxel-paused:not(.voxel-tasks) { max-height: min(224px, 40vh); }
+.voxel-hud .voxel-paused:not(.voxel-tasks) .voxel-paused__entry { display: flex; flex-wrap: wrap; }
+.voxel-hud .voxel-paused:not(.voxel-tasks) .voxel-paused__select { flex: 1 1 200px; }
+.voxel-hud .voxel-paused:not(.voxel-tasks) .voxel-paused__dismiss { flex: 1 0 auto; }
+.voxel-slot--tasks[data-blink="true"], .voxel-tasks .voxel-paused__select[data-blink="true"] { animation: voxel-edge-blink 1s steps(1, end) 999999999; }
+.voxel-slot--tasks[data-blink="true"] .voxel-slot__time,
+.voxel-tasks [data-blink="true"] .voxel-tasks__mark,
+.voxel-tasks .voxel-tasks__more[data-blink="true"] span { animation: voxel-edge-blink-mark 1s steps(1, end) 999999999; }
+/* The lists never reach the dialog in the middle (at most 520 px wide above 1100). */
+@media (min-width: 1101px) {
+  .voxel-hud .voxel-sessions { max-width: min(380px, calc(50vw - 284px)); }
+}
+/* With a list open the right arrows end above it: the tools and the bar take 132 px under it. */
+@media (max-height: 1079px) {
+  body:not(:has(.voxel-history:not([hidden]))):has(.voxel-sessions .voxel-paused:not([hidden])) .voxel-edges--right {
+    top: 16px; height: calc(100vh - 148px - min(280px, 42vh)); transform: none; justify-content: safe flex-end;
+  }
+}
+/* In a low window three tall arrows would reach the list: closer together, and their state on one line. */
+@media (max-height: 719px) {
+  body:not(:has(.voxel-history:not([hidden]))):has(.voxel-sessions .voxel-paused:not([hidden])) .voxel-edges--right { gap: var(--space-2); }
+  body:not(:has(.voxel-history:not([hidden]))):has(.voxel-sessions .voxel-paused:not([hidden])) .voxel-edges--right .voxel-edge { padding-block: var(--space-1); }
+  body:not(:has(.voxel-history:not([hidden]))):has(.voxel-sessions .voxel-paused:not([hidden])) .voxel-edges--right .voxel-edge__state { flex-wrap: nowrap; overflow: hidden; }
+}
+/* The Historial takes this corner and would hide who asks. Beside it is the box of the chat (a wait, or a line of the
+   story), so the bar and the lists go above it: it is 420 px or 58vh tall at most, 61 px from the bottom. */
+body:has(.voxel-history:not([hidden])) .voxel-hud .voxel-sessions { bottom: calc(61px + min(420px, 58vh) + var(--space-3)); }
+body:has(.voxel-history:not([hidden])) .voxel-hud .voxel-paused { max-height: min(224px, 40vh, calc(100vh - min(420px, 58vh) - 148px)); }

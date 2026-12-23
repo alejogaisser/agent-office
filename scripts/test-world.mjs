@@ -86,7 +86,7 @@ const sub = (w, key) => w.islands.find((i) => i.agentId === `role:${ROLES[key].k
 try {
   await esbuild.build({ entryPoints: [join(root, "ui/src/view-models.ts")], bundle: true, format: "esm", platform: "node", outfile: out, logLevel: "silent" });
   const vm = await import(pathToFileURL(out).href);
-  const { worldModel, islandIdOf, islandRelay, resourceLines, cornerModel, codexWindow, contextLine, contextTitle, islandCard, modelLabel, skillLabel, hotbarModel } = vm;
+  const { worldModel, islandIdOf, islandRelay, resourceLines, cornerModel, codexWindow, contextLine, contextTitle, islandCard, modelLabel, skillLabel } = vm;
   const hhmmOf = vm.hhmm;
 
   check("merge", () => {
@@ -362,8 +362,13 @@ try {
 
   // ---- N7: the arrows at the edges (session-edges.ts is pure) ----
   const outEdges = join(dir, "session-edges.mjs");
-  await esbuild.build({ entryPoints: [join(root, "ui/src/session-edges.ts")], bundle: true, format: "esm", platform: "node", outfile: outEdges, logLevel: "silent" });
-  const { edgeInputs, edgeModel, travelDir, adjacent, neighbors, EDGE_MAX_PER_SIDE } = await import(pathToFileURL(outEdges).href);
+  await esbuild.build({ stdin: { contents: 'export * from "./session-edges"; export * from "./task-place";', resolveDir: join(root, "ui/src"), loader: "ts" }, bundle: true, format: "esm", platform: "node", outfile: outEdges, logLevel: "silent" });
+  const place = await import(pathToFileURL(outEdges).href);
+  const { edgeModel, travelDir, adjacent, neighbors, EDGE_MAX_PER_SIDE } = place;
+  // sessions that share no task, as a core without tasks sends them
+  const alone = (list) => place.groupTasks(list).values();
+  const inputsOf = (list) => place.taskInputs(alone(list));
+  const barOf = (list, selected, now) => place.taskBar(alone(list), selected, now);
   const inp = (id, startedAt, state = "working") => ({ id, title: `T-${id}`, detail: "", startedAt, state, source: "claude", toolLabel: "Claude" });
   const ids = (list) => list.map((a) => a.sessionId).join(",");
   const sv = (id, startedAt, o = {}) => session([], { id, displayName: `Nombre ${id}`, project: `p-${id}`, startedAt, ...o });
@@ -403,15 +408,15 @@ try {
       sv("idle", 7, { status: "idle" }),
       sv("me", 8),
     ];
-    const f = edgeModel(edgeInputs(sessions), "me");
+    const f = edgeModel(inputsOf(sessions), "me");
     eq(ids(f.left), "rest,ask,perm", "idle, old and closed are not arrows");
     eq(f.moreLeft, 1);
     eq(f.moreLeftId, "work");
     eq(f.order.join(","), "old,closed,work,perm,ask,rest,idle,me", "the order keeps the hidden ones");
     // a selected session that is not in the list (old) still places the others
-    const oldSel = edgeModel(edgeInputs(sessions), "old");
+    const oldSel = edgeModel(inputsOf(sessions), "old");
     eq(ids(oldSel.right), "work,perm,ask", "a stale selected one still has neighbours");
-    eq(edgeModel(edgeInputs(sessions), "idle").left.length, 3);
+    eq(edgeModel(inputsOf(sessions), "idle").left.length, 3);
     // no selection, one session, selection unknown: nothing to show
     eq(edgeModel(list, null).visible, false);
     eq(edgeModel(list, "zzz").visible, false);
@@ -445,12 +450,12 @@ try {
     eq(m3.moreBlinkLeft, false);
     // the wait wins over the work (a session that works and asks)
     const s = [sv("x", 1, { status: "working", wait: { reason: "permission", since: NOW } }), sv("y", 2, { status: "working", wait: { reason: "question", since: NOW } }), sv("me", 3)];
-    const f = edgeModel(edgeInputs(s), "me");
+    const f = edgeModel(inputsOf(s), "me");
     eq(f.left.find((a) => a.sessionId === "x").state, "permission");
     eq(f.left.find((a) => a.sessionId === "y").state, "question");
     eq(f.left.find((a) => a.sessionId === "x").blink, true);
     eq(m3.left[0].aria, "Ir a la sesión T-p: pide permiso");
-    const named = edgeInputs([sv("n", 1)])[0];
+    const named = inputsOf([sv("n", 1)])[0];
     eq(named.title, "Nombre n");
     eq(named.detail, "p-n");
     eq(named.source, "claude");
@@ -470,10 +475,10 @@ try {
       mk("e", 5),
     ];
     for (const sel of ["a", "c", "e"]) {
-      const json = JSON.stringify(edgeModel(edgeInputs(sessions), sel));
+      const json = JSON.stringify(edgeModel(inputsOf(sessions), sel));
       ok(!json.includes("SECRET"), `the model for ${sel} leaks: ${json.slice(0, 120)}`);
     }
-    ok(JSON.stringify(edgeModel(edgeInputs(sessions), "e")).includes("solo"), "the project name does show when there is no display name");
+    ok(JSON.stringify(edgeModel(inputsOf(sessions), "e")).includes("solo"), "the project name does show when there is no display name");
   });
 
   check("n7-edges-travel", () => {
@@ -552,7 +557,7 @@ try {
     for (const list of [same, mixed]) {
       const n = sessionNames(list);
       for (const s of list) ok(/^Inicio \d\d:\d\d:\d\d$/.test(n.get(s.id).detail), `detail: ${n.get(s.id).detail}`);
-      const m = edgeModel(edgeInputs([...list, sv("me", NOW)]), "me");
+      const m = edgeModel(inputsOf([...list, sv("me", NOW)]), "me");
       eq(new Set(m.left.map((a) => a.aria)).size, 2, "distinct aria");
     }
     // no shared name between the tools: Claude's names are the ones without Codex
@@ -561,8 +566,8 @@ try {
     const after = sessionNames([...alone, cx(CX1, "demo", NOW)]);
     for (const s of alone) eq(JSON.stringify(after.get(s.id)), JSON.stringify(before.get(s.id)));
 
-    eq(edgeInputs([cx(CX1, "demo", NOW)])[0].source, "codex");
-    const arrows = edgeModel(edgeInputs([cx(CX1, "demo", NOW - MIN), sv("me", NOW)]), "me").left;
+    eq(inputsOf([cx(CX1, "demo", NOW)])[0].source, "codex");
+    const arrows = edgeModel(inputsOf([cx(CX1, "demo", NOW - MIN), sv("me", NOW)]), "me").left;
     eq(arrows[0].source, "codex");
     ok(!arrows[0].aria.includes("Codex"), "the model's aria does not name the tool (edge-arrows.ts adds it)");
     eq(worldModel(cx(CX1, "demo", NOW), NOW).main.name, "Codex");
@@ -573,7 +578,7 @@ try {
     ok(b2Vm.cornerModel(sv("c", NOW - 5 * MIN), null, NOW).sessionText.startsWith("Claude · "), "corner of Claude");
     eq(b2Vm.cornerModel(null, null, NOW).sessionText, "Sin sesión");
     ok(b2Vm.cornerModel(cx(CX1, "demo", NOW - 5 * MIN), null, NOW).activeText.startsWith("Codex "), "the active Main");
-    const paused = b2Vm.hotbarModel([cx(CX1, "demo", NOW - MIN, { status: "waiting", wait: { reason: "finished", since: NOW } })], null, NOW).paused;
+    const paused = barOf([cx(CX1, "demo", NOW - MIN, { status: "waiting", wait: { reason: "finished", since: NOW } })], null, NOW).paused;
     eq(paused[0].meta, "Codex · en pausa recién");
   });
 
@@ -596,8 +601,8 @@ try {
     eq(role.agents[0].task, "SECRET-AGENT", "a subagent's title is in its row");
     delete role.agents[0].task; // and only there: not on the sign of a role with a name, not in the arrows nor «Pausa»
     const shown = texts([
-      edgeModel(edgeInputs([s, other]), "me"), worldModel(s, NOW), b2Vm.islandCard(s, "main", NOW),
-      role, b2Vm.hotbarModel([{ ...s, status: "waiting", wait: { reason: "finished", since: NOW } }], null, NOW),
+      edgeModel(inputsOf([s, other]), "me"), worldModel(s, NOW), b2Vm.islandCard(s, "main", NOW),
+      role, barOf([{ ...s, status: "waiting", wait: { reason: "finished", since: NOW } }], null, NOW),
     ]).join(" | ");
     ok(!shown.includes("SECRET"), `leaks: ${shown}`);
     ok(!shown.includes("00000000-0000-4000"), `shows the uuid: ${shown}`);
@@ -631,13 +636,45 @@ try {
     walk([worldModel(s, NOW), card, main, b2Vm.cornerModel(s, null, NOW)]);
   });
 
+  // ---- AC21: the agents of a task with two sessions ----
+  check("p6-roles-by-session", () => {
+    const at = (id, tool, startedAt, testers) => ({ ...session(testers, { id, tool, startedAt, placeId: "task:1", displayName: null }) });
+    const one = (id, min, tenths) => agent(id, "tester", { startedAt: NOW - min * MIN, lastActivityAt: NOW - (min - 5) * MIN, countedTenths: tenths });
+    // the same role, and even the same agent id, in both
+    const a = at("codex:a", CODEX, NOW - 90 * MIN, [one("t1", 80, 10_000), one("t2", 70, 20_000)]);
+    const b = at("b", CLAUDE, NOW - 30 * MIN, [one("t1", 20, 500_000), agent("c1", "coder")]);
+    const places = new Map([["task:1", { id: "task:1", name: "relevo", branch: null, project: null, startedAt: a.startedAt, holderId: "b", sessionIds: [a.id, b.id], legs: [], moreLegs: 0 }]]);
+    const [task] = place.groupTasks([b, a], places).values();
+    const w = place.taskWorld(task, NOW);
+    const key = ROLES.tester.key;
+    const testers = w.islands.filter((i) => i.roleKey === key);
+    eq(testers.length, 2, "one island per role and session");
+    const mine = w.islands.find((i) => i.agentId === `role:${key}`);
+    const theirs = w.islands.find((i) => i.agentId === `@b/role:${key}`);
+    eq([mine.name, mine.timeText, mine.tokensText, mine.parentId].join("|"), "Test engineer x2|10 m|3k tokens|main");
+    eq([theirs.name, theirs.timeText, theirs.tokensText, theirs.parentId].join("|"), "Test engineer|5 m|50k tokens|@b/main");
+    // each one is what its session shows alone, but for where it hangs from
+    for (const [s, prefix] of [[a, ""], [b, "@b/"]]) {
+      for (const i of worldModel(s, NOW).islands) {
+        const there = w.islands.find((x) => x.agentId === `${prefix}${i.agentId}`);
+        eq(JSON.stringify({ ...there, agentId: 0, parentId: 0 }), JSON.stringify({ ...i, agentId: 0, parentId: 0 }), `${s.id} ${i.agentId}`);
+      }
+    }
+    eq(place.taskCard(task, `@b/role:${key}`, NOW).agents.length, 1, "the card lists the ones of its session");
+    eq(place.taskCard(task, `role:${key}`, NOW).agents.length, 2);
+    // the corner speaks of who has the task, and never adds the tokens of the other one
+    const corner = cornerModel({ ...task.holder, countedTenths: 510_000 }, null, NOW, null, null, place.trailLine(task));
+    eq([corner.tokensText, corner.trailText].join("|"), "51k tokens|Recorrido: sin dato");
+    eq(cornerModel(a, null, NOW).trailText, null);
+  });
+
   // ---- AC5 and AC8: tools nobody knows ----
   const tool = (label, informs = []) => ({ id: label.toLowerCase(), label, informs });
   const busy = (o) => session([agent("t1", "tester", { activity: "running", model: "deepseek-chat" })], { id: "q", status: "working", ...o });
 
   check("tool-no-status", () => {
     for (const s of [busy({ tool: tool("OpenCode", ["subagents", "tokens"]) }), busy({ tool: tool("OpenCode"), stale: null })]) {
-      const [arrow] = edgeModel(edgeInputs([s, sv("me", NOW)]), "me").left;
+      const [arrow] = edgeModel(inputsOf([s, sv("me", NOW)]), "me").left;
       ok(arrow, "a session without status keeps its arrow");
       eq(arrow.state, "unknown");
       eq(arrow.stateText, "sin dato de estado");
@@ -651,12 +688,12 @@ try {
       eq(w.activeAgentId, null);
       eq(cornerModel(s, null, NOW).activeText, null);
       eq(worldModel({ ...s, agents: [] }, NOW).main.statusText, "Sin dato de estado");
-      eq(hotbarModel([s], "q", NOW).active.length, 0, "not listed as working");
-      ok(!/trabajando|En ejecución|Terminó/i.test(JSON.stringify([arrow, w, hotbarModel([s], "q", NOW)])), "says a state");
+      eq(barOf([s], "q", NOW).active.length, 0, "not listed as working");
+      ok(!/trabajando|En ejecución|Terminó/i.test(JSON.stringify([arrow, w, barOf([s], "q", NOW)])), "says a state");
     }
     // a stale or closed one has no arrow, as any other
     for (const o of [{ stale: "quiet" }, { status: "closed" }]) {
-      eq(edgeModel(edgeInputs([busy({ tool: tool("OpenCode"), ...o }), sv("me", NOW)]), "me").left.length, 0);
+      eq(edgeModel(inputsOf([busy({ tool: tool("OpenCode"), ...o }), sv("me", NOW)]), "me").left.length, 0);
     }
   });
 
@@ -666,11 +703,11 @@ try {
       eq(worldModel(s, NOW).main.name, label);
       eq(worldModel({ ...s, agents: [] }, NOW).main.name, label);
       ok(cornerModel(s, null, NOW).sessionText.startsWith(`${label} · `), "corner");
-      eq(edgeInputs([s])[0].toolLabel, label);
+      eq(inputsOf([s])[0].toolLabel, label);
       eq(islandCard(s, "main", NOW).title, label);
       eq(islandCard(s, "main", NOW).usedModel, null);
       eq(islandCard(s, `role:${ROLES.tester.key}`, NOW).usedModel, "deepseek-chat", "any model, as it arrives");
-      const paused = hotbarModel([{ ...s, status: "waiting", wait: { reason: "finished", since: NOW } }], null, NOW).paused;
+      const paused = barOf([{ ...s, status: "waiting", wait: { reason: "finished", since: NOW } }], null, NOW).paused;
       eq(paused[0].meta, `${label} · en pausa recién`);
     }
   });
