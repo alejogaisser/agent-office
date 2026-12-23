@@ -1083,4 +1083,25 @@ mod tests {
         }
         assert_eq!(lost, Vec::<String>::new());
     }
+
+    /// The hour the session says is right, but older than a turn of its own: the wrong turn goes to it.
+    #[test]
+    #[ignore = "FAILS: a wrong turn goes back to before an earlier right one when the session's hour is older than it"]
+    fn a_wrong_turn_does_not_go_before_an_earlier_one() {
+        let mut turns = Turns::default();
+        turns.answer(NOW - 1_000, Some("uno"));
+        turns.end();
+        turns.answer(NOW + DAY, Some("dos"));
+        let mut view = view(&[], Activity::Waiting);
+        view.last_activity_at = NOW - 9_000;
+        let mut found = one(view);
+        found.traces.insert(ID.into(), Trace { turns: Some(turns), ..Trace::default() });
+        let mut hours = Vec::new();
+        sieve().pass(found, NOW).0.traces.remove(ID).unwrap().turns.unwrap().map_hours(|at| {
+            hours.push(at);
+            at
+        });
+        // when each of the two turns began
+        assert!(hours[0] <= hours[2], "{hours:?}");
+    }
 }

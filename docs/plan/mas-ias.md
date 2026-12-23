@@ -314,7 +314,7 @@ Un solo coder y en orden. **No recomiendo varios a la vez:** todos registran su 
 | 3 | Antigravity | `readers/antigravity.rs`, `tests/antigravity.rs` (nuevos) | `worker.rs`: una línea | Media. Sonnet | 2 | **Sí**, datos de afuera |
 | 4 | Copilot | `readers/copilot.rs`, `tests/copilot.rs` (nuevos) | `worker.rs`: una línea | Media. Sonnet | 1 y la charla de prueba | **Sí**, datos de afuera |
 | 5 | OpenCode 2 | `readers/opencode.rs`, `tests/opencode.rs` | Ninguno | Media. Sonnet | 2 y una base de prueba | **Sí**, columnas nuevas |
-| 6 | Sesiones viejas en el recorrido | `readers.rs`, `readers/opencode.rs`, `worker/apart.rs`, `place.rs` | `worker.rs`: registrar un `Shelf` | Media. Opus | 2 | No, salvo que lea columnas nuevas |
+| 6 | Sesiones viejas en el recorrido | `readers.rs`, `readers/opencode.rs`, `worker/apart.rs`, `place.rs` | `worker.rs`: registrar un `Shelf` | Media. Opus | 2 | **Sí**: `Past` no pasa por el filtro común |
 
 - `readers.rs` recibe una línea `pub mod` por herramienta. Los archivos del core están en `crates/office-core/`, los del worker en `src-tauri/src/worker/`.
 - `model.rs`, `types.ts` y `src-tauri/src/lib.rs` **no se tocan** en ningún tramo. `docs/lessons-learned.md` lo edita la coordinación.
@@ -322,6 +322,17 @@ Un solo coder y en orden. **No recomiendo varios a la vez:** todos registran su 
 - **Tramo 1:** AC1 a AC5. **2:** AC6 a AC16 y AC22. **3:** AC6 a AC10, AC20 y AC22. **4:** AC9, AC18, AC19 y AC22. **5:** AC9 y AC17. **AC21**, del 3 al 5.
 - **Tramo 6:** el lector ya conoce las sesiones de los últimos 7 días por la misma lectura. Las ofrece desde memoria con un `Shelf`, cuya «ruta» es una clave y nunca se abre. Falta un detalle en `place.rs`: volver a buscar cuando llega el primer resultado, porque la búsqueda ocurre una vez por tarea. Se comprueba con una sesión cerrada inventada que aparece en el recorrido.
 - Verificación de cada tramo: `cargo test -p office-core --test <el suyo>` y `cargo test -p agent-office worker::`. La primera compilación de `agent-office` y la suite entera, una vez antes del PR, piden turno.
+
+### Lo que dejó el tramo 1 para los siguientes
+El contrato final está en `crates/office-core/src/readers.rs` y manda sobre el bloque de código de arriba.
+- `read(now, until, limit, cfg)`: `until` corta la lectura entera a los 5 s y tiene que llegar a cada consulta. Todas las horas, también las de `Turns`, se eligen con `newest(horas, limit)`.
+- El constructor de un lector no toca el disco: corre en el hilo del worker.
+- Un filtro común rearma cada vista, con topes de 64 sesiones, 200 agentes y 256 turnos. Los nombres de herramienta fuera de su lista se borran: cada lector agrega los suyos. No pasan rama, etapas, totales por rol ni detalle de la espera.
+- **El filtro valida la forma de un texto, no de qué columna salió:** una clave puede parecer un modelo. La barrera es la lista cerrada de columnas de SQLite, activa antes de la primera consulta. En las pruebas, cada columna prohibida lleva una marca propia sin espacios (`PRIV_credential`).
+- `LIMIT` y largo de fila van en la consulta. Conexión y transacción se cierran en toda salida. `rusqlite::Error` se convierte en `Failure` en la puerta, sin registrar su texto.
+- Registrar el primer lector pide pasar `cfg` a `sources()`, sacar `tx` del bloque de Codex y borrar el `expect(dead_code)` de `mod apart`.
+- **Pendiente para el tramo 2:** un turno con hora mala puede quedar antes que uno correcto anterior (`a_wrong_turn_does_not_go_before_an_earlier_one`, marcada como falla). Sobran dos pruebas que no pueden fallar: `nothing_is_remembered_from_one_read_to_the_next` y `a_clock_that_was_behind_…` de `readers.rs`.
+- **Límite aceptado:** si el reloj estuvo adelantado y se corrige, hasta reiniciar la app se aceptan horas de ese rato.
 
 ## Riesgos
 
@@ -352,3 +363,4 @@ Un solo coder y en orden. **No recomiendo varios a la vez:** todos registran su 
 - 2026-12-23: primera versión.
 - 2026-12-23: orden nuevo (OpenCode 1, Antigravity, Copilot, OpenCode 2). Aprobado por Alejo a través de la sesión de coordinación. OK a la charla inventada en OpenCode; la de Copilot la hace él. No se pasa a OpenCode 2 hasta cerrar el tramo 5 ni se usa la lista de Orca.
 - 2026-12-23: AC16 comprueba también en la carpeta real que leer no deja archivos. La investigación había dejado 12 `-shm` y `-wal` por abrir con `mode=ro`. Ese método no se usa más sobre bases reales, tampoco en guiones de prueba. Vale igual para Antigravity (tramo 3).
+- 2026-12-23: contrato final del tramo 1, pendientes para el 2 y security reviewer en el tramo 6.
