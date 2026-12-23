@@ -233,10 +233,19 @@ function bareKey(role: RoleInfo): string {
 /** Role keys that name nobody: an agent of one of them is called by its title. */
 const UNNAMED_KEYS = ["subagent", "general-purpose", "claude", "default", "worker"];
 /**
- * A whole path (`C:\x`, `\\server`, `~/x`, `/home/x`): it can name a person or a project, so a title with one is not
- * shown. «and/or», `src/ui` and a lone `/compact` are not paths of this kind.
+ * A whole path (`C:\x`, `\\server`, `~/x`, `/home/x`, `/c/x`): it can name a person or a project, so a title with one is
+ * not shown. A Unix one counts by its first folder: `/api/users`, `src/ui` and `/compact` are part of ordinary titles.
  */
-const FULL_PATH = /(?<![\p{L}\p{N}])[a-z]:[\\/]|\\\\[^\s\\]|(?<![\p{L}\p{N}])~[\\/]|(?<![\p{L}\p{N}\p{M}/:.)\]}*_-])\/{1,2}[^\s/]+\/[^\s/]/iu;
+const FULL_PATH = new RegExp(
+  [
+    String.raw`(?<![\p{L}\p{N}])[a-z]:[\\/]+[^\s\\/]`,
+    String.raw`\\\\[^\s\\]`,
+    String.raw`(?<![\p{L}\p{N}:/])//[^\s/]+/[^\s/]`,
+    String.raw`(?<![\p{L}\p{N}])~[\\/]`,
+    String.raw`(?<![\p{L}\p{N}.@])[\\/](?:home|users|root|mnt|media|volumes|srv|opt|var|tmp|private|[a-z])[\\/]+[^\s\\/]`,
+  ].join("|"),
+  "iu",
+);
 /** Characters that draw nothing or reorder what is around them: controls, bidi, fillers, variation selectors. */
 const UNSEEN = /[\p{C}\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\ufe00-\ufe0f\uffa0\u{e0000}-\u{e0fff}]/gu;
 const bare = (text: string): string => text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
@@ -257,7 +266,14 @@ function titleOf(a: AgentView): string | null {
 
 /** What one agent is called: the title when its role names nobody, else the role's name. */
 function calledName(a: AgentView | undefined, tool: string): string {
-  return (a && UNNAMED_KEYS.includes(a.role.key) ? titleOf(a) : null) ?? agentName(a, tool);
+  const title = a && UNNAMED_KEYS.includes(a.role.key) ? titleOf(a) : null;
+  return title !== null && !isTaken(title, tool) ? title : agentName(a, tool);
+}
+
+/** Whether a title is how the screen calls Main, the tool or a role of ours: as a name it would pass for one of them. */
+function isTaken(title: string, tool: string): boolean {
+  const said = bare(title);
+  return [tool, ...Object.keys(VOICE_KEYS), ...Object.values(CORE_LABELS)].some((name) => bare(name) === said);
 }
 
 /** The model as a sign says it: no date and no `claude-` (`claude-sonnet-5-5-20261201` -> `sonnet-5-5`). */
@@ -902,8 +918,8 @@ export function chatLine(ev: StoryEvent, s: SessionView): ChatLine {
       const dest = named ?? spawned[0];
       const ask = VOICES[voiceOf(dest?.role.key ?? ev.toRole)].ask;
       // not there yet: an earlier agent of the same role already carries the core's label for it
-      // a title belongs to one agent: it is said only when it is sure which one was launched
-      const called = dest && (named || spawned.length === 1) ? calledName : agentName;
+      // a title belongs to one agent: it is said only when the event names it (a lone candidate can be a later one)
+      const called = dest && named ? calledName : agentName;
       const label = dest ? called(dest, toolLabel(s)) : s.agents.find((a) => a.id !== "main" && a.role.key === ev.toRole)?.role.label;
       body = fill(pick(DELEGATED, ev), { To: label ?? roleKeyLabel(ev.toRole), ask });
       break;

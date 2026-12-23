@@ -924,7 +924,11 @@ try {
     const s = session([untyped("u1", "Revisar el login", { activity: "running", startedAt: NOW - MIN })], { status: "waiting", wait: { reason: "question", since: NOW } });
     const ev = { sessionId: "s1", seq: 1, atMs: NOW - MIN, kind: "delegated", fromAgentId: "main", toAgentId: "u1", toRole: "subagent" };
     ok(chatLine(ev, s).text.includes("Revisar el login"), chatLine(ev, s).text);
-    ok(chatLine({ ...ev, toAgentId: null }, s).text.includes("Revisar el login"), "the only one spawned");
+    // the event does not say which: a lone candidate can be a later one (the launched one left the view)
+    for (const toAgentId of [null, "gone"]) {
+      const line = chatLine({ ...ev, toAgentId }, s).text;
+      ok(line.includes("Subagent") && !line.includes("Revisar el login"), line);
+    }
     const back = chatLine({ sessionId: "s1", seq: 2, atMs: NOW, kind: "handback", fromAgentId: "u1", workedMs: MIN }, s);
     eq(back.speaker, "Revisar el login");
     ok(back.text.startsWith("Revisar el login: "), back.text);
@@ -979,11 +983,23 @@ try {
     ok(!JSON.stringify([worldModel(m, NOW), islandCard(m, "main", NOW)]).includes("SECRET"), "Main's description");
   });
 
+  check("t4-title-taken", () => {
+    // as a name it would pass for Main, the tool or a role of ours; in its own line of the card it stays
+    for (const title of ["Main", "claude", "Test engineer", "test-engineer", "Architect", "Code reviewer"]) {
+      const s = session([untyped("u1", title), tester("t1", { parentId: "u1" })]);
+      eq(worldModel(s, NOW).islands.find((i) => i.agentId === "role:subagent").name, "Subagent", title);
+      eq(cardOf(s).title, "Subagent", title);
+      eq(cardOf(s).agents[0].task, title, title);
+      eq(testerCard(s).agentsNote, "Claude · Lo lanzó Subagent", title);
+    }
+  });
+
   check("t4-title-path", () => {
     const named = (d) => only(session([untyped("u1", d)])).name;
     const paths = [
       String.raw`C:\Users\PRIV-x`, String.raw`Revisar (c:\dev\PRIV-x)`, "Revisar D:/PRIV-x/a.ts", String.raw`Leer \\PRIV-srv\c`, "Leer //PRIV-srv/c",
       "Revisar /home/PRIV-x/app", "Revisar `/Users/PRIV-x`", "ruta=/c/dev/PRIV-x", "Revisar ~/PRIV-x", "C:\u200b\\PRIV-x",
+      "file:///home/PRIV-x/app", "Revisar:/home/PRIV-x/x", "**/home/PRIV-x/x**", "_/home/PRIV-x/x_", String.raw`\Users\PRIV-x\app`, "cwd:/c/dev/PRIV-x",
       `${"Revisar uno por uno ".repeat(4)}/home/PRIV-x/app`, // the cut must not hide that there was one
     ];
     for (const d of paths) {
@@ -992,7 +1008,7 @@ try {
       eq(testerCard(s).agents[0].task, null, d);
       ok(!JSON.stringify([worldModel(s, NOW), testerCard(s)]).includes("PRIV"), d);
     }
-    for (const d of ["Leer y/o escribir", "Revisar src/ui/main.ts", "Probar /compact", "Tramo 2: carteles", "Ver ./a/b", "Medir 3/4/5"]) eq(named(d), d);
+    for (const d of ["Leer y/o escribir", "Revisar src/ui/main.ts", "Probar /compact", "Tramo 2: carteles", "Ver ./a/b", "Medir 3/4/5", "Probar GET /api/users", "Endpoint /api/v1/login", "Migrar rutas /admin/x", "Usar @/components/x", "Unidad C:/ llena"]) eq(named(d), d);
   });
 
   check("t4-title-unsafe", () => {

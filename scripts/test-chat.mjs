@@ -219,6 +219,28 @@ try {
     eq(waitDialog(q, ctl(null)).text, "¿Sigo con A?");
     eq(waitDialog({ ...q, waitDetail: null }, ctl(null)).text, "Antes de seguir necesito tu palabra.");
   });
+
+  const feedOut = join(dir, "story-feed.mjs");
+  await esbuild.build({ entryPoints: [join(root, "ui/src/story-feed.ts")], bundle: true, format: "esm", platform: "node", outfile: feedOut, define: { "import.meta.env.DEV": "false" }, loader: { ".ndjson": "empty" }, logLevel: "silent" });
+  const { StoryFeed } = await import(pathToFileURL(feedOut).href);
+  // a launch that came without its agent is completed when the history names it, and it is not said twice
+  const spawn = (toAgentId, o = {}) => ({ sessionId: "s", seq: 1, atMs: T0, kind: "delegated", fromAgentId: "main", toAgentId, toRole: "general-purpose", ...o });
+  let entries = [spawn("a1")];
+  const feed = new StoryFeed(async () => ({ entries }));
+  const live = feed.push([spawn(null)]).length;
+  const again = feed.push([spawn(null)]).length;
+  const changed = await feed.load({ id: "s", storyRev: 1 });
+  const same = await feed.load({ id: "s", storyRev: 2 });
+  entries = [spawn(null)];
+  const back = await feed.load({ id: "s", storyRev: 3 });
+  check("feed-completed", () => {
+    eq(live, 1, "said once");
+    eq(again, 0, "not said again");
+    eq(changed, true, "the history changed");
+    eq(same, false, "nothing new");
+    eq(back, false, "a known agent is not lost");
+    eq(feed.push([spawn("a1")]).length, 0, "naming it later is not a new event");
+  });
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }
