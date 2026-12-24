@@ -183,7 +183,7 @@ Hecha por Alejo el 24/12/2026, de 12:35 a 12:47, con una observación de 858 vue
 | ¿El resumen cambia de `IDLE` mientras trabaja? | **Sí.** Pasa a `RUNNING` hasta 1 s después del mensaje y vuelve a `IDLE` hasta 1 s después de la respuesta |
 | ¿`steps` cambia mientras trabaja? | **Sí.** Respuesta en 8 y herramienta en 2; después, 3 |
 | ¿Aparece el 9 al preguntar? | **Sí.** Paso 13, los 84 s que Alejo tardó en contestar. Tipo 132, no 138 |
-| ¿Aparece el 9 al esperar permiso? | **No se sabe.** Los tres comandos corrieron sin pasar por 9. Alejo dijo que el paso 5 no pidió permiso; de los pasos 4 y 9 no lo aclaró |
+| ¿Aparece el 9 al esperar permiso? | **No se pudo ver.** Alejo confirmó que «no aparecio ningun permiso»: su Antigravity ejecuta los comandos sin preguntar. Los tres corrieron sin pasar por 9 |
 | ¿Qué queda al cerrar la app? | Con una herramienta en 2: el resumen siguió en `RUNNING` con la app cerrada. Al reabrir, `IDLE`, la herramienta pasó a 6 y la conversación siguió sola. **Cerrarla durante una pregunta no se probó** |
 | ¿Qué queda al cancelar? | Paso 16 (tipo 15) en 6 y el resumen en `IDLE` |
 | ¿Se llena el padre en un subagente? | **Sí.** Padre C6, nivel 1, modelo propio y transcript sin `USER_INPUT` |
@@ -233,7 +233,7 @@ Verificación de B: `cargo test -p office-core --test antigravity`, `cargo test 
 - **Comando largo:** Antigravity lo da por hecho a los pocos segundos. Se ve «terminó» aunque el comando pueda seguir.
 - **App cerrada mientras trabaja:** se ve trabajando hasta 10 minutos, porque el resumen queda en `RUNNING` hasta reabrir.
 - **App cerrada durante una pregunta:** no se probó; el aviso puede quedar hasta 4 h.
-- **Permisos:** no se vieron. Uno real se vería como trabajando hasta 10 minutos.
+- **Permisos:** no se vieron, así que no se informan. Uno real se vería como trabajando hasta 10 minutos. Al declarar las esperas, por las preguntas, la tarjeta deja de decir que Antigravity no las informa. Aceptado por la coordinación el 24/12: el límite se dice acá y en el texto del PR, sin tocar el contrato ni la pantalla.
 - **Cierre abrupto:** hay un [reporte público](https://discuss.ai.google.dev/t/antigravity-feature-proposal-automated-transcript-resilience/171215) de un transcript dañado tras una caída del sistema. Cubierto por AC35.
 
 ## Preguntas para Alejo
