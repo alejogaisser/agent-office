@@ -215,6 +215,10 @@ Verificación de B: `cargo test -p office-core --test antigravity`, `cargo test 
 
 **Límites aceptados**
 - Un transcript que cambia de contenido con el mismo tamaño y la misma hora no se relee: Antigravity solo agrega líneas.
+- El resumen solo guarda el final del último turno. Cuando empieza otro, el tramo anterior pasa a cerrar cuando empezó su última respuesta: puede retroceder lo que tardó en escribirse. Se nota al cambiar de modelo.
+- Si hay un paso interno entre una respuesta y sus herramientas, no se dice qué herramienta es ni que hay una pregunta. No se vio nunca.
+- La primera lectura tras un rato sin uso puede pasar los 100 ms de AC37: una vez tardó 330 ms, y las siguientes de 16 a 31. Corre en su propio hilo.
+- Con unas 30 bases muy lentas a la vez, una vuelta agota sus 5 s y las demás conversaciones aparecen unos segundos después.
 - Al reabrir la app, Antigravity puede corregir unos segundos la hora de un corte, y lo mismo al pasar de `CANCELING` a `IDLE`.
 - Entre el control de la ruta y la apertura de una base, otro programa de la PC podría cambiar la carpeta por un enlace. Ya pasaba con el resumen y OpenCode; ahora alcanza a `conversations/`. Solo saldrían tres números y no se escribe nada. El arreglo es de `sqlite.rs`, que comparten los lectores.
 - De cada transcript se guardan como máximo sus 8.192 líneas más nuevas; lo recortado queda parcial. El real más grande tiene 184.
