@@ -419,13 +419,12 @@ fn ac25_reading_does_not_stop_its_owner() {
         owner.said.recv_timeout(Duration::from_secs(60)).unwrap();
         owner.write(200);
         let (mut good, mut busy) = (0, 0);
-        // one reader for all of it, that reads what changed
-        let mut reader = Antigravity::at(Some(home.root()));
         // it does not stop writing until it was read many times
         loop {
-            match ask(&mut reader, NOW) {
-                Ok(_) => good += 1,
-                Err(Failure::Busy) => busy += 1,
+            // a new reader has nothing from before. Without the steps, which fail by themselves, nobody is waited for
+            match ask(&mut Antigravity::at(Some(home.root())), NOW) {
+                Ok(found) if found.as_ref().unwrap().sessions[0].wait.is_some() => good += 1,
+                Ok(_) | Err(Failure::Busy) => busy += 1,
                 Err(why) => panic!("{why:?}"),
             }
             match owner.said.try_recv() {
