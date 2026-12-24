@@ -1258,6 +1258,14 @@ function codexLines(limits: CodexLimits | null, now: number): string[] {
     window ? `Codex ${name}: ${String(window.usedTenths / 10).replace(".", ",")} % observado` : `Codex ${name}: sin dato`);
 }
 
+/** The tokens of all of a session. Null of a tool that does not tell them. One of Claude that just began does have zero. */
+function sessionTokens(s: SessionView): string | null {
+  if (!informs(s, "tokens")) return null;
+  const total = `${tokensShort((s.countedTenths ?? 0) / 10)} tokens`;
+  if (!s.tokensPartial) return total;
+  return s.countedTenths ? atLeast(total) : mayBeUnread(s) ? total : NO_TOKENS;
+}
+
 export function cornerModel(s: SessionView | null, quota: QuotaSnapshot | null, now: number, res: ResourceUsage | null = null, codex: CodexLimits | null = null, trailText: string | null = null): CornerModel {
   let windowText: string | null = null;
   if (quota && quota.estimatedPercent != null) {
@@ -1268,12 +1276,11 @@ export function cornerModel(s: SessionView | null, quota: QuotaSnapshot | null, 
   const active = activeAgent(s);
   const tool = toolLabel(s);
   const age = now - s.startedAt < 60_000 ? "Sesión recién iniciada" : `Sesión ${clock(now - s.startedAt)}`;
-  const total = `${tokensShort((s.countedTenths ?? 0) / 10)} tokens`;
   return {
     sessionText: `${tool} · ${age}`,
     activeText: active ? `${clipLabel(agentName(active, tool), CORNER_NAME_MAX)} ${clock(now - roundStart(active))}` : null,
     trailText,
-    tokensText: !informs(s, "tokens") ? null : s.tokensPartial && s.countedTenths ? atLeast(total) : total,
+    tokensText: sessionTokens(s),
     windowText,
     codexLines: codexLines(codex, now),
     resourceLines: resourceLines(res),

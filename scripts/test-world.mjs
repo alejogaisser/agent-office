@@ -901,7 +901,10 @@ try {
     const corner = (o) => cornerModel(session([], o), null, NOW).tokensText;
     eq(corner({ countedTenths: 1_220_000, tokensPartial: true }), "al menos 122k tokens");
     eq(corner({ countedTenths: 1_220_000 }), "122k tokens");
-    eq(corner({ countedTenths: 0, tokensPartial: true }), "0 tokens", "a Codex chat without turns");
+    eq(corner({ countedTenths: 0, tokensPartial: true }), "0 tokens", "one of Claude that just began");
+    eq(corner({ countedTenths: 0, tokensPartial: true, tool: CODEX }), "sin dato de tokens", "a Codex chat without turns");
+    eq(corner({ countedTenths: 0, tool: CODEX }), "0 tokens", "a whole zero");
+    eq(corner({ countedTenths: 20_000, tokensPartial: true, tool: CODEX }), "al menos 2k tokens");
   });
 
   check("unread-card", () => {
