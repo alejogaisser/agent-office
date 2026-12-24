@@ -781,6 +781,78 @@ fn ac13_its_status_is_the_one_of_its_last_turn() {
     assert_eq!(of(Some(open(NOW)), 1_000, true), RESTS);
 }
 
+/// «En espera» is said of who waits for the person. One that was cut waits for nobody, whatever it was doing.
+#[test]
+fn one_that_was_cut_sleeps() {
+    let build = |silent: i64, tool: bool| {
+        let (base, at) = (Base::new(), NOW - silent);
+        base.session("ses_1", None, at - 2 * MIN, at)
+            .user("ses_1", "msg_1", at)
+            .message("ses_1", "msg_2", at, open(at))
+            .session("ses_2", Some("ses_1"), at - MIN, at)
+            .message("ses_2", "msg_3", at, open(at));
+        if tool {
+            base.tool("msg_2", "prt_1", "task", at).tool("msg_3", "prt_2", "bash", at);
+        }
+        base
+    };
+    let cut = |base: &Base, at: i64, case: &str| {
+        let view = base.view(NOW);
+        assert_eq!((view.status, view.wait.is_none(), view.agents.len()), (SessionStatus::Idle, true, 2), "{case}");
+        for agent in &view.agents {
+            let said = (agent.activity, agent.tool_name.as_deref(), agent.activity_since);
+            assert_eq!(said, (Activity::Sleeping, None, at), "{case}: {}", agent.id);
+        }
+    };
+    for tool in [false, true] {
+        assert!(build(1_000, tool).view(NOW).agents.iter().all(|agent| agent.activity.is_working()), "{tool}");
+        // nobody has the base open
+        let mut base = build(1_000, tool);
+        base.close();
+        cut(&base, NOW - 1_000, "closed");
+        // it is open, without a sign for long
+        cut(&build(10 * MIN, tool), NOW - 10 * MIN, "quiet");
+    }
+}
+
+/// Like the one of Claude. The wait and the hour of its end do not change, and only the time does it.
+#[test]
+fn a_main_that_finished_sleeps_after_a_while() {
+    let cfg = Config::default();
+    let after = i64::from(cfg.sleep_after_seconds) * 1_000;
+    assert_eq!(after, 5 * MIN);
+    let base = Base::new();
+    let end = NOW + 1_000;
+    base.session("ses_1", None, NOW - 9 * MIN, NOW)
+        .user("ses_1", "msg_1", NOW - 9 * MIN)
+        .message("ses_1", "msg_2", NOW, answer(NOW, "gemma4:31b", "ollama"))
+        .session("ses_2", Some("ses_1"), NOW - 8 * MIN, NOW - 2 * MIN)
+        .message("ses_2", "msg_3", NOW - 2 * MIN, answer(NOW - 2 * MIN, "gemma4:31b", "ollama"));
+    let said = |found: Found, now: i64| {
+        let view = sieve(found, now).sessions.remove(0);
+        assert_eq!((view.status, view.agents.len()), (SessionStatus::Waiting, 2));
+        let wait = view.wait.unwrap();
+        assert_eq!((wait.reason, wait.since), (WaitReason::Finished, end));
+        let child = began(&view, NOW - 8 * MIN);
+        assert_eq!((child.activity, child.activity_since), (Activity::Done, NOW - 2 * MIN + 1_000), "it stays as finished");
+        (view.agents[0].activity, view.agents[0].activity_since)
+    };
+    let mut reader = OpenCode::at(Some(base.path()));
+    let before = end + after - 1;
+    assert_eq!(said(ask(&mut reader, before).unwrap().unwrap(), before), (Activity::Waiting, end));
+    // without time to read, so it did not look at the base again
+    let mut later = |now: i64, cfg: &Config| reader.read(now, Instant::now(), now + AHEAD, cfg).unwrap();
+    assert_eq!(said(later(before + 1, &cfg).expect("time alone changes it"), before + 1), (Activity::Sleeping, end));
+    assert!(later(before + 2, &cfg).is_none(), "and only once");
+    // the term is the one of the settings
+    let longer = Config { sleep_after_seconds: cfg.sleep_after_seconds + 60, ..Config::default() };
+    assert_eq!(said(later(before + 3, &longer).unwrap(), before + 3), (Activity::Waiting, end));
+    // much later, with a new reader and without anybody in the base
+    let mut base = base;
+    base.close();
+    assert_eq!(said(ask(&mut OpenCode::at(Some(base.path())), NOW + 30 * MIN).unwrap().unwrap(), NOW + 30 * MIN), (Activity::Sleeping, end));
+}
+
 #[test]
 fn what_it_does_is_the_tool_that_runs_and_its_sign_counts() {
     let base = Base::new();
@@ -932,11 +1004,45 @@ fn ac15_the_tokens_are_the_ones_of_the_session() {
     assert_eq!(of(), ([1_003, 42, 5_000, 0, 6_000], true));
 }
 
+/// OpenCode writes zeros, or nothing, until a step ends: that is no count, and not a whole zero.
+#[test]
+fn without_a_count_the_tokens_are_not_a_zero() {
+    let zeros = json!({"input": 0, "output": 0, "reasoning": 0, "cache": {"read": 0, "write": 0}});
+    for tokens in [Some(zeros), None] {
+        let begun = |at: i64| {
+            let mut data = with(open(at), "tokens", tokens.clone().unwrap_or_default());
+            if tokens.is_none() {
+                data.as_object_mut().unwrap().remove("tokens");
+            }
+            data
+        };
+        let mut base = Base::new();
+        base.session("ses_1", None, NOW - 5 * MIN, NOW)
+            .user("ses_1", "msg_1", NOW - MIN)
+            .message("ses_1", "msg_2", NOW - MIN, begun(NOW - MIN))
+            .session("ses_2", Some("ses_1"), NOW - 4 * MIN, NOW)
+            .message("ses_2", "msg_3", NOW - MIN, begun(NOW - MIN));
+        let of = |base: &Base, works: bool| {
+            let view = base.view(NOW);
+            assert!(view.agents.len() == 2 && view.agents.iter().all(|agent| agent.activity.is_working() == works));
+            view.agents.iter().map(|agent| (agent.counted_tenths, agent.tokens.partial)).collect::<Vec<_>>()
+        };
+        assert_eq!(of(&base, true), [(0, true), (0, true)], "at work");
+        // the count of a step before is one, and it stays as it was
+        base.message("ses_1", "msg_0", NOW - 2 * MIN, answer(NOW - 2 * MIN, "gemma4:31b", "ollama"));
+        let counted = (10 + 5 + 2 + 7) * 10 + 100;
+        assert_eq!(of(&base, true), [(counted, false), (0, true)], "at work, with a count");
+        base.close();
+        assert_eq!(of(&base, false), [(counted, false), (0, true)], "cut");
+    }
+}
+
 /// A subagent that finished long ago is not read, so what the session consumed is short, and it says so.
 #[test]
 fn a_subagent_of_before_makes_the_total_partial() {
     let base = Base::new();
-    base.session("ses_1", None, NOW - DAY, NOW).user("ses_1", "msg_1", NOW);
+    base.session("ses_1", None, NOW - DAY, NOW).user("ses_1", "msg_1", NOW - 1);
+    base.message("ses_1", "msg_3", NOW, open(NOW));
     assert!(!base.view(NOW).tokens_partial);
     base.session("ses_2", Some("ses_1"), NOW - DAY, NOW - DAY).user("ses_2", "msg_2", NOW - DAY);
     let view = base.view(NOW);
@@ -1028,6 +1134,7 @@ fn a_heavy_session_leaves_the_others_alone() {
         }
     }
     base.session("ses_3", None, NOW - 9 * MIN, NOW).user("ses_3", "msg_3", NOW - 9 * MIN);
+    base.message("ses_3", "msg_4", NOW - MIN, open(NOW - MIN));
     base.run("commit");
     let found = base.read(NOW);
     let shown: HashMap<_, _> = found
@@ -1039,7 +1146,7 @@ fn a_heavy_session_leaves_the_others_alone() {
     assert_eq!(shown, HashMap::from([
         ("opencode:ses_1", (SessionStatus::Waiting, 50, true)),
         ("opencode:ses_2", (SessionStatus::Waiting, 50, true)),
-        ("opencode:ses_3", (SessionStatus::Working, 0, false)),
+        ("opencode:ses_3", (SessionStatus::Working, 10, false)),
     ]));
 }
 

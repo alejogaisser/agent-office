@@ -424,14 +424,18 @@ const UNREAD_TOKENS = "sin datos";
 /** What it says instead of the tokens of a tool, or of an agent, that does not tell them. */
 const NO_TOKENS = "sin dato de tokens";
 
-/** A finished agent without a token count: the core marks it partial. */
-const uncounted = (s: SessionView, a: AgentView): boolean => a.activity === "done" && informs(s, "tokens") && a.tokens.partial && !a.countedTenths;
-
 /**
  * Whether the core can leave agents of this tool unread: only of one that also informs its story, which it takes from
  * the file of each agent. The others (Codex) come read, and what is missing of them is only their count.
  */
 const mayBeUnread = (s: SessionView): boolean => informs(s, "story");
+
+/**
+ * An agent without a token count: the core marks it partial. Of a tool that takes it from the file of each agent, only
+ * a finished one: until then nothing counted is what it has.
+ */
+const uncounted = (s: SessionView, a: AgentView): boolean =>
+  informs(s, "tokens") && a.tokens.partial && !a.countedTenths && (a.activity === "done" || !mayBeUnread(s));
 
 /**
  * An agent the core never read: finished, partial and with nothing counted. Its model may be known all the same, from

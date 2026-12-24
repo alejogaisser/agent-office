@@ -552,7 +552,9 @@ impl Chat {
         let total = if says { self.totals } else { self.sum() };
         let asked = |tokens: Tokens| tokens.input.saturating_add(tokens.cache_read).saturating_add(tokens.cache_write);
         let context = self.messages.iter().rev().map(|message| asked(message.tokens)).find(|asked| *asked > 0);
-        Tokens { context: context.unwrap_or(0), partial: self.cut && !says, ..total }
+        // OpenCode writes zeros until it has a count, so nothing counted is no data and not a whole zero
+        let partial = self.cut && !says || total.counted_tenths() == 0;
+        Tokens { context: context.unwrap_or(0), partial, ..total }
     }
 
     /// When something of it happened for the last time. Its own hour also changes with its name, so it only counts
@@ -587,7 +589,7 @@ impl Chat {
         newest([last.at].into_iter().chain(last.completed), limit)
     }
 
-    fn view(&self, main: bool, limit: i64, live: bool) -> AgentView {
+    fn view(&self, main: bool, now: i64, limit: i64, cfg: &Config, live: bool) -> AgentView {
         let answers = || self.messages.iter().rev().filter(|message| !message.user);
         let kind = self.agent.as_deref().or_else(|| answers().find_map(|message| message.agent.as_deref()));
         let (id, role) = if main { ("main", role_for(None, true)) } else { (self.id.as_str(), role(kind)) };
@@ -601,8 +603,17 @@ impl Chat {
         if live {
             (view.activity, view.tool_name, view.activity_since) = self.doing(limit);
         } else if let Some(at) = self.finished(limit) {
-            view.activity = if main { Activity::Waiting } else { Activity::Done };
+            // like the Main of Claude: a while after its turn it only sleeps, and when it ended does not change
+            let asleep = now.saturating_sub(at) >= i64::from(cfg.sleep_after_seconds) * 1_000;
+            view.activity = match (main, asleep) {
+                (false, _) => Activity::Done,
+                (true, false) => Activity::Waiting,
+                (true, true) => Activity::Sleeping,
+            };
             view.activity_since = at;
+        } else {
+            // cut before its end: it waits for nobody
+            view.activity = Activity::Sleeping;
         }
         view
     }
@@ -700,7 +711,7 @@ fn views(chats: &[Chat], now: i64, limit: i64, cfg: &Config, has_wal: bool) -> G
         }
         let agents = group.iter().filter(|chat| !chat.unread()).map(|chat| {
             let is_main = chat.parent.is_none();
-            let mut view = chat.view(is_main, limit, live.contains(chat.id.as_str()));
+            let mut view = chat.view(is_main, now, limit, cfg, live.contains(chat.id.as_str()));
             if let Some(parent) = &chat.parent {
                 view.parent_id = Some(if main.is_some_and(|main| main.id == *parent) { "main".into() } else { parent.clone() });
             }

@@ -449,7 +449,7 @@ fn a_very_long_talk_is_still_shown_and_is_partial() {
     }
     base.run("commit");
     let view = read(&base.path(), NOW).unwrap().sessions.remove(0);
-    assert_eq!((view.status, view.agents[0].activity, view.tokens_partial), (SessionStatus::Waiting, Activity::Waiting, true));
+    assert_eq!((view.status, view.agents[0].activity, view.tokens_partial), (SessionStatus::Waiting, Activity::Sleeping, true));
 }
 
 /// `roots` sessions and `children` subagents of now, and the newest one is a long talk that changes of model.
