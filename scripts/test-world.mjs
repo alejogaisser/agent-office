@@ -1029,10 +1029,16 @@ try {
     const s = session([at("d1", "done", 50), at("w1", "running", 40), at("q1", "waiting", 30), at("d2", "done", 10), at("w2", "thinking", 20), at("q2", "sleeping", 45)]);
     const c = testerCard(s);
     eq(c.agents.map((a) => a.id).join(), "w2,w1,q1,q2,d2,d1", "at work, waiting, finished; each newest first");
-    eq(c.statusText, "6 agentes: 2 trabajan, 2 en espera, 2 terminaron");
+    eq(c.statusText, "6 agentes: 2 trabajan, 1 en espera, 1 inactivo, 2 terminaron");
     eq(testerCard(session([at("w", "running", 5), at("d", "done", 9)])).statusText, "2 agentes: 1 trabaja, 1 terminó");
     // the ones that left the list had finished
-    eq(testerCard({ ...s, roleTotals: [rt("software-test-engineer", 9, 0, 0)] }).statusText, "9 agentes: 2 trabajan, 2 en espera, 5 terminaron");
+    eq(testerCard({ ...s, roleTotals: [rt("software-test-engineer", 9, 0, 0)] }).statusText, "9 agentes: 2 trabajan, 1 en espera, 1 inactivo, 5 terminaron");
+    // the summary says of each one what its row says: an idle one waits for nothing
+    const count = (...activities) => testerCard(session(activities.map((a, i) => at(`s${i}`, a, i + 1)))).statusText;
+    eq(count("sleeping", "done"), "2 agentes: 1 inactivo, 1 terminó");
+    eq(count("sleeping", "sleeping"), "2 agentes: 2 inactivos");
+    eq(count("waiting", "waiting"), "2 agentes: 2 en espera");
+    eq(count("error", "sleeping", "running"), "3 agentes: 1 trabaja, 1 con error, 1 inactivo");
     eq(testerCard({ ...s, tool: { id: "x", label: "X", informs: [] } }).statusText, "6 agentes: sin dato de estado");
   });
 

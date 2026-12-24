@@ -1,6 +1,6 @@
 // The signs of the islands and the tags of their persons as DOM elements over the canvas: their texts, how big each level is,
 // and drawing them where voxel-labels.ts says. Every text comes from outside and goes in by `textContent`.
-import type { Mark } from "../view-models";
+import { NO_STATUS, type Mark } from "../view-models";
 import {
   expandBox, overlaps, placeSigns, placeTags, type Line, type Placement, type Rect, type Sign, type SignsInput, type Size,
   type TagPlacement, type TagsInput,
@@ -36,7 +36,7 @@ const span = (className: string): HTMLElement => {
 };
 
 const FIGURE_WORDS: Record<FigureState, [string, string]> = {
-  work: ["trabaja", "trabajan"], ask: ["espera respuesta", "esperan respuesta"], idle: ["en espera", "en espera"], done: ["terminó", "terminaron"],
+  work: ["trabaja", "trabajan"], ask: ["espera respuesta", "esperan respuesta"], idle: ["inactivo", "inactivos"], done: ["terminó", "terminaron"],
 };
 
 /** What the figures say, in words: «5 agentes: 2 trabajan, 3 terminaron». Nothing with one, which the sign already says. */
@@ -127,7 +127,7 @@ export function createSigns(overlay: HTMLElement) {
       meta.textContent = text.meta;
       mark.textContent = statusSymbol[text.mark];
       root.dataset.mark = text.mark;
-      root.setAttribute("aria-label", [text.title, text.statusText, figureText(text.people), text.without > 0 ? `${text.without} sin lugar en la isla` : "", text.meta].filter(Boolean).join(", "));
+      root.setAttribute("aria-label", [text.title, text.statusText, text.statusText === NO_STATUS ? "" : figureText(text.people), text.without > 0 ? `${text.without} sin lugar en la isla` : "", text.meta].filter(Boolean).join(", "));
       return true;
     },
     /** Drops the signs of the islands that left. */
