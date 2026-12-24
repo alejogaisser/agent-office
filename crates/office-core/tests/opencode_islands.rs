@@ -140,7 +140,7 @@ fn ac8_a_main_without_tokens_says_no_context() {
     base.conn.execute_batch("delete from session where id = 'ses_main'").unwrap();
     let view = base.view(NOW);
     let child = began(&view, NOW - 6 * MIN);
-    assert_eq!((view.agents[0].activity, view.context, child.parent_known), (Activity::Sleeping, None, false));
+    assert_eq!((view.agents[0].activity, view.context.as_ref(), child.parent_known), (Activity::Sleeping, None, false));
     assert!(view.wait.is_none() && view.agents[0].tokens.partial && view.agents[0].counted_tenths == 0);
 }
 
