@@ -262,7 +262,12 @@ Lo probé con `rusqlite` 0.44 sobre bases inventadas, en Windows. Abrir «en sol
   - Si las últimas filas de todas las sesiones pasan 64 MB, algún subagente no se ve. Con más de 16.384 filas viejas en el plazo, puede faltar el nombre de la herramienta.
   - Con OpenCode escribiendo sin pausa puede haber rachas cortas de `Busy`: el dato se atrasa unos segundos.
   - De las sesiones con hora vieja se miran 64, y de un mensaje, sus 64 partes más nuevas.
-- **Por comprobar en AC16:** que sus tablas no tengan columnas generadas (si no, `Unknown` siempre), que los `id` de las partes crezcan con el tiempo y que un comando largo actualice su parte.
+- **AC16, con OpenCode 1.19.6 real (23/12/2026):** pasa. Exe debug con carpetas propias; charla inventada con `deepseek-r1:8b` y `gemma4:12b`.
+  - Se vio trabajando, con `bash` en curso, terminada, con cambio de modelo en la misma charla y con un subagente bajo quien lo lanzó, sin reiniciar la app. Lecturas de 49 ms como máximo.
+  - Las tablas reales no tienen columnas generadas. Un OpenCode cortado de golpe dejó de verse trabajando a los 601 s.
+  - Leer no cambió ningún archivo: 0 cambios de bytes u hora en 130 s. **Otro programa sí los toca:** sin nada nuestro abierto, cada 60 s aparecían o cambiaban `-wal` y `-shm`. Puede ser Orca; no se comprobó. Por eso un `-wal` puede existir con OpenCode cerrado: un turno que quedó abierto se ve trabajando hasta 10 min.
+  - `deepseek-r1:8b` anuncia herramientas, pero en Ollama el pedido llega sin ellas: sirve para charla simple.
+  - Sin comprobar: que un comando que escribe durante más de 10 min actualice su parte, y el orden de los `id` de las partes.
 - `informs`: `status`, `subagents`, `tokens`, `model`. **No** `waits`: permisos y preguntas pendientes viven solo en su memoria (código público, 1.19.6).
 
 ### OpenCode 2
