@@ -1389,6 +1389,21 @@ fn ac35_a_base_of_steps_that_cannot_be_read_only_takes_its_status() {
     assert_eq!(at(66_000), Some(true));
 }
 
+/// One that was cut stays so while its base is busy, as one that finished does.
+#[test]
+fn a_cut_that_was_seen_stays_while_its_steps_cannot_be_read() {
+    for last in [[1, ERROR, DONE], [1, TOOL, CANCELED], [1, ANSWER, 7], [1, TOOL, 12]] {
+        let home = Home::new();
+        home.talk(1, NOW, &[step(0, user(NOW - 9 * MIN), &[])]);
+        home.child(2, 1, NOW - MIN, &[step(0, answer(NOW - MIN, MODEL), &["run_command"])]).steps(2, &[[0, ANSWER, DONE], last]);
+        let mut reader = Antigravity::at(Some(home.root()));
+        let first = ask(&mut reader, NOW).unwrap().unwrap();
+        assert_eq!(first.sessions[0].agents.iter().find_map(|agent| agent.cut_at), Some(NOW - MIN), "{last:?}");
+        std::fs::write(home.base(2).with_extension("db-journal"), "PRIV_journal").unwrap();
+        assert!(ask(&mut reader, NOW + 2_000).unwrap().is_none(), "{last:?}");
+    }
+}
+
 /// The steps of before do not say that it was cut: it may have gone on since then.
 #[test]
 fn steps_that_are_old_do_not_cut_a_subagent() {

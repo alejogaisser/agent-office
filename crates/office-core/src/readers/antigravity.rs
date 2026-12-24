@@ -804,10 +804,15 @@ impl Transcript {
         self.steps.iter().rev().filter(|step| step.of_turn()).find_map(|step| step.index)
     }
 
-    /// The tool that a step is, if it is one of `TOOLS`, and the hour of the answer that asked for it.
-    fn tool(&self, index: u32) -> Option<(&'static str, i64)> {
+    /// The tool that a step is, if it is one of `TOOLS`, and the hour of the answer that asked for it. It goes by its
+    /// place, so nobody knows if any other thing than a tool is between the two.
+    fn tool(&self, index: u32, steps: &[Mark]) -> Option<(&'static str, i64)> {
         let call = self.calls.iter().find(|call| call.index < index)?;
         let place = usize::try_from(index - call.index - 1).ok()?;
+        let before = steps.iter().filter(|mark| (call.index + 1..index).contains(&mark.index) && mark.is_tool());
+        if before.count() != place {
+            return None;
+        }
         Some(((*call.tools.as_ref()?.get(place)?)?, call.at))
     }
 }
@@ -998,11 +1003,12 @@ fn state(one: &One, sign: i64, now: i64, limit: i64, cfg: &Config) -> State {
     // after this step there was a request or an answer
     let last_turn = said.last();
     let goes_on = move |index: u32| last_turn.is_some_and(|last| last > index);
-    let steps = || one.steps.and_then(|steps| steps.list.as_ref()).into_iter().flatten().filter(|mark| mark.is_real());
+    let list = one.steps.and_then(|steps| steps.list.as_deref()).unwrap_or_default();
+    let steps = || list.iter().filter(|mark| mark.is_real());
     if run == Run::Running {
         // of its last turn, and not of an answer from before
         let open = || steps().take_while(|mark| mark.kind != kind::USER).filter(move |mark| !goes_on(mark.index));
-        let asks = open().filter(|mark| mark.status == status::WAITING).filter_map(|mark| said.tool(mark.index));
+        let asks = open().filter(|mark| mark.status == status::WAITING).filter_map(|mark| said.tool(mark.index, list));
         let asked = asks.filter(|(name, at)| *name == ASK && *at <= limit).map(|(_, at)| at).min();
         if let Some(since) = asked.filter(|since| now.saturating_sub(*since) < cfg.finished_max_ms()) {
             return State::Asking(since);
@@ -1013,7 +1019,7 @@ fn state(one: &One, sign: i64, now: i64, limit: i64, cfg: &Config) -> State {
         // of many tools at once, the last one
         let runs = open().find(|mark| status::NOW.contains(&mark.status));
         let Some(mark) = runs.filter(|mark| mark.is_tool()) else { return State::Working { tool: None, since: last_line } };
-        let tool = said.tool(mark.index);
+        let tool = said.tool(mark.index, list);
         let since = tool.and_then(|(_, at)| newest([at], limit)).unwrap_or(last_line);
         return State::Working { tool: Some(tool.map(|(name, _)| name)), since };
     }
@@ -1050,7 +1056,7 @@ impl Mark {
     }
 
     fn is_tool(&self) -> bool {
-        ![kind::USER, kind::ANSWER, kind::ERROR].contains(&self.kind)
+        self.is_real() && ![kind::USER, kind::ANSWER, kind::ERROR].contains(&self.kind)
     }
 }
 
