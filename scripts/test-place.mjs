@@ -2072,6 +2072,7 @@ await check("place.opencode-cut-time", () => {
     change(one.s, one.s.agents.find((a) => `role:${a.role.key}` === id && a.cutAt !== undefined), one.at);
     reads(one, id, want);
   };
+  odd(GEN, (_, a) => { a.tokens.partial = true; }, still("al menos 5 m")); // read in part: only the one that finished counts
   odd("role:cortado", (_, a, at) => { a.cutAt = at + 9 * HOUR; }, ["15 m", "1 h 15 m", "3 h 15 m"]);
   odd("role:cortado", (_, a) => { a.cutAt = a.startedAt - HOUR; }, still("recién"));
   odd(GEN, (_, a) => { a.cutAt = a.startedAt - HOUR; }, still("5 m"));

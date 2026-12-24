@@ -664,7 +664,7 @@ function laterWaits(snap: Snapshot): () => void {
 }
 
 // Stage 3: `&opencode=` shows one case of the chain of tests, as the reader and the worker gave it. Nothing here is invented.
-const CHAIN_CASES: Record<string, string> = {
+const CHAIN_CASES: Record<string, keyof typeof chain> = {
   recorrido: "journey", abierta: "underWay", "sin-padre": "withoutParent", proveedores: "servers", estados: "states", cortados: "cut", sola: "alone",
   "solo-tokens": "tokensAndModel", "sin-declarar": "serverNotInformed",
 };
@@ -672,7 +672,7 @@ const chainCase = query.get("opencode");
 const chainStep = query.get("paso");
 
 function playChain(name: string, first: boolean): void {
-  const steps = (chain as unknown as Record<string, { at: number; delta: Delta }[] | undefined>)[CHAIN_CASES[name]];
+  const steps = chain[CHAIN_CASES[name]] as unknown as { at: number; delta: Delta }[] | undefined;
   if (!steps) throw new Error(`fixture: opencode desconocido: ${name}`);
   const stays = chainStep === null ? null : Number(chainStep);
   if (stays !== null && !steps[stays]) throw new Error(`fixture: paso fuera de 0-${steps.length - 1}: ${chainStep}`);
