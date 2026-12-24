@@ -79,6 +79,10 @@ pub struct AgentView {
     /// ADR 0042: start of the round in course or of the last one; `None` while it is the first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub round_started_at: Option<i64>,
+    /// When it was cut or it failed, only of a subagent and if its tool says it: it ended without finishing, so its time
+    /// does not go on. `None` for one that is only quiet, of which nobody knows whether it ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut_at: Option<i64>,
     pub last_activity_at: i64,
     pub tokens: Tokens,
     /// The model that answered last, through `tool::clean_model`.
