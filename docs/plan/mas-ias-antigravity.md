@@ -1,7 +1,7 @@
 <!-- software-team plan -->
 # Tramo 3: ver las conversaciones de Antigravity
 
-Estado: **aprobado por Alejo** (24/12/2026). La prueba en vivo se hizo el 24/12 y la tabla «Resultado» está completa. El estado se programa solo con lo confirmado. Plan general: [mas-ias.md](mas-ias.md). Decisión: [ADR 0054](../decisions/0054-antigravity-tres-fuentes.md).
+Estado: **aprobado por Alejo** (24/12/2026). La prueba en vivo se hizo el 24/12 y la tabla «Resultado» está completa. **En main desde el PR 52**, con el estado, las preguntas y los subagentes. Plan general: [mas-ias.md](mas-ias.md). Decisión: [ADR 0054](../decisions/0054-antigravity-tres-fuentes.md).
 
 ## Resumen para Alejo
 **Recomiendo hacerlo, empezando por una prueba tuya de unos 10 minutos antes de escribir código.** Los datos alcanzan para ver cada conversación en su proyecto, con modelo y tokens. Lo que no pude comprobar es qué escribe Antigravity *mientras* trabaja o espera un permiso, porque hoy tus 5 conversaciones están en reposo.
@@ -211,7 +211,9 @@ Verificación de B: `cargo test -p office-core --test antigravity`, `cargo test 
 - El estado se decide solo en `state()`, que hoy responde «no se sabe». No se lee `conversations/<uuid>.db` ni se muestra la herramienta en uso.
 - `workspace_uris` es una lista JSON con la forma `file:///c%3A/…`, en las 5.
 - El registro dice cuántas conversaciones recientes no tienen transcript: `source antigravity unread=N`.
-- AC24, AC27 a AC30 y AC39 quedan para después de la prueba.
+- AC24, AC27 a AC30 y AC39 quedaban para después de la prueba. Están hechos.
+
+**AC39, hecha por Alejo el 24/12** con la app compilada y su Antigravity real: «ya hice la prueba, salió todo bien». Los pasos fueron trabajar y cancelar, una pregunta, un subagente y un comando. No se anotaron tiempos por estado.
 
 **Límites aceptados**
 - Un transcript que cambia de contenido con el mismo tamaño y la misma hora no se relee: Antigravity solo agrega líneas.
@@ -261,3 +263,4 @@ Verificación de B: `cargo test -p office-core --test antigravity`, `cargo test 
 - 2026-12-23: primera versión.
 - 2026-12-24: aprobado. La parte B se adelanta sin estado, por decisión de la coordinación con delegación de Alejo. La prueba suma un paso: volver a abrir la app sin contestar.
 - 2026-12-24: prueba en vivo hecha. La pregunta se reconoce por la herramienta y no por el tipo de paso; los permisos no se afirman; regla para el segundo entre el mensaje y `RUNNING`; subagentes confirmados. AC30 cambia; AC40 y AC41 son nuevos.
+- 2026-12-24: AC39 hecha y PR 52 en main.
