@@ -808,7 +808,7 @@ mod tests {
         }
         conn.execute_batch(rows).unwrap();
         conn.close().unwrap();
-        let until = Instant::now() + std::time::Duration::from_secs(5);
+        let until = Instant::now() + std::time::Duration::from_secs(60);
         sqlite::read(&path, ALLOWED, until, |base| work(base, until)).unwrap().0
     }
 

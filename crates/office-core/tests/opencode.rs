@@ -190,6 +190,21 @@ fn sieve(found: Found, now: i64) -> Found {
 
 const OWNED: &str = "AGENT_OFFICE_TEST_OWNED_BASE";
 
+/// Writes as many times as it is told, and says how many were lost. When SQLite looks at a base in the middle of a write it
+/// takes the turn to write and lets it go at once: one in a great many finds it taken, and it goes in right after. A read
+/// that held the base would stop most of them.
+fn writes(conn: &Connection, sql: &str, times: u32) -> String {
+    let (mut late, mut failed) = (0, 0);
+    for _ in 0..times {
+        if conn.execute(sql, []).is_err() {
+            late += 1;
+            std::thread::sleep(Duration::from_millis(1));
+            failed += u32::from(conn.execute(sql, []).is_err());
+        }
+    }
+    if late > 1 { format!("{failed} failed and {late} late") } else { format!("{failed} failed") }
+}
+
 /// Not a test: it is the program that has the base open, with the locks of another process. It does what it is told.
 #[test]
 fn owner() {
@@ -205,8 +220,7 @@ fn owner() {
             "sql" => format!("{:?}", base().execute_batch(rest).map_err(|err| err.sqlite_error_code())),
             "write" => {
                 let insert = "insert into message select 'w' || count(*), 'ses_1', 1, 1, '{}' from message";
-                let failed = (0..200).filter(|_| base().execute(insert, []).is_err()).count();
-                format!("{failed} failed")
+                writes(base(), insert, 200)
             }
             // busy, and the pages that are left
             "truncate" => base()
@@ -347,19 +361,26 @@ fn ac7_reading_does_not_stop_its_owner() {
     assert_eq!(owner.does(WRITE), "Ok(())");
     owner.order("write");
     let (mut good, mut busy) = (0, 0);
-    let said = loop {
+    // it does not stop writing until it was read many times
+    loop {
         match read(&base.path(), NOW) {
             Ok(found) => good += found.sessions.len(),
             Err(Failure::Busy) => busy += 1,
             Err(why) => panic!("{why:?}"),
         }
         match owner.said.try_recv() {
-            Ok(said) => break said,
+            Ok(said) => {
+                assert_eq!(said, "0 failed", "{good} good and {busy} busy");
+                if good >= 20 {
+                    break;
+                }
+                assert!(good + busy < 200, "{good} good and {busy} busy");
+                owner.order("write");
+            }
             Err(TryRecvError::Empty) => {}
             Err(why) => panic!("{why}"),
         }
-    };
-    assert_eq!(said, "0 failed");
+    }
     println!("{good} good and {busy} busy");
     assert!(good > 0 && good >= busy, "{good} good and {busy} busy");
     // nothing was left open: it can empty its `-wal`, and take it away when it closes

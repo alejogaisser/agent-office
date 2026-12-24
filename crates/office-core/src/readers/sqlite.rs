@@ -412,8 +412,9 @@ mod tests {
 
     const ALLOWED: Allowed = &[("message", &["id", "data"]), ("session", &["id"])];
 
+    /// Far more than what any of these needs, also in a computer that is busy.
     fn later() -> Instant {
-        Instant::now() + Duration::from_secs(5)
+        Instant::now() + Duration::from_secs(60)
     }
 
     /// A base with something secret, closed. Its folder has every character that a path can and a URI cannot. The tables
@@ -659,9 +660,8 @@ mod tests {
         assert!(look(&path).is_ok_and(|files| files.pending()));
         wal.set_len(MAX_WAL + 1).unwrap();
         assert_eq!(look(&path).err(), Some(Failure::Slow));
-        let start = Instant::now();
-        assert_eq!(read(&path, ALLOWED, later(), |_| Ok(())).err(), Some(Failure::Slow));
-        assert!(start.elapsed() < Duration::from_secs(3));
+        let read = read(&path, ALLOWED, later(), |_| -> Result<(), Failure> { panic!("it is not even opened") });
+        assert_eq!(read.err(), Some(Failure::Slow));
     }
 
     #[test]

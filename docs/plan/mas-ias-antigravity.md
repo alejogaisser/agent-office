@@ -220,7 +220,9 @@ Verificación de B: `cargo test -p office-core --test antigravity`, `cargo test 
 - El resumen solo guarda el final del último turno. Cuando empieza otro, el tramo anterior pasa a cerrar cuando empezó su última respuesta: puede retroceder lo que tardó en escribirse. Se nota al cambiar de modelo.
 - Si hay un paso interno entre una respuesta y sus herramientas, no se dice qué herramienta es ni que hay una pregunta. No se vio nunca.
 - La primera lectura tras un rato sin uso puede pasar los 100 ms de AC37: una vez tardó 330 ms, y las siguientes de 16 a 31. Corre en su propio hilo.
-- Con unas 30 bases muy lentas a la vez, una vuelta agota sus 5 s y las demás conversaciones aparecen unos segundos después.
+- Las bases de pasos que no dan nada (lentas, ocupadas o dañadas) gastan como mucho unos 2 s por vuelta entre todas; el resto espera la siguiente. Una lenta dos veces seguidas descansa 30 s, y una dañada o desconocida, 2 minutos aunque cambie.
+- Una base de pasos con un `-wal` de más de 16 MB, que deja un cierre brusco, se lee después de las sanas y con todo el plazo. Si tarda 1 s o más, descansa 30 s y conserva lo leído. Si por ella se pierde una vuelta, todas las de ese tipo descansan 2 minutos: una sana puede quedar sin estado pasados los 60 s. Medido con 20, 40 y 60 MB: de 29 a 73 ms.
+- Si se mira una base justo mientras su dueño escribe, SQLite toma y suelta en el acto el turno de escritura. A un dueño que no espera nada puede fallarle esa escritura: con un guion que usa el mismo modo de lectura, de 1 a 2 por millón; con el lector real, ninguna en unas 54.000. Con cualquier espera entra enseguida. No se sabe cuánto esperan Antigravity y OpenCode.
 - Al reabrir la app, Antigravity puede corregir unos segundos la hora de un corte, y lo mismo al pasar de `CANCELING` a `IDLE`.
 - Entre el control de la ruta y la apertura de una base, otro programa de la PC podría cambiar la carpeta por un enlace. Ya pasaba con el resumen y OpenCode; ahora alcanza a `conversations/`. Solo saldrían tres números y no se escribe nada. El arreglo es de `sqlite.rs`, que comparten los lectores.
 - De cada transcript se guardan como máximo sus 8.192 líneas más nuevas; lo recortado queda parcial. El real más grande tiene 184.
@@ -228,11 +230,12 @@ Verificación de B: `cargo test -p office-core --test antigravity`, `cargo test 
 - Si `USER_INPUT` cambia de nombre en una conversación que ya tiene respuestas, esa conversación no se muestra y el registro no lo dice.
 - AC38 se prueba con Codex. Con OpenCode y Claude vale por diseño: cada lector tiene su hilo.
 
-**Pendientes chicos de la última revisión** (todos bajos; no se arreglaron por el tope de dos ciclos)
-- Si la PC está cargada y una consulta de pasos pasa de 250 ms una vez, esa base descansa 30 s: el aviso de una pregunta puede llegar hasta 30 s tarde. Arreglo: descansar recién al segundo corte seguido.
-- Con unas 46 bases bloqueadas a la vez, la vuelta agota sus 5 s y a los 60 s Antigravity pierde el estado. Es un cálculo, a partir de 109 ms medidos por base. Arreglo: un tope al tiempo total de espera.
-- Las pruebas de bloqueo de `antigravity_qa.rs` no llegan a un bloqueo de SQLite: falta el `-shm`. Arreglo: escribir antes y después de tomar la base, como en `tests/opencode.rs`.
-- Una base de pasos con un `-wal` de cientos de MB de un cierre brusco puede quedar sin estado. Arreglo: darle todo el plazo.
+**Pendientes chicos de la última revisión: hechos** (24/12, en `alejogaisser/llms-antigravity-pendientes`)
+- Una base de pasos descansa recién al segundo corte seguido, no al primero.
+- Lo que se gasta en bases que no dan nada tiene un tope por vuelta: muchas bloqueadas ya no dejan a Antigravity sin estado.
+- Las pruebas de bloqueo de `antigravity_qa.rs` llegan a un bloqueo real de SQLite.
+- Una base con un `-wal` grande tiene todo el plazo.
+- Las pruebas de que leer no frena al dueño (AC25, y la AC7 de OpenCode) casi no lo comprobaban: el dueño podía terminar durante una sola lectura. Ahora escribe hasta que hubo 20, y se vio que caen con un lector que traba 3 ms.
 
 ## Alternativas descartadas
 
