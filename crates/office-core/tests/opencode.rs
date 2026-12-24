@@ -660,7 +660,7 @@ fn ac12_a_session_goes_in_its_task_with_a_leg_for_each_model() {
     let mine = &found.sessions[0];
     let main = &mine.agents[0];
     assert_eq!((mine.tool.id.as_str(), mine.tool.label.as_str(), mine.title.as_str()), ("opencode", "OpenCode", "OpenCode"));
-    assert_eq!(mine.tool.informs, [Informs::Status, Informs::Subagents, Informs::Tokens, Informs::Model]);
+    assert_eq!(mine.tool.informs, [Informs::Status, Informs::Subagents, Informs::Tokens, Informs::Model, Informs::ModelVia]);
     assert_eq!((main.model.as_deref(), main.model_via.as_deref()), (Some("deepseek/deepseek-v3"), Some("openrouter")));
 
     let mut other = mine.clone();

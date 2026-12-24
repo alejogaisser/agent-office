@@ -22,6 +22,8 @@ pub enum Informs {
     Subagents,
     Tokens,
     Model,
+    /// Who serves the model (`AgentView::model_via`), to be shown. Codex sends it and does not declare it.
+    ModelVia,
     ContextLimit,
     Steps,
     Waits,
