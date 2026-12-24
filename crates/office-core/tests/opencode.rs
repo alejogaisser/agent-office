@@ -1155,7 +1155,7 @@ fn no_more_than_512_sessions_are_read() {
         // each one has three above it, from before
         for (level, updated) in [(0, NOW - DAY), (1, NOW - DAY), (2, NOW - DAY), (3, NOW)] {
             let (id, parent) = (format!("ses_{level}_{n}"), format!("ses_{}_{n}", level - 1));
-            base.session(&id, Some(parent.as_str()).filter(|_| level > 0), NOW - DAY, updated).user(&id, &format!("msg_{id}"), updated);
+            base.session(&id, (level > 0).then_some(parent.as_str()), NOW - DAY, updated).user(&id, &format!("msg_{id}"), updated);
         }
     }
     base.run("commit");
