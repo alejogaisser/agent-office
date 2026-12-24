@@ -122,6 +122,6 @@ fn the_sieve_lets_a_right_hour_through_and_corrects_a_wrong_one() {
         assert_eq!((found.sessions.len(), left_out), (1, 0));
         let [main, child] = found.sessions[0].agents.as_slice() else { panic!("two agents") };
         assert_eq!((main.cut_at, child.cut_at), (None, want), "{started} {cut_at:?}");
-        assert!(child.cut_at.map_or(true, |at| (0..=11 * MIN).contains(&(at - child.started_at))), "{started} {cut_at:?}");
+        assert!(child.cut_at.is_none_or(|at| (0..=11 * MIN).contains(&(at - child.started_at))), "{started} {cut_at:?}");
     }
 }

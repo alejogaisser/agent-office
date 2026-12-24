@@ -106,7 +106,7 @@ fn born_and_gone_while_a_delta_was_held_sends_nothing() {
     bench.read(NOW, one(vec![boss(NOW)]));
     bench.read(NOW + 10, one(vec![boss(NOW), child("a", "main", NOW, Activity::Running, NOW)]));
     assert!(bench.read(NOW + 20, one(vec![boss(NOW)])).is_none());
-    assert!(bench.tick(NOW + 100).map_or(true, |delta| delta.handoffs.is_empty()));
+    assert!(bench.tick(NOW + 100).is_none_or(|delta| delta.handoffs.is_empty()));
 }
 
 // ---- it appears, goes and comes back ---------------------------------------------------
