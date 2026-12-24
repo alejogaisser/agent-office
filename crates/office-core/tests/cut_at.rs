@@ -1,10 +1,13 @@
 //! `AgentView::cut_at` is only of tools that tell when a subagent was cut. What Claude and Codex send is, byte by byte, what
-//! they sent before it was there: the sessions come from their real readers, with subagents at work, finished and cut.
+//! they sent before it was there: the sessions come from their real readers, with subagents at work, finished and cut. Of
+//! the others it goes through the `Sieve`, like every hour.
 mod kit;
 use kit::*;
 use office_core::codex::read_sessions;
 use office_core::line::parse_ts;
-use office_core::{Activity, AgentView, Config, RoleInfo, SessionView, Tokens};
+use office_core::readers::{self, Found, Sieve};
+use office_core::roles::role_for;
+use office_core::{Activity, AgentView, Config, Informs, RoleInfo, SessionView, Tokens, ToolView};
 use serde::Serialize;
 
 /// `AgentView` as it was: the same fields, in the same order and with the same rules.
@@ -89,5 +92,36 @@ fn a_session_of_codex_is_sent_as_before() {
         let (snapshot, _) = read_sessions(dir.path(), parse_ts("2026-12-01T11:00:59Z"), &Config::default()).unwrap();
         assert_eq!((snapshot.sessions.len(), snapshot.sessions[0].agents.len()), (1, 2));
         is_as_before(&snapshot.sessions[0]);
+    }
+}
+
+/// The right one arrives as it is. One that is wrong is the last activity of its session, like the others, and none is
+/// before the start: the time of the agent is never less than nothing nor goes on by itself.
+#[test]
+fn the_sieve_lets_a_right_hour_through_and_corrects_a_wrong_one() {
+    const NOW: i64 = 1_797_978_753_000;
+    let (began, limit) = (NOW - 10 * MIN, NOW + MIN);
+    for (started, cut_at, want) in [
+        (began, Some(NOW - 5 * MIN), Some(NOW - 5 * MIN)),
+        (began, Some(began), Some(began)),
+        (began, Some(limit), Some(limit)),
+        (began, Some(limit + 1), Some(NOW)),
+        (began, Some(i64::MAX), Some(NOW)),
+        (began, Some(began - 1), Some(began)),
+        (began, Some(i64::MIN), Some(began)),
+        // the wrong one is the start
+        (i64::MAX, Some(NOW - 5 * MIN), Some(NOW)),
+        (began, None, None),
+    ] {
+        let main = readers::agent("main", role_for(None, true), NOW - 20 * MIN, NOW);
+        let child = readers::agent("a", readers::role(Some("explore")), started, NOW - 5 * MIN);
+        let child = AgentView { activity: Activity::Sleeping, cut_at, ..child };
+        let tool = ToolView::new("inventada", "Inventada", &[Informs::Status, Informs::Subagents]);
+        let found = Found { sessions: vec![readers::session(tool, "s", vec![main, child])], ..Found::default() };
+        let (found, left_out) = Sieve::new("inventada", "Inventada").pass(found, limit);
+        assert_eq!((found.sessions.len(), left_out), (1, 0));
+        let [main, child] = found.sessions[0].agents.as_slice() else { panic!("two agents") };
+        assert_eq!((main.cut_at, child.cut_at), (None, want), "{started} {cut_at:?}");
+        assert!(child.cut_at.map_or(true, |at| (0..=11 * MIN).contains(&(at - child.started_at))), "{started} {cut_at:?}");
     }
 }
