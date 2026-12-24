@@ -226,6 +226,12 @@ Verificación de B: `cargo test -p office-core --test antigravity`, `cargo test 
 - Si `USER_INPUT` cambia de nombre en una conversación que ya tiene respuestas, esa conversación no se muestra y el registro no lo dice.
 - AC38 se prueba con Codex. Con OpenCode y Claude vale por diseño: cada lector tiene su hilo.
 
+**Pendientes chicos de la última revisión** (todos bajos; no se arreglaron por el tope de dos ciclos)
+- Si la PC está cargada y una consulta de pasos pasa de 250 ms una vez, esa base descansa 30 s: el aviso de una pregunta puede llegar hasta 30 s tarde. Arreglo: descansar recién al segundo corte seguido.
+- Con unas 46 bases bloqueadas a la vez, la vuelta agota sus 5 s y a los 60 s Antigravity pierde el estado. Es un cálculo, a partir de 109 ms medidos por base. Arreglo: un tope al tiempo total de espera.
+- Las pruebas de bloqueo de `antigravity_qa.rs` no llegan a un bloqueo de SQLite: falta el `-shm`. Arreglo: escribir antes y después de tomar la base, como en `tests/opencode.rs`.
+- Una base de pasos con un `-wal` de cientos de MB de un cierre brusco puede quedar sin estado. Arreglo: darle todo el plazo.
+
 ## Alternativas descartadas
 
 | Opción | Por qué no |
