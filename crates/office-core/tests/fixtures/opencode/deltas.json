@@ -227,6 +227,451 @@
       }
     }
   ],
+  "cut": [
+    {
+      "at": 1797978600000,
+      "delta": {
+        "agentsRemoved": [],
+        "agentsUpserted": [
+          [
+            "opencode:main",
+            {
+              "activity": "thinking",
+              "activitySince": 1797978570000,
+              "countedTenths": 25000,
+              "description": null,
+              "id": "main",
+              "lastActivityAt": 1797978570000,
+              "model": "qwen3:8b",
+              "modelVia": "ollama",
+              "parentId": null,
+              "role": {
+                "color": "#F2C14E",
+                "key": "main",
+                "label": "Main",
+                "room": "boss",
+                "team": null
+              },
+              "spawnDepth": 0,
+              "startedAt": 1797978560000,
+              "target": null,
+              "tokens": {
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "context": 2000,
+                "input": 2000,
+                "output": 500,
+                "partial": false
+              },
+              "toolName": null
+            }
+          ],
+          [
+            "opencode:main",
+            {
+              "activity": "sleeping",
+              "activitySince": 1797977820000,
+              "countedTenths": 25000,
+              "cutAt": 1797977820000,
+              "description": null,
+              "id": "6d468942da6fe33d",
+              "lastActivityAt": 1797977820000,
+              "model": "qwen3:8b",
+              "modelVia": "ollama",
+              "parentId": "main",
+              "role": {
+                "color": "#A0A0A0",
+                "key": "general-purpose",
+                "label": "General",
+                "room": "general-purpose",
+                "team": "general"
+              },
+              "spawnDepth": 1,
+              "startedAt": 1797977700000,
+              "target": null,
+              "tokens": {
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "context": 2000,
+                "input": 2000,
+                "output": 500,
+                "partial": false
+              },
+              "toolName": null
+            }
+          ],
+          [
+            "opencode:main",
+            {
+              "activity": "sleeping",
+              "activitySince": 1797977880000,
+              "countedTenths": 25000,
+              "cutAt": 1797977880000,
+              "description": null,
+              "id": "b1b64c361a1b68ca",
+              "lastActivityAt": 1797977880000,
+              "model": "qwen3:8b",
+              "modelVia": "ollama",
+              "parentId": "main",
+              "role": {
+                "color": "#B5838D",
+                "key": "cortado",
+                "label": "Cortado",
+                "room": "general-other",
+                "team": "general"
+              },
+              "spawnDepth": 1,
+              "startedAt": 1797977700000,
+              "target": null,
+              "tokens": {
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "context": 2000,
+                "input": 2000,
+                "output": 500,
+                "partial": false
+              },
+              "toolName": null
+            }
+          ],
+          [
+            "opencode:main",
+            {
+              "activity": "sleeping",
+              "activitySince": 1797977940000,
+              "countedTenths": 25000,
+              "cutAt": 1797977940000,
+              "description": null,
+              "id": "c48e7124f48f54dc",
+              "lastActivityAt": 1797977940000,
+              "model": "qwen3:8b",
+              "modelVia": "ollama",
+              "parentId": "main",
+              "role": {
+                "color": "#8E7DBE",
+                "key": "fallo",
+                "label": "Fallo",
+                "room": "general-other",
+                "team": "general"
+              },
+              "spawnDepth": 1,
+              "startedAt": 1797977700000,
+              "target": null,
+              "tokens": {
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "context": 2000,
+                "input": 2000,
+                "output": 500,
+                "partial": false
+              },
+              "toolName": null
+            }
+          ],
+          [
+            "opencode:main",
+            {
+              "activity": "sleeping",
+              "activitySince": 1797977880000,
+              "countedTenths": 25000,
+              "description": null,
+              "id": "330013df05715da9",
+              "lastActivityAt": 1797977880000,
+              "model": "qwen3:8b",
+              "modelVia": "ollama",
+              "parentId": "main",
+              "role": {
+                "color": "#B5838D",
+                "key": "callado",
+                "label": "Callado",
+                "room": "general-other",
+                "team": "general"
+              },
+              "spawnDepth": 1,
+              "startedAt": 1797977880000,
+              "target": null,
+              "tokens": {
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "context": 2000,
+                "input": 2000,
+                "output": 500,
+                "partial": false
+              },
+              "toolName": null
+            }
+          ],
+          [
+            "opencode:main",
+            {
+              "activity": "done",
+              "activitySince": 1797978300000,
+              "countedTenths": 25000,
+              "description": null,
+              "id": "d423a342d106f98e",
+              "lastActivityAt": 1797978300000,
+              "model": "qwen3:8b",
+              "modelVia": "ollama",
+              "parentId": "main",
+              "role": {
+                "color": "#A0A0A0",
+                "key": "general-purpose",
+                "label": "General",
+                "room": "general-purpose",
+                "team": "general"
+              },
+              "spawnDepth": 1,
+              "startedAt": 1797978000000,
+              "target": null,
+              "tokens": {
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "context": 2000,
+                "input": 2000,
+                "output": 500,
+                "partial": false
+              },
+              "toolName": null
+            }
+          ]
+        ],
+        "handoffs": [],
+        "placesRemoved": [],
+        "placesUpserted": [],
+        "sessionsRemoved": [],
+        "sessionsUpserted": [
+          {
+            "activeTeams": [
+              "general"
+            ],
+            "agents": [],
+            "archivedDone": 0,
+            "context": {
+              "level": null,
+              "limitTokens": null,
+              "percent": null,
+              "usedTokens": 2000
+            },
+            "countedTenths": 150000,
+            "cwd": "",
+            "displayName": null,
+            "gitBranch": null,
+            "id": "opencode:main",
+            "lastActivityAt": 1797978570000,
+            "project": "demo",
+            "source": "mtime",
+            "stale": null,
+            "startedAt": 1797977700000,
+            "status": "working",
+            "timelineRev": 0,
+            "title": "OpenCode",
+            "tokensPartial": false,
+            "tool": {
+              "id": "opencode",
+              "informs": [
+                "status",
+                "subagents",
+                "tokens",
+                "model",
+                "modelVia"
+              ],
+              "label": "OpenCode"
+            },
+            "wait": null,
+            "waitDetail": null
+          }
+        ],
+        "spawned": []
+      }
+    },
+    {
+      "at": 1797978604000,
+      "delta": {
+        "agentsRemoved": [],
+        "agentsUpserted": [
+          [
+            "opencode:main",
+            {
+              "activity": "thinking",
+              "activitySince": 1797978603000,
+              "countedTenths": 25000,
+              "description": null,
+              "id": "b1b64c361a1b68ca",
+              "lastActivityAt": 1797978603000,
+              "model": "qwen3:8b",
+              "modelVia": "ollama",
+              "parentId": "main",
+              "role": {
+                "color": "#B5838D",
+                "key": "cortado",
+                "label": "Cortado",
+                "room": "general-other",
+                "team": "general"
+              },
+              "spawnDepth": 1,
+              "startedAt": 1797977700000,
+              "target": null,
+              "tokens": {
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "context": 2000,
+                "input": 2000,
+                "output": 500,
+                "partial": false
+              },
+              "toolName": null
+            }
+          ]
+        ],
+        "handoffs": [],
+        "placesRemoved": [],
+        "placesUpserted": [],
+        "sessionsRemoved": [],
+        "sessionsUpserted": [
+          {
+            "activeTeams": [
+              "general"
+            ],
+            "agents": [],
+            "archivedDone": 0,
+            "context": {
+              "level": null,
+              "limitTokens": null,
+              "percent": null,
+              "usedTokens": 2000
+            },
+            "countedTenths": 150000,
+            "cwd": "",
+            "displayName": null,
+            "gitBranch": null,
+            "id": "opencode:main",
+            "lastActivityAt": 1797978603000,
+            "project": "demo",
+            "source": "mtime",
+            "stale": null,
+            "startedAt": 1797977700000,
+            "status": "working",
+            "timelineRev": 0,
+            "title": "OpenCode",
+            "tokensPartial": false,
+            "tool": {
+              "id": "opencode",
+              "informs": [
+                "status",
+                "subagents",
+                "tokens",
+                "model",
+                "modelVia"
+              ],
+              "label": "OpenCode"
+            },
+            "wait": null,
+            "waitDetail": null
+          }
+        ],
+        "spawned": []
+      }
+    },
+    {
+      "at": 1797978610000,
+      "delta": {
+        "agentsRemoved": [],
+        "agentsUpserted": [
+          [
+            "opencode:main",
+            {
+              "activity": "done",
+              "activitySince": 1797978609000,
+              "countedTenths": 50000,
+              "description": null,
+              "id": "b1b64c361a1b68ca",
+              "lastActivityAt": 1797978609000,
+              "model": "qwen3:8b",
+              "modelVia": "ollama",
+              "parentId": "main",
+              "role": {
+                "color": "#B5838D",
+                "key": "cortado",
+                "label": "Cortado",
+                "room": "general-other",
+                "team": "general"
+              },
+              "spawnDepth": 1,
+              "startedAt": 1797977700000,
+              "target": null,
+              "tokens": {
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "context": 2000,
+                "input": 4000,
+                "output": 1000,
+                "partial": false
+              },
+              "toolName": null
+            }
+          ]
+        ],
+        "handoffs": [
+          {
+            "atMs": 1797978609000,
+            "fromAgentId": "b1b64c361a1b68ca",
+            "fromTeam": "general",
+            "kind": "return",
+            "relayFromAgentId": null,
+            "sessionId": "opencode:main",
+            "toAgentId": "main",
+            "toTeam": null
+          }
+        ],
+        "placesRemoved": [],
+        "placesUpserted": [],
+        "sessionsRemoved": [],
+        "sessionsUpserted": [
+          {
+            "activeTeams": [
+              "general"
+            ],
+            "agents": [],
+            "archivedDone": 0,
+            "context": {
+              "level": null,
+              "limitTokens": null,
+              "percent": null,
+              "usedTokens": 2000
+            },
+            "countedTenths": 175000,
+            "cwd": "",
+            "displayName": null,
+            "gitBranch": null,
+            "id": "opencode:main",
+            "lastActivityAt": 1797978609000,
+            "project": "demo",
+            "source": "mtime",
+            "stale": null,
+            "startedAt": 1797977700000,
+            "status": "working",
+            "timelineRev": 0,
+            "title": "OpenCode",
+            "tokensPartial": false,
+            "tool": {
+              "id": "opencode",
+              "informs": [
+                "status",
+                "subagents",
+                "tokens",
+                "model",
+                "modelVia"
+              ],
+              "label": "OpenCode"
+            },
+            "wait": null,
+            "waitDetail": null
+          }
+        ],
+        "spawned": []
+      }
+    }
+  ],
   "journey": [
     {
       "at": 1797978600000,
@@ -859,6 +1304,7 @@
               "activity": "sleeping",
               "activitySince": 1797978629500,
               "countedTenths": 95000,
+              "cutAt": 1797978629500,
               "description": null,
               "id": "c48e7124f48f54dc",
               "lastActivityAt": 1797978629500,
@@ -1986,6 +2432,7 @@
               "activity": "sleeping",
               "activitySince": 1797978595000,
               "countedTenths": 0,
+              "cutAt": 1797978595000,
               "description": null,
               "id": "0163f21ec8b14fbb",
               "lastActivityAt": 1797978595000,
@@ -2085,6 +2532,7 @@
               "activity": "sleeping",
               "activitySince": 1797978595000,
               "countedTenths": 25000,
+              "cutAt": 1797978595000,
               "description": null,
               "id": "679769093b815317",
               "lastActivityAt": 1797978595000,
@@ -2216,6 +2664,7 @@
               "activity": "sleeping",
               "activitySince": 1797978595000,
               "countedTenths": 25000,
+              "cutAt": 1797978595000,
               "description": null,
               "id": "c2acabaa7c7b07bb",
               "lastActivityAt": 1797978595000,
