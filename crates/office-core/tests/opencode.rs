@@ -927,7 +927,7 @@ fn ac14_a_parent_that_is_not_there_and_a_loop_are_not_made_up() {
     }
     let view = base.view(NOW);
     assert_eq!((view.id.as_str(), view.agents.len(), view.agents[0].id.as_str()), ("opencode:ses_gone", 4, "main"));
-    assert!(!view.agents[0].activity.is_working());
+    assert_eq!(view.agents[0].activity, Activity::Sleeping, "nobody knows what it does");
     let of = |n: i64| {
         let agent = began(&view, NOW - n);
         (agent.parent_id.clone().unwrap(), agent.parent_known)

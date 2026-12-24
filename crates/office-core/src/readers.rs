@@ -344,7 +344,9 @@ fn clean_agents(mut raw: Vec<AgentView>, started_at: i64, last_activity_at: i64,
     let mut ids = HashSet::new();
     raw.retain(|agent| ids.insert(agent_id(&agent.id)));
     if !ids.contains("main") {
-        raw.push(agent("main", role_for(None, true), started_at, last_activity_at));
+        // nothing is known of this one, so it does not ask for the user
+        let main = agent("main", role_for(None, true), started_at, last_activity_at);
+        raw.push(AgentView { activity: Activity::Sleeping, ..main });
     }
     let above = above_work(&raw);
     raw.sort_by_key(|agent| {
@@ -758,6 +760,24 @@ mod tests {
         // main is always there
         let empty = session(ToolView::new("inventada", "Inventada", &[]), "ses_01", Vec::new());
         assert_eq!(sieve().pass(one(empty), NOW).0.sessions[0].agents[0].id, "main");
+    }
+
+    /// «En espera» is said of who waits for the user.
+    #[test]
+    fn a_main_that_was_not_there_asks_for_nobody() {
+        let main = |agents: Vec<AgentView>| {
+            let view = session(ToolView::new("inventada", "Inventada", &[Informs::Status, Informs::Subagents]), "ses_01", agents);
+            let main = sieve().pass(one(view), NOW).0.sessions.remove(0).agents.remove(0);
+            assert_eq!(main.id, "main");
+            main.activity
+        };
+        let doing = |id: &str, activity: Activity| AgentView { activity, ..agent(id, role(None), NOW - 1_000, NOW) };
+        assert_eq!(main(Vec::new()), Activity::Sleeping);
+        for activity in [Activity::Running, Activity::Waiting, Activity::Done] {
+            assert_eq!(main(vec![doing("hijo", activity)]), Activity::Sleeping, "{activity:?}");
+            // the one that its reader gives stays as it says
+            assert_eq!(main(vec![doing("hijo", Activity::Done), doing("main", activity)]), activity);
+        }
     }
 
     #[test]
