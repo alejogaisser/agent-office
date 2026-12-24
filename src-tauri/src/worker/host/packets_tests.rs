@@ -22,22 +22,27 @@ const HANG: Duration = Duration::from_secs(60);
 const ID: &str = "inventada:ses_01";
 const ALL: &[Informs] = &[Informs::Status, Informs::Subagents, Informs::Tokens];
 
-type Read = Result<Option<Found>, Failure>;
+pub(super) type Read = Result<Option<Found>, Failure>;
 type Reads = Arc<Mutex<VecDeque<Read>>>;
+/// Its id and its name on screen.
+type ToolName = (&'static str, &'static str);
 
-struct Fake(Reads);
+struct Fake {
+    tool: ToolName,
+    reads: Reads,
+}
 
 impl Reader for Fake {
     fn tool(&self) -> &'static str {
-        "inventada"
+        self.tool.0
     }
 
     fn label(&self) -> &'static str {
-        "Inventada"
+        self.tool.1
     }
 
     fn read(&mut self, _now: i64, _until: Instant, _limit: i64, _cfg: &Config) -> Read {
-        self.0.lock().unwrap().pop_front().unwrap_or(Ok(None))
+        self.reads.lock().unwrap().pop_front().unwrap_or(Ok(None))
     }
 
     fn pause_ms(&self) -> i64 {
@@ -45,7 +50,7 @@ impl Reader for Fake {
     }
 }
 
-struct Bench {
+pub(super) struct Bench {
     reads: Reads,
     host: Host<Apart>,
     inbox: Receiver<WorkerMsg>,
@@ -54,19 +59,23 @@ struct Bench {
 
 impl Bench {
     fn new() -> Self {
+        Self::of(("inventada", "Inventada"), NOW)
+    }
+
+    pub(super) fn of(tool: ToolName, now: i64) -> Self {
         let reads = Reads::default();
         let (wake, inbox) = channel();
         let mine = reads.clone();
-        let source = Apart::start(move || Fake(mine.clone()), Config::default(), wake);
-        Self { reads, host: Host::new(source, NOW), inbox, dismissals: Dismissals::default() }
+        let source = Apart::start(move || Fake { tool, reads: mine.clone() }, Config::default(), wake);
+        Self { reads, host: Host::new(source, now), inbox, dismissals: Dismissals::default() }
     }
 
-    fn advance(&mut self, now: i64) -> Option<Delta> {
+    pub(super) fn advance(&mut self, now: i64) -> Option<Delta> {
         self.host.advance(now, &Config::default(), &mut self.dismissals)
     }
 
     /// One read, a second or more after the last one: it is asked for, and its answer is published.
-    fn read(&mut self, now: i64, read: Read) -> Delta {
+    pub(super) fn read(&mut self, now: i64, read: Read) -> Delta {
         self.reads.lock().unwrap().push_back(read);
         assert!(self.advance(now).is_none(), "nothing was waiting");
         assert!(matches!(self.inbox.recv_timeout(HANG), Ok(WorkerMsg::Source { hint: Hint::Ready, .. })), "it was not asked for");

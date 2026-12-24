@@ -421,6 +421,8 @@ fn header(session: &SessionView) -> SessionView {
 }
 
 #[cfg(test)]
+mod contract_tests;
+#[cfg(test)]
 mod packets_tests;
 
 /// A third tool that lives only here: neither `Office` nor the Codex reader know it.
