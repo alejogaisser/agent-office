@@ -266,7 +266,7 @@ Lo probé con `rusqlite` 0.44 sobre bases inventadas, en Windows. Abrir «en sol
   - De las sesiones con hora vieja se miran 64, y de un mensaje, sus 64 partes más nuevas.
   - Un permiso sin contestar se ve trabajando y, a los 10 min, «Inactivo»: OpenCode no guarda esa espera.
   - Si falta en la base la sesión principal de un subagente, el Main que la reemplaza se ve «Inactivo», sin «!» (`readers.rs`, corregido el 24/12).
-  - El tiempo de un subagente cortado sigue corriendo en pantalla, porque solo se frena al terminar. La ficha de un rol cuenta a los inactivos como «en espera», igual que en Claude.
+  - El tiempo de un subagente cortado seguía corriendo en pantalla; desde el PR 50 se frena a la hora del corte. La ficha de un rol cuenta a los inactivos aparte, como «inactivo» (PR 51).
 - **AC16, con OpenCode 1.19.6 real (23/12/2026):** pasa. Exe debug con carpetas propias; charla inventada con `deepseek-r1:8b` y `gemma4:12b`.
   - Se vio trabajando, con `bash` en curso, terminada, con cambio de modelo en la misma charla y con un subagente bajo quien lo lanzó, sin reiniciar la app. Lecturas de 49 ms como máximo.
   - Las tablas reales no tienen columnas generadas. Un OpenCode cortado de golpe dejó de verse trabajando a los 601 s.
