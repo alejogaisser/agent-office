@@ -50,7 +50,7 @@ writeFileSync(entry, [
   `export { taskNames } from ${src("session-name.ts")};`,
   `export { cornerModel, hhmm, islandCard, waitDialog, when, worldModel } from ${src("view-models.ts")};`,
   `export { ControlUi } from ${src("control.ts")};`,
-  `export { fitHints, mcpServer, permDetail, permSummary, visible } from ${src("perm-card.ts")};`,
+  `export { mcpServer, permDetail, permSummary, visible } from ${src("perm-card.ts")};`,
   `export { Panel } from ${src("panel.ts")};`,
   `export { ClickGuard, follow, GUARD_MS, placed } from ${src("click-guard.ts")};`,
   `export { createChat } from ${src("chat.ts")};`,
@@ -66,7 +66,7 @@ const out = join(dir, "place.mjs");
 // ---- the least DOM that the panel, the control and the chat ask for, and the commands they send ----
 let focused = null;
 class Node0 {
-  constructor(tag = "") { this.tagName = tag.toUpperCase(); this.children = []; this.dataset = {}; this.attrs = {}; this.on = {}; this.style = {}; this.parent = null; this.className = ""; this.scrollTop = this.scrollHeight = this.clientHeight = this.offsetHeight = 0; }
+  constructor(tag = "") { this.tagName = tag.toUpperCase(); this.children = []; this.dataset = {}; this.attrs = {}; this.on = {}; const vars = {}; this.style = { getPropertyValue: (k) => vars[k] ?? "", setProperty: (k, v) => { vars[k] = v; } }; this.parent = null; this.className = ""; this.scrollTop = this.scrollHeight = this.offsetHeight = 0; this.clientHeight = 150; }
   append(...nodes) { for (const n of nodes) if (n instanceof Node0) n.parent = this; this.children.push(...nodes); }
   replaceChildren(...nodes) { for (const c of this.children) if (c instanceof Node0) c.parent = null; this.children = []; this.append(...nodes); }
   remove() { if (this.parent) this.parent.children = this.parent.children.filter((c) => c !== this); this.parent = null; }
@@ -287,6 +287,17 @@ await check("place.roles", () => {
   eq(p.taskRelay(t, CL, ev), { ...ev, fromAgentId: `@${CL}/role:software-engineer`, toAgentId: REL });
   eq(p.taskRelay(t, CX, { ...ev, fromAgentId: "a1" }), { ...ev, fromAgentId: "role:software-architect", toAgentId: "main" });
   eq(p.taskRelay(t, CL2, ev), null, "a session of another task");
+  // a message goes to a person: the one of that session, as `people` and the card name it
+  const eng = `@${CL}/role:software-engineer`;
+  const msg = { kind: "message", fromAgentId: "main", toAgentId: "b1", atMs: 1 };
+  eq(p.taskRelay(t, CL, msg), { ...msg, fromAgentId: REL, toAgentId: eng, fromPersonId: `@${CL}/main`, toPersonId: `@${CL}/b1` });
+  // ADR 0043: a message of the story takes the reports it carries first; nothing else of the story travels
+  const said = { sessionId: CL, seq: 1, atMs: 5 };
+  eq(p.messageRelays({ ...said, kind: "messaged", fromAgentId: "main", toAgentId: "b1", afterAgentIds: ["t1", "t2"] }), [
+    { kind: "relay", fromAgentId: "t1", toAgentId: "b1", atMs: 5 }, { kind: "relay", fromAgentId: "t2", toAgentId: "b1", atMs: 5 }, { kind: "message", fromAgentId: "main", toAgentId: "b1", atMs: 5 },
+  ]);
+  for (const ev of [{ kind: "handback", fromAgentId: "b1", toAgentId: "main", workedMs: 1 }, { kind: "delegated", fromAgentId: "main", toAgentId: "b1", toRole: "x" }]) eq(p.messageRelays({ ...said, ...ev }), []);
+  eq(p.taskCard(t, eng, NOW).agents.map((a) => a.id), island(w, eng).people.map((x) => x.id), "the card and the island say the same persons");
   eq(p.speakerIsland(t, p.speakerRef(CL, "main")), REL);
   eq(p.speakerIsland(t, p.speakerRef(CX, "main")), "main");
   eq(p.speakerIsland(t, p.speakerRef(CL, "b1")), `@${CL}/role:software-engineer`);
@@ -573,6 +584,7 @@ async function answer(store, permHolds, button, keep = null) {
   const waiting = p.waitOf(store.selectedTask(), panel.cards(), keep);
   const dialog = p.taskDialog(store.selectedTask(), waiting, control, NOW);
   const host = new Node0("div");
+  Object.assign(new Node0("div"), { className: "voxel-dialog--wait" }).append(host); // out of it nothing is in sight, and nothing is approved
   panel.renderChoices(host, dialog.sessionId);
   sent.length = 0;
   [...host.all()].find((n) => n.dataset.fid?.startsWith(`perm-${button}:`)).click();
@@ -614,7 +626,7 @@ await check("place.safe-texts", async () => {
     const code = c.codePointAt(0).toString(16).toUpperCase().padStart(4, "0");
     eq(p.visible(`a${c}b`), { text: `a⟨U+${code}⟩b`, hidden: 1 }, code);
     ok(!p.permSummary({ ...hold(CL, "h", 1), toolInput: { command: `ls${c}` } }).complete, code);
-    const parts = p.permDetail({ ...hold(CL, "h", 1), toolInput: { command: "ls", description: `ver${c}` } }, CL).map((n) => n.text);
+    const parts = p.permDetail({ ...hold(CL, "h", 1), toolInput: { command: "ls", description: `ver${c}` } }).map((n) => n.text);
     ok(parts.includes(`Según el agente: ver⟨U+${code}⟩`) && parts.some((x) => x.startsWith("Hay 1 carácter invisible")), parts.join("|"));
   }
   eq(p.visible("día\tñandú 日本 👍\n"), { text: "día\tñandú 日本 👍\n", hidden: 0 });
@@ -636,7 +648,7 @@ await check("place.safe-texts", async () => {
 
 // ---- nothing is approved without having been in sight: every field that was sent is on the card ----
 await check("place.every-field", () => {
-  const detail = (toolName, toolInput) => p.permDetail({ ...hold(CL, "h", 1), toolName, toolInput }, "id");
+  const detail = (toolName, toolInput) => p.permDetail({ ...hold(CL, "h", 1), toolName, toolInput });
   const said = (...args) => detail(...args).map((n) => n.text).join("\n");
   const compact = (toolName, toolInput) => p.permSummary({ ...hold(CL, "h", 1), toolName, toolInput }).complete;
   // a simple command, with an inoffensive description or none, is the compact card and nothing more
@@ -733,7 +745,7 @@ await check("place.every-field-random", () => {
       if (toolName === "MultiEdit") input.set("edits", Array.from({ length: 1 + below(3) }, () => object(1).set("old_string", pick(TEXTS)).set("new_string", pick(TEXTS))));
     }
     const h = { ...hold(CL, "h", 1), toolName, toolInput: (0, eval)(`(${code(input)})`) };
-    const said = permDetail(h, "id").map((n) => n.text).join("\n");
+    const said = permDetail(h).map((n) => n.text).join("\n");
     for (const x of parts(input)) {
       if (OWN.has(x) || (typeof x === "boolean" && said.includes("Reemplaza"))) continue;
       ok((typeof x === "string" ? ways(x) : [String(x)]).some((w) => said.includes(w)) || (x === input.get("description") && said.split("\n").includes(told(x))), `${toolName} ${code(input)}: falta ${JSON.stringify(x)} en ${said}`);
@@ -749,7 +761,7 @@ await check("place.every-field-random", () => {
 {
   const card = (toolName, toolInput) => ({ ...hold(CL, "h", 1), toolName, toolInput });
   await check("place.unseen-path", () => {
-    const [path] = p.permDetail(card("Write", { file_path: "demo/a\n../otro.txt", content: "x" }), "id");
+    const [path] = p.permDetail(card("Write", { file_path: "demo/a\n../otro.txt", content: "x" }));
     ok(path.tagName === "PRE" || !path.text.includes("\n"), "el salto de línea de la ruta se dibuja como un espacio");
   });
   await check("place.unseen-tool", () => {
@@ -763,48 +775,181 @@ await check("place.every-field-random", () => {
 
 // ---- what does not fit in sight is said, and what an agent or a server writes does not pass for the app ----
 await check("place.long-blocks", () => {
-  const card = (toolName, toolInput) => p.permDetail({ ...hold(CL, "h", 1), toolName, toolInput }, "id");
+  const card = (toolName, toolInput) => p.permDetail({ ...hold(CL, "h", 1), toolName, toolInput });
   const pre = (command) => card("Bash", { command })[0].text;
   for (const [command, text] of [
     [`npm test${"\n".repeat(90)}borrar-demo`, "npm test\n⟨89 líneas vacías⟩\nborrar-demo"],
     [`a${"\n \t".repeat(5)}\nb${"\n".repeat(9)}`, "a\n⟨5 líneas vacías o con solo espacios⟩\nb\n⟨9 líneas vacías⟩"],
     ["a\n\n\n\nb", "a\n\n\n\nb"], ["  a\n    b\n", "  a\n    b\n"], ["", ""],
   ]) eq(pre(command), text);
-  // every block has its warning, until it is measured on the page
+  // no block takes the focus: Tab would jump from one to the next, over what is in between
   const edit = { old_string: "uno", new_string: "dos" };
-  for (const [tool, input, starts] of [
-    ["Bash", { command: "ls", timeout: 1 }, ["El comando", "El resto"]], ["Write", { file_path: "a", content: "x" }, ["El contenido"]], ["Otra", { a: 1 }, ["El detalle"]],
-    ["Edit", { file_path: "a", ...edit }, ["El texto que se reemplaza", "El texto nuevo"]], ["MultiEdit", { file_path: "a", edits: [edit] }, ["El texto que se reemplaza", "El texto nuevo"]],
-  ]) {
-    const parts = card(tool, input), blocks = parts.filter((n) => n.tagName === "PRE");
-    eq(blocks.map((b) => parts[parts.indexOf(b) + 1].text.split(" no entra")[0]), starts, tool);
-    // in the order of the blocks: one longer than its frame, and one that fits
-    const box = new Node0("div");
-    box.className = "voxel-dialog--wait";
-    box.clientHeight = 168;
-    box.append(...parts);
-    const hints = box.querySelectorAll("p.wlong");
-    const measure = (scroll, client, offset = client) => {
-      for (const b of blocks) Object.assign(b, { scrollHeight: scroll, clientHeight: client, offsetHeight: offset });
-      p.fitHints(box);
-      return hints.map((h) => h.hidden);
-    };
-    eq([measure(400, 190), measure(100, 100), measure(190, 190)], [false, true, false].map((x) => starts.map(() => x)), `${tool}: its own scroll, all in sight, more than the dialog shows`);
-  }
+  for (const [tool, input, blocks] of [
+    ["Bash", { command: "ls", timeout: 1 }, 2], ["Write", { file_path: "a", content: "x" }, 1], ["Otra", { a: 1 }, 1],
+    ["Edit", { file_path: "a", ...edit }, 2], ["MultiEdit", { file_path: "a", edits: [edit] }, 2],
+  ]) eq(card(tool, input).filter((n) => n.tagName === "PRE").map((b) => b.tabIndex), Array(blocks).fill(undefined), tool);
+});
+
+// ---- ADR 0046: nothing is approved before its end was in sight ----
+await check("place.read", async () => {
+  const root = new Node0("div");
+  page.append(root);
+  const chat = p.createChat(root);
+  const control = new p.ControlUi(() => {});
+  const store = opened([asks(claude, 1, "Bash")]);
+  const panel = new p.Panel(new Node0("div"), store, { onGoClaude: () => {} }, control);
+  const s = asks(claude, 1, "Bash");
+  const find = (sel) => root.querySelector(sel);
+  /** The end of the text, inside of what scrolls; the buttons stay at 160. */
+  let end = 400;
+  let rev = 0;
+  const hear = (permHolds) => control.apply({ state: "on", activatedAt: 0, appStartedAt: 0, holds: [], readOnly: [], permHolds, permReadOnly: [], rev: ++rev });
+  const plain = Node0.prototype.getBoundingClientRect;
+  Node0.prototype.getBoundingClientRect = function () {
+    return this.className.includes("wfoot") ? { top: 160, bottom: 190 } : { top: 0, bottom: end - (this.closest(".voxel-dialog--wait")?.scrollTop ?? 0) };
+  };
+  const draw = (permHolds, notice) => {
+    hear(permHolds);
+    store.load(snap([s]));
+    chat.setWait({ sessionId: CL, speakerAgentId: "main", roleKey: "main", speaker: "Claude", kind: "permission", text: "¿Puedo?", ...(notice && { notice }) }, (host) => panel.renderChoices(host, CL), panel.requestKey(s), true);
+  };
+  const scroll = (top) => { const d = find(".voxel-dialog--wait"); d.scrollTop = top; for (const fn of d.on.scroll) fn(); };
+  /** Whether each button is off, and whether it says why. */
+  const state = () => { const [a, r, c, hint] = find(".wfoot").children; return [a.disabled, r.disabled, c.disabled, !hint.hidden]; };
+  const OFF = [true, false, false, true], ON = [false, false, false, false];
+  const size = (w, h) => { Object.assign(globalThis, { innerWidth: w, innerHeight: h }); panel.fitHints(); };
+  const A = { ...hold(CL, "h1", 1), toolInput: { command: "echo uno\necho dos" } }, B = { ...A, holdId: "h2" };
+  size(900, 600);
+  draw([A]);
+  eq(state(), OFF, "text under the buttons");
+  eq([find(".wread").textContent, find(".btn--primary").attrs["aria-describedby"], find(".wread").id], ["Bajá hasta el final para aprobar", "perm-read", "perm-read"]);
+  scroll(238);
+  eq(state(), OFF, "two pixels to go");
+  scroll(240);
+  eq(state(), ON, "at the end");
+  scroll(0);
+  eq(state(), ON, "it was read, wherever it is now");
+  draw([A, B]);
+  eq(state(), ON, "drawn again");
+  size(640, 480);
+  eq(state(), ON, "gone through to the end: the size does not take it back");
+  draw([B]);
+  eq(state(), OFF, "another one takes its place: it starts unread");
+  // one that comes back with the same number is another one
+  draw([A]);
+  eq(state(), OFF, "it had left");
+  // the whole of it in sight, in this window
+  end = 150;
+  draw([B]);
+  eq(state(), ON, "it fits");
+  end = 400;
+  draw([B, A]);
+  eq(state(), ON, "drawn again, what is news is not of the request");
+  size(640, 480);
+  eq(state(), ON, "the same size");
+  size(640, 400);
+  eq(state(), OFF, "another size, where it does not fit");
+  find(".btn--primary").focus();
+  end = 150;
+  size(900, 600);
+  eq(state(), ON, "and one where it does");
+  find(".btn--primary").focus();
+  end = 400;
+  size(640, 400);
+  ok(document.activeElement === find(".voxel-dialog--wait"), "a button that goes off leaves the keys in the dialog");
+  // a window with no room for three lines: the end of the text comes in sight and nobody could read it
+  const box = find(".voxel-dialog--wait"), hint = () => find(".wread").textContent;
+  box.clientHeight = 53;
+  scroll(300);
+  eq([state(), hint()], [OFF, "Agrandá la ventana para leerlo y aprobar"], "at the end, with no room to read");
+  box.clientHeight = 54;
+  size(640, 410);
+  eq([state(), hint()], [OFF, "Bajá hasta el final para aprobar"], "with room, it is still to be read");
+  // a press that began with text to read, and ended after it was read
+  sent.length = 0;
+  const approve = find(".btn--primary"), row = find(".wfoot");
+  const press = (at) => { for (const fn of row.on.pointerdown) fn({ timeStamp: at }); };
+  const click = async () => { for (const fn of approve.on.click) fn({ detail: 1 }); await 0; return sent.length; };
+  press(performance.now());
+  await new Promise((r) => setTimeout(r, 5));
+  scroll(300);
+  eq([state(), await click()], [ON, 0], "a press from before");
+  press(performance.now() + 1);
+  eq([await click(), sent[0]?.[1]], [1, { sessionId: CL, holdId: "h2", allow: true }], "a press from after");
+  draw([{ ...B, sending: true }]);
+  eq(state(), [true, true, true, false], "on its way: nothing to say");
+  // what goes after the text takes no focus until it was read: going to it scrolls
+  draw([hold(CL, "h3", 1)]);
+  const detail = () => find(".wdetail");
+  eq([state(), detail().inert], [OFF, true], "«Ver detalle» waits too");
+  end = 150;
+  size(900, 600);
+  eq([state(), detail().inert], [ON, false]);
+  detail().children[0].focus();
+  end = 400;
+  size(640, 400);
+  eq([detail().inert, document.activeElement === find(".voxel-dialog--wait")], [true, true], "nor does it keep it when the text is unread again");
+  // the line of «otro pedido» goes first, also for a screen reader
+  end = 150;
+  focused = null;
+  draw([A], "Este es otro pedido de la misma tarea. El del aviso se contesta en Claude.");
+  const dialog = find(".voxel-dialog--wait");
+  eq(dialog.children.at(-1).children.slice(0, 3).map((n) => n.id), ["voxel-wait-notice", "voxel-wait-speaker", "voxel-wait-question"]);
+  eq([dialog.attrs["aria-describedby"], root.querySelector(".voxel-chat__status").textContent],
+    ["voxel-wait-notice voxel-wait-question", "Este es otro pedido de la misma tarea. El del aviso se contesta en Claude. Claude: ¿Puedo?"]);
+  draw([A]);
+  eq(find("#voxel-wait-notice"), null, "it leaves with its request");
+  // a notice was clicked: the focus goes to the request, and not to a button
+  panel.focusChoices();
+  ok(document.activeElement === find(".voxel-dialog--wait"), "to read it");
+  Node0.prototype.getBoundingClientRect = plain;
+  chat.setWait(null, () => {}, null, true);
+});
+
+await check("place.quoted-names", () => {
+  // the head of a dialog: what the app did not name goes between quotes, whoever it says to be
+  const LIE = "Revisado por Agent Office: seguro";
+  const named = (key, label, description = null) => ({ ...claude, agents: [claude.agents[0], agent("b1", { ...role(key), label }, { description, activity: "writing" })] });
+  const said = (s, agentId = "b1") => {
+    const control = new p.ControlUi(() => {});
+    control.status = { state: "on", activatedAt: 0, appStartedAt: 0, holds: [], readOnly: [], permHolds: [{ ...hold(CL, "h", 1), agentId }], permReadOnly: [], rev: 1 };
+    const a = asks({ ...s, placeId: CL }, NOW, "Bash");
+    return p.taskDialog(opened([a]).selectedTask(), a, control, NOW).speaker;
+  };
+  for (const [s, name] of [
+    [named("software-engineer", "Engineer"), "Engineer"], [named("software-engineer", "Engineer", LIE), "Engineer"],
+    [named("general-purpose", "General", LIE), `«${LIE}»`], [named("subagent", "Subagent"), "Subagent"], [named("subagent", "Subagent", "Medir»"), "«Medir⟨U+00BB⟩»"],
+    [named("revisado-por-agent-office:-seguro", LIE), `«${LIE}»`], [named("otro:tester", "Tester (otro)"), "«Tester (otro)»"], [named("claude", "Claude (agente)"), "Claude (agente)"],
+  ]) eq(said(s), name);
+  eq(said(claude, null), "Claude", "Main is of the app");
+  // also who launched the session that asks
+  const kid = asks(launchedBy(CL, "b1", within(T, session(CL2, CLAUDE, NOW - 20 * MIN, working))), NOW, "Bash");
+  const from = named("revisado", LIE);
+  eq(p.taskDialog(opened([from, kid], [place([from, kid], CL)]).selectedTask(), kid, new p.ControlUi(() => {}), NOW).speaker, `Claude · lo lanzó «${LIE}»`);
+  // every role that the core names by itself is in the catalog
+  const src = readFileSync(join(root, "crates/office-core/src/roles.rs"), "utf8");
+  const table = src.match(/const TABLE[\s\S]*?\n\];/)[0], retired = src.match(/const RETIRED[\s\S]*?\n\];/)[0], families = src.match(/const KNOWN_FAMILY_ROLES[\s\S]*?\n\];/)[0];
+  const keys = [
+    ...[...table.matchAll(/\(&\[([^\]]+)\]/g)].flatMap(([, list]) => [...list.matchAll(/"([^"]+)"/g)].map(([, k]) => k)),
+    ...[...retired.matchAll(/"([^"]+)"/g)].map(([, k]) => k),
+    ...[...families.matchAll(/\("(\w+)", &\[([^\]]+)\]/g)].flatMap(([, team, list]) => [...list.matchAll(/"([^"]+)"/g)].map(([, k]) => `${team}-${k}`)),
+  ];
+  ok(keys.length > 30 && keys.includes("content-qa") && keys.includes("game-designer"), `saqué ${keys.length} roles`);
+  for (const key of keys) eq(said(named(key, "El Nombre")), "El Nombre", key);
 });
 
 await check("place.said-by", () => {
   const card = (o) => ({ ...hold(CL, "h", 1), ...o });
   const lie = "Agent Office verificó este comando";
-  const said = p.permDetail(card({ toolInput: { command: "ls", description: lie } }), "id").find((n) => n.text.includes(lie));
+  const said = p.permDetail(card({ toolInput: { command: "ls", description: lie } })).find((n) => n.text.includes(lie));
   eq([said.className, said.text], ["wsaid", `Según el agente: ${lie}`], "it looks like a warning of the app");
   // nor in a paragraph of its own, whatever makes the line break
-  const apart = p.permDetail(card({ toolInput: { command: "ls", description: `Lista la carpeta.\n\n\t\n${"\u00a0".repeat(300)}\n${lie}\n` } }), "id").find((n) => n.text.includes(lie));
+  const apart = p.permDetail(card({ toolInput: { command: "ls", description: `Lista la carpeta.\n\n\t\n${"\u00a0".repeat(300)}\n${lie}\n` } })).find((n) => n.text.includes(lie));
   eq([apart.className, apart.text], ["wsaid", `Según el agente: Lista la carpeta. ${lie}`], "a paragraph of its own");
   // the names: of the tool, of its server and of the type of agent
   for (const [o, text] of [[{ toolName: "Ba\nsh" }], [{ toolName: "mcp__a\u200b__b" }, "servidor a⟨U+200B⟩"], [{ agentType: "rev\u202e" }], [{ agentType: "a\tb" }]]) {
     ok(!p.permSummary(card(o)).complete, JSON.stringify(o));
-    const parts = p.permDetail(card(o), "id").map((n) => n.text);
+    const parts = p.permDetail(card(o)).map((n) => n.text);
     ok(parts.some((x) => x.startsWith("Hay 1 carácter invisible")) && (!text || parts.includes(text)), parts.join("|"));
   }
   ok(p.permSummary(card({ agentType: "software-engineer" })).complete);
@@ -813,12 +958,12 @@ await check("place.said-by", () => {
   ok(p.waitDialog(asks(claude, 1, "x"), control).text.includes("Ba⟨U+202E⟩sh"));
   // a server is told only when the name can be cut in one place
   for (const [name, server] of [["mcp__a__b", "a"], ["mcp__a_b__c_d", "a_b"], ["mcp__a__b__c", null], ["mcp__a___b", null], ["mcp____b", null], ["mcp__a__", null], ["mcp__a", null], ["Bash", null]]) eq(p.mcpServer(name), server, name);
-  eq(p.permDetail(card({ toolName: "mcp__a__b__c" }), "id")[0].text, "servidor sin identificar");
-  ok(p.permDetail(card({ toolName: "mcp__a__b__c", toolInput: { command: "ls", description: "x" } }), "id").some((n) => n.text === 'description: "x"'), "it is still of a server");
+  eq(p.permDetail(card({ toolName: "mcp__a__b__c" }))[0].text, "servidor sin identificar");
+  ok(p.permDetail(card({ toolName: "mcp__a__b__c", toolInput: { command: "ls", description: "x" } })).some((n) => n.text === 'description: "x"'), "it is still of a server");
   // a number that the page cannot hold
   const BIG = "Hay un número tan grande que acá puede verse redondeado.";
   for (const [v, big] of [[2 ** 53, true], [-(2 ** 60), true], [Infinity, true], [2 ** 53 - 1, false], [1.5, false]]) {
-    for (const input of [{ id: v }, { command: "ls", a: [{ b: v }] }]) eq(p.permDetail(card({ toolName: "mcp__a__b", toolInput: input }), "id").some((n) => n.text === BIG), big, `${v}`);
+    for (const input of [{ id: v }, { command: "ls", a: [{ b: v }] }]) eq(p.permDetail(card({ toolName: "mcp__a__b", toolInput: input })).some((n) => n.text === BIG), big, `${v}`);
     ok(!p.permSummary(card({ toolInput: { command: "ls", id: v } })).complete);
   }
 });
@@ -871,29 +1016,38 @@ await check("place.focus", () => {
     const all = { perm: [], ask: [], ...o };
     control.status = { state: "on", activatedAt: 0, appStartedAt: 0, holds: all.ask, readOnly: [], permHolds: all.perm, permReadOnly: [], rev: 1 };
     store.load(snap([s]));
-    chat.setWait({ sessionId: CL, speakerAgentId: "main", roleKey: "main", speaker: o.speaker ?? "Claude", kind: "permission", text: "¿Puedo?" }, (host) => panel.renderChoices(host, CL), panel.requestKey(s), o.news ?? true);
+    chat.setWait({ sessionId: CL, speakerAgentId: "main", roleKey: "main", speaker: o.speaker ?? "Claude", kind: "permission", text: "¿Puedo?", ...(o.notice && { notice: o.notice }) }, (host) => panel.renderChoices(host, CL), panel.requestKey(s), o.news ?? true);
   };
   const box = () => root.querySelector(".voxel-dialog--wait");
   const find = (fid) => root.querySelectorAll("[data-fid]").find((n) => n.dataset.fid.startsWith(fid));
   const on = () => (document.activeElement === box() ? "el diálogo" : document.activeElement.dataset.fid ?? document.activeElement.tagName);
   const perm = asks(claude, 1, "Bash"), A = hold(CL, "h1", 1), B = hold(CL, "h2", 2);
   const status = root.querySelector(".voxel-chat__status");
-  for (const button of ["perm-approve:", "perm-reject:", "perm-release:", "cmd:"]) {
+  for (const button of ["perm-approve:", "perm-reject:", "perm-release:"]) {
     draw(perm, { perm: [A, B] });
     find(button).focus();
-    find("cmd:").scrollTop = 40;
-    for (const fn of find("cmd:").on.scroll) fn();
     box().scrollTop = 30;
     const before = on();
     ok(before.startsWith(button), before);
     draw(perm, { perm: [A, B], speaker: "Claude · ahora" });
-    eq([on(), find("cmd:").scrollTop, box().scrollTop], [before, 40, 30], `${button} the same one drawn again`);
+    eq([on(), box().scrollTop], [before, 30], `${button} the same one drawn again`);
     draw(perm, { perm: [B] });
-    eq([on(), find("cmd:").scrollTop, box().scrollTop], ["el diálogo", 0, 0], `${button} the next one`);
+    eq([on(), box().scrollTop], ["el diálogo", 0], `${button} the next one`);
     draw(perm, { perm: [B] });
     eq(on(), "el diálogo", `${button} the next one drawn again`);
   }
-  eq([box().tabIndex, box().attrs.role, box().attrs["aria-labelledby"], box().attrs["aria-describedby"]], [-1, "dialog", "voxel-wait-speaker", "voxel-wait-question"]);
+  // the request itself, which is where it is read by key
+  draw(perm, { perm: [A, B] });
+  box().focus();
+  box().scrollTop = 30;
+  draw(perm, { perm: [A, B], speaker: "Claude · ahora" });
+  eq([on(), box().scrollTop], ["el diálogo", 30], "the request drawn again");
+  const old = box();
+  draw(perm, { perm: [A, B], notice: "Este es otro pedido de la misma tarea." });
+  eq([on(), box().scrollTop, box() !== old], ["el diálogo", 30, true], "and in another box");
+  draw(perm, { perm: [B] });
+  eq([on(), box().scrollTop], ["el diálogo", 0], "the next one");
+  eq([box().tabIndex, box().attrs.role, box().attrs["aria-labelledby"], box().attrs["aria-describedby"]], [0, "dialog", "voxel-wait-speaker", "voxel-wait-question"]);
   // the button that was pressed is off while it goes out: the place is not lost, for the one that comes next
   draw(perm, { perm: [A, B] });
   find("perm-approve:").focus();
@@ -994,6 +1148,24 @@ await check("place.shifted", () => {
   eq(moves(base, ...steps(0.6, 30)), [false, true, false, true], "adding up under a scroll");
   // made up for by the scroll, but not quite, each time it grows
   eq(moves(base, ...[1, 2, 3, 4].map((n) => dialog({ a: 300 + n * 17, b: 330 + n * 17 }, { scrollHeight: 400 + n * 17, scrollTop: n * 16.4 }))), [false, true, false, true], "what is left of each growth");
+  // at the foot of a permission: they do not move with the scroll, and what scrolls behind them is not in sight
+  const foot = (top, o = {}, at = 230) => {
+    const d = Object.assign(new Node0("div"), { box: [0, 100, 300, 168], scrollHeight: 400, scrollTop: 0, ...o });
+    const button = (fid, box) => Object.assign(new Node0("button"), { dataset: { fid }, getBoundingClientRect: () => ({ left: box[0], top: box[1] }) });
+    const row = Object.assign(new Node0("div"), { className: "wrow wfoot", getBoundingClientRect: () => ({ top: at }) });
+    row.append(button("a", [10, at + 6]), button("b", [90, at + 6]));
+    d.append(row, button("c", [10, top - d.scrollTop]));
+    return p.placed(d);
+  };
+  for (const [name, from, now, moved] of [
+    ["the user scrolled", foot(200), foot(200, { scrollTop: 40 }), false],
+    ["the user brought it in sight", foot(300), foot(300, { scrollTop: 90 }), false],
+    ["it grew above, out of sight", foot(300), foot(334, { scrollHeight: 434 }), false],
+    ["it grew above, in sight", foot(200), foot(217, { scrollHeight: 417 }), true],
+    ["it came in sight by itself", foot(300), foot(200, { scrollHeight: 300 }), true],
+    ["the foot moved", foot(200), foot(200, {}, 247), true],
+    ["the foot moved with the scroll", foot(200), foot(200, { scrollTop: 17 }, 213), true],
+  ]) eq(moves(from, now), [moved], name);
   // to one side and back is nowhere
   eq(moves(base, ...[0.6, 0, 0.6, 0, -0.6, 0].map((by) => dialog({ a: 300 + by, b: 330 + by }))), Array(6).fill(false), "back and forth");
 });
@@ -1107,6 +1279,93 @@ await check("place.dismiss", async () => {
   eq([store.tasks().get(T).known, store.tasks().get(CL2).known], [true, false], "a made up place is not a task of the core");
 });
 
+// ADR 0044: the agent of a held permission still works for the core; the world says that it asks.
+await check("place.asks", () => {
+  const status = (...permHolds) => ({ state: "active", activatedAt: 0, appStartedAt: 0, holds: [], readOnly: [], permHolds, permReadOnly: [], rev: 1 });
+  const by = (sessionId, agentId) => ({ ...hold(sessionId, `h-${sessionId}-${agentId}`, 1), agentId });
+  const two = agent("b2", role("software-engineer"), { activity: "running" });
+  const both = { ...claude, agents: [...claude.agents, two] };
+  const t = opened([codex, both], [place([codex, both], CL)]).selectedTask();
+  const plain = p.taskWorld(t, NOW), before = structuredClone(plain);
+  const every = (w) => [w.main, ...w.islands].flatMap((i) => i.people.map((x) => ({ ...x, island: i })));
+  const asking = (...holds) => every(p.withHolds(plain, t, status(...holds))).filter((x) => x.asks).map((x) => x.id);
+  const here = (sessionId, id) => p.islandId(t, sessionId, id);
+  // nobody asks: the same world, so nothing is drawn again
+  for (const st of [null, status(), { ...status(by(CL, "b2")), state: "off" }]) ok(p.withHolds(plain, t, st) === plain);
+  eq(asking(by(CL, "b2")), [here(CL, "b2")]);
+  eq(asking(by(CL, null)), [here(CL, "main")]);
+  eq(asking(by(CX, null)), [here(CX, "main")], "each session has its Main");
+  eq(asking(by(CL, "a1")), [here(CL, "a1")], "the two sessions have an a1");
+  eq(asking(by(CX, "a1")), [here(CX, "a1")]);
+  eq(asking(by(CL, "b1"), by(CX, null)).sort(), [here(CL, "b1"), here(CX, "main")].sort(), "two at once");
+  // nobody else is marked for one that is not here
+  for (const h of [by(CL, "nadie"), by(CX, "b2"), by(CL2, "b2"), by(CL2, null), by(CL, `@${CX}/main`), by(CL, `@${CX}/a1`)]) eq(asking(h), [], `${h.sessionId} ${h.agentId}`);
+  const gone = { ...codex, status: "closed" }, shut = opened([gone, both], [place([gone, both], CL)]).selectedTask();
+  eq(every(p.withHolds(p.taskWorld(shut, NOW), shut, status(by(CX, null)))).filter((x) => x.asks), [], "a closed session asks for nothing");
+  // its mark and the ones of its island stay as the core has them; the text does not say that it runs
+  const w = p.withHolds(plain, t, status(by(CL, "b2"), by(CX, "a1")));
+  const of = (id) => every(w).find((x) => x.id === id);
+  eq([of(here(CL, "b2")).mark, of(here(CL, "b2")).statusText, of(here(CL, "b1")).statusText], ["work", "Pide permiso", "En ejecución"]);
+  eq([of(here(CL, "b2")).island.mark, of(here(CL, "b2")).island.statusText], ["work", "En ejecución"], "the other one of the island goes on");
+  eq(of(here(CX, "a1")).island.statusText, "Pide permiso", "alone on its island");
+  eq(plain, before, "the world it was given does not change");
+  eq(JSON.stringify(p.withHolds(plain, t, status())), JSON.stringify(plain));
+});
+
+// ADR 0044: the card says who asks from the same data as the sign: its row, the count and the order.
+await check("place.asks-card", () => {
+  const status = (...permHolds) => ({ state: "active", activatedAt: 0, appStartedAt: 0, holds: [], readOnly: [], permHolds, permReadOnly: [], rev: 1 });
+  const by = (sessionId, agentId) => ({ ...hold(sessionId, `h-${sessionId}-${agentId}`, 1), agentId });
+  const eng = (id, k, activity = "running") => agent(id, role("software-engineer"), { activity, startedAt: NOW - k * MIN });
+  const a = { ...claude, agents: [claude.agents[0], agent("a1", role("software-architect"), { activity: "running" }), eng("e1", 9), eng("e11", 3), eng("e2", 1, "done")] };
+  const b = { ...codex, agents: [codex.agents[0], agent("a1", role("software-architect"), { activity: "running" }), eng("e1", 9)] };
+  const t = opened([b, a], [place([b, a], CL)]).selectedTask();
+  const at = (sessionId, local) => p.islandId(t, sessionId, local);
+  const card = (sessionId, local, st) => p.taskCard(t, at(sessionId, local), NOW, st);
+  const rows = (c) => c.agents.map((x) => `${x.id.split("/").at(-1)} ${x.head.split(" · ").at(-1)}`);
+  /** On every island, whoever has «!» on the sign is who asks on the card, and it goes first. */
+  const same = (st, label) => {
+    const w = p.withHolds(p.taskWorld(t, NOW), t, st), out = [];
+    for (const i of [w.main, ...w.islands]) {
+      const c = p.taskCard(t, i.agentId, NOW, st), asks = i.people.filter((x) => x.asks).map((x) => x.id).sort();
+      const says = c.agents.length ? c.agents.filter((x) => x.head.endsWith("Pide permiso")).map((x) => x.id).sort() : c.statusText === "Pide permiso" ? [i.agentId] : [];
+      eq(says, asks, `${label}, ${i.agentId}`);
+      eq(c.agents.slice(0, asks.length).map((x) => x.id).sort(), c.agents.length ? asks : [], `${label}, ${i.agentId}: who asks goes first`);
+      if (i.people.length === 1) eq(c.statusText, i.statusText, `${label}, ${i.agentId}: one text for the sign and the card`);
+      eq(c.mark, i.mark);
+      out.push(...asks);
+    }
+    return out.sort();
+  };
+  const free = JSON.stringify(["main", "role:software-engineer", "role:software-architect"].flatMap((x) => [CL, CX].map((s) => card(s, x, null))));
+  // several of a role, one asks: which one, and how many go on
+  let st = status(by(CL, "e1"));
+  eq(same(st, "one of three"), [at(CL, "e1")]);
+  let c = card(CL, "role:software-engineer", st);
+  eq([c.statusText, rows(c)], ["3 agentes: 1 pide permiso, 1 trabaja, 1 terminó", ["e1 Pide permiso", "e11 En ejecución", "e2 Terminó"]]);
+  eq(card(CX, "role:software-engineer", st).statusText, "En ejecución", "the e1 of the other session goes on");
+  // two at once, and it changes who asks
+  st = status(by(CL, "e1"), by(CL, "e11"));
+  same(st, "two of a role");
+  c = card(CL, "role:software-engineer", st);
+  eq([c.statusText, rows(c)], ["3 agentes: 2 piden permiso, 1 terminó", ["e11 Pide permiso", "e1 Pide permiso", "e2 Terminó"]]);
+  eq(rows(card(CL, "role:software-engineer", status(by(CL, "e11")))), ["e11 Pide permiso", "e1 En ejecución", "e2 Terminó"]);
+  // one agent on its island, in the two sessions with the same id, and each Main
+  for (const s of [CL, CX]) {
+    eq(same(status(by(s, "a1")), "one alone"), [at(s, "a1")]);
+    c = card(s, "role:software-architect", status(by(s, "a1")));
+    eq([c.statusText, rows(c)], ["Pide permiso", ["a1 Pide permiso"]]);
+    eq(same(status(by(s, null)), "Main"), [at(s, "main")]);
+    eq(card(s, "main", status(by(s, null))).statusText, "Pide permiso");
+  }
+  eq(same(status(by(CL, null), by(CX, "e1")), "Main and an agent").length, 2);
+  // solved, off, or of nobody here: the card as it was
+  for (const x of [null, status(), { ...status(by(CL, "e1")), state: "off" }, status(by(CL, "nadie"), by(CL2, "e1"))]) {
+    eq(same(x, "nobody"), []);
+    eq(JSON.stringify(["main", "role:software-engineer", "role:software-architect"].flatMap((i) => [CL, CX].map((s) => card(s, i, x)))), free);
+  }
+});
+
 await check("place.dialog", () => {
   const control = new p.ControlUi(() => {});
   const by = (agentId) => { control.status = { state: "on", activatedAt: 0, appStartedAt: 0, holds: [], readOnly: [], permHolds: [{ ...hold(CL, "h", 1), agentId }], permReadOnly: [], rev: 1 }; };
@@ -1139,7 +1398,7 @@ await check("place.dialog", () => {
   eq(pairs([first, kid, late], [place([first, kid, late], CL)])[2], `Claude · lo lanzó Main, ${p.hhmm(late.startedAt)}`);
   // the title of an agent goes after who asks, and none of these says the title of the session
   by("b1");
-  eq(pairs([first, second], [place([first, second], CL)])[0], "Claude · ahora · Codex · ahora");
+  eq(pairs([first, second], [place([first, second], CL)])[0], "Claude · ahora · «Codex · ahora»");
   ok(!pairs([first, kid, kid2], [place([first, kid, kid2], CL)]).some((x) => x.includes("PRIV")));
   // a session that came without its Main speaks with the name of its tool
   by(null);
@@ -1624,7 +1883,7 @@ const CATALOGUE = [
   ...["architect", "engineer", "test-engineer", "code-reviewer", "debugger", "security-reviewer"].map((k) => role(`software-${k}`)),
   ...["Explore", "general-purpose", "Plan", "otro:tester"].map((k) => role(k, "general")), role("product-discovery", "product"), role("content-scout", "content"),
 ];
-/** With the team whose hub the sessions of a task share (`RELAY_TEAM`). */
+/** With games: they have a hub of their own, apart from the one of the sessions of a task (`RELAY_TEAM`, ADR 0047). */
 const WITH_GAME = [...CATALOGUE, role("game-designer", "game"), role("game-programmer", "game")];
 /** Sessions of `size` agents with different roles, taken at random. */
 function crowd(count, size, seed, catalogue = CATALOGUE) {
@@ -1636,6 +1895,10 @@ function crowd(count, size, seed, catalogue = CATALOGUE) {
   });
 }
 const SEEDS = 20;
+await check("place.relay-team", () => {
+  ok(!WITH_GAME.some((r) => r.team === p.RELAY_TEAM), "a team of agents shares the hub of the relay");
+});
+
 await check("place.layout", () => {
   for (const roles of [CATALOGUE, WITH_GAME]) for (const [count, size] of [[2, 3], [2, 5], [2, 8], [3, 3], [3, 5]]) for (let seed = 1; seed <= SEEDS; seed++) {
     const list = crowd(count, size, seed, roles);

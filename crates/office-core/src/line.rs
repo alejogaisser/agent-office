@@ -160,6 +160,19 @@ pub enum LineEvent {
         marks: Vec<Mark>,
         ts: i64,
     },
+    /// A `SendMessage` and the recipient it names. Nothing of its text is kept.
+    MessageCall {
+        tool_use_id: String,
+        to: String,
+        ts: i64,
+    },
+    /// What Claude Code adds to the result of a call: that it was not delivered, or the agent it woke up. It goes before
+    /// the result, and it does not say that the call was a message.
+    MessageAnswer {
+        tool_use_id: String,
+        delivered: bool,
+        agent_id: Option<String>,
+    },
     /// First line of the `message` a subagent hands back with `SubagentHandback`.
     Handback {
         first_line: String,
@@ -453,6 +466,8 @@ struct Input {
     model: Option<Value>,
     questions: Option<Value>,
     message: Option<FirstLine>,
+    // `SendMessage`. Never `summary`: it is text of the message too.
+    to: Option<Value>,
     // step lists and task tools
     todos: Option<Value>,
     subject: Option<Value>,
@@ -474,6 +489,12 @@ struct Input {
 #[derive(Deserialize)]
 struct ToolUseResultRaw {
     task: Option<Lenient<TaskRefRaw>>,
+    // a message
+    success: Option<Value>,
+    #[serde(rename = "resumedAgentId")]
+    resumed_agent_id: Option<Value>,
+    #[serde(rename = "revivedAgentId")]
+    revived_agent_id: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -867,6 +888,7 @@ pub fn parse_line(bytes: &[u8]) -> Result<Vec<LineEvent>, ParseError> {
                         } else {
                             None
                         };
+                        let to = (name == "SendMessage").then(|| truncate(sv(&input.to).unwrap_or(""), MAX_STR));
                         out.push(LineEvent::ToolUse {
                             id,
                             name,
@@ -877,6 +899,9 @@ pub fn parse_line(bytes: &[u8]) -> Result<Vec<LineEvent>, ParseError> {
                         });
                         if let Some(detail) = detail {
                             out.push(LineEvent::ToolDetail { id: detail_id.clone(), detail });
+                        }
+                        if let Some(to) = to {
+                            out.push(LineEvent::MessageCall { tool_use_id: detail_id.clone(), to, ts });
                         }
                         if launches {
                             out.push(LineEvent::LaunchCall { tool_use_id: detail_id, ts });
@@ -899,7 +924,8 @@ pub fn parse_line(bytes: &[u8]) -> Result<Vec<LineEvent>, ParseError> {
                         }
                     }
                     Some(Content::Blocks(blocks)) => {
-                        // a create's result carries the new task id; only trusted when it is the only result
+                        // a create's result carries the new task id, and the one of a message whom it woke up;
+                        // only trusted when it is the only result
                         let results: Vec<&str> = blocks
                             .iter()
                             .filter_map(|b| b.0.as_ref())
@@ -907,13 +933,20 @@ pub fn parse_line(bytes: &[u8]) -> Result<Vec<LineEvent>, ParseError> {
                             .filter_map(|b| b.tool_use_id.as_deref())
                             .collect();
                         if let [only] = results.as_slice() {
-                            let task_id = match raw.tool_use_result.take() {
-                                Some(Lenient(Some(ToolUseResultRaw { task: Some(Lenient(Some(t))) }))) => {
-                                    id_text(&t.id)
+                            let more = raw.tool_use_result.take().and_then(|more| more.0);
+                            if let Some(more) = &more {
+                                let delivered = more.success != Some(Value::Bool(false));
+                                let agent_id = sv(&more.resumed_agent_id).or_else(|| sv(&more.revived_agent_id));
+                                if !delivered || agent_id.is_some() {
+                                    out.push(LineEvent::MessageAnswer {
+                                        tool_use_id: only.to_string(),
+                                        delivered,
+                                        agent_id: agent_id.map(|id| truncate(id, MAX_STR)),
+                                    });
                                 }
-                                _ => None,
-                            };
-                            if let Some(task_id) = task_id {
+                            }
+                            let task = more.and_then(|more| more.task).and_then(|task| task.0);
+                            if let Some(task_id) = task.and_then(|task| id_text(&task.id)) {
                                 out.push(LineEvent::TaskCreated {
                                     tool_use_id: truncate(only, MAX_STR),
                                     task_id,

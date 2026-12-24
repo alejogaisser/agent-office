@@ -10,7 +10,7 @@ const TABLE: &[(&[&str], &str, &str, Option<&str>)] = &[
     (&["software-test-engineer", "tester"], "Test engineer", "#D9A441", Some("software")),
     (&["software-debugger"], "Debugger", "#C8553D", Some("software")),
     (&["software-code-reviewer"], "Code reviewer", "#8E6BBF", Some("software")),
-    (&["software-security-reviewer"], "Security", "#B23A48", Some("software")),
+    (&["software-security-reviewer"], "Security reviewer", "#B23A48", Some("software")),
     (&["software-performance-reviewer"], "Performance", "#E07A2E", Some("software")),
     (&["software-db-engineer"], "DB engineer", "#3A8F8F", Some("software")),
     (&["software-devops"], "DevOps", "#6C7A89", Some("software")),

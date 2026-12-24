@@ -276,7 +276,7 @@ fn handback(id: &str) -> String {
 }
 
 #[test]
-fn many_done_subagents_are_archived() {
+fn many_done_subagents_are_all_shown() {
     let tmp = tempfile::tempdir().unwrap();
     let proj = tmp.path().join("projects/C--q");
     let subs = proj.join("big/subagents");
@@ -297,8 +297,7 @@ fn many_done_subagents_are_archived() {
     let snap = office.initial_scan(now_ms());
     let s = snap.sessions.iter().find(|s| s.id == "big").expect("session");
     let done = s.agents.iter().filter(|a| a.activity == Activity::Done).count();
-    assert!(done <= 8, "shown done agents {done} > maxDoneShown");
-    assert_eq!(s.archived_done as usize + done, 60, "archived + shown must cover all done agents");
+    assert_eq!((done, s.archived_done), (60, 0), "all of them reach the UI (ADR 0041)");
 }
 
 #[test]

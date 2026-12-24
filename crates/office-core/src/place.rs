@@ -1062,6 +1062,8 @@ impl<T: PartialEq> Who<T> {
 #[derive(Default)]
 struct Proof {
     call: Who<(String, Claim)>,
+    /// The same, but only another run saw it (ADR 0045). What a transcript says goes first, whichever session it is of.
+    recalled: Who<(String, Claim)>,
     first: Who<String>,
 }
 
@@ -1070,6 +1072,21 @@ struct Proof {
 /// oldest, so it goes again.
 #[derive(Default)]
 struct Proofs(BTreeMap<Mark, Proof>);
+
+impl Proof {
+    fn called(&mut self, session: &str, claim: &Claim) {
+        let who = if claim.is_recalled() { &mut self.recalled } else { &mut self.call };
+        who.add((session.to_owned(), claim.clone()));
+    }
+
+    /// The only call that got the mark.
+    fn caller(&self) -> Option<&(String, Claim)> {
+        match (&self.call, &self.recalled) {
+            (Who::One(call), _) | (Who::Nobody, Who::One(call)) => Some(call),
+            _ => None,
+        }
+    }
+}
 
 impl Proofs {
     fn note(&mut self, mark: Mark, add: impl FnOnce(&mut Proof)) {
@@ -1081,15 +1098,13 @@ impl Proofs {
 
     /// Whether a single call of another session got the mark.
     fn claimed(&self, mark: Mark, id: &str) -> bool {
-        matches!(self.0.get(&mark), Some(Proof { call: Who::One((session, _)), .. }) if session != id)
+        self.0.get(&mark).and_then(Proof::caller).is_some_and(|(session, _)| session != id)
     }
 
     /// The only call that got the mark, if it began a single session.
     fn launcher(&self, mark: Mark) -> Option<&(String, Claim)> {
-        match self.0.get(&mark)? {
-            Proof { call: Who::One(call), first: Who::One(_) } => Some(call),
-            _ => None,
-        }
+        let proof = self.0.get(&mark)?;
+        proof.caller().filter(|_| matches!(proof.first, Who::One(_)))
     }
 }
 
@@ -1411,7 +1426,7 @@ impl Book {
         let old = std::mem::replace(&mut member.trace, readers.trace(id));
         if !Arc::ptr_eq(&old.launches, &member.trace.launches) {
             for claim in member.trace.launches.iter() {
-                self.proofs.note(claim.mark, |proof| proof.call.add((id.to_owned(), claim.clone())));
+                self.proofs.note(claim.mark, |proof| proof.called(id, claim));
                 self.claimed_news.insert(claim.mark);
             }
         }

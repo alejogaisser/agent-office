@@ -7,7 +7,9 @@
 // Durations (workedMs, elapsedMs, sessionElapsedMs) are not shifted.
 //
 // Query: `fixture=islas`, `flujo=1|largo` (ADR 0040: models, asked models and agents of other plugins), `loop=1` (repeat), `speed=2` (play faster), `sessions=N` (N7: 2-8, extra static sessions), `codex=1` (N8B-B2: two Codex sessions),
-// `tarea=relevo|paralelo|lanzado|largo|permisos` (ADR 0038: fx-islas shares its task with other sessions),
+// `tarea=relevo|paralelo|lanzado|lanzados|largo|permisos` (ADR 0038: fx-islas shares its task with other sessions),
+// `lectura=1` (with `tarea=permisos`: the other session's permission can only be read), `personas=N` (ADR 0041: N agents
+// on the Engineer island), `mensajes=1` (ADR 0042/0043: Main writes again to two agents, one of them with a relay),
 // `proyecto=lista|llena` (ADR 0038: fx-islas is one task of a repository with others), `roles=1` (Fase 1.1: after the first run, each role
 // is called a second time: `islas-roles.ndjson`, offsets from the same script start; 6 relays). The script is the one
 // `simulate.mjs --scenario islas` plays (phases 1-6; `--repeat` plays the roles tail), plus `fixtureOnly` sibling legs
@@ -27,7 +29,7 @@ interface Msg {
 }
 
 const TIME_KEYS = new Set([
-  "startedAt", "lastActivityAt", "activitySince", "atMs", "since", "updatedAt", "closedAt", "completedAt", "resetsAt", "generatedAt",
+  "startedAt", "lastActivityAt", "activitySince", "atMs", "since", "updatedAt", "closedAt", "completedAt", "resetsAt", "generatedAt", "roundStartedAt",
 ]);
 /** Quiet time after the last message before a `loop=1` run starts over. */
 const LOOP_GAP_MS = 6000;
@@ -181,6 +183,62 @@ function retiredAgents(main: AgentView): AgentView[] {
     };
   });
 }
+
+// ADR 0041: `&personas=N` (up to 200) puts N Engineers on fx-islas, counting the one of the script, which arrives later:
+// most are done, some work and some wait. Titles and models are made up.
+const personCount = Math.min(200, Math.max(0, Math.floor(Number(query.get("personas"))) || 0));
+function crowd(main: AgentView): AgentView[] {
+  return Array.from({ length: Math.max(0, personCount - 1) }, (_, i) => decorate({
+    ...structuredClone(main), id: `ps-${String(i + 1).padStart(3, "0")}`, parentId: "main", skills: [], spawnDepth: 1,
+    role: { ...main.role, key: "software-engineer", label: "Engineer", team: "software", room: "software-engineer" },
+    activity: i % 5 === 1 ? "writing" : i % 7 === 3 ? "waiting" : "done",
+    model: ["claude-sonnet-5-5", "claude-haiku-4-5", "claude-opus-5-5", null][i % 4], description: `Tarea de prueba ${i + 1}`,
+    startedAt: main.startedAt + i + 1, lastActivityAt: main.startedAt + i + 30_000,
+  }));
+}
+
+// ADR 0042/0043: `&mensajes=1` weaves into the script, once both are done, a message of Main to Engineer that carries the
+// report of Test engineer; Engineer works again and reports; then Main writes to Architect, which stays at work. The
+// later events of fx-islas are renumbered, so the history keeps one number per event.
+const withMessages = query.get("mensajes") === "1";
+function messaging(msgs: Msg[]): Msg[] {
+  const at = 52_000;
+  const before = msgs.filter((m) => m.t < at);
+  const agentOf = (id: string): AgentView => before.flatMap((m) => m.delta?.agentsUpserted ?? []).filter(([, a]) => a.id === id).at(-1)![1];
+  const session = before.flatMap((m) => m.delta?.sessionsUpserted ?? []).filter((x) => x.id === "fx-islas").at(-1)!;
+  const seq = session.storyRev!;
+  const change = (t: number, n: number, agent: AgentView, ev: object, more: Partial<Delta> = {}): Msg => ({
+    t,
+    delta: {
+      sessionsUpserted: [{ ...session, storyRev: seq + n }], sessionsRemoved: [], agentsUpserted: [["fx-islas", agent]],
+      agentsRemoved: [], spawned: [], handoffs: [], story: [{ sessionId: "fx-islas", seq: seq + n, atMs: t, ...ev } as StoryEvent], ...more,
+    },
+  });
+  const woken = (id: string, t: number): AgentView => ({
+    ...agentOf(id), activity: "thinking", activitySince: t, lastActivityAt: t, roundStartedAt: t,
+  });
+  const messaged = (to: string, after: string[]) => ({ kind: "messaged", fromAgentId: "main", toAgentId: to, afterAgentIds: after });
+  const ends = at + 3000;
+  const added = [
+    change(at, 1, woken("coder1", at), messaged("coder1", ["tester1"])),
+    change(ends, 2, { ...woken("coder1", at), activity: "done", activitySince: ends, lastActivityAt: ends },
+      { kind: "handback", fromAgentId: "coder1", toAgentId: "main", workedMs: ends - at }, {
+        reports: [{ sessionId: "fx-islas", fromAgentId: "coder1", toAgentId: "main", seq: seq + 2, atMs: ends }],
+        handoffs: [{ sessionId: "fx-islas", kind: "return", fromAgentId: "coder1", toAgentId: "main", fromTeam: "software", toTeam: null, relayFromAgentId: null, atMs: ends }],
+      }),
+    change(at + 5000, 3, woken("arch1", at + 5000), messaged("arch1", [])),
+  ];
+  const renumbered = msgs.filter((m) => m.t >= at).map((m): Msg => (!m.delta ? m : {
+    t: m.t,
+    delta: {
+      ...m.delta,
+      sessionsUpserted: m.delta.sessionsUpserted.map((x) => (x.id === "fx-islas" && (x.storyRev ?? 0) >= seq ? { ...x, storyRev: x.storyRev! + added.length } : x)),
+      story: m.delta.story?.map((e) => (e.sessionId === "fx-islas" ? { ...e, seq: e.seq + added.length } : e)),
+    },
+  }));
+  return [...before, ...added, ...renumbered].sort((a, b) => a.t - b.t);
+}
+const played = withMessages ? messaging(script) : script;
 
 function decorated(d: Delta): Delta {
   for (const s of d.sessionsUpserted) {
@@ -345,7 +403,7 @@ function codexSessions(sessions: Snapshot["sessions"]): Snapshot["sessions"] {
 
 // ADR 0038: `&tarea=` puts fx-islas (Claude, with the script) in the worktree «quota-relevo» with other sessions, and every
 // session gets its place as the core sends it. `relevo`: Codex works alone and a few seconds later Claude goes on. `paralelo`: Claude
-// arrives the same way, but Codex goes on too. `lanzado`: Claude launched Codex through Orca. `largo`: a closed Claude,
+// arrives the same way, but Codex goes on too. `lanzado`: Claude launched Codex through Orca; `lanzados`, two of them. `largo`: a closed Claude,
 // a closed Codex that changed its model, then Claude, with older legs left out and one of a session that is gone.
 // `permisos`: two Claude sessions with a permission held each, the older one asked by an Engineer. With it, the tests get
 // `__aoTask()` (its sessions), `__aoSent()` (the commands with their arguments) and `__aoHolds(holds)` (what the hook holds
@@ -353,16 +411,19 @@ function codexSessions(sessions: Snapshot["sessions"]): Snapshot["sessions"] {
 const TASK_ID = "task:00000000000000aa";
 const TASK_CX = "codex:00000000-0000-4000-8000-0000000000a1";
 const TASK_CLAUDE = "fx-islas";
+const TASK_CX2 = "codex:00000000-0000-4000-8000-0000000000a2";
 const TASK_BEFORE = "fx-antes";
 const TASK_OTHER = "fx-otra";
-const TASK_IDS = [TASK_CX, TASK_CLAUDE, TASK_BEFORE, TASK_OTHER];
+const TASK_IDS = [TASK_CX, TASK_CX2, TASK_CLAUDE, TASK_BEFORE, TASK_OTHER];
 const JOIN_AT = 9500; // before the first change of the script
 const places = new Map<string, PlaceView>();
 const sent: [string, unknown][] = [];
 let permHolds: ControlPermHold[] = [];
+let permRead: ControlStatus["permReadOnly"] = [];
 let askHolds: ControlHold[] = [];
 let controlRev = 1;
 let minimize: ((minimized: boolean) => void) | null = null;
+let notifyClick: ((payload: { sessionId: string }) => void) | null = null;
 const controlListeners = new Set<(s: ControlStatus) => void>();
 const permHold = (sessionId: string, holdId: string, agentId: string | null, command: string, ago: number): ControlPermHold => ({
   sessionId, holdId, agentId, agentType: agentId && "software-engineer", toolName: "Bash", toolInput: { command }, createdAt: base - ago, deadline: base + 10 * 60_000, sending: false,
@@ -377,6 +438,8 @@ if (placed) {
     __aoAsks: (holds: ControlHold[]): void => { askHolds = holds; setHolds(permHolds); },
     /** The host says that the window is minimized, or back. */
     __aoMinimize: (minimized: boolean): void => minimize?.(minimized),
+    /** A click on the system's notice of that session. */
+    __aoNotify: (sessionId: string): void => notifyClick?.({ sessionId }),
     __aoTask: () => structuredClone([...state.sessions.values()].filter((s) => s.placeId === TASK_ID)),
     __aoSent: () => sent.map(([cmd, args]) => [cmd, args]),
     __aoHolds: (ids: string[]): void => setHolds(permHolds.filter((h) => ids.includes(h.holdId))),
@@ -386,7 +449,7 @@ if (placed) {
 function controlStatus(): ControlStatus {
   return {
     state: permHolds.length + askHolds.length > 0 || taskCase === "permisos" ? "active" : "off", timeoutSec: 60, timeoutInvalid: false, activatedAt: 0, appStartedAt: 0,
-    settingsPath: "", backupPath: "", portFile: "", hookExe: null, hookExeMissing: false, holds: askHolds, readOnly: [], permHolds, permReadOnly: [], note: null, rev: controlRev,
+    settingsPath: "", backupPath: "", portFile: "", hookExe: null, hookExeMissing: false, holds: askHolds, readOnly: [], permHolds, permReadOnly: permRead, note: null, rev: controlRev,
   };
 }
 
@@ -451,6 +514,15 @@ function shareTask(snap: Snapshot): void {
       later([kid], { ...shared, sessionIds: [claude.id, kid.id] });
       break;
     }
+    case "lanzados": {
+      const launched = (id: string, from: number): SessionView => {
+        const kid = codex("working", from, null, { id, launchedBy: { sessionId: TASK_CLAUDE, agentId: "main" } });
+        return { ...kid, agents: kid.agents.filter((a) => a.id === "main") };
+      };
+      const kids = [launched(TASK_CX, 0), launched(TASK_CX2, 0)];
+      later(kids, { ...shared, sessionIds: [claude.id, ...kids.map((k) => k.id)] });
+      break;
+    }
     case "largo": {
       const before = session(TASK_BEFORE, CLAUDE_TOOL, -190, [
         agent("main", {}, -190, -120, { activity: "sleeping", model: "claude-sonnet-5-5", countedTenths: 900_000 }),
@@ -479,6 +551,15 @@ function shareTask(snap: Snapshot): void {
         permHold(TASK_CLAUDE, "perm-1", null, "git push origin alejo/quota", 20_000), permHold(TASK_OTHER, "perm-2", "tk-eng", "npm run build", 40_000),
         permHold(TASK_OTHER, "perm-3", null, "npm test", 10_000),
       ];
+      if (query.get("lectura") === "1") {
+        // the other session asked first, and the app can no longer answer it: it is read here and decided in Claude
+        permHolds = permHolds.filter((h) => h.sessionId === TASK_CLAUDE);
+        permRead = [{ sessionId: TASK_OTHER, holdId: "perm-2", reason: "timeout", at: base - 30_000 }];
+        Object.assign(other, {
+          status: "waiting", wait: { reason: "permission", since: base - 40_000 },
+          waitDetail: { kind: "tool", tool: "Bash", command: "npm run build", target: null, truncated: false },
+        });
+      }
       break;
     }
     default: throw new Error(`fixture: tarea desconocida: ${taskCase}`);
@@ -582,7 +663,7 @@ function laterWaits(snap: Snapshot): () => void {
 function play(first: boolean): void {
   base = Date.now();
   story = [];
-  const [head, ...rest] = script;
+  const [head, ...rest] = played;
   liveSkill = false;
   const snap = shift(head.snapshot!, base);
   for (const s of snap.sessions) {
@@ -592,7 +673,7 @@ function play(first: boolean): void {
   if (first) {
     const islas = snap.sessions.find((x) => x.id === "fx-islas");
     const main = islas?.agents.find((a) => a.id === "main");
-    if (islas && main) islas.agents.push(...retiredAgents(main), ...flowAgents(main));
+    if (islas && main) islas.agents.push(...retiredAgents(main), ...flowAgents(main), ...crowd(main));
     snap.sessions.push(...extraSessions(snap.sessions), ...codexSessions(snap.sessions));
     if (taskCase !== null) shareTask(snap);
     if (projectCase !== null) projectScene(snap);
@@ -615,7 +696,7 @@ function play(first: boolean): void {
     }
   }, LIVE_SKILL_AT / speed));
   if (loop) {
-    const end = (script[script.length - 1].t + LOOP_GAP_MS) / speed;
+    const end = (played[played.length - 1].t + LOOP_GAP_MS) / speed;
     timers.push(window.setTimeout(() => {
       emit({ sessionsUpserted: [], sessionsRemoved: [...SESSION_IDS], agentsUpserted: [], agentsRemoved: [], spawned: [], handoffs: [] });
       play(false);
@@ -744,6 +825,10 @@ export function fixtureListen(event: string, cb: (payload: unknown) => void): ()
     const controlFn = (s: ControlStatus): void => cb(s);
     controlListeners.add(controlFn);
     return () => { controlListeners.delete(controlFn); };
+  }
+  if (event === "office://notify-click") {
+    notifyClick = cb;
+    return () => { notifyClick = null; };
   }
   if (event === "office://minimized") {
     minimize = cb;

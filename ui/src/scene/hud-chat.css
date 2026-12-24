@@ -242,9 +242,12 @@
 }
 
 .voxel-dialog--wait {
+  --wait-width: min(520px, 52vw);
+  --wait-bottom: var(--voxel-inset);
   z-index: 8;
+  bottom: var(--wait-bottom);
   max-height: min(390px, 50vh);
-  width: min(520px, 52vw);
+  width: var(--wait-width);
   overscroll-behavior: contain;
 }
 
@@ -285,6 +288,12 @@
   margin: 0;
 }
 
+.voxel-dialog__notice {
+  margin: 0 0 4px;
+  color: var(--text);
+  font-size: 12px;
+}
+
 .voxel-dialog__choices {
   margin-top: 8px;
 }
@@ -295,6 +304,62 @@
 
 .voxel-dialog__choices button {
   border-radius: 0;
+}
+
+/* ADR 0046: a permission scrolls as a whole, with its buttons always at the foot. What is not of the request (the countdown,
+   «Ver detalle») comes after them for the keyboard and scrolls over them, so that they never move. The foot is out of what
+   scrolls, over the bottom border, which has its height (`--foot`, control.ts): a page of any kind (a key, the bar) is then
+   shorter than what is in sight, and skips no line. */
+.voxel-dialog--wait[data-kind="permission"] {
+  right: 0;
+  left: 0;
+  margin-inline: auto;
+  padding-bottom: 0;
+  border-bottom: var(--foot, 1px) solid var(--surface);
+  transform: none;
+}
+
+.voxel-dialog[data-kind="permission"] :is(.wbody, .wperm) {
+  display: flex;
+  flex-direction: column;
+}
+
+.voxel-dialog[data-kind="permission"] .wbody {
+  padding-inline: 0;
+  padding-bottom: 0;
+}
+
+.voxel-dialog[data-kind="permission"] :is(.wcountdown, .wdetail) {
+  margin-top: 6px;
+}
+
+.voxel-dialog--wait[data-kind="permission"] .wfoot {
+  position: fixed;
+  right: 0;
+  bottom: var(--wait-bottom);
+  left: 0;
+  width: var(--wait-width);
+  margin: 0 auto;
+  border: 1px solid var(--muted);
+  border-top-color: var(--line);
+  padding: 8px 12px 12px 72px;
+  background: var(--surface);
+}
+
+/* on top of the foot, out of its box: nothing else of the foot moves when it leaves */
+.voxel-dialog .wread {
+  position: absolute;
+  right: -1px;
+  bottom: 100%;
+  left: -1px;
+  margin: 0;
+  padding: 4px 12px 0 72px;
+  border: 1px solid var(--muted);
+  border-top-color: var(--line-strong);
+  border-bottom: 0;
+  background: var(--surface);
+  font-size: 12px;
+  pointer-events: none;
 }
 
 .voxel-chat__status {
@@ -360,13 +425,31 @@
   }
 
   .voxel-dialog--wait {
-    width: min(520px, 44vw);
+    --wait-width: min(520px, 44vw);
+    width: var(--wait-width);
   }
 }
 
 @media (max-height: 650px) {
   .voxel-dialog--wait {
     max-height: 28vh;
+  }
+
+  .voxel-dialog--wait[data-kind="permission"] {
+    display: block;
+    max-height: 32vh;
+  }
+
+  .voxel-dialog--wait[data-kind="permission"] .wfoot {
+    padding: 6px 12px 8px;
+  }
+
+  .voxel-dialog--wait[data-kind="permission"] .wread {
+    padding-inline: 12px;
+  }
+
+  .voxel-dialog--wait[data-kind="permission"] > .voxel-portrait {
+    display: none;
   }
 }
 
@@ -376,10 +459,16 @@
     --voxel-inset: 8px;
   }
 
-  .voxel-dialog,
-  .voxel-dialog--wait {
+  .voxel-dialog {
     bottom: calc(118px + var(--voxel-inset));
     width: min(420px, calc(100vw - 2 * var(--voxel-inset)));
+  }
+
+  .voxel-dialog--wait {
+    --wait-bottom: calc(118px + var(--voxel-inset));
+    --wait-width: min(420px, calc(100vw - 2 * var(--voxel-inset)));
+    bottom: var(--wait-bottom);
+    width: var(--wait-width);
   }
 
   .voxel-corner {

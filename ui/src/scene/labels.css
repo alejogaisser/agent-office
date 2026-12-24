@@ -1,0 +1,121 @@
+/* The signs of the islands (scene/index.ts draws them). */
+
+.voxel-label {
+  position: absolute;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 0 6px;
+  width: max-content;
+  max-width: min(240px, 33vw);
+  padding: 5px 8px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--text);
+  font: 400 12px/16px var(--mono);
+  overflow-wrap: anywhere;
+}
+
+.voxel-label-name { grid-column: 2; }
+
+/* ADR 0041: one figure per agent: standing works, sitting finished, an outline waits, and «!» asks for something.
+   They go after the last word of the name, also when it takes two lines, and to a line of their own only without room. */
+.voxel-label-people {
+  display: inline-flex;
+  max-width: 100%;
+  vertical-align: bottom;
+  flex-wrap: wrap;
+  gap: 2px;
+  align-items: end;
+  min-height: 14px;
+}
+.voxel-label-people[hidden] { display: none; }
+
+.voxel-label-people i {
+  position: relative;
+  width: 6px;
+  height: 12px;
+  color: var(--accent-strong);
+}
+.voxel-label-people i::before,
+.voxel-label-people i::after {
+  content: "";
+  position: absolute;
+  background: currentColor;
+}
+.voxel-label-people i::before { top: 0; left: 1px; width: 4px; height: 4px; }
+.voxel-label-people i::after { top: 5px; left: 0; width: 6px; height: 7px; }
+
+.voxel-label-people i[data-state="done"] { height: 9px; color: var(--text-2); }
+.voxel-label-people i[data-state="done"]::after { height: 4px; }
+
+.voxel-label-people i[data-state="idle"] { color: var(--voxel-wait); }
+.voxel-label-people i[data-state="idle"]::after { border: 1px solid currentColor; background: none; }
+
+.voxel-label-people i[data-state="ask"] { color: var(--ctx-warn); }
+.voxel-label-people i[data-state="ask"]::before { top: 0; left: 2px; width: 3px; height: 7px; }
+.voxel-label-people i[data-state="ask"]::after { top: 9px; left: 2px; width: 3px; height: 3px; }
+
+.voxel-label-more {
+  color: var(--text-2);
+  font-size: 11px;
+  line-height: 14px;
+}
+
+.voxel-label-meta {
+  grid-column: 2;
+  color: var(--text-2);
+  font-size: 11px;
+  white-space: pre-line; /* the model goes on a line of its own (view-models.ts), so it is never split */
+}
+
+.voxel-label-mark {
+  grid-row: 1;
+  grid-column: 1;
+  color: var(--voxel-wait);
+}
+
+.voxel-label[data-mark="work"] .voxel-label-mark { color: var(--accent-strong); }
+.voxel-label[data-mark="done"] .voxel-label-mark { color: var(--text); }
+.voxel-label[data-main="true"] {
+  max-width: min(336px, 43vw);
+  font-size: 14px;
+}
+
+/* ADR 0044: without room a sign says less: its name, then only its state. */
+.voxel-label[data-level="short"] .voxel-label-meta,
+.voxel-label[data-level="mark"] :is(.voxel-label-name, .voxel-label-meta) { display: none; }
+
+.voxel-label[data-level="mark"] {
+  grid-template-columns: 1fr;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+}
+
+.voxel-label-line {
+  position: absolute;
+  height: 1px;
+  background: var(--bg);
+  transform-origin: 0 0;
+}
+
+/* The persons of the island in focus. */
+.voxel-tag {
+  position: absolute;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 0 5px;
+  width: max-content;
+  max-width: min(250px, 30vw);
+  padding: 2px 6px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--text);
+  font: 400 11px/14px var(--mono);
+}
+.voxel-tag > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.voxel-tag-detail { grid-column: 2; color: var(--text-2); }
+.voxel-tag .voxel-label-mark { overflow: visible; }
+.voxel-tag[data-mark="work"] .voxel-label-mark { color: var(--accent-strong); }
+.voxel-tag[data-mark="done"] .voxel-label-mark { color: var(--text); }

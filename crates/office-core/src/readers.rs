@@ -2,6 +2,7 @@
 //! plain code without threads: the app runs each one apart, so one that is slow, broken or panics stops nobody else.
 //! What it finds goes through a `Sieve` in that same thread, so no reader can publish a text nor flood the worker.
 use crate::codex::safe_role;
+use crate::config::PEOPLE_MAX;
 use crate::model::{
     Activity, AgentView, RoleInfo, SessionSource, SessionStatus, SessionView, StaleReason, Tokens, WaitInfo,
 };
@@ -86,6 +87,7 @@ pub fn agent(id: &str, role: RoleInfo, started_at: i64, last_activity_at: i64) -
         target: None,
         activity_since: last_activity_at,
         started_at,
+        round_started_at: None,
         last_activity_at,
         tokens: Tokens { partial: true, ..Tokens::default() },
         model: None,
@@ -148,8 +150,6 @@ fn teams(agents: &[AgentView]) -> Vec<String> {
 // ---- what no reader can skip ---------------------------------------------------
 
 const MAX_SESSIONS: usize = 64;
-/// `config::PEOPLE_MAX` takes its place when it arrives.
-const MAX_AGENTS: usize = 200;
 /// As many as `Launches` keeps.
 const MAX_CLAIMS: usize = 256;
 /// The kinds of tool an agent is seen using, as they are shown. Any other name is no data. A reader adds its own here.
@@ -322,7 +322,7 @@ fn clean_agents(mut raw: Vec<AgentView>, started_at: i64, last_activity_at: i64,
     raw.sort_by_key(|agent| (agent.id != "main", !agent.activity.is_working()));
     let tenths = raw.iter().fold(0u64, |total, agent| total.saturating_add(agent.tokens.counted_tenths()));
     let partial = raw.iter().any(|agent| agent.tokens.partial);
-    let cut = raw.split_off(raw.len().min(MAX_AGENTS));
+    let cut = raw.split_off(raw.len().min(PEOPLE_MAX));
     let gone = u32::try_from(cut.iter().filter(|agent| agent.activity == Activity::Done).count()).unwrap_or(u32::MAX);
     let mut parents = HashMap::new();
     let mut agents: Vec<AgentView> = Vec::new();
@@ -344,6 +344,8 @@ fn clean_agents(mut raw: Vec<AgentView>, started_at: i64, last_activity_at: i64,
             target: None,
             activity_since: hour(one.activity_since),
             started_at: hour(one.started_at),
+            // no reader tells rounds yet
+            round_started_at: None,
             last_activity_at: hour(one.last_activity_at),
             tokens: one.tokens,
             model_differs: asked_model.as_deref().zip(model.as_deref()).is_some_and(|(asked, used)| model_differs(asked, used)),

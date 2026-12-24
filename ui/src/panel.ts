@@ -2,7 +2,7 @@ import type { Store } from "./store";
 import type { FocusResult } from "./ipc";
 import type { SessionView, WaitDetail } from "./types";
 import { ALERT_REASONS, RO_PERM_TEXT, RO_TEXT, withHeldPerms, type ControlUi } from "./control"; // S13, S14
-import { fitHints, permSummary, visible } from "./perm-card"; // S21: a one-line command shows the compact card
+import { permSummary, visible } from "./perm-card"; // S21: a one-line command shows the compact card
 import { REASON_LABEL } from "./waits";
 import { sessionName } from "./session-name"; // codex: shared presentation.
 import { informs } from "./session-presentation";
@@ -18,6 +18,37 @@ export interface PanelHandlers {
 }
 
 const CMD_HINT_CHARS = 120;
+
+/** One line of a command, in px. */
+const LINE = 18;
+
+/**
+ * A step of the wheel over a permission never goes further than what is in sight but for a line: in a low window it would
+ * skip text (ADR 0046). The browser makes the ones that fit, and the ones it does not let go of (a gesture that it began):
+ * a step is either ours or its own, never both. Over the foot, which is out of what scrolls, all of them are ours.
+ */
+function wheelSteps(dialog: HTMLElement): void {
+  dialog.addEventListener("wheel", (e) => {
+    if (e.ctrlKey || !e.deltaY || dialog.dataset.kind !== "permission") return;
+    const by = e.deltaY * (e.deltaMode === WheelEvent.DOM_DELTA_PAGE ? dialog.clientHeight : e.deltaMode === WheelEvent.DOM_DELTA_LINE ? LINE : 1);
+    const most = Math.max(LINE, dialog.clientHeight - LINE);
+    if ((Math.abs(by) <= most || !e.cancelable) && !(e.target as Element).closest(".wfoot")) return;
+    e.preventDefault();
+    dialog.scrollTop += Math.max(-most, Math.min(most, by));
+  }, { passive: false });
+}
+
+/** The foot of a permission is out of what scrolls: the keys on its buttons go on to `dialog`. */
+function keysFrom(foot: HTMLElement, dialog: HTMLElement): void {
+  foot.addEventListener("keydown", (e) => {
+    if (e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
+    const page = dialog.clientHeight * 0.875; // as the browser does
+    const by = { ArrowDown: 40, ArrowUp: -40, PageDown: page, PageUp: -page, Home: -dialog.scrollHeight, End: dialog.scrollHeight }[e.key];
+    if (by === undefined) return;
+    e.preventDefault();
+    dialog.scrollTop += by;
+  });
+}
 
 interface Banner {
   id: string;
@@ -46,6 +77,8 @@ export class Panel {
   private noteTimer: number | null = null;
   /** The host of the dialog's options, to focus its first control. */
   private choicesHost: HTMLElement | null = null;
+  /** The dialog around them, which is what scrolls. */
+  private dialog: HTMLElement | null = null;
   /** How many waits the last render saw. */
   count = 0;
 
@@ -121,10 +154,10 @@ export class Panel {
     return withHeldPerms(this.store.waitingForUser(), this.store.sessions.values(), this.control.status);
   }
 
-  /** Puts focus on the first control of the dialog's options (a notification was clicked). */
+  /** A notification was clicked: the focus goes to the permission, to read it, or to the first control of a question. */
   focusChoices(): void {
-    const first = this.choicesHost?.querySelector<HTMLElement>("button, [data-fid], input, select, textarea");
-    first?.focus();
+    const first = this.dialog?.dataset.kind === "permission" ? this.dialog : this.choicesHost?.querySelector<HTMLElement>("button, [data-fid], input, select, textarea");
+    first?.focus({ preventScroll: true }); // going to a control further down is not reading what comes before it
   }
 
   render(): void {
@@ -173,14 +206,21 @@ export class Panel {
     const body = el("div", "wbody dcard__body");
     this.choicesBody(body, s);
     host.append(body);
-    fitHints(host);
-    this.control.restoreScroll(host); // S14: keep the scroll of a permission's blocks
-    if (focusId) host.querySelector<HTMLElement>(`[data-fid="${CSS.escape(focusId)}"]`)?.focus();
+    const dialog = host.closest<HTMLElement>(".voxel-dialog--wait");
+    if (dialog !== this.dialog) {
+      this.dialog = dialog;
+      dialog?.addEventListener("scroll", () => this.fitHints(), { passive: true });
+      if (dialog) wheelSteps(dialog);
+    }
+    const foot = host.querySelector<HTMLElement>(".wfoot");
+    if (dialog && foot) keysFrom(foot, dialog);
+    this.fitHints();
+    if (focusId) host.querySelector<HTMLElement>(`[data-fid="${CSS.escape(focusId)}"]`)?.focus({ preventScroll: true });
   }
 
-  /** The options have another size: what fits now may not have, and the other way round. */
+  /** They were drawn or scrolled, or the window has another size: whether the end of a permission is in sight (ADR 0046). */
   fitHints(): void {
-    if (this.choicesHost) fitHints(this.choicesHost);
+    if (this.choicesHost) this.control.syncRead(this.choicesHost);
   }
 
   private button(label: string, fid: string, onClick: () => void, primary = false): HTMLButtonElement {
@@ -228,7 +268,7 @@ export class Panel {
             this.h.onInvalidate?.();
           }),
         );
-        body.append(row);
+        body.querySelector(".wperm")!.append(row); // with the rest: it scrolls under the buttons
       }
       return;
     }
@@ -238,7 +278,9 @@ export class Panel {
       body.append(this.reasonEl(reason, RO_PERM_TEXT[reason]));
       return;
     }
-    body.append(this.roRow(s, goClaude, reason), this.reasonEl(reason, RO_PERM_TEXT[reason]));
+    const row = this.roRow(s, goClaude, reason);
+    row.classList.add("wfoot");
+    body.append(row, this.reasonEl(reason, RO_PERM_TEXT[reason]));
   }
 
   /** S13: «Solo lectura», «Ir a Claude» and, by reason, «Ir a Opciones» or «Reintentar canal». */
@@ -293,9 +335,8 @@ export class Panel {
     intro.append(el("strong", undefined, visible(d.tool, true).text), ":");
     const text = d.command ?? d.target ?? "";
     const pre = el("pre", "wcmd", text);
-    pre.tabIndex = 0;
+    pre.setAttribute("role", "group");
     pre.setAttribute("aria-label", "Comando completo");
-    pre.dataset.fid = `cmd:${s.id}`;
     body.append(intro, pre);
     if (d.truncated) {
       const what = d.tool === "Bash" || d.tool === "PowerShell" ? "el comando" : "el detalle";

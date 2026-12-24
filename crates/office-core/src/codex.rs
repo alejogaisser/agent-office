@@ -900,6 +900,7 @@ impl Thread {
             target: None,
             activity_since: self.changed,
             started_at: self.started,
+            round_started_at: None,
             last_activity_at: self.last,
             tokens,
             model: self.model.clone(),
@@ -1061,7 +1062,7 @@ fn session(
     });
     let tokens_partial = agents.iter().any(|agent| agent.tokens.partial);
     let role_totals = role_totals(&agents[1..]);
-    let archived_done = retain_agents(&mut agents, cfg.max_done_shown as usize);
+    let archived_done = retain_agents(&mut agents, crate::config::PEOPLE_MAX);
     agents[1..].sort_by(|a, b| {
         a.started_at
             .cmp(&b.started_at)

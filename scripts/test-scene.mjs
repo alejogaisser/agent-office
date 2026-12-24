@@ -52,7 +52,7 @@ writeFileSync(entry, [
   `export { meshBlocks, meshRecipeData } from ${src("voxel-mesh.ts")};`,
   `export { buildRoleBatch, isMeshBatch, meshRoleIsland, meshTransferables } from ${src("voxel-mesh-batch.ts")};`,
   `export { detailFor, HUB_COARSEST, pickDetail } from ${src("voxel-islands.ts")};`,
-  `export { FAN, FRONT_ANGLE, GAP, HUB_PREFIX, RING_STEP, SPARE_COMPASS, TEAM_COMPASS, anchorOf, chooseOverview, clearance, createIsland, gapOf, hubId, hubModels, isHub, layoutStats, legacyFitPoints, makeRoute, pathLegs, support } from ${src("voxel-layout.ts")};`,
+  `export { FAN, FRONT_ANGLE, GAP, HUB_PREFIX, RELAY_HUB, RING_STEP, SPARE_COMPASS, TEAM_COMPASS, anchorOf, chooseOverview, clearance, createIsland, gapOf, hubId, hubModels, isHub, layoutStats, legacyFitPoints, makeRoute, pathLegs, support } from ${src("voxel-layout.ts")};`,
   `export { FIELD_OF_VIEW, OVERVIEW_DIRECTION, fitPerspective, hitIsland, islandBox, islandBounds, keepCameraClear } from ${src("voxel-camera.ts")};`,
   `export { PAN_KEY_STEP, PAN_REACH, keyPanDelta, lateralAxis, lateralOnly, limitTarget, panExcess, panRects, panSegments, panZone } from ${src("voxel-pan.ts")};`,
   `export { recipeIds } from ${src("voxel-recipes.ts")};`,
@@ -605,6 +605,38 @@ check("layout.hub-models", () => {
   ok(working[0].mark === "wait", "un hijo en curso deja el nudo en espera");
   ok(scene.hubModels(mainModel, [model("g", "a", "software")]).length === 0, "un nieto no levanta un nudo");
   return "marca, startedAt y orden";
+});
+
+// AC34, ADR 0047: whoever takes over has a hub of its own, where the one of the games was.
+check("layout.relay-hub", () => {
+  const relay = scene.RELAY_HUB, as = (spec, from, to) => spec.map(([id, parent, team]) => [id, parent, team === from ? to : team]);
+  const spots = (islands) => JSON.stringify([...islands].map(([id, i]) => [id.replace(`hub:${relay}`, "hub:game"), i.center.x, i.center.z]));
+  // without games: every island where it was when the relay used the hub of the games
+  for (const seed of SEEDS) {
+    const before = randomSpec(seed);
+    ok(spots(buildFixture(as(before, "game", relay))) === spots(buildFixture(before)), `semilla ${seed}: el mundo cambió`);
+  }
+  const tie = (team) => scene.hubModels(mainModel, [model("x", "main", "general", 2), model("y", "main", team, 2), model("z", "main", "content", 2)]).map((h) => h.team.replace(relay, "game")).join();
+  ok(tie(relay) === tie("game"), `desempate ${tie(relay)} y ${tie("game")}`);
+  // with both: the first one has the place, the other goes to the back, and nobody that is placed moves
+  const at = (islands, team) => {
+    const { x, z } = islands.get(scene.hubId(team)).center, turn = (Math.atan2(z, x) - scene.FRONT_ANGLE) * 180 / Math.PI;
+    return Math.round(((turn + 540) % 360) - 180);
+  };
+  const near = (a, b) => Math.abs(((a - b + 540) % 360) - 180) <= 2;
+  let runs = 0;
+  for (const base of [[], ...Object.values(FIXTURES).map((spec) => spec.filter(([, , team]) => team !== "game"))]) for (const [first, second] of [[relay, "game"], ["game", relay]]) {
+    const one = [...base, ["primera", "main", first]], both = [...one, ["segunda", "main", second], ["tercera", "main", second]];
+    const alone = buildFixture(one), islands = buildFixture(both), name = `${base.length} agentes, primero ${first}`;
+    ok(near(at(islands, first), scene.TEAM_COMPASS.game), `${name}: ${first} a ${at(islands, first)}°`);
+    ok(near(at(islands, second), 180), `${name}: ${second} a ${at(islands, second)}°`);
+    for (const [id, island] of alone) ok(islands.get(id).center.equals(island.center), `${name}: ${id} se movió`);
+    ok(islands.get("primera").anchor === scene.hubId(first) && ["segunda", "tercera"].every((id) => islands.get(id).anchor === scene.hubId(second)), `${name}: un agente cuelga del nudo del otro`);
+    const cross = crossings(islands);
+    ok(!cross.length, `${name}: ${cross.join("; ")}`);
+    runs++;
+  }
+  return `${SEEDS.length} mundos sin juegos iguales; ${runs} con los dos nudos, sin cruces`;
 });
 
 /** Main's height in px from an overview pose, and the same pose of the old layout (the budget). */

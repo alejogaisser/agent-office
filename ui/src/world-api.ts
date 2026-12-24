@@ -4,9 +4,13 @@
 import type { ChatLine, CornerModel, HotbarModel, WaitDialog, WorldModel } from "./view-models";
 
 export interface RelayEvent {
-  kind: "spawn" | "return" | "report";
+  /** `message`: whoever wrote -> the one written to. `relay` (ADR 0043): from the one whose report was carried, deduced. */
+  kind: "spawn" | "return" | "report" | "message" | "relay";
   fromAgentId: string;
   toAgentId: string;
+  /** `message` and `relay`: the person at each end (`PersonModel.id`); absent when an end is not a person. */
+  fromPersonId?: string;
+  toPersonId?: string;
   atMs: number;
   /** A sibling leg that only exists in the dev fixture; never invented for real sessions. */
   fixtureOnly?: boolean;
@@ -50,9 +54,10 @@ export interface WorldApi {
   requestRender(): void;
   /**
    * N2: a click on an island or on its sign (left button, no modifiers, no drag) reports the island id (`main` or
-   * `role:<key>`). A team hub reports nothing. A double click still flies to the island.
+   * `role:<key>`) and the person clicked (`PersonModel.id`), null when it was not one. A team hub reports nothing. A
+   * double click still flies to the island.
    */
-  onPick(cb: (islandId: string) => void): void;
+  onPick(cb: (islandId: string, personId: string | null) => void): void;
   resize(): void;
   debug(): WorldDebug;
 }

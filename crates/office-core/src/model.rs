@@ -76,6 +76,9 @@ pub struct AgentView {
     pub target: Option<String>,
     pub activity_since: i64,
     pub started_at: i64,
+    /// ADR 0042: start of the round in course or of the last one; `None` while it is the first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round_started_at: Option<i64>,
     pub last_activity_at: i64,
     pub tokens: Tokens,
     /// The model that answered last, through `tool::clean_model`.

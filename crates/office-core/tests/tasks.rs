@@ -458,7 +458,7 @@ fn counted_tenths_matches_quota_formula() {
 }
 
 #[test]
-fn session_total_includes_archived() {
+fn session_total_includes_every_agent() {
     let mut env = Env::new();
     env.max_done = Some(1);
     let t0 = now_ms() - 120_000;
@@ -472,11 +472,11 @@ fn session_total_includes_archived() {
         append(&env.main, &[result(t0 + 30_000 + i as i64, &id, "listo")]);
     }
     let s = session(&env.office());
-    assert_eq!(s.archived_done, 2);
+    assert_eq!((s.agents.len(), s.archived_done), (4, 0));
     let shown: u64 = s.agents.iter().map(|a| a.counted_tenths).sum();
     let all: u64 = (10 + 5) * 10 + 100 + (1..=3u64).map(|i| (100 * i + 10) * 10).sum::<u64>();
     assert_eq!(s.counted_tenths, all);
-    assert!(s.counted_tenths > shown);
+    assert_eq!(s.counted_tenths, shown);
     for a in &s.agents {
         assert_eq!(a.counted_tenths, (a.tokens.input + a.tokens.cache_write + a.tokens.output) * 10 + a.tokens.cache_read);
     }
@@ -688,12 +688,12 @@ fn subagents_fallback_counts() {
 }
 
 #[test]
-fn subagents_fallback_includes_archived() {
+fn subagents_fallback_includes_every_agent() {
     let mut env = Env::new();
     env.max_done = Some(1);
     with_subagents(&env, 4, 3);
     let s = session(&env.office());
-    assert_eq!(s.archived_done, 2);
+    assert_eq!((s.agents.len(), s.archived_done), (5, 0));
     let tl = s.tasks.unwrap();
     assert_eq!((tl.total, tl.completed, tl.in_progress), (4, 3, 1));
     assert_eq!(tl.items.len(), 4);

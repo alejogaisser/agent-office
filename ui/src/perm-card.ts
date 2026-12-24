@@ -87,34 +87,19 @@ function plainNames(h: ControlPermHold): boolean {
   return visible(h.toolName, true).hidden + visible(h.agentType ?? "", true).hidden === 0;
 }
 
-/** A focusable, scrollable block of text. `fid` lets a redraw keep the focus and the scroll. */
-function block(cls: string, label: string, fid: string, raw: string, flag: { hidden: number }): HTMLPreElement {
+/**
+ * A block of text, whole. Only the dialog scrolls, and only it takes the focus (ADR 0046): with a stop of its own, Tab
+ * would jump to the next block over what is in between.
+ */
+function block(cls: string, label: string, raw: string, flag: { hidden: number }): HTMLPreElement {
   const v = visible(raw);
   flag.hidden += v.hidden;
   const pre = el("pre", cls, folded(v.text));
-  pre.tabIndex = 0;
+  pre.setAttribute("role", "group");
   pre.setAttribute("aria-label", label);
-  pre.dataset.fid = fid;
   return pre;
 }
 
-/** What says that a block is longer than what is in sight. It goes right after it, and `fitHints` takes it away. */
-function bigHint(raw: string, what: string): HTMLElement {
-  const lines = raw.split("\n").length;
-  const size = `${raw.length} caracteres${lines > 1 ? ` en ${lines} líneas` : ""}`;
-  return el("p", "whint wlong", `${what} no entra entero a la vista (${size}). Recorrelo hasta el final antes de decidir.`);
-}
-
-/** With the card on the page: only the blocks that do have something out of sight keep their warning. */
-export function fitHints(root: ParentNode): void {
-  root.querySelectorAll<HTMLElement>("p.wlong").forEach((hint) => {
-    const pre = hint.previousElementSibling as HTMLElement;
-    const frame = pre.closest<HTMLElement>(".voxel-dialog--wait");
-    hint.hidden = pre.scrollHeight <= pre.clientHeight + 1 && pre.offsetHeight <= (frame?.clientHeight ?? Infinity);
-  });
-}
-
-const OLD = "El texto que se reemplaza", NEW = "El texto nuevo";
 const isMcp = (tool: string): boolean => tool.startsWith("mcp__");
 
 /** `mcp__<server>__<tool>` -> the server; null for any other, and when the name can be cut in more than one place. */
@@ -166,10 +151,9 @@ export function permSummary(h: ControlPermHold): { text: string; complete: boole
 
 /**
  * The detail of the permission, in full: what a card does not draw in its own way goes as it was sent, so nothing is
- * approved unseen. `id` is of this request and no other: it makes the `data-fid`s of its blocks (`cmd:`, `content:`,
- * `old:`, `new:` and `params:`), which keep the focus and the scroll.
+ * approved unseen.
  */
-export function permDetail(h: ControlPermHold, id: string): HTMLElement[] {
+export function permDetail(h: ControlPermHold): HTMLElement[] {
   const out: HTMLElement[] = [];
   const flag = { hidden: visible(h.toolName, true).hidden + visible(h.agentType ?? "", true).hidden };
   const input = rec(h.toolInput);
@@ -189,10 +173,10 @@ export function permDetail(h: ControlPermHold, id: string): HTMLElement[] {
     flag.hidden += v.hidden;
     return el("code", "wpath", v.text);
   };
-  const rest = (o: Rec | null, said: readonly string[], label = "Otros parámetros", fid = `params:${id}`): void => {
+  const rest = (o: Rec | null, said: readonly string[], label = "Otros parámetros"): void => {
     const text = others(o, said);
     if (text === null) return;
-    out.push(el("p", "wlabel", label), block("wparams", label, fid, text, flag), bigHint(text, "El resto"));
+    out.push(el("p", "wlabel", label), block("wparams", label, text, flag));
   };
   /** Says `replace_all`, and gives back the fields of an edit that the card draws. */
   const replaces = (o: Rec): string[] => {
@@ -202,7 +186,7 @@ export function permDetail(h: ControlPermHold, id: string): HTMLElement[] {
   };
   const edits = Array.isArray(input?.edits) ? input.edits.map(rec) : [];
   if (command !== null) {
-    out.push(block("wcmd", "Comando completo", `cmd:${id}`, command, flag), bigHint(command, "El comando"));
+    out.push(block("wcmd", "Comando completo", command, flag));
     const { note, said } = commandNote(h, input);
     if (note) {
       const v = visible(note);
@@ -216,29 +200,29 @@ export function permDetail(h: ControlPermHold, id: string): HTMLElement[] {
   } else if (tool === "Write" && filePath !== null && typeof input?.content === "string") {
     out.push(path(filePath));
     out.push(el("p", "wlabel", "Contenido"));
-    out.push(block("wcontent", "Contenido completo", `content:${id}`, input.content, flag), bigHint(input.content, "El contenido"));
+    out.push(block("wcontent", "Contenido completo", input.content, flag));
     rest(input, [pathKey, "content"]);
   } else if (tool === "Edit" && filePath !== null && typeof input?.old_string === "string" && typeof input?.new_string === "string") {
     out.push(path(filePath));
     out.push(el("p", "wlabel", "Antes"));
-    out.push(block("wold", "Texto que se reemplaza", `old:${id}:0`, input.old_string, flag), bigHint(input.old_string, OLD));
+    out.push(block("wold", "Texto que se reemplaza", input.old_string, flag));
     out.push(el("p", "wlabel", "Después"));
-    out.push(block("wnew", "Texto nuevo", `new:${id}:0`, input.new_string, flag), bigHint(input.new_string, NEW));
+    out.push(block("wnew", "Texto nuevo", input.new_string, flag));
     rest(input, [pathKey, ...replaces(input)]);
   } else if (tool === "MultiEdit" && filePath !== null && edits.length > 0 && edits.every((e) => typeof e?.old_string === "string" && typeof e.new_string === "string")) {
     out.push(path(filePath));
     edits.forEach((e, i) => {
       const one = `Cambio ${i + 1} de ${edits.length}`;
       out.push(el("p", "wlabel", `${one}: antes`));
-      out.push(block("wold", "Texto que se reemplaza", `old:${id}:${i}`, e!.old_string as string, flag), bigHint(e!.old_string as string, OLD));
+      out.push(block("wold", "Texto que se reemplaza", e!.old_string as string, flag));
       out.push(el("p", "wlabel", `${one}: después`));
-      out.push(block("wnew", "Texto nuevo", `new:${id}:${i}`, e!.new_string as string, flag), bigHint(e!.new_string as string, NEW));
-      rest(e, replaces(e!), `${one}: otros parámetros`, `params:${id}:${i}`);
+      out.push(block("wnew", "Texto nuevo", e!.new_string as string, flag));
+      rest(e, replaces(e!), `${one}: otros parámetros`);
     });
     rest(input, [pathKey, "edits"]);
   } else {
     const all = json(h.toolInput ?? null);
-    out.push(block("wparams", "Parámetros completos", `params:${id}`, all, flag), bigHint(all, "El detalle"));
+    out.push(block("wparams", "Parámetros completos", all, flag));
   }
   if (rounded(h.toolInput)) out.push(el("p", "whint", "Hay un número tan grande que acá puede verse redondeado."));
   if (flag.hidden > 0) {
