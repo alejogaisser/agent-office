@@ -43,7 +43,7 @@ import {
 import {
   contains, convexHull, outlineOf, overlaps, projectPoints, SIGN_DONE, SIGN_IDLE, SIGN_KEEP, SIGN_WORK, tagsMax, type IslandShape, type Outline, type Rect,
 } from "./voxel-labels";
-import { createSigns, createTags, type FigureState, type SignOrder, type TagText } from "./voxel-signs";
+import { createSigns, createTags, figureOf, type SignOrder, type TagText } from "./voxel-signs";
 import { createLife } from "./voxel-life";
 import { AGENT_SCALE, agentState, createAgents, FIGURE_TOP } from "./voxel-agents";
 import { createCrews, LAYOUT_STEP_MS, peopleOf, topAt } from "./voxel-people";
@@ -416,15 +416,13 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   const shown = (island: Island) => meshes.ready(island.model.agentId);
   const shownLevel = (id: string): "near" | "mid" | "far" | undefined => meshes.ready(id) ? meshes.level(id) : "far";
 
-  const figure = (person: PersonModel): FigureState => agentState(person).bang ? "ask" : person.mark === "wait" ? "idle" : person.mark;
-
   function showLabel(agent: IslandModel): void {
     const main = agent.agentId === model?.main.agentId;
     const title = main ? model!.title : agent.name;
     const meta = main
       ? [model!.elapsedText, model!.stage, model!.archived ? `+${model!.archived} archivadas` : null].filter(Boolean).join(" · ")
       : `${agent.timeText} · ${agent.tokensText}`;
-    if (signs.show(agent.agentId, { title, meta, mark: agent.mark, statusText: agent.statusText, main, people: agent.people.filter((person) => !main || person.asks).map(figure),
+    if (signs.show(agent.agentId, { title, meta, mark: agent.mark, statusText: agent.statusText, main, people: agent.people.filter((person) => !main || person.asks).map(figureOf),
       without: main ? 0 : crews.without(agent.agentId, recipeOf(agent), agent.people.length) ?? 0 })) labelsDirty = true;
   }
 

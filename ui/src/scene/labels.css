@@ -49,7 +49,7 @@
 .voxel-label-people i[data-state="done"]::after { height: 4px; }
 
 .voxel-label-people i[data-state="idle"] { color: var(--voxel-wait); }
-.voxel-label-people i[data-state="idle"]::after { border: 1px solid currentColor; background: none; }
+.voxel-label-people i[data-state="idle"]::after { box-sizing: border-box; border: 1px solid currentColor; background: none; }
 
 .voxel-label-people i[data-state="ask"] { color: var(--ctx-warn); }
 .voxel-label-people i[data-state="ask"]::before { top: 0; left: 2px; width: 3px; height: 7px; }
