@@ -32,7 +32,7 @@ interface Msg {
 }
 
 const TIME_KEYS = new Set([
-  "startedAt", "lastActivityAt", "activitySince", "atMs", "since", "updatedAt", "closedAt", "completedAt", "resetsAt", "generatedAt", "roundStartedAt",
+  "startedAt", "lastActivityAt", "activitySince", "atMs", "since", "updatedAt", "closedAt", "completedAt", "resetsAt", "generatedAt", "roundStartedAt", "cutAt",
 ]);
 /** Quiet time after the last message before a `loop=1` run starts over. */
 const LOOP_GAP_MS = 6000;
