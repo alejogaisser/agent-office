@@ -294,8 +294,8 @@ fn the_clock_goes_back_and_comes_again() {
     assert_eq!(home.read(NOW).unwrap().sessions.len(), 1);
 }
 
-/// The plan: transcripts and none with a known line is `Unknown`. This is what a single new talk gives before its first
-/// message of the user, or a single talk whose file has a BOM and one line.
+/// The plan: transcripts and none with a known line is `Unknown`. That is a single talk whose file has a BOM and one line,
+/// and not one that is new, before its first message of the user.
 #[test]
 fn a_single_talk_without_a_known_line_yet() {
     let other = format!("{{\"type\":\"CONVERSATION_HISTORY\",\"created_at\":\"{}\"}}", written(NOW));
@@ -305,7 +305,7 @@ fn a_single_talk_without_a_known_line_yet() {
         let home = Home::new();
         home.row(&id(1), &written(NOW));
         home.put(&id(1), &bytes);
-        let expected = if case == "half a line" { Ok(0) } else { Err(Failure::Unknown) };
+        let expected = if case == "bom and one line" { Err(Failure::Unknown) } else { Ok(0) };
         assert_eq!(home.read(NOW).map(|found| found.sessions.len()), expected, "{case}");
     }
 }

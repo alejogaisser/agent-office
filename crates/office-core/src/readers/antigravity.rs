@@ -6,15 +6,17 @@ use super::sqlite::{self, Allowed, Files, Row};
 use super::{agent, gone_ms, newest, session, Failure, Found, Reader};
 use crate::line::parse_ts;
 use crate::model::{Activity, SessionStatus, SessionView, Tokens, WaitInfo};
-use crate::place::{Folder, Trace, Turns};
+use crate::place::{elsewhere, Folder, Trace, Turns};
 use crate::roles::role_for;
-use crate::tail::{StartAt, TailReader};
 use crate::tool::{clean_model, Informs, ToolView};
 use crate::Config;
+use serde::de::IgnoredAny;
 use serde::Deserialize;
 use serde_json::Value;
 use std::cmp::Reverse;
 use std::collections::HashMap;
+use std::fs::{File, Metadata, OpenOptions};
+use std::io::{ErrorKind, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime};
 
@@ -26,6 +28,10 @@ const LABEL: &str = "Antigravity";
 const LOOK_MS: i64 = 2_000;
 /// The base is read after this long even if its files look the same.
 const AGAIN_MS: i64 = 15_000;
+/// The same when that takes long.
+const AGAIN_BIG_MS: i64 = 2 * 60_000;
+/// What a transcript said is kept for this long while somebody else has it.
+const HELD_MS: u64 = 60_000;
 /// The talks that are listed, and the latest ones, whose transcripts are read.
 const MAX_LISTED: i64 = 512;
 const MAX_SESSIONS: usize = 64;
@@ -33,6 +39,11 @@ const MAX_SESSIONS: usize = 64;
 const MAX_FILE: u64 = 4 << 20;
 const ROOM: u64 = 64 << 20;
 const MAX_LINE: usize = 1 << 20;
+/// The bytes that are read between two looks at the clock.
+const CHUNK: u64 = 256 << 10;
+/// The lines of a transcript that are kept, the newest ones. A real one has some 1.3 KB, so a real talk gets to
+/// `MAX_FILE` long before: this is only for tiny lines.
+const MAX_STEPS: usize = 8_192;
 /// An hour in milliseconds is between these two: 1973 and 5138.
 const HOURS: std::ops::RangeInclusive<i64> = 100_000_000_000..=100_000_000_000_000;
 
@@ -65,8 +76,29 @@ struct Transcript {
     steps: Vec<Step>,
     /// Something of it was not read.
     cut: bool,
-    /// It has lines, and none is one that this knows.
+    /// Its last line is still being written: it may have tokens.
+    unended: bool,
+    /// It has lines that this does not know, and none of a turn.
     odd: bool,
+}
+
+/// What is kept of a transcript. It only spares reading the same twice.
+struct Kept {
+    /// How its file was, or nothing if it has to be tried again.
+    stamp: Option<Stamp>,
+    transcript: Transcript,
+    /// Since when somebody else has its file.
+    held: Option<i64>,
+}
+
+/// Why there is nothing of a transcript.
+#[derive(Debug, PartialEq)]
+enum Miss {
+    /// It is not there, or it is not a plain file of this computer.
+    Gone,
+    /// It is there, and somebody else has it or is changing it.
+    Held,
+    Slow,
 }
 
 struct Step {
@@ -77,6 +109,8 @@ struct Step {
 enum Kind {
     User,
     Answer(Answer),
+    /// One that Antigravity writes for itself. It may be there before the message of the user.
+    Inner,
     /// Any other thing. Only its hour counts.
     Other,
 }
@@ -123,8 +157,8 @@ pub struct Antigravity {
     talks: Vec<Talk>,
     /// How the files of the base were in the last read, and when it was.
     read: Option<(Files, i64)>,
-    /// By talk, as its file was, or without that if it has to be tried again. It only spares reading the same twice.
-    transcripts: HashMap<String, (Option<Stamp>, Transcript)>,
+    /// By talk.
+    transcripts: HashMap<String, Kept>,
     given: Option<Given>,
 }
 
@@ -144,7 +178,8 @@ impl Antigravity {
         let root = self.root.as_deref().ok_or(Failure::Absent)?;
         let path = root.join("conversation_summaries.db");
         let files = sqlite::look(&path)?;
-        let same = self.read.is_some_and(|(before, at)| before == files && (at..at + AGAIN_MS).contains(&now));
+        let again = if files.has_big_wal() { AGAIN_BIG_MS } else { AGAIN_MS };
+        let same = self.read.is_some_and(|(before, at)| before == files && (at..at + again).contains(&now));
         if !same || self.given.is_none() {
             let (rows, files) = sqlite::read(&path, ALLOWED, until, |base| base.scan(LISTED, (MAX_LISTED,), talk))?;
             if !rows.is_empty() && rows.iter().all(Option::is_none) {
@@ -157,11 +192,11 @@ impl Antigravity {
         let mut latest: Vec<&Talk> = self.talks.iter().collect();
         latest.sort_by_key(|talk| Reverse(newest([talk.modified], limit)));
         latest.truncate(MAX_SESSIONS);
-        read_changed(&mut self.transcripts, root, &latest, until)?;
+        read_changed(&mut self.transcripts, root, &latest, now, until)?;
 
         let mut given = Given { sessions: Vec::new(), more: Vec::new(), unread: 0 };
         for talk in latest {
-            let Some((_, transcript)) = self.transcripts.get(&talk.id) else {
+            let Some(Kept { transcript, .. }) = self.transcripts.get(&talk.id) else {
                 let recent = |at: i64| now.saturating_sub(at) < gone_ms(cfg);
                 given.unread += usize::from(newest([talk.modified], limit).is_some_and(recent));
                 continue;
@@ -216,9 +251,12 @@ fn talk(row: Row<'_>) -> Option<Talk> {
     Some(Talk { id, modified: hour(row.text(1)?)?, folder: row.text(2).and_then(first_folder) })
 }
 
-/// A path is made with it, so it has nothing else.
+/// A path is made with it, so it has nothing else. Two that only differ in their case would lead to the same file.
 fn is_uuid(id: &str) -> bool {
-    let right = |(at, byte): (usize, u8)| if matches!(at, 8 | 13 | 18 | 23) { byte == b'-' } else { byte.is_ascii_hexdigit() };
+    let right = |(at, byte): (usize, u8)| match at {
+        8 | 13 | 18 | 23 => byte == b'-',
+        _ => matches!(byte, b'0'..=b'9' | b'a'..=b'f'),
+    };
     id.len() == 36 && id.bytes().enumerate().all(right)
 }
 
@@ -262,11 +300,13 @@ fn decoded(text: &str) -> Option<String> {
 }
 
 /// Brings the transcripts of these talks up to date. Which ones fit goes by their sizes and never by what was read
-/// before, so the same files always say the same.
+/// before, so the same files always say the same. But for one that somebody else has for a moment: it goes on saying what
+/// it said, for a while.
 fn read_changed(
-    transcripts: &mut HashMap<String, (Option<Stamp>, Transcript)>,
+    transcripts: &mut HashMap<String, Kept>,
     root: &Path,
     talks: &[&Talk],
+    now: i64,
     until: Instant,
 ) -> Result<(), Failure> {
     transcripts.retain(|id, _| talks.iter().any(|talk| talk.id == *id));
@@ -280,19 +320,27 @@ fn read_changed(
             transcripts.remove(&talk.id);
             continue;
         };
-        let left = room.checked_sub(stamp.0.min(MAX_FILE));
-        room = left.unwrap_or(room);
-        if left.is_some() && transcripts.get(&talk.id).is_some_and(|(known, _)| *known == Some(stamp)) {
+        let Some(left) = room.checked_sub(stamp.0.min(MAX_FILE)) else {
+            let transcript = Transcript { cut: true, ..Transcript::default() };
+            transcripts.insert(talk.id.clone(), Kept { stamp: None, transcript, held: None });
+            continue;
+        };
+        room = left;
+        let mut kept = transcripts.get_mut(&talk.id).filter(|kept| kept.stamp.is_some());
+        if let Some(same) = kept.as_deref_mut().filter(|kept| kept.stamp == Some(stamp)) {
+            same.held = None;
             continue;
         }
-        let read = if left.is_some() { transcript(&path, until)? } else { None };
-        let kept = match read {
-            Some(read) => (Some(stamp), read),
-            None => (None, Transcript { cut: true, ..Transcript::default() }),
-        };
-        transcripts.insert(talk.id.clone(), kept);
+        match transcript(&path, until) {
+            Ok((stamp, transcript)) => {
+                transcripts.insert(talk.id.clone(), Kept { stamp: Some(stamp), transcript, held: None });
+            }
+            Err(Miss::Slow) => return Err(Failure::Slow),
+            Err(Miss::Held) if kept.is_some_and(|kept| now.abs_diff(*kept.held.get_or_insert(now)) < HELD_MS) => {}
+            Err(_) => drop(transcripts.remove(&talk.id)),
+        }
     }
-    let read = || transcripts.values().map(|(_, transcript)| transcript);
+    let read = || transcripts.values().map(|kept| &kept.transcript);
     if read().any(|one| one.odd) && !read().any(Transcript::known) {
         return Err(Failure::Unknown);
     }
@@ -302,27 +350,87 @@ fn read_changed(
 /// How a file is now. It has to be a plain one on a disk of this computer, with no link on its way.
 fn stamp(path: &Path) -> Option<Stamp> {
     sqlite::local(path).ok()?;
-    let meta = std::fs::symlink_metadata(path).ok()?;
-    Some((meta.len(), meta.modified().ok()))
+    std::fs::symlink_metadata(path).ok().as_ref().map(stamp_of)
 }
 
-/// The whole of it, or its end. Nothing if it cannot be read now.
-fn transcript(path: &Path, until: Instant) -> Result<Option<Transcript>, Failure> {
-    let mut tail = TailReader::new(path, StartAt::LastBytes(MAX_FILE));
-    let Some(lines) = tail.read_new().ok().filter(|_| !tail.gone) else { return Ok(None) };
-    let mut all = Transcript { cut: tail.truncated_start, ..Transcript::default() };
-    for line in lines {
+fn stamp_of(meta: &Metadata) -> Stamp {
+    (meta.len(), meta.modified().ok())
+}
+
+/// Opens a transcript, and says how it is. What is looked at and what is read is this same file, whatever its path leads
+/// to later. Its owner can go on writing it, move it and delete it.
+fn open(path: &Path) -> Result<(File, Stamp), Miss> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ_WRITE_DELETE: u32 = 0x7;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        options.share_mode(FILE_SHARE_READ_WRITE_DELETE).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(path).map_err(|err| if err.kind() == ErrorKind::NotFound { Miss::Gone } else { Miss::Held })?;
+    let meta = file.metadata().map_err(|_| Miss::Held)?;
+    // a folder on its way may have become a link before it was opened
+    if !meta.is_file() || elsewhere(&meta) || sqlite::local(path).is_err() {
+        return Err(Miss::Gone);
+    }
+    Ok((file, stamp_of(&meta)))
+}
+
+/// The last bytes of a file that had `len` when it was opened, up to `MAX_FILE`.
+fn end_of(mut file: File, len: u64, until: Instant) -> Result<Vec<u8>, Miss> {
+    let size = len.min(MAX_FILE);
+    file.seek(SeekFrom::Start(len - size)).map_err(|_| Miss::Held)?;
+    let mut rest = file.take(size);
+    let mut bytes = Vec::new();
+    while rest.limit() > 0 {
         if Instant::now() >= until {
-            return Err(Failure::Slow);
+            return Err(Miss::Slow);
         }
+        if rest.by_ref().take(CHUNK).read_to_end(&mut bytes).map_err(|_| Miss::Held)? == 0 {
+            // it was made shorter
+            return Err(Miss::Held);
+        }
+    }
+    Ok(bytes)
+}
+
+/// The whole of it, or its end, with how its file was.
+fn transcript(path: &Path, until: Instant) -> Result<(Stamp, Transcript), Miss> {
+    let (file, stamp) = open(path)?;
+    let bytes = end_of(file, stamp.0, until)?;
+    let mut all = Transcript { cut: stamp.0 > MAX_FILE, ..Transcript::default() };
+    // the first line of an end is only a part of one
+    let from = if all.cut { bytes.iter().position(|byte| *byte == b'\n').map_or(bytes.len(), |at| at + 1) } else { 0 };
+    let mut left = MAX_STEPS;
+    // from the newest one
+    for (at, line) in bytes[from..].rsplit(|byte| *byte == b'\n').enumerate() {
+        if line.trim_ascii().is_empty() {
+            continue;
+        }
+        if Instant::now() >= until {
+            return Err(Miss::Slow);
+        }
+        if left == 0 {
+            all.cut = true;
+            break;
+        }
+        left -= 1;
         let long = line.len() > MAX_LINE;
-        let read = if long { None } else { step(&line) };
+        // nothing ends this one yet, so it may be only the beginning of one
+        if at == 0 && (long || serde_json::from_slice::<IgnoredAny>(line).is_err()) {
+            all.unended = true;
+            continue;
+        }
+        let read = if long { None } else { step(line) };
         all.cut |= read.is_none();
-        all.odd |= !long;
+        all.odd |= !long && !matches!(read, Some(Step { kind: Kind::Inner, .. }));
         all.steps.extend(read);
     }
+    all.steps.reverse();
     all.odd &= !all.known();
-    Ok(Some(all))
+    Ok((stamp, all))
 }
 
 fn step(line: &[u8]) -> Option<Step> {
@@ -334,6 +442,7 @@ fn step(line: &[u8]) -> Option<Step> {
             model: line.model.as_str().and_then(clean_model),
             counts: [&line.input_tokens, &line.output_tokens, &line.cache_read_tokens].map(Value::as_u64),
         }),
+        "CONVERSATION_HISTORY" | "CHECKPOINT" | "SYSTEM_MESSAGE" | "EPHEMERAL_MESSAGE" => Kind::Inner,
         _ => Kind::Other,
     };
     Some(Step { at: hour(&line.created_at)?, kind })
@@ -341,9 +450,15 @@ fn step(line: &[u8]) -> Option<Step> {
 
 // ---- what it means ---------------------------------------------------------------
 
+impl Step {
+    fn of_turn(&self) -> bool {
+        matches!(self.kind, Kind::User | Kind::Answer(_))
+    }
+}
+
 impl Transcript {
     fn known(&self) -> bool {
-        self.steps.iter().any(|step| !matches!(step.kind, Kind::Other))
+        self.steps.iter().any(Step::of_turn)
     }
 
     fn answers(&self) -> impl DoubleEndedIterator<Item = &Answer> {
@@ -354,7 +469,7 @@ impl Transcript {
     }
 
     fn tokens(&self) -> Tokens {
-        let mut total = Tokens { partial: self.cut, ..Tokens::default() };
+        let mut total = Tokens { partial: self.cut || self.unended, ..Tokens::default() };
         for answer in self.answers() {
             let [input, output, cache_read] = answer.counts.map(Option::unwrap_or_default);
             total.input = total.input.saturating_add(input);
@@ -376,7 +491,7 @@ impl Transcript {
             turns.set_partial();
         }
         let mut before = None;
-        for step in self.steps.iter().filter(|step| !matches!(step.kind, Kind::Other)) {
+        for step in self.steps.iter().filter(|step| step.of_turn()) {
             let Some(at) = newest([step.at].into_iter().chain(before), limit) else { continue };
             before = Some(at);
             if let Kind::Answer(answer) = &step.kind {
@@ -492,6 +607,51 @@ mod tests {
         ] {
             assert_eq!(hour(text), None, "{text}");
         }
+    }
+
+    /// What happens to the path once it is open changes neither which file is read nor how much of it.
+    #[test]
+    fn a_transcript_is_opened_only_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("invented.jsonl");
+        let opened = |bytes: &[u8]| {
+            std::fs::write(&path, bytes).unwrap();
+            open(&path).unwrap()
+        };
+        let resize = |len: u64| OpenOptions::new().write(true).open(&path).unwrap().set_len(len).unwrap();
+        let read = |(file, (len, _)): (File, Stamp)| end_of(file, len, Instant::now() + Duration::from_secs(5));
+        // it grows: that is for the next time
+        let file = opened(b"first");
+        resize(3 * MAX_FILE);
+        assert_eq!(read(file), Ok(b"first".to_vec()));
+        // another one takes its place
+        let file = opened(b"first");
+        std::fs::rename(&path, dir.path().join("moved.jsonl")).unwrap();
+        std::fs::write(&path, "second").unwrap();
+        assert_eq!(read(file), Ok(b"first".to_vec()));
+        // a long one is made shorter: it is not read from its beginning
+        let long = [vec![b'x'; 5 << 20], b"end".to_vec()].concat();
+        assert!(read(opened(&long)).unwrap() == long[long.len() - (4 << 20)..]);
+        let file = opened(&long);
+        resize(4 << 20);
+        assert_eq!(read(file), Err(Miss::Held));
+        // it looks at the clock before it has read all of it
+        let (file, (len, _)) = opened(&long);
+        assert_eq!(end_of(file, len, Instant::now()), Err(Miss::Slow));
+    }
+
+    /// The path was right before, and a folder on its way is a link when it is opened.
+    #[cfg(windows)]
+    #[test]
+    fn a_transcript_behind_a_link_is_not_read_even_once_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let (real, link) = (dir.path().join("real"), dir.path().join("link"));
+        std::fs::create_dir(&real).unwrap();
+        std::fs::write(real.join("invented.jsonl"), "first").unwrap();
+        let done = std::process::Command::new("cmd").args(["/d", "/c", "mklink", "/j"]).arg(&link).arg(&real).output().unwrap();
+        assert!(done.status.success());
+        assert!(open(&real.join("invented.jsonl")).is_ok());
+        assert_eq!(open(&link.join("invented.jsonl")).err(), Some(Miss::Gone));
     }
 
     #[test]

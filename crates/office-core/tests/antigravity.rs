@@ -498,6 +498,16 @@ fn ac34_the_shape_is_judged_by_all_of_it() {
         home.talk(3, NOW, &[user(NOW)]);
         assert_eq!(ids(&home.read(NOW)), [shown_id(3)]);
     }
+    // what Antigravity writes for itself says nothing of the shape: a new talk may have only that
+    let inner = ["CONVERSATION_HISTORY", "CHECKPOINT", "SYSTEM_MESSAGE", "EPHEMERAL_MESSAGE"].map(|kind| line(kind, NOW));
+    for one in &inner {
+        let home = Home::new();
+        home.talk(1, NOW, std::slice::from_ref(one));
+        assert!(home.read(NOW).sessions.is_empty(), "{one}");
+        // and it does not hide that the message of the user has another name
+        home.lines(&id(1), &other_type);
+        assert_eq!(why(&home), Some(Failure::Unknown), "{one}");
+    }
     // a table or a column that is looked at
     for change in ["rename to summaries", "rename column workspace_uris to folders", "rename column nesting_depth to depth"] {
         let home = two();
@@ -568,7 +578,7 @@ fn ac35_a_bad_file_does_not_spoil_the_others() {
 
     let found = home.read(NOW);
     assert_eq!((ids(&found), found.unread), ([1, 3, 4, 5, 6].map(shown_id).to_vec(), 2), "2 and 8 have no file");
-    for (n, partial) in [(1, false), (3, false), (4, true), (5, true)] {
+    for (n, partial) in [(1, false), (3, true), (4, true), (5, true)] {
         let view = of(&found, n);
         let main = &view.agents[0];
         assert_eq!((main.model.as_deref(), main.tokens.input, view.tokens_partial), (Some(MODEL), 10, partial), "{n}");
@@ -580,7 +590,98 @@ fn ac35_a_bad_file_does_not_spoil_the_others() {
     assert_eq!(long.agents[0].model.as_deref(), Some(MODEL));
     // the rest of the line arrives
     home.write(&id(3), &[&answer(NOW, "claude-opus-5-5").to_string().as_bytes()[60..], b"\n"].concat());
-    assert_eq!(of(&home.read(NOW), 3).agents[0].model.as_deref(), Some("claude-opus-5-5"));
+    let found = home.read(NOW);
+    let main = &of(&found, 3).agents[0];
+    assert_eq!((main.model.as_deref(), main.tokens.input, main.tokens.partial), (Some("claude-opus-5-5"), 20, false));
+}
+
+/// It counts as soon as it is whole. Until then only the tokens say that something is missing.
+#[test]
+fn a_last_line_without_its_end() {
+    let home = Home::new();
+    home.talk(1, NOW, &[user(NOW - 2 * MIN), answer(NOW - MIN, MODEL)]);
+    let mut reader = Antigravity::at(Some(home.root()));
+    let mut after = |part: &[u8]| {
+        home.write(&id(1), part);
+        let found = ask(&mut reader, NOW).unwrap()?;
+        let tokens = found.sessions[0].agents[0].tokens;
+        Some((tokens.input, tokens.partial, format!("{:?}", found.traces[&shown_id(1)].turns)))
+    };
+    let first = after(b"").unwrap();
+    assert_eq!((first.0, first.1), (10, false));
+    let last = answer(NOW, MODEL).to_string();
+    let (one, other) = last.as_bytes().split_at(last.len() - 1);
+    assert_eq!(after(one), Some((10, true, first.2)));
+    let whole = after(other).unwrap();
+    assert_eq!((whole.0, whole.1), (20, false));
+    assert_eq!(after(b"\n"), None, "its end says nothing new");
+}
+
+/// The newest ones stay. All of them are tiny, so even the longest of these files is read whole.
+#[test]
+fn a_transcript_with_too_many_steps_is_cut() {
+    let small = format!(
+        "{{\"type\":\"PLANNER_RESPONSE\",\"created_at\":\"{}\",\"input_tokens\":1,\"output_tokens\":1,\"cache_read_tokens\":1}}\n",
+        written(NOW - MIN, 'T', "Z")
+    );
+    for (answers, input, partial) in [(8_191, 8_191 + 9, false), (8_192, 8_191 + 10, true), (20_000, 8_191 + 10, true)] {
+        let home = Home::new();
+        // the user, all of the small ones but the last, and one of 10
+        home.talk(1, NOW, &[user(NOW - 2 * MIN)]).write(&id(1), small.repeat(answers - 1).as_bytes()).lines(&id(1), &[answer(NOW, MODEL)]);
+        let main = home.view(NOW).agents.remove(0);
+        assert_eq!((main.tokens.input, main.tokens.partial, main.model.as_deref()), (input, partial, Some(MODEL)), "{answers}");
+    }
+}
+
+/// Another program may have it for a moment. What it said is kept for a minute, and then it is one more without data.
+#[cfg(windows)]
+#[test]
+fn a_transcript_that_somebody_has_is_kept_for_a_while() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let home = Home::new();
+    home.talk(1, NOW, &[user(NOW - MIN), answer(NOW, MODEL)]).talk(2, NOW, &[user(NOW)]);
+    // it has something new, and nobody else can open it
+    let hold = || {
+        home.lines(&id(1), &[answer(NOW, MODEL)]);
+        std::fs::OpenOptions::new().read(true).share_mode(0).open(home.transcript(&id(1))).unwrap()
+    };
+    let mut reader = Antigravity::at(Some(home.root()));
+    let mut after = |ms: i64| {
+        let found = ask(&mut reader, NOW + ms).unwrap()?;
+        let input = found.sessions.iter().find(|view| view.id == shown_id(1)).map(|view| view.agents[0].tokens.input);
+        Some((input, found.sessions.len(), found.unread))
+    };
+    assert_eq!(after(0), Some((Some(10), 2, 0)));
+    let held = hold();
+    assert_eq!([2_000, 30_000, 61_000].map(&mut after), [None, None, None], "nothing is lost");
+    assert_eq!([62_000, 64_000].map(&mut after), [Some((None, 1, 1)), None]);
+    // one that never read it has nothing to keep
+    let new = home.read(NOW);
+    assert_eq!((ids(&new), new.unread), (vec![shown_id(2)], 1));
+    drop(held);
+    assert_eq!(after(66_000), Some((Some(20), 2, 0)));
+    // the next time has a minute of its own
+    let held = hold();
+    assert_eq!([100_000, 159_000].map(&mut after), [None, None]);
+    drop(held);
+    assert_eq!(after(161_000), Some((Some(30), 2, 0)));
+}
+
+/// The `-wal` that a fallen owner left is gone over whole each time, so without changes it is read less often.
+#[test]
+fn a_big_wal_that_does_not_change_is_not_read_so_often() {
+    // without talks, only reading the base takes from its term
+    let home = Home::new();
+    let reads = |after: i64| {
+        let mut reader = Antigravity::at(Some(home.root()));
+        ask(&mut reader, NOW).unwrap();
+        let then = reader.read(NOW + after, Instant::now(), NOW + after + AHEAD, &Config::default());
+        then.err() == Some(Failure::Slow)
+    };
+    home.run("pragma wal_autocheckpoint = 0");
+    assert_eq!([14_000, 16_000].map(reads), [false, true]);
+    home.run("insert into conversation_search values (hex(zeroblob(10000000)))");
+    assert_eq!([16_000, 119_000, 121_000].map(reads), [false, false, true]);
 }
 
 /// It is no failure, and it is counted: if Antigravity moves them, the log says it.
@@ -621,6 +722,15 @@ fn huge_values_in_the_base_are_skipped() {
     let found = home.read(NOW);
     assert_eq!(ids(&found), [3, 4, 5].map(shown_id));
     assert!(!found.folders.contains_key(&shown_id(3)) && found.folders.contains_key(&shown_id(4)));
+}
+
+/// Windows would lead both to the same file.
+#[test]
+fn two_ids_that_differ_in_their_case_are_not_two_talks() {
+    let home = Home::new();
+    home.talk(0xab, NOW, &[user(NOW - MIN), answer(NOW, MODEL)]).row(&id(0xab).to_uppercase(), &in_base(NOW), "[]");
+    let found = home.read(NOW);
+    assert_eq!((ids(&found), found.unread), (vec![shown_id(0xab)], 0));
 }
 
 /// The latest ones are chosen by an hour that is right.
