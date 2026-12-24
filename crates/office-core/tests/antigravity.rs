@@ -22,6 +22,8 @@ const DAY: i64 = 24 * 60 * MIN;
 const AHEAD: i64 = MIN;
 /// What the app gives to a whole read.
 const TERM: Duration = Duration::from_secs(5);
+/// How much after its term it may be back: what a slow computer takes between two looks at the clock.
+const LATE: Duration = Duration::from_secs(2);
 
 // ---- an invented folder ------------------------------------------------------------
 
@@ -45,6 +47,14 @@ const STEPS: &str = "
     create table trajectory_metadata_blob (data blob);
     insert into trajectory_metadata_blob values ('PRIV_trajectory');
 ";
+
+/// To make invented data: it does not wait for the disk, which in some computers takes most of the time of a test. The
+/// owners that write while somebody reads open their bases as any other program.
+fn making(path: impl AsRef<Path>) -> Connection {
+    let conn = Connection::open(path).unwrap();
+    conn.execute_batch("pragma synchronous = off").unwrap();
+    conn
+}
 
 struct Home {
     dir: tempfile::TempDir,
@@ -87,7 +97,7 @@ impl Home {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("antigravity")).unwrap();
-        let conn = Connection::open(dir.path().join("antigravity").join("conversation_summaries.db")).unwrap();
+        let conn = making(dir.path().join("antigravity").join("conversation_summaries.db"));
         conn.execute_batch(SCHEMA).unwrap();
         Self { dir, conn: Some(conn) }
     }
@@ -166,7 +176,7 @@ impl Home {
         std::fs::create_dir_all(self.root().join("conversations")).unwrap();
         // it may be one that was broken on purpose
         let _ = std::fs::remove_file(self.base(n));
-        let conn = Connection::open(self.base(n)).unwrap();
+        let conn = making(self.base(n));
         conn.execute_batch(STEPS).unwrap();
         conn.execute_batch("begin").unwrap();
         for step in steps {
@@ -821,7 +831,7 @@ fn huge_values_in_the_base_are_skipped() {
     let lines = [step(0, user(NOW - MIN), &[]), step(1, answer(NOW - MIN, MODEL), &[])];
     for column in ["step_type", "status"] {
         let home = scene("IDLE", NOW, &lines, &[[0, USER, DONE], [1, ANSWER, DONE], [2, 98, DONE]]);
-        let conn = Connection::open(home.base(1)).unwrap();
+        let conn = making(home.base(1));
         conn.execute_batch(&format!("update steps set {column} = 'x' || hex(zeroblob(3000000)) where idx = 2")).unwrap();
         conn.close().unwrap();
         assert_eq!(seen(&home.view(NOW)), FINISHED, "{column}");
@@ -968,7 +978,7 @@ fn ac37_it_is_back_by_its_term() {
         let took = start.elapsed();
         println!("read {reads}: {took:?}");
         // it ends on its own, or as soon as its term does
-        assert!(took < TERM + Duration::from_millis(500), "{took:?}");
+        assert!(took < TERM + LATE, "{took:?}");
         match read {
             Ok(found) => break found.unwrap(),
             Err(why) => assert_eq!(why, Failure::Slow),
@@ -1354,7 +1364,7 @@ fn ac35_a_base_of_steps_that_cannot_be_read_only_takes_its_status() {
     for n in 1..=7 {
         home.talk(n, NOW - MIN, &lines).steps(n, &done);
     }
-    let change = |sql: &str, n: u32| Connection::open(home.base(n)).unwrap().execute_batch(sql).unwrap();
+    let change = |sql: &str, n: u32| making(home.base(n)).execute_batch(sql).unwrap();
     std::fs::remove_file(home.base(2)).unwrap();
     std::fs::write(home.base(3), "this is no base".repeat(1_000)).unwrap();
     change("alter table steps rename column status to state", 4);

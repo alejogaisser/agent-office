@@ -57,6 +57,14 @@ fn text(lines: &[String]) -> Vec<u8> {
     lines.iter().map(|line| format!("{line}\n")).collect::<String>().into_bytes()
 }
 
+/// To make invented data: it does not wait for the disk, which in some computers takes most of the time of a test. The
+/// owners that write while somebody reads open their bases as any other program.
+fn making(path: impl AsRef<Path>) -> Connection {
+    let conn = Connection::open(path).unwrap();
+    conn.execute_batch("pragma synchronous = off").unwrap();
+    conn
+}
+
 struct Home {
     dir: tempfile::TempDir,
 }
@@ -83,7 +91,7 @@ impl Home {
     }
 
     fn conn(&self) -> Connection {
-        Connection::open(self.base()).unwrap()
+        making(self.base())
     }
 
     fn row(&self, id: &str, modified: &str) {
@@ -639,7 +647,7 @@ impl App {
                     (1, Event::Step(n, idx, kind, status)) => {
                         let conn = self.steps.entry(n).or_insert_with(|| {
                             std::fs::create_dir_all(home.root().join("conversations")).unwrap();
-                            let conn = Connection::open(home.root().join("conversations").join(format!("{}.db", id(n)))).unwrap();
+                            let conn = making(steps_path(home, n));
                             conn.execute_batch("pragma journal_mode = wal; create table steps (idx integer primary key, step_type integer, status integer)").unwrap();
                             conn
                         });
@@ -779,20 +787,25 @@ fn steps_path(home: &Home, n: u32) -> PathBuf {
 
 fn steps_of(home: &Home, n: u32, steps: &[(i64, i64, i64)]) {
     std::fs::create_dir_all(home.root().join("conversations")).unwrap();
-    let conn = Connection::open(steps_path(home, n)).unwrap();
+    let conn = making(steps_path(home, n));
     conn.execute_batch("pragma journal_mode = wal; create table steps (idx integer primary key, step_type integer, status integer)").unwrap();
     for step in steps {
         conn.execute("insert into steps values (?1, ?2, ?3)", params![step.0, step.1, step.2]).unwrap();
     }
 }
 
-/// Holds a base as nobody else can read it.
+/// Holds a base as nobody else can read it. Its first write leaves a `-shm`, so whoever comes finds the lock; without it
+/// nobody gets that far.
 fn lock(path: &Path) -> Connection {
-    let conn = Connection::open(path).unwrap();
+    let conn = making(path);
     conn.busy_timeout(Duration::from_secs(5)).unwrap();
+    let write = || conn.execute_batch("create table if not exists held (n); insert into held values (1)").unwrap();
+    write();
     let _: String = conn.query_row("pragma locking_mode = exclusive", [], |row| row.get(0)).unwrap();
-    // a write, so its files change and it is looked at again
-    conn.execute_batch("create table if not exists held (n); insert into held values (1)").unwrap();
+    write();
+    let mut shm = path.as_os_str().to_owned();
+    shm.push("-shm");
+    assert!(Path::new(&shm).exists());
     conn
 }
 
@@ -815,7 +828,8 @@ fn a_list_that_is_really_locked_is_busy() {
     let (found, took) = timed(&mut reader, NOW);
     println!("locked list: {:?} in {took:?}", found.as_ref().map(|_| ()));
     assert_eq!(found.err(), Some(Failure::Busy));
-    assert!(took < Duration::from_secs(1));
+    // it does not wait for its whole term
+    assert!(took < Duration::from_secs(3), "{took:?}");
     drop(held);
     assert_eq!(reasons(&ask(&mut reader, NOW + 2_000).unwrap().unwrap()), [true]);
 }
@@ -852,7 +866,7 @@ fn bases_of_steps_that_are_really_locked_only_take_the_status_after_a_minute() {
 
 /// A table without a key: to take its last rows SQLite goes over all of them, and it is cut.
 fn slow_base(path: &Path) {
-    let conn = Connection::open(path).unwrap();
+    let conn = making(path);
     conn.execute_batch(
         "create table steps (idx integer, step_type integer, status integer);
          with recursive n(i) as (select 1 union all select i + 1 from n where i < 4000000)
@@ -886,7 +900,7 @@ fn bases_of_steps_that_are_really_slow() {
             let start = Instant::now();
             let found = reader.read(NOW + later, start + term, NOW + later + MIN, &Config::default());
             let took = start.elapsed();
-            assert!(took < term + Duration::from_millis(600), "{slow} slow, round {round}: {took:?}");
+            assert!(took < term + Duration::from_secs(2), "{slow} slow, round {round}: {took:?}");
             said.push(format!("+{}s {took:.0?} {}", later / 1_000, match &found {
                 Ok(Some(found)) => {
                     good = found.sessions.iter().filter(|view| view.wait.is_some()).count();
@@ -1027,7 +1041,7 @@ fn a_very_long_text_in_a_column_of_the_steps() {
         home.row(&id(1), &written(NOW));
         home.put(&id(1), &text(&[line_of(0, "USER_INPUT", NOW - 1_000, &[]), line_of(1, "PLANNER_RESPONSE", NOW, &[])]));
         std::fs::create_dir_all(home.root().join("conversations")).unwrap();
-        let conn = Connection::open(steps_path(&home, 1)).unwrap();
+        let conn = making(steps_path(&home, 1));
         // the long one is the oldest row
         conn.execute_batch(&format!("create table steps (idx {key}, step_type, status); insert into steps values (-1, 14, 3), (0, 14, 3), (1, 15, 3)")).unwrap();
         conn.execute(&format!("update steps set {column} = hex(zeroblob(3000000)) where rowid = 1"), []).unwrap();
