@@ -1,7 +1,7 @@
 <!-- software-team plan -->
 # Tramo 3: ver las conversaciones de Antigravity
 
-Estado: **propuesto**, 23/12/2026. Falta el OK de Alejo. Plan general: [mas-ias.md](mas-ias.md). Decisión: [ADR 0054](../decisions/0054-antigravity-tres-fuentes.md).
+Estado: **aprobado por Alejo** (24/12/2026). El lector está hecho sin estado; falta la prueba en vivo, y no se publica hasta completar la tabla «Resultado». Plan general: [mas-ias.md](mas-ias.md). Decisión: [ADR 0054](../decisions/0054-antigravity-tres-fuentes.md).
 
 ## Resumen para Alejo
 **Recomiendo hacerlo, empezando por una prueba tuya de unos 10 minutos antes de escribir código.** Los datos alcanzan para ver cada conversación en su proyecto, con modelo y tokens. Lo que no pude comprobar es qué escribe Antigravity *mientras* trabaja o espera un permiso, porque hoy tus 5 conversaciones están en reposo.
@@ -46,13 +46,13 @@ Todo se miró en solo lectura, sin sacar contenido. Datos de 5 conversaciones y 
 **Lo comprobado que decide el diseño**
 - **El transcript no sirve para el estado.** De 16 pasos que ahí figuran `RUNNING`, en la base 11 están terminados, 4 cancelados y 1 sigue en `RUNNING` meses después, con la conversación en `IDLE`. Además omite pasos, sobre todo errores.
 - **Un error se reconoce por el tipo del paso, no por su estado.** La conversación que terminó mal cierra con `step_type` 17 (`ERROR_MESSAGE`) y `status` 3 (hecho).
-- `steps.status`: 1 pendiente, 2 `RUNNING`, 3 hecho, 4 inválido, 5 borrado, 6 cancelado, 7 error, 8 generando, 9 `WAITING`, 11 en cola, 12 interrumpido. Sale de las definiciones del propio programa. En los datos vi 2, 3 y 6.
+- `steps.status`: 1 pendiente, 2 `RUNNING`, 3 hecho, 4 inválido, 5 borrado, 6 cancelado, 7 error, 8 generando, 9 `WAITING`, 11 en cola, 12 interrumpido. Sale de las definiciones del propio programa. En los datos hay 2, 3, 4, 6 y 7. El 4 y el 7 aparecen a mitad de conversaciones que terminaron bien: un error en el medio no la corta, cuenta el último paso real.
 - `status` del resumen: `CASCADE_RUN_STATUS_` más `IDLE`, `RUNNING`, `CANCELING` o `BUSY`. En los datos, solo `IDLE`.
 - Tipos que importan: 14 `USER_INPUT`, 15 `PLANNER_RESPONSE`, 17 `ERROR_MESSAGE`, 127 `INVOKE_SUBAGENT`, 138 `ASK_QUESTION`. Hay más de 100 y se suman nuevos.
 - Donde hay tokens, los tiene cada `PLANNER_RESPONSE` (72 de 72 y 8 de 8) y ningún otro tipo. `input_tokens` no incluye el caché: es menor que `cache_read_tokens` en 73 de 80.
 - **Un `-wal` presente no prueba que la app esté abierta:** quedan vacíos con la app cerrada.
 
-**Correcciones al plan general** (las aplica la coordinación en `mas-ias.md`)
+**Correcciones al plan general** (aplicadas el 24/12)
 - «Los tokens están en una parte de los pasos y el total sería falso»: era incorrecto.
 - «Nunca `conversations/*.db`»: demasiado estricto. Se leen tres columnas de números.
 - «4 líneas que no son JSON»: eran cortes entre archivos parciales. El `transcript.jsonl` entero no tiene líneas malas.
@@ -192,6 +192,17 @@ Subo el modelo de Sonnet a Opus: el código es corto y tiene un ejemplo, pero cr
 
 Verificación de B: `cargo test -p office-core --test antigravity`, `cargo test -p office-core readers::` y `cargo test -p agent-office worker::`.
 
+## Lo hecho sin la prueba (24/12)
+- El lector muestra proyecto, tarea, modelo y tokens. `informs` lleva `tokens` y `model`; la pantalla dice «Sin dato de estado».
+- El estado se decide solo en `state()`, que hoy responde «no se sabe». No se lee `conversations/<uuid>.db` ni se muestra la herramienta en uso.
+- `workspace_uris` es una lista JSON con la forma `file:///c%3A/…`, en las 5.
+- El registro dice cuántas conversaciones recientes no tienen transcript: `source antigravity unread=N`.
+- AC24, AC27 a AC30 y AC39 quedan para después de la prueba.
+
+**Límites aceptados**
+- Una conversación lanzada por otra no se muestra: sus tokens no se suman ni se avisa que faltan.
+- La isla cuenta el tiempo desde que empezó la conversación, aunque diga «Sin dato de estado».
+
 ## Alternativas descartadas
 
 | Opción | Por qué no |
@@ -215,3 +226,4 @@ Verificación de B: `cargo test -p office-core --test antigravity`, `cargo test 
 
 ## Revisions
 - 2026-12-23: primera versión.
+- 2026-12-24: aprobado. La parte B se adelanta sin estado, por decisión de la coordinación con delegación de Alejo. La prueba suma un paso: volver a abrir la app sin contestar.
