@@ -52,6 +52,7 @@ writeFileSync(entry, [
   `export { ControlUi } from ${src("control.ts")};`,
   `export { mcpServer, permDetail, permSummary, visible } from ${src("perm-card.ts")};`,
   `export { Panel } from ${src("panel.ts")};`,
+  `export { IslandCard } from ${src("island-card.ts")};`,
   `export { ClickGuard, follow, GUARD_MS, placed } from ${src("click-guard.ts")};`,
   `export { createChat } from ${src("chat.ts")};`,
   `export { StoryFeed } from ${src("story-feed.ts")};`,
@@ -63,14 +64,18 @@ writeFileSync(entry, [
 ].join("\n"));
 const out = join(dir, "place.mjs");
 
-// ---- the least DOM that the panel, the control and the chat ask for, and the commands they send ----
+// ---- the least DOM that the panel, the control, the chat and the card ask for, and the commands they send ----
 let focused = null;
 class Node0 {
   constructor(tag = "") { this.tagName = tag.toUpperCase(); this.children = []; this.dataset = {}; this.attrs = {}; this.on = {}; const vars = {}; this.style = { getPropertyValue: (k) => vars[k] ?? "", setProperty: (k, v) => { vars[k] = v; } }; this.parent = null; this.className = ""; this.scrollTop = this.scrollHeight = this.offsetHeight = 0; this.clientHeight = 150; }
   append(...nodes) { for (const n of nodes) if (n instanceof Node0) n.parent = this; this.children.push(...nodes); }
   replaceChildren(...nodes) { for (const c of this.children) if (c instanceof Node0) c.parent = null; this.children = []; this.append(...nodes); }
   remove() { if (this.parent) this.parent.children = this.parent.children.filter((c) => c !== this); this.parent = null; }
+  before(node) { node.remove(); node.parent = this.parent; this.parent.children.splice(this.parent.children.indexOf(this), 0, node); }
+  get isConnected() { return page.contains(this); }
+  get firstChild() { return this.children[0] ?? null; }
   setAttribute(k, v) { this.attrs[k] = v; }
+  removeAttribute(k) { delete this.attrs[k]; }
   addEventListener(type, fn) { (this.on[type] ??= []).push(fn); }
   contains(node) { for (let n = node; n; n = n.parent) if (n === this) return true; return false; }
   closest(sel) { for (let n = this; n; n = n.parent) if (n.matches(sel)) return n; return null; }
@@ -1939,6 +1944,70 @@ await check("place.privacy", () => {
   const shown = texts([w, p.trailRows(t, NOW), p.trailLine(t), p.taskBar(store.tasks().values(), T, NOW), p.edgeModel(p.taskInputs(store.tasks().values()), T),
     [w.main, ...w.islands].map((i) => p.taskCard(t, i.agentId, NOW))]).join(" | ");
   for (const bad of ["PRIV-", "codex:", CL, CX2.slice(6), "task:", "proj:"]) ok(!shown.includes(bad), `shows ${bad}`);
+});
+
+// ---- stage 3: the card as it is drawn (docs/plan/etapa-3-ia-en-islas.md) ----
+/** The real card over the real store: the sessions come as a delta brings them. */
+function cardOf(sessions, id, islandId = "main") {
+  const store = opened([], []);
+  store.apply(delta(arrive(...sessions)));
+  store.select(id);
+  const host = new Node0("div");
+  page.append(host);
+  const asked = [];
+  const card = new p.IslandCard(host, async (plugin, name) => { asked.push(name); return { status: "missing", description: null, model: null, prompt: null, promptBytes: 0, promptTruncated: false, plugin: null, version: null }; });
+  card.open(p.taskCard(store.selectedTask(), islandId, NOW));
+  const update = (...next) => { store.apply(delta(arrive(...next))); card.update(p.taskCard(store.selectedTask(), islandId, NOW)); };
+  return { host, asked, update };
+}
+/** What is seen, by paragraph, row or heading: nothing of what is hidden. */
+function drawn(node) {
+  if (node.hidden) return [];
+  if (["P", "H2", "H3", "LI"].includes(node.tagName)) return node.text === "" ? [] : [node.text];
+  return node.children.flatMap((c) => (c instanceof Node0 ? drawn(c) : []));
+}
+const OPENCODE = { id: "opencode", label: "OpenCode", informs: ["status", "subagents", "tokens", "model", "modelVia"] };
+const LOCAL = { model: "qwen3:8b", modelVia: "ollama" };
+const GENERAL = { key: "general-purpose", label: "General", color: "#A0A0A0", team: "general", room: "general-purpose" };
+const OC = "opencode:ses_1";
+const ofTool = (tool, id, kids, o = {}) => {
+  const s = session(id, tool, NOW - 20 * MIN, { ...working, ...o }, kids);
+  return { ...s, agents: s.agents.map((a) => (a.id === "main" ? { ...a, activity: "running", ...LOCAL } : a)) };
+};
+const kid = (id, o = {}) => agent(id, GENERAL, { activity: "running", ...LOCAL, ...o });
+const noWaits = (label) => `${label} no informa si espera un permiso o una respuesta.`;
+
+await check("place.card-served", () => {
+  const seen = drawn(cardOf([ofTool(OPENCODE, OC, [])], OC).host);
+  ok(seen.includes("qwen3:8b en uso · lo sirve ollama"), seen.join(" | "));
+  // «Agentes» goes away with its list, as there is none
+  ok(!seen.includes("Agentes"), seen.join(" | "));
+  const other = kid("b", { model: "deepseek/deepseek-v3", modelVia: "openrouter", startedAt: NOW - 25 * MIN });
+  const { host, asked, update } = cardOf([ofTool(OPENCODE, OC, [kid("a")])], OC, "role:general-purpose");
+  ok(drawn(host).includes("qwen3:8b en uso · lo sirve ollama"));
+  const rows = () => drawn(host).filter((x) => x.startsWith("●"));
+  ok(rows()[0].endsWith("· qwen3:8b"), rows()[0]);
+  update(ofTool(OPENCODE, OC, [kid("a"), other]));
+  ok(drawn(host).includes("2 modelos en uso"), drawn(host).join(" | "));
+  eq(rows().map((x) => x.split("· ").slice(-2).join("· ")).sort(), ["deepseek/deepseek-v3 · lo sirve openrouter", "qwen3:8b · lo sirve ollama"]);
+  update(ofTool(OPENCODE, OC, [kid("a", { model: null }), { ...other, model: null }]));
+  ok(drawn(host).includes("Sin dato todavía") && !/sirve/.test(drawn(host).join()), drawn(host).join(" | "));
+  eq(asked, [], "it asks for a definition that its tool does not have");
+});
+
+await check("place.card-waits", () => {
+  for (const [tool, id] of [[OPENCODE, OC], [CODEX, CX]]) for (const islandId of ["main", "role:general-purpose"]) {
+    const seen = drawn(cardOf([ofTool(tool, id, [kid("a")])], id, islandId).host);
+    eq(seen.filter((x) => x.includes("espera un permiso")), [noWaits(tool.label)], `${tool.label} ${islandId}`);
+    ok(seen.indexOf(noWaits(tool.label)) === 2, "it goes under the state");
+  }
+  for (const islandId of ["main", "role:general-purpose"]) {
+    const seen = drawn(cardOf([ofTool(CLAUDE, CL, [kid("a")])], CL, islandId).host).join(" | ");
+    ok(!/espera un permiso|sirve/.test(seen), seen);
+  }
+  // it is the only new thing in the card of Codex, which sends who serves its model and does not say that it informs it
+  const seen = drawn(cardOf([ofTool(CODEX, CX, [])], CX).host);
+  eq(seen, ["Codex", "En ejecución · 20 m · 1k tokens", noWaits("Codex"), "Qué hace", "El agente principal de la sesión.", "Modelo", "qwen3:8b en uso", "Skills usadas"]);
 });
 
 process.exit(failed ? 1 : 0);

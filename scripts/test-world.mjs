@@ -1078,6 +1078,152 @@ try {
     eq(testerCard(session([tester("t1")], { tool: { id: "x", label: "X", informs: ["status"] } })).messagesInformed, false);
   });
 
+  // ---- stage 3: what the island and the card say of a session of OpenCode (docs/plan/etapa-3-ia-en-islas.md) ----
+  // Until the chain of tests of that plan gives them, the sessions have the shape that `readers.rs` and its `Sieve` give:
+  // what is not known is absent, and the state of the session comes from its agents.
+  const OPENCODE = { id: "opencode", label: "OpenCode", informs: ["status", "subagents", "tokens", "model", "modelVia"] };
+  const GENERAL = { key: "general-purpose", label: "General", color: "#A0A0A0", team: "general", room: "general-purpose" };
+  const EXPLORE = { key: "explore", label: "Explore", color: "#6D9DC5", team: "general", room: "general-other" };
+  const AT_WORK = ["thinking", "writing", "reading", "running", "browsing", "delegating", "planning", "tool"];
+  const told = (tenths, partial = false) => ({ countedTenths: tenths, tokens: { input: tenths / 10, output: 0, cacheRead: 0, cacheWrite: 0, context: tenths / 10, partial } });
+  /** One agent of the reader: `via` and `model` are absent when it has none. */
+  const oc = (id, role, activity, o = {}) => ({
+    id, parentId: id === "main" ? null : "main", role, description: null, activity, toolName: null, target: null,
+    activitySince: NOW - 2 * MIN, startedAt: NOW - 5 * MIN, lastActivityAt: NOW - 2 * MIN, model: "qwen3:8b", modelVia: "ollama",
+    spawnDepth: id === "main" ? 0 : 1, ...told(20_000), ...o,
+  });
+  const ocMain = (activity = "running", o = {}) => oc("main", ROLES.main, activity, { startedAt: NOW - 9 * MIN, ...o });
+  const openCode = (agents, o = {}) => {
+    const works = agents.some((a) => AT_WORK.includes(a.activity));
+    const context = agents.find((a) => a.id === "main").tokens.context;
+    return {
+      id: "opencode:ses_1", title: "OpenCode", displayName: null, project: "demo", cwd: "", gitBranch: null, status: works ? "working" : "idle",
+      wait: null, waitDetail: null, source: "mtime", startedAt: NOW - 9 * MIN, lastActivityAt: NOW, archivedDone: 0, activeTeams: ["general"],
+      countedTenths: agents.reduce((sum, a) => sum + a.countedTenths, 0), tokensPartial: agents.some((a) => a.tokens.partial),
+      ...(context > 0 && { context: { usedTokens: context, limitTokens: null, percent: null, level: null } }), tool: OPENCODE, agents, ...o,
+    };
+  };
+  /** What `forget_status` leaves of it when its reader has failed for a minute. */
+  const lost = (s) => ({
+    ...s, status: "idle", wait: null, tool: { ...s.tool, informs: s.tool.informs.filter((x) => x !== "status") },
+    agents: s.agents.map((a) => (AT_WORK.includes(a.activity) ? { ...a, activity: "waiting" } : a)),
+  });
+  const generalCard = (s) => islandCard(s, "role:general-purpose", NOW);
+  const rowsOf = (c) => c.agents.map((a) => a.model).join(" | ");
+
+  // AC7 and AC13
+  check("e3-served", () => {
+    const kid = (id, o = {}, min = 5) => oc(id, GENERAL, "running", { startedAt: NOW - min * MIN, ...o });
+    const read = (kids, o) => {
+      const c = generalCard(openCode([ocMain(), ...kids], o));
+      return `${c.usedModel} · ${c.served} | ${rowsOf(c)}`;
+    };
+    const two = { model: "deepseek/deepseek-v3", modelVia: "openrouter" };
+    eq(read([kid("a")]), "qwen3:8b · lo sirve ollama | qwen3:8b");
+    eq(read([kid("a", {}, 4), kid("b", { model: "gemma4:31b" })]), "2 modelos · los sirve ollama | qwen3:8b | gemma4:31b", "one server for both");
+    eq(read([kid("a", {}, 4), kid("b", two)]), "2 modelos · null | qwen3:8b · lo sirve ollama | deepseek/deepseek-v3 · lo sirve openrouter", "each one its own");
+    eq(read([kid("a", {}, 4), kid("b", { modelVia: "lmstudio" })]), "qwen3:8b · null | qwen3:8b · lo sirve ollama | qwen3:8b · lo sirve lmstudio", "the same model");
+    // of one of them it is not known: it is not said of both
+    eq(read([kid("a", {}, 4), kid("b", { modelVia: undefined })]), "qwen3:8b · null | qwen3:8b · lo sirve ollama | qwen3:8b");
+    eq(read([kid("a", { modelVia: undefined })]), "qwen3:8b · null | qwen3:8b", "without a server");
+    // one without a model serves nothing, though its server came
+    for (const model of [null, "C:\\x.gguf"]) {
+      eq(read([kid("a", { model })]), "null · null | sin dato de modelo");
+      eq(read([kid("a", {}, 4), kid("b", { model })]), "qwen3:8b · lo sirve ollama | qwen3:8b | sin dato de modelo");
+    }
+    const main = (o, tool = OPENCODE) => islandCard(openCode([ocMain("running", o)], { tool }), "main", NOW);
+    eq([main().usedModel, main().served].join(), "qwen3:8b,lo sirve ollama");
+    eq([main({ model: null }).usedModel, main({ model: null }).served].join(), ",");
+    eq(main({ modelVia: undefined }).served, null);
+    // the list decides, whoever it is: Codex sends the data and does not say that it informs it
+    for (const tool of [CODEX, { ...OPENCODE, informs: ["status", "subagents", "model"] }]) {
+      eq(main({}, tool).served, null, tool.label);
+      eq(read([kid("a", {}, 4), kid("b", two)], { tool }), "2 modelos · null | qwen3:8b | deepseek/deepseek-v3", tool.label);
+    }
+    eq(main({}, { ...CODEX, informs: [...CODEX.informs, "modelVia"] }).served, "lo sirve ollama");
+    // the sign has no room for it
+    const s = openCode([ocMain(), kid("a"), kid("b", two)]);
+    ok(!/sirve|ollama|openrouter/.test(JSON.stringify([worldModel(s, NOW), cornerModel(s, null, NOW)])), "a sign says it");
+  });
+
+  // question 2 of the plan
+  check("e3-waits-informed", () => {
+    const both = (tool) => {
+      const s = openCode([ocMain(), oc("a", GENERAL, "running")], { tool });
+      return [islandCard(s, "main", NOW), generalCard(s)].map((c) => c.waitsInformed).join();
+    };
+    eq(both(OPENCODE), "false,false");
+    eq(both(CODEX), "false,false");
+    eq(both(CLAUDE), "true,true");
+    eq(both({ ...OPENCODE, informs: [...OPENCODE.informs, "waits"] }), "true,true", "the list decides, not the name");
+    eq(both({ ...CLAUDE, informs: ["status"] }), "false,false");
+    eq(both(undefined), "true,true", "of a session without a tool nothing is said");
+  });
+
+  // AC8
+  check("e3-context", () => {
+    const corner = (o) => cornerModel(openCode([ocMain("running", o), oc("a", GENERAL, "running", told(90_000))]), null, NOW).context;
+    eq(JSON.stringify(corner(told(840_000))), JSON.stringify({ text: "Contexto 84k", level: null, fill: 0 }));
+    eq(corner(told(0, true)), null, "the one of a subagent is not of the talk");
+  });
+
+  // «Estado × lo que se lee en pantalla»: AC10 to AC15
+  check("e3-states", () => {
+    const sees = (activity, o = {}) => {
+      const s = openCode([ocMain(), oc("a", GENERAL, activity, o)]);
+      const [i] = worldModel(s, NOW).islands;
+      const c = generalCard(s);
+      return [i.name, i.mark, i.statusText, i.tokensText.replace("\n", " · "), c.statusText].join(" | ");
+    };
+    eq(sees("running"), "General | work | En ejecución | 2k tokens · qwen3:8b | En ejecución");
+    eq(sees("done"), "General | done | Terminó | 2k tokens · qwen3:8b | Terminó");
+    eq(sees("sleeping"), "General | wait | Inactivo | 2k tokens · qwen3:8b | Inactivo", "cut or failed");
+    eq(sees("done", told(20_000, true)), "General | done | Terminó | al menos 2k tokens · qwen3:8b | Terminó");
+    for (const activity of ["running", "sleeping", "done"]) ok(sees(activity, told(0, true)).includes("| sin dato de tokens · qwen3:8b |"), activity);
+    eq(sees("running", { model: null }), "General | work | En ejecución | 2k tokens | En ejecución");
+    // one that was cut beside one that finished: it is counted as waiting, as in Claude
+    const mixed = openCode([ocMain("sleeping"), oc("a", GENERAL, "sleeping"), oc("b", GENERAL, "done")]);
+    eq(generalCard(mixed).statusText, "2 agentes: 1 en espera, 1 terminó");
+    // a Main at rest, and one alone
+    const rest = (activity) => worldModel(openCode([ocMain(activity)]), NOW);
+    eq([rest("waiting").main.statusText, rest("sleeping").main.statusText].join(), "En espera,Inactivo");
+    eq(rest("running").islands.length, 0);
+    eq(islandCard(openCode([ocMain()]), "main", NOW).agents.length, 0);
+    // AC9: ours, theirs, and the one that Codex does not say whose it is
+    const named = (role) => worldModel(openCode([ocMain(), oc("a", role, "running")]), NOW).islands[0].name;
+    eq([GENERAL, EXPLORE, { ...EXPLORE, key: "general", label: "General (rol externo)" }].map(named).join(), "General,Explore,General (rol externo)");
+  });
+
+  check("e3-nobody-there", () => {
+    // the Main that the sieve puts when it is not in the base
+    const main = ocMain("sleeping", { model: null, modelVia: undefined, ...told(0, true) });
+    const s = openCode([main, oc("a", GENERAL, "running", { parentKnown: false })]);
+    const w = worldModel(s, NOW);
+    eq([w.main.mark, w.main.statusText, w.main.tokensText].join(" | "), "wait | Inactivo | sin dato de tokens");
+    eq(generalCard(s).agents[0].launcher, "No sé quién lo lanzó");
+    eq(islandCard(s, "main", NOW).usedModel, null);
+    eq(cornerModel(s, null, NOW).context, null);
+  });
+
+  check("e3-lost", () => {
+    const s = lost(openCode([ocMain(), oc("a", GENERAL, "running"), oc("b", EXPLORE, "done")]));
+    const w = worldModel(s, NOW);
+    for (const i of [w.main, ...w.islands]) eq([i.mark, i.statusText].join(), "wait,Sin dato de estado", i.name);
+    eq(w.islands.map((i) => i.tokensText).join(), "2k tokens\nqwen3:8b,2k tokens\nqwen3:8b", "what was read stays");
+    eq(generalCard(s).agents[0].head.split(" · ")[1], "Sin dato de estado");
+    eq([generalCard(s).usedModel, generalCard(s).served].join(), "qwen3:8b,lo sirve ollama");
+    eq(cornerModel(s, null, NOW).context.text, "Contexto 2k");
+  });
+
+  // AC18: as Antigravity today
+  check("e3-only-tokens-and-model", () => {
+    const tool = { id: "antigravity", label: "Antigravity", informs: ["tokens", "model"] };
+    const s = lost(openCode([ocMain("waiting", { model: "gemini-3-pro", modelVia: undefined })], { tool }));
+    const c = islandCard(s, "main", NOW);
+    eq([c.title, c.statusText, c.tokensText, c.usedModel, c.served, c.waitsInformed].join(" | "), "Antigravity | Sin dato de estado | 2k tokens | gemini-3-pro |  | false");
+    eq(worldModel(s, NOW).islands.length, 0);
+  });
+
   check("t4-launcher-majority", () => {
     eq(who(launched(["main", "main", "main"])), "Claude · Los lanzó Main|-|-|-");
     eq(who(launched(["main", "c1", "main"])), "Claude · Los lanzó Main, salvo donde se aclara|-|Lo lanzó Engineer|-");

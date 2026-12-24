@@ -25,6 +25,7 @@ const TEXT = {
   partial: "Puede faltar alguna: la sesión se leyó en parte.",
   truncated: "Recortado a 32 KB.",
   noMessages: "no informa los mensajes entre agentes.",
+  noWaits: "no informa si espera un permiso o una respuesta.",
   noLegs: "sin dato",
   partialLeg: "Parcial: no leí ese tramo entero, puede faltar algún cambio.",
 } as const;
@@ -104,7 +105,7 @@ export class IslandCard {
   private parts!: {
     mark: HTMLElement; title: HTMLElement; meta: HTMLElement; what: HTMLElement; model: HTMLElement;
     skills: HTMLElement; skillsNote: HTMLElement; prompt: HTMLElement; foot: HTMLElement;
-    placeSec: HTMLElement; agentsSec: HTMLElement; agentsNote: HTMLElement; agents: HTMLElement; more: HTMLElement; noMessages: HTMLElement;
+    placeSec: HTMLElement; agentsSec: HTMLElement; agentsNote: HTMLElement; agents: HTMLElement; more: HTMLElement; noMessages: HTMLElement; noWaits: HTMLElement;
   };
 
   constructor(private readonly root: HTMLElement, private readonly fetchDef: Fetcher) {}
@@ -269,9 +270,12 @@ export class IslandCard {
     const agentsSec = this.section("Agentes", agentsNote, agents, more, noMessages);
     const foot = el("div", "voxel-card__foot");
     foot.hidden = true;
+    // it goes with the state, which can say «En ejecución» meanwhile
+    const noWaits = el("p", "voxel-card__note");
     // the head, the meta line and the footnotes stay put; only the body scrolls
     const body = el("div", "voxel-card__body");
     body.append(
+      noWaits,
       agentsSec,
       this.section("Qué hace", what),
       this.section("Modelo", model),
@@ -286,7 +290,7 @@ export class IslandCard {
       head, meta, body, foot,
     );
     this.box = box;
-    this.parts = { mark, title, meta, what, model, skills, skillsNote, prompt, foot, placeSec, agentsSec, agentsNote, agents, more, noMessages };
+    this.parts = { mark, title, meta, what, model, skills, skillsNote, prompt, foot, placeSec, agentsSec, agentsNote, agents, more, noMessages, noWaits };
     this.root.replaceChildren(box);
   }
 
@@ -305,13 +309,15 @@ export class IslandCard {
     setText(p.mark, MARKS[m.mark]);
     setText(p.title, m.title);
     setText(p.meta, `${m.statusText} · ${m.timeText} · ${m.tokensText}`);
+    setText(p.noWaits, m.waitsInformed ? "" : `${m.toolLabel} ${TEXT.noWaits}`);
+    p.noWaits.hidden = m.waitsInformed;
     this.paintPlace(m.place);
     this.paintAgents(m);
     const def = this.def;
     const card = def && def !== "loading" ? def : null;
     const nodefWhat = m.islandId === "main" ? TEXT.nodefMain : `${m.toolLabel} no trae la definición de sus agentes.`;
     setText(p.what, m.kind === "nodef" ? nodefWhat : m.kind === "main" ? TEXT.main : this.whatText(def, m));
-    const models = [card?.model ? `${card.model} en el plugin` : null, m.usedModel ? `${m.usedModel} en uso` : null].filter(Boolean);
+    const models = [card?.model ? `${card.model} en el plugin` : null, m.usedModel ? `${m.usedModel} en uso` : null, m.usedModel ? m.served : null].filter(Boolean);
     setText(p.model, models.length ? models.join(" · ") : "Sin dato todavía");
     const noSkills = m.skillsInformed ? TEXT.noSkills : `${m.toolLabel} no informa skills`;
     const skills = JSON.stringify([noSkills, m.skills]);

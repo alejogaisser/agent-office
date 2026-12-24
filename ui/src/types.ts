@@ -138,6 +138,7 @@ export interface RoleTotal {
 export type Capability =
   | "status"
   | "model"
+  | "modelVia"
   | "subagents"
   | "tokens"
   | "contextLimit"
