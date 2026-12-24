@@ -35,6 +35,8 @@ const AGAIN_BIG_MS: i64 = 2 * 60_000;
 const HELD_MS: u64 = 60_000;
 /// The time that a base of steps has: a few milliseconds are enough for a good one, and the others need the rest.
 const SHARE: Duration = Duration::from_secs(1);
+/// The time of a read that goes in bases of steps that give nothing. A busy one takes a tenth of a second.
+const WASTE: Duration = Duration::from_secs(2);
 /// One that was slow is left alone for this long, so it does not hold up the others each time.
 const SLOW_MS: u64 = 30_000;
 /// A message is written about a second before its talk is said to run. For this long after a sign, one that is said to be
@@ -121,14 +123,32 @@ enum Run {
 struct Steps {
     /// How its base was when it was read. Nothing if it could not be.
     files: Option<Files>,
-    /// When that was.
-    at: i64,
     /// The latest first. Nothing if they could not be read.
     list: Option<Vec<Mark>>,
     /// Since when they cannot be read again, for a while: `list` is the one of before.
     held: Option<i64>,
-    /// When its base was slow.
-    slow: Option<i64>,
+    /// How many times in a row its base gave nothing.
+    fails: u32,
+    /// The last one was because it was slow.
+    slow: bool,
+    rests: Option<Rest>,
+}
+
+/// A base of steps that is left alone.
+struct Rest {
+    since: i64,
+    long: u64,
+    /// For its big `-wal`: once it has none, it is over.
+    big: bool,
+}
+
+/// What the bases of steps with a big `-wal` take from the others.
+#[derive(Default)]
+struct Bigs {
+    /// One took long in this read.
+    long: bool,
+    /// When a read was lost after that.
+    lost: Option<i64>,
 }
 
 /// A step of the base. `index` is the same number that its line has in the transcript.
@@ -277,6 +297,7 @@ pub struct Antigravity {
     read: Option<(Files, i64)>,
     /// By talk.
     steps: HashMap<String, Steps>,
+    bigs: Bigs,
     transcripts: HashMap<String, Kept>,
     given: Option<Given>,
 }
@@ -290,7 +311,7 @@ impl Antigravity {
 
     /// The one at `root`, or none.
     pub fn at(root: Option<PathBuf>) -> Self {
-        Self { root, talks: Vec::new(), oldest: None, read: None, steps: HashMap::new(), transcripts: HashMap::new(), given: None }
+        Self { root, talks: Vec::new(), oldest: None, read: None, steps: HashMap::new(), bigs: Bigs::default(), transcripts: HashMap::new(), given: None }
     }
 
     fn advance(&mut self, now: i64, until: Instant, limit: i64, cfg: &Config) -> Result<Option<Found>, Failure> {
@@ -316,7 +337,7 @@ impl Antigravity {
         let latest = latest(&self.talks, &by_id, limit);
         // The steps after the list and before the lines: when an answer ends its line is written in that same moment, so a
         // step that is over has its line, and a talk that is said to be at rest has its last step
-        read_steps(&mut self.steps, root, &alive(&latest, &by_id, now, limit, cfg), now, until, marks)?;
+        read_steps(&mut self.steps, &mut self.bigs, root, &alive(&latest, &by_id, now, limit, cfg), now, until, marks)?;
         read_changed(&mut self.transcripts, root, &latest, now, until)?;
 
         let mut given = Given { sessions: Vec::new(), more: Vec::new(), unread: 0 };
@@ -377,6 +398,7 @@ impl Reader for Antigravity {
 
     fn read(&mut self, now: i64, until: Instant, limit: i64, cfg: &Config) -> Result<Option<Found>, Failure> {
         let found = self.advance(now, until, limit, cfg);
+        self.bigs.end(&found, now);
         if found.is_err() {
             // the next one gives everything
             self.given = None;
@@ -520,15 +542,50 @@ fn top<'a>(talk: &'a Talk, by_id: &HashMap<&str, &'a Talk>) -> &'a str {
     around.map(|one| one.id.as_str()).take_while(|id| *id != at.id).fold(at.id.as_str(), |least, id| least.min(id))
 }
 
+impl Steps {
+    /// It cannot be read now: what it said counts for a while.
+    fn hold(&mut self, now: i64) {
+        if now.abs_diff(*self.held.get_or_insert(now)) >= HELD_MS {
+            (self.files, self.list) = (None, None);
+        }
+    }
+}
+
+impl Rest {
+    fn goes_on(&self, now: i64, big: bool) -> bool {
+        now.abs_diff(self.since) < self.long && (big || !self.big)
+    }
+}
+
+impl Bigs {
+    fn rest(&self, now: i64) -> bool {
+        self.lost.is_some_and(|since| now.abs_diff(since) < AGAIN_BIG_MS as u64)
+    }
+
+    /// The read ended like this.
+    fn end<T>(&mut self, read: &Result<T, Failure>, now: i64) {
+        if std::mem::take(&mut self.long) && matches!(read, Err(Failure::Slow)) {
+            self.lost = Some(now);
+        }
+    }
+}
+
 /// The latest steps of a base, with how its files were.
 fn marks(path: &Path, until: Instant) -> Result<(Vec<Option<Mark>>, Files), Failure> {
     sqlite::read(path, ALLOWED_STEPS, until, |base| base.rows(LAST, (MAX_LAST as i64,), mark))
 }
 
 /// Brings the steps of these talks up to date. A base that did not change is not read again: what makes a talk move writes
-/// in it. What one said is kept for a while when it may be read later, and one that is wrong is tried again after a while.
+/// in it. The others follow one policy, so that none of them takes the time of the rest:
+/// - The ones that failed the least go first, and the ones with a big `-wal` after the ones that failed once at most.
+/// - What is spent in the ones that give nothing, or that take long for that, has a limit in each read. The rest wait for
+///   the next one.
+/// - One that is slow twice in a row, or takes long for its big `-wal`, rests for half a minute. One that is wrong, for two.
+/// - If a read is lost after one with a big `-wal`, all of those rest for two minutes.
+/// - Meanwhile what each one said counts for a while.
 fn read_steps(
     steps: &mut HashMap<String, Steps>,
+    bigs: &mut Bigs,
     root: &Path,
     talks: &[&Talk],
     now: i64,
@@ -536,40 +593,68 @@ fn read_steps(
     read: impl Fn(&Path, Instant) -> Result<(Vec<Option<Mark>>, Files), Failure>,
 ) -> Result<(), Failure> {
     steps.retain(|id, _| talks.iter().any(|talk| talk.id == *id));
+    let mut changed = Vec::new();
     for talk in talks {
-        let start = Instant::now();
-        if start >= until {
+        if Instant::now() >= until {
             return Err(Failure::Slow);
         }
         let path = root.join("conversations").join(format!("{}.db", talk.id));
         let files = sqlite::look(&path);
+        let big = files.is_ok_and(|files| files.has_big_wal());
         let kept = steps.entry(talk.id.clone()).or_default();
-        let settled = kept.list.is_some() || now.abs_diff(kept.at) < AGAIN_BIG_MS as u64;
-        if kept.files.is_some() && kept.files == files.ok() && settled {
-            (kept.held, kept.slow) = (None, None);
+        if kept.files.is_some() && kept.files == files.ok() {
+            (kept.held, kept.fails, kept.slow) = (None, 0, false);
+        } else if kept.rests.as_ref().is_some_and(|rest| rest.goes_on(now, big)) || big && bigs.rest(now) {
+            kept.hold(now);
+        } else {
+            let turn = if big { 1 } else if kept.fails <= 1 { 0 } else { 2 };
+            // nobody can hold one that has no `-wal`
+            changed.push(((turn, kept.fails, files.is_ok_and(|files| files.has_wal())), big, files, path, *talk));
+        }
+    }
+    changed.sort_by_key(|(order, ..)| *order);
+    let mut spent = Duration::ZERO;
+    for (_, big, files, path, talk) in changed {
+        let start = Instant::now();
+        if start >= until {
+            return Err(Failure::Slow);
+        }
+        let kept = steps.entry(talk.id.clone()).or_default();
+        if spent >= if big { SHARE } else { WASTE } {
+            kept.hold(now);
             continue;
         }
-        let rests = kept.slow.is_some_and(|at| now.abs_diff(at) < SLOW_MS);
-        let got = if rests { Err(Failure::Slow) } else { files.and_then(|_| read(&path, until.min(start + SHARE))) };
+        // going over a big `-wal` cannot be cut
+        let got = files.and_then(|_| read(&path, if big { until } else { until.min(start + SHARE) }));
+        let got = got.and_then(|(rows, files)| {
+            let is_odd = !rows.is_empty() && rows.iter().all(Option::is_none);
+            if is_odd { Err(Failure::Unknown) } else { Ok((rows.into_iter().flatten().collect(), files)) }
+        });
+        let (took, is_over) = (start.elapsed(), Instant::now() >= until);
+        let slow = matches!(got, Err(Failure::Slow));
+        // the others took the time that it had
+        if slow && is_over && !big && until - start < SHARE {
+            return Err(Failure::Slow);
+        }
+        let long = big && (took >= SHARE || is_over);
+        if got.is_err() || long {
+            spent += took;
+        }
+        bigs.long |= long;
+        let rests = match got {
+            Err(Failure::Damaged | Failure::Unknown) => Some(Rest { since: now, long: AGAIN_BIG_MS as u64, big: false }),
+            // once can be of the computer, unless it left no time for anybody
+            _ if long || slow && (kept.slow || is_over) => Some(Rest { since: now, long: SLOW_MS, big }),
+            _ => None,
+        };
+        let fails = kept.fails + 1;
         match got {
-            Ok((rows, files)) => {
-                let odd = !rows.is_empty() && rows.iter().all(Option::is_none);
-                let list = (!odd).then(|| rows.into_iter().flatten().collect());
-                *kept = Steps { files: Some(files), at: now, list, ..Steps::default() };
+            Ok((list, files)) => *kept = Steps { files: Some(files), list: Some(list), rests, ..Steps::default() },
+            Err(Failure::Busy | Failure::Slow | Failure::Io) => {
+                (kept.fails, kept.slow, kept.rests) = (fails, slow, rests);
+                kept.hold(now);
             }
-            Err(why @ (Failure::Busy | Failure::Slow | Failure::Io)) => {
-                if why == Failure::Slow && !rests {
-                    // the others took the time that it had
-                    if Instant::now() >= until && start.elapsed() < SHARE {
-                        return Err(Failure::Slow);
-                    }
-                    kept.slow = Some(now);
-                }
-                if now.abs_diff(*kept.held.get_or_insert(now)) >= HELD_MS {
-                    (kept.files, kept.list) = (None, None);
-                }
-            }
-            Err(_) => *kept = Steps { files: files.ok(), at: now, ..Steps::default() },
+            Err(_) => *kept = Steps { fails, rests, ..Steps::default() },
         }
     }
     Ok(())
@@ -1064,6 +1149,7 @@ impl Mark {
 mod tests {
     use super::*;
     use std::cell::RefCell;
+    use std::io::Write;
 
     /// SQLite refuses by itself what is not listed. The query is right: without the list it works.
     #[test]
@@ -1080,7 +1166,7 @@ mod tests {
         )
         .unwrap();
         let ask = |sql: &'static str| {
-            let until = Instant::now() + Duration::from_secs(5);
+            let until = Instant::now() + AMPLE;
             sqlite::read(&path, ALLOWED, until, |base| base.rows(sql, (), |row| row.text(0).map(str::to_owned))).map(|(rows, _)| rows)
         };
         // of a base of steps too
@@ -1092,7 +1178,7 @@ mod tests {
             ("select idx from steps where step_payload is null", false),
             ("select * from steps", false),
         ] {
-            let until = Instant::now() + Duration::from_secs(5);
+            let until = Instant::now() + AMPLE;
             let read = sqlite::read(&path, ALLOWED_STEPS, until, |base| base.rows(sql, (), |_| ())).map(|(rows, _)| rows.len());
             assert_eq!(read, if right { Ok(0) } else { Err(Failure::Unknown) }, "{sql}");
             assert!(free.prepare(sql).is_ok(), "{sql}");
@@ -1135,97 +1221,251 @@ mod tests {
             Talk { id, modified: 0, asked: None, folder: None, parent: None, run: Some(Run::Idle), killed: false }
         };
         let talks: Vec<Talk> = numbers.map(talk).collect();
-        touch(dir.path(), &talks, 1);
-        (dir, talks)
-    }
-
-    /// Another size for all of them: they have something new.
-    fn touch(root: &Path, talks: &[Talk], size: usize) {
-        for talk in talks {
-            std::fs::write(root.join("conversations").join(format!("{}.db", talk.id)), vec![0; size]).unwrap();
+        for talk in &talks {
+            std::fs::write(dir.path().join("conversations").join(format!("{}.db", talk.id)), "x").unwrap();
         }
+        (dir, talks)
     }
 
     fn good(path: &Path) -> Result<(Vec<Option<Mark>>, Files), Failure> {
         Ok((vec![Some(Mark { index: 1, kind: kind::ANSWER, status: status::DONE })], sqlite::look(path)?))
     }
 
-    /// What may be read later is kept for a minute, and tried again. What is wrong is not kept, and it is left alone.
+    /// The bases of some talks, that are read as in the app but for what `read` gives.
+    struct Bench {
+        dir: tempfile::TempDir,
+        talks: Vec<Talk>,
+        steps: HashMap<String, Steps>,
+        bigs: Bigs,
+    }
+
+    /// Far more than what any of these needs, also in a computer that is busy.
+    const AMPLE: Duration = Duration::from_secs(60);
+
+    impl Bench {
+        fn new(count: u32) -> Self {
+            let (dir, talks) = with_bases(1..=count);
+            Self { dir, talks, steps: HashMap::new(), bigs: Bigs::default() }
+        }
+
+        fn wal(&self, which: usize) -> PathBuf {
+            self.dir.path().join("conversations").join(format!("{}.db-wal", self.talks[which].id))
+        }
+
+        /// It has a length, and nothing is written in it.
+        fn make_big(&self, which: usize) {
+            File::create(self.wal(which)).unwrap().set_len(17 << 20).unwrap();
+        }
+
+        /// All of them have something new, and `read` is told which one it is and its term. It returns which ones were
+        /// read, in order.
+        fn round(
+            &mut self,
+            now: i64,
+            term: Duration,
+            read: impl Fn(usize, Instant) -> Result<(), Failure>,
+        ) -> (Result<(), Failure>, Vec<usize>) {
+            for talk in &self.talks {
+                let base = self.dir.path().join("conversations").join(format!("{}.db", talk.id));
+                OpenOptions::new().append(true).open(base).unwrap().write_all(b"x").unwrap();
+            }
+            let calls = RefCell::new(Vec::new());
+            let ids: Vec<String> = self.talks.iter().map(|talk| format!("{}.db", talk.id)).collect();
+            let of = |path: &Path, until: Instant| {
+                let which = ids.iter().position(|id| path.ends_with(id)).unwrap();
+                calls.borrow_mut().push(which);
+                read(which, until).and_then(|()| good(path))
+            };
+            let all: Vec<&Talk> = self.talks.iter().collect();
+            let got = read_steps(&mut self.steps, &mut self.bigs, self.dir.path(), &all, now, Instant::now() + term, of);
+            self.bigs.end(&got, now);
+            (got, calls.into_inner())
+        }
+
+        /// Which ones say something, whether it is of now or not.
+        fn said(&self) -> Vec<bool> {
+            self.talks.iter().map(|talk| self.steps[&talk.id].list.is_some()).collect()
+        }
+    }
+
+    fn wait(until: Instant) -> Result<(), Failure> {
+        std::thread::sleep(until.saturating_duration_since(Instant::now()));
+        Err(Failure::Slow)
+    }
+
+    /// What may be read later is kept for a minute, and tried again. What is wrong is not kept, and it is left alone also
+    /// if it changes.
     #[test]
     fn a_base_of_steps_that_fails_for_a_moment_keeps_what_it_said() {
         for (why, passing) in [
             (Failure::Busy, true), (Failure::Slow, true), (Failure::Io, true), (Failure::Damaged, false), (Failure::Unknown, false),
         ] {
-            let (dir, talks) = with_bases(1..=1);
-            let mut steps = HashMap::new();
+            let mut bench = Bench::new(1);
             let mut at = |now: i64, fails: bool| {
-                let calls = RefCell::new(0);
-                let read = |path: &Path, _| {
-                    *calls.borrow_mut() += 1;
-                    if fails { Err(why) } else { good(path) }
-                };
-                let until = Instant::now() + Duration::from_secs(60);
-                read_steps(&mut steps, dir.path(), &[&talks[0]], now, until, read).unwrap();
-                (steps[&talks[0].id].list.is_some(), calls.into_inner() > 0)
+                let (got, calls) = bench.round(now, AMPLE, |_, _| if fails { Err(why) } else { Ok(()) });
+                assert_eq!(got, Ok(()));
+                (bench.said()[0], !calls.is_empty())
             };
             assert_eq!(at(0, false), (true, true), "{why:?}");
-            touch(dir.path(), &talks, 2);
             assert_eq!(at(2_000, true), (passing, true), "{why:?}");
-            assert_eq!(at(4_000, true), (passing, passing && why != Failure::Slow), "{why:?}");
+            // once does not count, also of one that is slow
+            assert_eq!(at(4_000, true), (passing, passing), "{why:?}");
+            assert_eq!(at(6_000, true), (passing, passing && why != Failure::Slow), "{why:?}");
             assert_eq!(at(61_000, true).0, passing, "{why:?}");
             assert_eq!(at(63_000, true).0, false, "{why:?}");
             // it is right again
             assert_eq!(at(95_000, false), (passing, passing), "{why:?}");
-            assert_eq!(at(123_000, false), (true, !passing), "{why:?}");
+            assert_eq!(at(123_000, false), (true, true), "{why:?}");
         }
     }
 
-    /// One that takes all the time it is given does not take the one of the others, and the next times not even its own.
+    /// The computer was busy for a moment: what is new is known in the next read.
+    #[test]
+    fn a_base_of_steps_that_was_slow_once_is_read_the_next_time() {
+        let mut bench = Bench::new(1);
+        // each time that it is slow is the first one
+        for now in [0, 4_000, 8_000] {
+            assert_eq!(bench.round(now, AMPLE, |_, _| Err(Failure::Slow)), (Ok(()), vec![0]));
+            assert_eq!(bench.round(now + 2_000, AMPLE, |_, _| Ok(())), (Ok(()), vec![0]), "{now}");
+            assert!(bench.steps[&bench.talks[0].id].held.is_none());
+        }
+    }
+
+    /// One that takes all the time it is given does not take the one of the others, and after twice not even its own.
     #[test]
     fn a_slow_base_of_steps_does_not_hold_up_the_others() {
-        let (dir, talks) = with_bases(1..=3);
-        let all: Vec<&Talk> = talks.iter().collect();
-        let mut steps = HashMap::new();
-        let mut at = |now: i64, slow: bool| {
-            let calls = RefCell::new(Vec::new());
-            let read = |path: &Path, until: Instant| {
-                let which = talks.iter().position(|talk| path.ends_with(format!("{}.db", talk.id))).unwrap();
-                calls.borrow_mut().push(which);
-                if which == 1 && slow {
-                    std::thread::sleep(until.saturating_duration_since(Instant::now()));
-                    return Err(Failure::Slow);
-                }
-                good(path)
-            };
-            read_steps(&mut steps, dir.path(), &all, now, Instant::now() + Duration::from_secs(30), read).unwrap();
-            (calls.into_inner(), [0, 1, 2].map(|which| steps[&talks[which].id].list.is_some()))
-        };
-        assert_eq!(at(0, true), (vec![0, 1, 2], [true, false, true]));
-        touch(dir.path(), &talks, 2);
-        assert_eq!(at(2_000, true), (vec![0, 2], [true, false, true]));
-        touch(dir.path(), &talks, 3);
-        assert_eq!(at(29_000, true), (vec![0, 2], [true, false, true]));
-        assert_eq!(at(31_000, false), (vec![1], [true; 3]));
+        let mut bench = Bench::new(3);
+        for (now, calls) in [(0, vec![0, 1, 2]), (2_000, vec![0, 2, 1]), (4_000, vec![0, 2]), (31_000, vec![0, 2])] {
+            assert_eq!(bench.round(now, AMPLE, |which, until| if which == 1 { wait(until) } else { Ok(()) }), (Ok(()), calls));
+            assert_eq!(bench.said(), [true, false, true]);
+        }
+        assert_eq!(bench.round(33_000, AMPLE, |_, _| Ok(())), (Ok(()), vec![0, 2, 1]));
+        assert_eq!(bench.said(), [true; 3]);
     }
 
     /// The others spent the time of the read: it is not left alone for that.
     #[test]
     fn the_last_base_of_steps_does_not_pay_for_the_others() {
-        let (dir, talks) = with_bases(1..=2);
-        let all: Vec<&Talk> = talks.iter().collect();
-        let mut steps = HashMap::new();
-        let late = |path: &Path, until: Instant| {
-            if path.ends_with(format!("{}.db", talks[0].id)) {
-                return good(path);
+        let mut bench = Bench::new(2);
+        let late = |which, until| if which == 1 { wait(until) } else { Ok(()) };
+        assert_eq!(bench.round(0, Duration::from_millis(300), late).0, Err(Failure::Slow));
+        assert_eq!(bench.round(2_000, AMPLE, |_, _| Ok(())).0, Ok(()));
+        assert_eq!(bench.said(), [true; 2]);
+    }
+
+    /// Each one takes a while, and all of them would take more than there is for that. None is always left out.
+    #[test]
+    fn many_bases_of_steps_that_fail_do_not_take_all_the_time() {
+        let of = |why: Failure| {
+            let mut bench = Bench::new(4);
+            let mut tried = Vec::new();
+            for round in 0..4 {
+                let (got, calls) = bench.round(round * 2_000, AMPLE, |_, _| {
+                    std::thread::sleep(Duration::from_millis(700));
+                    Err(why)
+                });
+                assert!(got.is_ok() && calls.len() < 4, "{why:?} {calls:?}");
+                tried.extend(calls);
+                if tried.len() >= 4 {
+                    break;
+                }
             }
-            std::thread::sleep(until.saturating_duration_since(Instant::now()));
-            Err(Failure::Slow)
+            tried.truncate(4);
+            assert_eq!(tried, [0, 1, 2, 3], "{why:?}");
         };
-        let until = Instant::now() + Duration::from_millis(300);
-        assert_eq!(read_steps(&mut steps, dir.path(), &all, 0, until, late), Err(Failure::Slow));
-        let until = Instant::now() + Duration::from_secs(30);
-        read_steps(&mut steps, dir.path(), &all, 2_000, until, |path, _| good(path)).unwrap();
-        assert!(talks.iter().all(|talk| steps[&talk.id].list.is_some()));
+        std::thread::scope(|scope| {
+            for why in [Failure::Busy, Failure::Slow, Failure::Damaged, Failure::Unknown] {
+                scope.spawn(move || of(why));
+            }
+        });
+    }
+
+    /// Good ones are read whatever they take: in a computer that is busy all of them are slow.
+    #[test]
+    fn good_bases_of_steps_do_not_wait_for_each_other() {
+        let mut bench = Bench::new(3);
+        let read = bench.round(0, AMPLE, |_, _| {
+            std::thread::sleep(SHARE);
+            Ok(())
+        });
+        assert_eq!(read, (Ok(()), vec![0, 1, 2]));
+    }
+
+    /// The term of the read goes before what they can spend.
+    #[test]
+    fn no_base_of_steps_is_begun_after_the_term() {
+        let (got, calls) = Bench::new(10).round(0, Duration::from_secs(1), |_, _| {
+            std::thread::sleep(Duration::from_millis(250));
+            Err(Failure::Busy)
+        });
+        assert_eq!(got, Err(Failure::Slow));
+        assert!(calls.len() <= 4, "{calls:?}");
+    }
+
+    /// A good one that somebody had for a moment does not go behind the ones that always fail.
+    #[test]
+    fn a_base_of_steps_that_failed_once_goes_before_the_ones_that_always_fail() {
+        let mut bench = Bench::new(4);
+        for (now, fails) in [(0, 3), (2_000, 3), (4_000, 4)] {
+            assert!(bench.round(now, AMPLE, |which, _| if which < fails { Err(Failure::Busy) } else { Ok(()) }).0.is_ok());
+        }
+        assert_eq!(bench.round(6_000, AMPLE, |which, _| if which < 3 { Err(Failure::Busy) } else { Ok(()) }).1, [3, 0, 1, 2]);
+    }
+
+    /// Going over a big `-wal` cannot be cut, so it has all the time there is. One that needs a lot gives what it says, and
+    /// leaves its turn to the others of its kind until it rests. Without that `-wal` it has nothing to rest from.
+    #[test]
+    fn a_base_of_steps_with_a_big_wal_has_all_the_time() {
+        let mut bench = Bench::new(3);
+        (1..3).for_each(|which| bench.make_big(which));
+        let given = RefCell::new(Duration::ZERO);
+        let long = |which, until: Instant| {
+            if which > 0 {
+                *given.borrow_mut() = until - Instant::now();
+                std::thread::sleep(SHARE);
+            }
+            Ok(())
+        };
+        assert_eq!(bench.round(0, AMPLE, long), (Ok(()), vec![0, 1]));
+        assert!(*given.borrow() > AMPLE / 2, "{given:?}");
+        assert_eq!(bench.round(2_000, AMPLE, long), (Ok(()), vec![0, 2]));
+        assert_eq!(bench.round(4_000, AMPLE, long), (Ok(()), vec![0]));
+        assert_eq!(bench.said(), [true; 3]);
+        assert_eq!(bench.round(31_000, AMPLE, long), (Ok(()), vec![0, 1]));
+        std::fs::remove_file(bench.wal(1)).unwrap();
+        assert_eq!(bench.round(33_000, AMPLE, |_, _| Ok(())), (Ok(()), vec![0, 1, 2]));
+    }
+
+    /// However many they are, what they take from the others is one read every two minutes.
+    #[test]
+    fn many_bases_of_steps_with_a_big_wal_lose_a_single_read() {
+        let mut bench = Bench::new(7);
+        (1..7).for_each(|which| bench.make_big(which));
+        let ever = |which, until| if which > 0 { wait(until) } else { Ok(()) };
+        let term = Duration::from_secs(2);
+        assert_eq!(bench.round(0, term, ever), (Err(Failure::Slow), vec![0, 1]));
+        for now in [2_000, 31_000, 119_000] {
+            assert_eq!(bench.round(now, AMPLE, ever), (Ok(()), vec![0]), "{now}");
+        }
+        // and it is the turn of another
+        assert_eq!(bench.round(121_000, term, ever), (Err(Failure::Slow), vec![0, 2]));
+        assert_eq!(bench.round(123_000, AMPLE, ever), (Ok(()), vec![0]));
+    }
+
+    /// It counts whatever was being read when the time was over: what is left for the rest is what the big one left.
+    #[test]
+    fn a_read_that_is_lost_after_a_big_wal_is_known() {
+        let dir = tempfile::tempdir().unwrap();
+        rusqlite::Connection::open(dir.path().join("conversation_summaries.db")).unwrap().execute_batch("create table other (a)").unwrap();
+        let mut reader = Antigravity::at(Some(dir.path().to_owned()));
+        let mut lost = |long: bool, now: i64, term: Duration| {
+            reader.bigs.long = long;
+            assert!(reader.read(now, Instant::now() + term, now, &Config::default()).is_err());
+            reader.bigs.lost
+        };
+        // it was lost for another thing, and it was not lost for its time
+        assert_eq!([lost(false, 1, Duration::ZERO), lost(true, 2, AMPLE)], [None, None]);
+        assert_eq!([lost(true, 3, Duration::ZERO), lost(false, 4, Duration::ZERO)], [Some(3), Some(3)]);
     }
 
     /// What is kept of the biggest transcripts.
@@ -1260,7 +1500,7 @@ mod tests {
             open(&path).unwrap()
         };
         let resize = |len: u64| OpenOptions::new().write(true).open(&path).unwrap().set_len(len).unwrap();
-        let read = |(file, (len, _)): (File, Stamp)| end_of(file, len, Instant::now() + Duration::from_secs(5));
+        let read = |(file, (len, _)): (File, Stamp)| end_of(file, len, Instant::now() + AMPLE);
         // it grows: that is for the next time
         let file = opened(b"first");
         resize(3 * MAX_FILE);

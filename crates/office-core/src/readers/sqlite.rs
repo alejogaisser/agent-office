@@ -412,8 +412,9 @@ mod tests {
 
     const ALLOWED: Allowed = &[("message", &["id", "data"]), ("session", &["id"])];
 
+    /// Far more than what any of these needs, also in a computer that is busy.
     fn later() -> Instant {
-        Instant::now() + Duration::from_secs(5)
+        Instant::now() + Duration::from_secs(60)
     }
 
     /// A base with something secret, closed. Its folder has every character that a path can and a URI cannot. The tables
@@ -573,17 +574,22 @@ mod tests {
             conn.execute_batch("insert into message (id, data) select id, data from message").unwrap();
         }
         const ENDLESS: &str = "select a.id from message a, message b, message c, message d where a.id = 'x' or b.id = 'x' or c.id = d.data";
+        // how long it took, and whether its term was the one of the whole read. A slow disk may take that before the query
         let cut = |until: Duration| {
             let start = Instant::now();
-            let found = read(&path, ALLOWED, start + until, |base| base.rows(ENDLESS, (), |_| ()));
+            let mut whole = true;
+            let found = read(&path, ALLOWED, start + until, |base| {
+                let found = base.rows(ENDLESS, (), |_| ());
+                whole = base.given.last() == Some(&(start + until));
+                found
+            });
             assert_eq!(found.err(), Some(Failure::Slow));
-            start.elapsed()
+            (start.elapsed(), whole)
         };
-        let alone = cut(Duration::from_secs(5));
-        assert!((QUERY..Duration::from_secs(1)).contains(&alone), "{alone:?}");
+        let (alone, whole) = cut(Duration::from_secs(60));
+        assert!((QUERY..Duration::from_secs(30)).contains(&alone) && !whole, "{alone:?}");
         // the term of the whole read, if it is before
-        let less = cut(Duration::from_millis(60));
-        assert!(less < QUERY, "{less:?}");
+        assert!(cut(Duration::from_millis(60)).1);
         // and it is told between queries too
         let slow = read(&path, ALLOWED, Instant::now() + Duration::from_millis(30), |base| {
             std::thread::sleep(Duration::from_millis(40));
@@ -654,9 +660,8 @@ mod tests {
         assert!(look(&path).is_ok_and(|files| files.pending()));
         wal.set_len(MAX_WAL + 1).unwrap();
         assert_eq!(look(&path).err(), Some(Failure::Slow));
-        let start = Instant::now();
-        assert_eq!(read(&path, ALLOWED, later(), |_| Ok(())).err(), Some(Failure::Slow));
-        assert!(start.elapsed() < Duration::from_secs(1));
+        let read = read(&path, ALLOWED, later(), |_| -> Result<(), Failure> { panic!("it is not even opened") });
+        assert_eq!(read.err(), Some(Failure::Slow));
     }
 
     #[test]

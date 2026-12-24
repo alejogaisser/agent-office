@@ -796,26 +796,28 @@ mod tests {
         assert_eq!((0..MAX_READ).map(|_| room.take(&[MAX_ROW; MAX_PARTS])).sum::<usize>(), 128);
     }
 
-    /// Asks an invented base that has the tables and nothing that says that an id is only once.
-    fn ask<T>(rows: &str, until: Instant, work: impl FnMut(&mut Base) -> Result<T, Failure>) -> T {
+    /// Asks an invented base that has the tables and nothing that says that an id is only once. The term begins once the
+    /// base is there, however long the disk takes to make it, and `work` is told which one it is.
+    fn ask<T>(rows: &str, mut work: impl FnMut(&mut Base, Instant) -> Result<T, Failure>) -> T {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("invented.db");
         let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch("pragma synchronous = off").unwrap();
         for (table, columns) in ALLOWED.iter().filter(|(table, _)| *table != "sqlite_master") {
             conn.execute_batch(&format!("create table {table} ({})", columns.join(", "))).unwrap();
         }
         conn.execute_batch(rows).unwrap();
         conn.close().unwrap();
-        sqlite::read(&path, ALLOWED, until, work).unwrap().0
+        let until = Instant::now() + std::time::Duration::from_secs(60);
+        sqlite::read(&path, ALLOWED, until, |base| work(base, until)).unwrap().0
     }
 
     /// It goes over the whole table, which can have thousands of them.
     #[test]
     fn the_list_of_sessions_has_all_the_time_of_the_read() {
-        let until = Instant::now() + std::time::Duration::from_secs(5);
-        let given = ask("", until, |base| {
+        let (given, until) = ask("", |base, until| {
             lately(base, 0, 1)?;
-            Ok(base.given.last().copied())
+            Ok((base.given.last().copied(), until))
         });
         assert_eq!(given, Some(until));
     }
@@ -825,9 +827,8 @@ mod tests {
         let rows = "insert into part (id, message_id, time_created, data) values
             ('prt_1', 'msg_1', 1, '{}'), ('prt_2', 'msg_1', 2, '{}'), ('prt_2', 'msg_1', 3, '{}'), ('prt_2', 'msg_1', 4, '{}'),
             ('prt_1', 'msg_2', 5, '{}'), ('prt_2', 'msg_2', 6, '{}')";
-        let until = Instant::now() + std::time::Duration::from_secs(5);
         for most in 0..=6 {
-            let parts = ask(rows, until, |base| base.rows(PARTS, ("msg_1", most), part));
+            let parts = ask(rows, |base, _| base.rows(PARTS, ("msg_1", most), part));
             let mut hours: Vec<_> = parts.into_iter().map(|part| part.unwrap().at).collect();
             hours.sort_unstable();
             assert_eq!(hours.len() as i64, most.min(4), "{hours:?}");
