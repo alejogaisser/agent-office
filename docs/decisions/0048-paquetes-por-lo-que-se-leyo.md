@@ -1,0 +1,7 @@
+# 0048. Los paquetes de lanzamiento y regreso salen de lo que cambió entre dos lecturas
+- Date: 2026-12-24
+- Status: proposed
+- Decision: una sola regla, en `src-tauri/src/worker/host.rs`, arma los paquetes de cualquier lector que no sea el de Claude. **Sale** uno cuando aparece un agente que no estaba, se sabe quién lo lanzó y empezó hace 60 s o menos. **Vuelve** uno cuando un agente que ya estaba pasa a «Terminó», se sabe quién lo lanzó y terminó hace 60 s o menos. Hace falta que la sesión ya se haya publicado y que informe `status` y `subagents`. Cortado, con error, sin padre conocido o sin estado: ningún paquete. Codex queda apagado hasta que Alejo decida (`Source::packets`).
+- Reason: Claude ya dibuja con esa misma evidencia (`office.rs:1690-1756`) y los demás la pierden, porque `diff` nunca llena `handoffs`. Una regla común evita que cada lector invente la suya: uno nuevo la recibe sin escribir nada y, si no informa estado, no dibuja nada. Los 60 s evitan que un agente viejo que reaparece (por los topes de lectura o tras una falla) parezca recién lanzado.
+- Descartado: que cada lector mande sus paquetes, porque el filtro común (`Sieve`) trabaja sobre una foto y no sobre dos; que los deduzca la UI, porque al volver de estar oculta confundiría historia con novedad; y mostrar «mensajes» entre agentes, porque OpenCode no los informa.
+- Plan: [etapa-3-ia-en-islas.md](../plan/etapa-3-ia-en-islas.md).
