@@ -276,6 +276,35 @@ fn states() -> Talk {
     talk
 }
 
+/// How long each one worked: a cut one 3 min, one that failed 4, and two of the same role, 2 min until it was cut and 5
+/// until it finished. The last one is open and quiet for 12 min, so nobody knows whether it ended. Then the first one is
+/// taken up again, and it finishes.
+fn cut() -> Talk {
+    let mut talk = Talk::new();
+    let count = |at| counted(qwen(at), 2_000, 0);
+    talk.says("main", -30 * S, count(-30 * S));
+    for (id, name, from, minutes, error) in [
+        ("a", "cortado", -15 * MIN, 3, Some("MessageAbortedError")),
+        ("b", "fallo", -15 * MIN, 4, Some("APIError")),
+        ("c", "general", -15 * MIN, 2, Some("MessageAbortedError")),
+        ("d", "general", -10 * MIN, 5, None),
+    ] {
+        let end = from + minutes * MIN;
+        let data = match error {
+            Some(error) => broken(count(from), end, error),
+            None => done(count(from), end),
+        };
+        talk.launches(id, "main", name, from, data);
+    }
+    talk.launches("e", "main", "callado", -12 * MIN, count(-12 * MIN));
+    talk.read(0);
+    talk.says("a", 3 * S, qwen(3 * S));
+    talk.read(4 * S);
+    talk.says("a", 3 * S, done(count(3 * S), 9 * S));
+    talk.read(10 * S);
+    talk
+}
+
 /// Main without anybody: at work, just ended, and a while later.
 fn alone() -> Talk {
     let mut talk = Talk::new();
@@ -295,6 +324,7 @@ fn the_reader_gives_the_steps_of_the_chain() {
         ("withoutParent", without_parent()),
         ("servers", servers()),
         ("states", states()),
+        ("cut", cut()),
         ("alone", alone()),
     ];
     let made = Value::Object(cases.into_iter().map(|(name, talk)| (name.to_owned(), talk.steps.into())).collect::<Map<_, _>>());

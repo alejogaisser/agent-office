@@ -91,6 +91,7 @@ pub fn agent(id: &str, role: RoleInfo, started_at: i64, last_activity_at: i64) -
         activity_since: last_activity_at,
         started_at,
         round_started_at: None,
+        cut_at: None,
         last_activity_at,
         tokens: Tokens { partial: true, ..Tokens::default() },
         model: None,

@@ -44,6 +44,8 @@ export interface AgentView {
   startedAt: number;
   /** ADR 0042: start of the round in course or of the last one; absent while it is the first. */
   roundStartedAt?: number;
+  /** When it was cut or it failed: it ended without finishing, so its time does not go on. Absent if it is not known. */
+  cutAt?: number;
   lastActivityAt: number;
   tokens: Tokens;
   model: string | null;

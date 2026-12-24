@@ -186,19 +186,42 @@ fn ac11_a_subagent_that_was_cut_or_failed_did_not_finish() {
         base.chat("ses_good", Some("ses_main"), "explore", NOW - 5 * MIN);
         base.says("ses_good", NOW - 4 * MIN, done(NOW - 4 * MIN, "qwen3:8b", "ollama"));
         let of = |view: &SessionView, at: i64| (began(view, at).activity, began(view, at).activity_since);
+        let cut_at = |view: &SessionView| [NOW - 7 * MIN, NOW - 5 * MIN].map(|at| began(view, at).cut_at);
         for now in [NOW - 3 * MIN, NOW] {
             let view = base.view(now);
             assert_eq!(view.status, SessionStatus::Working, "{name}");
             assert_eq!(of(&view, NOW - 7 * MIN), (Activity::Sleeping, NOW - 6 * MIN + 1_000), "{name}");
             assert_eq!(of(&view, NOW - 5 * MIN), (Activity::Done, NOW - 4 * MIN + 1_000), "{name}: and only that one");
+            assert_eq!(cut_at(&view), [Some(NOW - 6 * MIN + 1_000), None], "{name}: the hour of the cut one alone");
             assert!(began(&view, NOW - 7 * MIN).counted_tenths > 0, "{name}: what it consumed stays");
         }
         // it goes on, and then it does finish
         base.says("ses_cut", NOW - 2 * MIN, open(NOW - 2 * MIN, "qwen3:8b", "ollama"));
-        assert!(of(&base.view(NOW), NOW - 7 * MIN).0.is_working(), "{name}");
+        let view = base.view(NOW);
+        assert!(of(&view, NOW - 7 * MIN).0.is_working(), "{name}");
+        assert_eq!(cut_at(&view), [None, None], "{name}");
         base.says("ses_cut", NOW - MIN, done(NOW - MIN, "qwen3:8b", "ollama"));
-        assert_eq!(of(&base.view(NOW), NOW - 7 * MIN), (Activity::Done, NOW - MIN + 1_000), "{name}");
+        let view = base.view(NOW);
+        assert_eq!(of(&view, NOW - 7 * MIN), (Activity::Done, NOW - MIN + 1_000), "{name}");
+        assert_eq!(cut_at(&view), [None, None], "{name}");
     }
+}
+
+/// Nobody knows whether one that is only quiet ended. An end far ahead is wrong: the hour of its answer counts.
+#[test]
+fn ac11_only_a_cut_with_a_right_hour_stops_the_time_of_a_subagent() {
+    let base = Base::new();
+    base.says("ses_main", NOW - MIN, open(NOW - MIN, "qwen3:8b", "ollama"));
+    base.chat("ses_quiet", Some("ses_main"), "explore", NOW - 20 * MIN);
+    base.says("ses_quiet", NOW - 20 * MIN, open(NOW - 20 * MIN, "qwen3:8b", "ollama"));
+    base.chat("ses_odd", Some("ses_main"), "explore", NOW - 5 * MIN);
+    let mut data = failed(NOW - 4 * MIN, "MessageAbortedError");
+    data["time"]["completed"] = (NOW + 60 * MIN).into();
+    base.says("ses_odd", NOW - 4 * MIN, data);
+    let view = base.view(NOW);
+    let of = |at: i64| (began(&view, at).activity, began(&view, at).cut_at);
+    assert_eq!(of(NOW - 20 * MIN), (Activity::Sleeping, None));
+    assert_eq!(of(NOW - 5 * MIN), (Activity::Sleeping, Some(NOW - 4 * MIN)));
 }
 
 /// AC13 of `mas-ias.md`: its turn ended however it did, and then it sleeps like any other.
@@ -216,6 +239,7 @@ fn ac11_a_main_that_was_cut_or_failed_is_as_before() {
             let wait = view.wait.unwrap();
             assert_eq!((view.status, wait.reason, wait.since), (SessionStatus::Waiting, WaitReason::Finished, end), "{name}");
             assert_eq!((view.agents[0].activity, view.agents[0].activity_since), (activity, end), "{name}");
+            assert_eq!(view.agents[0].cut_at, None, "{name}");
             assert_eq!(view.agents[1].activity, Activity::Sleeping, "{name}");
         }
     }

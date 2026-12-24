@@ -455,10 +455,15 @@ const startedText = (at: number, now: number): string => `empezó ${when(at, now
 /** ADR 0042: when the round it is in began, or the last one: what it waited between rounds is no time of work. */
 const roundStart = (a: AgentView): number => a.roundStartedAt ?? a.startedAt;
 
+/** When its time stops: at its end, also if it was cut or it failed, else now. An hour that has not come is wrong. */
+const workEnd = (a: AgentView, now: number): number => (a.activity === "done" ? a.lastActivityAt : Math.min(a.cutAt ?? now, now));
+
+/** How long it has been at it, or was. */
+const workedMs = (a: AgentView, now: number): number => Math.max(0, workEnd(a, now) - roundStart(a));
+
 const atLeast = (text: string): string => `al menos ${text}`;
 
 function islandOf(s: SessionView, a: AgentView, now: number): IslandModel {
-  const end = a.activity === "done" ? a.lastActivityAt : now;
   const lost = unread(s, a);
   const part = readInPart(s, a);
   const tokens = tokensOf(s, a.countedTenths ?? 0);
@@ -470,7 +475,7 @@ function islandOf(s: SessionView, a: AgentView, now: number): IslandModel {
     roleKey: a.role.key,
     name: agentName(a, toolLabel(s)),
     ...stateOf(s, markOf(a.activity), a.activity),
-    timeText: lost ? UNREAD_TIME : part ? partTime : clock(end - roundStart(a)),
+    timeText: lost ? UNREAD_TIME : part ? partTime : clock(workedMs(a, now)),
     tokensText: lost ? UNREAD_TOKENS : uncounted(s, a) ? NO_TOKENS : countsShort(s, a) ? atLeast(tokens) : tokens,
     startedAt: a.startedAt,
     team: a.id === "main" ? null : (a.role.team ?? "general"),
@@ -542,11 +547,12 @@ function roleIsland(s: SessionView, key: string, group: AgentView[], rt: RoleTot
   const rep = representative(group);
   const visibleTenths = group.reduce((acc, a) => acc + (a.countedTenths ?? 0), 0);
   const tenths = rt ? Math.max(rt.countedTenths, visibleTenths) : visibleTenths;
-  const open = group.filter((a) => a.activity !== "done").reduce((acc, a) => acc + Math.max(0, now - roundStart(a)), 0);
+  // the core's total has only the ones that finished: one that was cut is here
+  const open = group.filter((a) => a.activity !== "done").reduce((acc, a) => acc + workedMs(a, now), 0);
   const lost = group.filter((a) => unread(s, a));
   const doneWorked = rt
     ? rt.doneWorkedMs
-    : group.filter((a) => a.activity === "done" && !lost.includes(a)).reduce((acc, a) => acc + Math.max(0, a.lastActivityAt - roundStart(a)), 0);
+    : group.filter((a) => a.activity === "done" && !lost.includes(a)).reduce((acc, a) => acc + workedMs(a, now), 0);
   const mark: Mark = group.some((a) => WORKING.has(a.activity)) ? "work" : group.some((a) => a.activity !== "done") ? "wait" : "done";
   const model = signModel(group);
   const calls = callsOf(group, rt);
@@ -556,7 +562,7 @@ function roleIsland(s: SessionView, key: string, group: AgentView[], rt: RoleTot
   // some of its agents were not read whole, or may not have been (the ones that left the list): the sums fall short
   const short = lost.length > 0 || part.length > 0 || again || (informs(s, "tokens") && rt?.tokensPartial === true && rt.calls > group.length);
   // the spans of the ones read in part may hold pauses: they are no time of work. The core's total has only what it read
-  const spans = part.filter((a) => !rt || a.activity !== "done").reduce((acc, a) => acc + Math.max(0, (a.activity === "done" ? a.lastActivityAt : now) - roundStart(a)), 0);
+  const spans = part.filter((a) => !rt || a.activity !== "done").reduce((acc, a) => acc + workedMs(a, now), 0);
   const worked = Math.max(0, doneWorked + open - spans);
   let timeText = clock(worked);
   let tokensText = tokensOf(s, tenths);

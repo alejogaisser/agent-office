@@ -618,6 +618,7 @@ impl Chat {
                 (true, true) => Activity::Sleeping,
             };
             view.activity_since = at;
+            view.cut_at = (!main && self.broke(limit)).then_some(at);
         } else {
             // cut before its end: it waits for nobody
             view.activity = Activity::Sleeping;

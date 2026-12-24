@@ -901,6 +901,7 @@ impl Thread {
             activity_since: self.changed,
             started_at: self.started,
             round_started_at: None,
+            cut_at: None,
             last_activity_at: self.last,
             tokens,
             model: self.model.clone(),
