@@ -1169,7 +1169,7 @@ try {
       ok(sees(`${key}-sin-cuenta`).endsWith(`| ${status} | sin dato de tokens · qwen3:8b | ${status}`), key);
     }
     eq(sees("trabaja-sin-modelo"), "Trabaja Sin Modelo | work | En ejecución | 3k tokens | En ejecución");
-    // one that was cut beside one that finished: it is counted as waiting, as in Claude
+    // one that was cut beside one that finished: it is counted as inactive, not as waiting
     eq(card(GENERAL).statusText, "2 agentes: 1 inactivo, 1 terminó");
     // Main alone: at work, just ended, and a while later
     const alone = [0, 1, 2].map((step) => oc("alone", step));
@@ -1205,7 +1205,7 @@ try {
     eq(oc("underWay", 3).w.main.statusText, "En ejecución", "it can be read again");
   });
 
-  // AC18: as Antigravity today
+  // AC18: a tool that does not inform its state
   check("e3-only-tokens-and-model", () => {
     const { w, card } = oc("tokensAndModel");
     const c = card("main");

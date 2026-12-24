@@ -61,15 +61,15 @@ Estado: **aprobado por Alejo** (23/12/2026), con Antigravity en segundo lugar. L
 | | Claude | Codex | OpenCode 1 | OpenCode 2 | Copilot | Antigravity | IA sin lector |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Carpeta y tarea | Sí | Sí | Sí | Esquema | Sí | Sí | No |
-| Modelo | Sí | Sí | Sí, y quién lo sirve | Esquema | Esquema | En 1 de 5 charlas, la más nueva | No |
-| Terminó | Sí | Sí | Sí | Esquema | Esquema, con una duda (abajo) | Sí | No |
-| Trabajando | Sí | Sí | Esquema | Esquema, lo anota mejor que la 1 | Esquema | Sin comprobar | No |
-| Subagentes | Sí | Sí | Esquema | Esquema | Esquema | Hay campos, todos vacíos | No |
-| Quién lanzó a cada subagente | Sí | Sí | Esquema | Esquema | Esquema | Hay campo, vacío | No |
+| Modelo | Sí | Sí | Sí, y quién lo sirve | Esquema | Esquema | Sí, en las creadas desde el 17/12 | No |
+| Terminó | Sí | Sí | Sí | Esquema | Esquema, con una duda (abajo) | Sí; un comando largo figura hecho enseguida | No |
+| Trabajando | Sí | Sí | Sí | Esquema, lo anota mejor que la 1 | Esquema | Sí | No |
+| Subagentes | Sí | Sí | Sí | Esquema | Esquema | Sí | No |
+| Quién lanzó a cada subagente | Sí | Sí | Sí | Esquema | Esquema | Sí | No |
 | Quién la lanzó por Orca | Lanza: sí | Lanzado por Claude: sí | No hay prueba | No hay prueba | No hay prueba | No | No |
-| Tokens | Sí | Sí | Sí | Esquema | Solo al cerrar (esquema) | En parte de los pasos | No |
+| Tokens | Sí | Sí | Sí | Esquema | Solo al cerrar (esquema) | Sí, en las de diciembre | No |
 | Etapas | Sí | No | Esquema, queda para después | Sin mirar | No, no las guarda | No | No |
-| Permisos en espera | Sí, y se contestan | No | No, no los guarda | Sin mirar | Esquema, puede no guardarlos | No, en binario | No |
+| Permisos en espera | Sí, y se contestan | No | No, no los guarda | Sin mirar | Esquema, puede no guardarlos | No se vio ninguno; las preguntas, sí | No |
 
 **Modelos por Ollama** (DeepSeek, Qwen, Gemma): no son otra columna. Se ven con lo que informe la herramienta que los usa. Ollama solo no tiene carpeta ni agentes. Que diga «ollama» no prueba que sea local: tu única charla de OpenCode usó `gemma4:31b-cloud`, que corre en la nube.
 
@@ -265,8 +265,8 @@ Lo probé con `rusqlite` 0.44 sobre bases inventadas, en Windows. Abrir «en sol
   - Con OpenCode escribiendo sin pausa puede haber rachas cortas de `Busy`: el dato se atrasa unos segundos.
   - De las sesiones con hora vieja se miran 64, y de un mensaje, sus 64 partes más nuevas.
   - Un permiso sin contestar se ve trabajando y, a los 10 min, «Inactivo»: OpenCode no guarda esa espera.
-  - Si falta en la base la sesión principal de un subagente, el Main que la reemplaza se ve «En espera» con «!» (`readers.rs`). Es código común a todos los lectores; se corrige aparte.
-  - El tiempo de un subagente cortado sigue corriendo en pantalla, porque solo se frena al terminar. La ficha de un rol cuenta a los inactivos como «en espera», igual que en Claude.
+  - Si falta en la base la sesión principal de un subagente, el Main que la reemplaza se ve «Inactivo», sin «!» (`readers.rs`, corregido el 24/12).
+  - El tiempo de un subagente cortado seguía corriendo en pantalla; desde el PR 50 se frena a la hora del corte. La ficha de un rol cuenta a los inactivos aparte, como «inactivo» (PR 51).
 - **AC16, con OpenCode 1.19.6 real (23/12/2026):** pasa. Exe debug con carpetas propias; charla inventada con `deepseek-r1:8b` y `gemma4:12b`.
   - Se vio trabajando, con `bash` en curso, terminada, con cambio de modelo en la misma charla y con un subagente bajo quien lo lanzó, sin reiniciar la app. Lecturas de 49 ms como máximo.
   - Las tablas reales no tienen columnas generadas. Un OpenCode cortado de golpe dejó de verse trabajando a los 601 s.
@@ -290,10 +290,10 @@ Todo sale del código público de la 2.6.7, sin datos. Usa **el mismo archivo** 
 - `informs` arranca con `model`. Lo demás se suma cuando la lista de abajo lo confirme.
 
 ### Antigravity
-- `conversation_summaries.db` para carpeta, estado y padre; `brain/<uuid>/…/transcript/*.jsonl` para horas y modelo. Nunca `conversations/*.db`.
+- `conversation_summaries.db` para carpeta, estado y padre; `brain/<uuid>/…/transcript/*.jsonl` para horas, modelo y tokens. De `conversations/<uuid>.db`, solo tres columnas de números, y recién con el estado ([ADR 0054](../decisions/0054-antigravity-tres-fuentes.md)).
 - Trabaja solo si el resumen no está en `IDLE` y hubo una señal en los últimos 10 min. Falta ver qué dice mientras trabaja: hoy las 5 están en `IDLE`.
 - El modelo aparece solo en la conversación más nueva. En las otras, «sin dato».
-- `informs`: `model`, y `status` solo si una prueba en vivo lo confirma. Los tokens quedan afuera: están en una parte de los pasos y el total sería falso.
+- `informs`: `status`, `subagents`, `tokens`, `model` y `waits` (solo preguntas), confirmados en la prueba en vivo del 24/12. Donde hay tokens, los tiene cada respuesta. Detalle en el [plan de Antigravity](mas-ias-antigravity.md).
 
 ## Una IA sin lector
 **No aparece, y no se inventa una isla para ella.** Si corre dentro de una herramienta con lector, se ve como modelo.
@@ -391,3 +391,4 @@ El contrato final está en `crates/office-core/src/readers.rs` y manda sobre el 
 - 2026-12-23: revisión del tramo 2. Columnas generadas, topes de texto, formas nuevas y sesiones pesadas de OpenCode.
 - 2026-12-23: contrato final del tramo 1, pendientes para el 2 y security reviewer en el tramo 6.
 - 2026-12-23: tercer ciclo de arreglos del tramo 2, autorizado por Alejo: reposo sin aviso y tokens sin dato.
+- 2026-12-24: la tabla por IA refleja la prueba real de OpenCode (AC16) y lo medido en Antigravity.

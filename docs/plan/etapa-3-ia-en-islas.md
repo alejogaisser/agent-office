@@ -95,7 +95,7 @@ Ya funciona y no se planifica: isla propia en su tarea, personas, cartel con her
 | Main recién terminado | ○ | En espera; la sesión, «Pausa» | 2k tokens | Igual |
 | Main terminado hace más de 5 min, o cortado de golpe | ○ | Inactivo | 2k tokens | Igual |
 | Subagente terminado | ✓ | Terminó | 2k tokens | «Lo lanzó Main» |
-| Subagente cortado o con error | **○** | **Inactivo** (hoy ✓ «Terminó») | 2k tokens | Igual. En un grupo se cuenta «en espera», como en Claude |
+| Subagente cortado o con error | **○** | **Inactivo** (hoy ✓ «Terminó») | 2k tokens | Igual. En un grupo se cuenta como «inactivo» (PR 51) |
 | Leído en parte | El suyo | El suyo | «al menos 2k tokens»; el tiempo dice «leído en parte» (Main) o «empezó HH:MM» | Igual |
 | Sin subagentes | El de Main | El de Main | El de Main | Sin sección «Agentes» |
 | Padre desconocido | El suyo | El suyo | 2k tokens | «No sé quién lo lanzó». Main de relleno: **«Inactivo»**, «sin dato de tokens» |

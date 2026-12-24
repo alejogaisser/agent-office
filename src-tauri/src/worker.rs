@@ -11,6 +11,7 @@ use office_core::codex::IncrementalReader;
 use office_core::notify::{Flush, Notifier};
 use office_core::office::ClaudeShelf;
 use office_core::place::{Book, Folder, History, Readers, Trace};
+use office_core::readers::antigravity::Antigravity;
 use office_core::readers::opencode::OpenCode;
 use office_core::story::StoryView;
 use office_core::{Config, DismissResult, Dismissals, Delta, Office, Snapshot, SystemProbe};
@@ -165,7 +166,7 @@ fn dismiss(office: &mut Office, sources: &mut host::Sources, id: &str, now: i64)
 fn sources(app: &AppHandle, cfg: &Config) -> host::Sources {
     let state = tauri::Manager::try_state::<crate::commands::AppState>(app);
     let Some(tx) = state.map(|state| state.tx.clone()) else { return host::Sources::default() };
-    tools(tx, crate::watcher::codex::sessions_root(), OpenCode::local, cfg, now_ms())
+    tools(tx, crate::watcher::codex::sessions_root(), OpenCode::local, Antigravity::local, cfg, now_ms())
 }
 
 /// A new tool is a `Reader` added here with `apart::Apart::start`.
@@ -173,6 +174,7 @@ fn tools(
     tx: Sender<WorkerMsg>,
     codex_root: Option<PathBuf>,
     opencode: impl Fn() -> OpenCode + Send + 'static,
+    antigravity: impl Fn() -> Antigravity + Send + 'static,
     cfg: &Config,
     now: i64,
 ) -> host::Sources {
@@ -184,7 +186,8 @@ fn tools(
         });
         list.add(source, now);
     }
-    list.add(apart::Apart::start(opencode, cfg.clone(), tx), now);
+    list.add(apart::Apart::start(opencode, cfg.clone(), tx.clone()), now);
+    list.add(apart::Apart::start(antigravity, cfg.clone(), tx), now);
     list
 }
 
@@ -508,22 +511,69 @@ mod tests {
         view
     }
 
+    /// Asks every tool for the first time, and waits until the ones with a thread of their own answer. That wakes the
+    /// worker up.
+    fn asked(sources: &mut host::Sources, rx: &Receiver<WorkerMsg>, cfg: &Config) {
+        sources.advance(NOW, cfg, &mut Dismissals::default());
+        let mut missing = HashSet::from(["opencode", "antigravity"]);
+        while !missing.is_empty() {
+            if let WorkerMsg::Source { tool, hint: Hint::Ready } = rx.recv_timeout(Duration::from_secs(60)).expect("an answer") {
+                missing.remove(tool);
+            }
+        }
+    }
+
     /// Neither base nor folder is there: what counts is who is asked.
     #[test]
     fn every_tool_is_listed_with_codex_or_without_it() {
         let nowhere = std::env::temp_dir().join(format!("agent-office-nowhere-{}", std::process::id()));
-        for (root, tools_there) in [(None, vec!["opencode"]), (Some(nowhere.join("codex")), vec!["codex", "opencode"])] {
+        let all = vec!["codex", "opencode", "antigravity"];
+        for (root, tools_there) in [(None, all[1..].to_vec()), (Some(nowhere.join("codex")), all)] {
             let (tx, rx) = std::sync::mpsc::channel();
-            let base = nowhere.join("opencode.db");
+            let (base, folder) = (nowhere.join("opencode.db"), nowhere.join("antigravity"));
             let cfg = Config::default();
-            let mut sources = tools(tx, root, move || OpenCode::at(Some(base.clone())), &cfg, NOW);
+            let opencode = move || OpenCode::at(Some(base.clone()));
+            let mut sources = tools(tx, root, opencode, move || Antigravity::at(Some(folder.clone())), &cfg, NOW);
             assert_eq!(sources.tools(), tools_there);
-            sources.advance(NOW, &cfg, &mut Dismissals::default());
-            // its own thread answers, and wakes the worker up
-            let answered = std::iter::from_fn(|| rx.recv_timeout(Duration::from_secs(60)).ok())
-                .any(|msg| matches!(msg, WorkerMsg::Source { tool: "opencode", hint: Hint::Ready }));
-            assert!(answered && !nowhere.exists());
+            asked(&mut sources, &rx, &cfg);
+            assert!(!nowhere.exists());
         }
+    }
+
+    /// Absent, unknown (a base with no tables) and damaged: the others say the same with each one.
+    #[test]
+    fn ac38_what_happens_to_antigravity_changes_no_other_tool() {
+        let native = "11111111-1111-4111-8111-111111111111";
+        let tmp = std::env::temp_dir().join(format!("agent-office-antigravity-{}", std::process::id()));
+        let day = tmp.join("codex/2026/12/01");
+        std::fs::create_dir_all(&day).unwrap();
+        let meta = json!({"timestamp": "2026-12-01T11:00:00Z", "type": "session_meta", "payload": {"id": native}});
+        std::fs::write(day.join(format!("rollout-2026-12-01T11-00-00-{native}.jsonl")), format!("{meta}\n")).unwrap();
+        let shown = |name: &str, base: Option<&str>| {
+            let root = tmp.join(name);
+            if let Some(base) = base {
+                std::fs::create_dir(&root).unwrap();
+                std::fs::write(root.join("conversation_summaries.db"), base).unwrap();
+            }
+            let (tx, rx) = std::sync::mpsc::channel();
+            let nobody = tmp.join("opencode.db");
+            let cfg = Config::default();
+            let opencode = move || OpenCode::at(Some(nobody.clone()));
+            let mut sources = tools(tx, Some(tmp.join("codex")), opencode, move || Antigravity::at(Some(root.clone())), &cfg, NOW);
+            asked(&mut sources, &rx, &cfg);
+            // Codex reads in parts, one in each cycle
+            for n in 1..=20 {
+                sources.advance(NOW + n * 100, &cfg, &mut Dismissals::default());
+            }
+            let mut snapshot = Snapshot::default();
+            sources.append_to(&mut snapshot);
+            snapshot.sessions
+        };
+        let absent = shown("absent", None);
+        assert_eq!(absent.iter().map(|view| view.id.clone()).collect::<Vec<_>>(), [format!("codex:{native}")]);
+        assert_eq!(shown("unknown", Some("")), absent);
+        assert_eq!(shown("damaged", Some(&"this is no base".repeat(1_000))), absent);
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]

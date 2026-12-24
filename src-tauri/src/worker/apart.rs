@@ -99,12 +99,16 @@ impl Apart {
                     let answered = || {
                         let _ = wake.send(WorkerMsg::Source { tool, hint: Hint::Ready });
                     };
-                    let (sieve, mut left_out) = (Sieve::new(tool, label), 0);
+                    let (sieve, mut left_out, mut unread) = (Sieve::new(tool, label), 0, 0);
                     let clean = |found, limit| {
                         let (found, out) = sieve.pass(found, limit);
                         if left_out != out {
                             left_out = out;
                             log(&format!("source {tool} rejected={out}"));
+                        }
+                        if unread != found.unread {
+                            unread = found.unread;
+                            log(&format!("source {tool} unread={unread}"));
                         }
                         found
                     };
@@ -1443,6 +1447,34 @@ mod tests {
         assert!(out.status.success(), "{printed}");
         assert!(file.contains("source inventada rejected=1") && file.contains("source inventada Failed(Unknown)"), "{file}");
         assert!(!file.contains("PRIV") && !printed.contains("PRIV"), "{printed}");
+    }
+
+    /// How many, and only when that changes. The whole line is looked at, so it has nothing else.
+    #[test]
+    fn the_log_says_how_many_sessions_have_no_data() {
+        const CHILD_UNREAD: &str = "AGENT_OFFICE_TEST_UNREAD";
+        if std::env::var_os(CHILD_UNREAD).is_some() {
+            let mut bench = Bench::new();
+            for unread in [0, 2, 2, 0] {
+                bench.tool.then(move || Ok(Some(Found { unread, ..working("inventada", NOW) })));
+            }
+            bench.run(NOW + 4_000);
+            assert_eq!((bench.tool.reads(), bench.status()), (5, WORKS), "it is no failure");
+            return;
+        }
+        let logs = std::env::temp_dir().join(format!("agent-office-apart-unread-{}", std::process::id()));
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["worker::apart::tests::the_log_says_how_many_sessions_have_no_data", "--exact", "--nocapture"])
+            .envs([(CHILD_UNREAD, "1"), ("AGENT_OFFICE_LOG", "debug")])
+            .env("LOCALAPPDATA", &logs)
+            .output()
+            .unwrap();
+        let file = std::fs::read_to_string(logs.join("agent-office/agent-office.log")).unwrap_or_default();
+        let _ = std::fs::remove_dir_all(&logs);
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+        // each line begins with its hour
+        let said: Vec<_> = file.lines().filter_map(|line| Some(line.split_once(' ')?.1)).collect();
+        assert_eq!(said, ["source inventada unread=2", "source inventada unread=0"]);
     }
 
     #[test]

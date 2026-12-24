@@ -86,7 +86,8 @@ pub fn look(path: &Path) -> Result<Files, Failure> {
     Ok(files)
 }
 
-fn local(path: &Path) -> Result<(), Failure> {
+/// Whether `path` is a plain file on a disk of this computer, with no link on its way.
+pub(super) fn local(path: &Path) -> Result<(), Failure> {
     if !path.is_absolute() {
         return Err(Failure::Io);
     }

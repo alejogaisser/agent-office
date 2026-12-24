@@ -1,6 +1,6 @@
 # 0054. Antigravity se lee de tres lugares, cada uno para lo suyo
 - Date: 2026-12-23
-- Status: proposed
+- Status: accepted (Alejo, 24/12)
 - Decision: el lector de Antigravity toma la lista, la carpeta y el estado general de `conversation_summaries.db`; las horas, los turnos, el modelo y los tokens de `transcript.jsonl`; y de `conversations/<uuid>.db` solo las columnas de números `idx`, `step_type` y `status` de la tabla `steps`. Las dos bases se abren por la puerta de [0051](0051-leer-sqlite-ajeno.md). No se decodifica ningún campo binario ni se instala nada en Antigravity.
 - Decision: el estado sale de las bases, nunca del `transcript`. Cada transcript se lee entero hasta un tope por tamaño, no en partes.
 - Reason: el `transcript` solo agrega líneas: un paso escrito como `RUNNING` queda así para siempre, y no guarda algunos errores. En una de las 5 conversaciones reales, juzgar por él diría que sigue abierta. `steps` se corrige en el lugar y es la única fuente que distingue «esperando». El transcript real más grande pesa 246 KB, así que leer por partes agregaría estado y un cambio de contrato sin necesidad. Reemplaza el «nunca `conversations/*.db`» del plan general. Criterios en el [plan](../plan/mas-ias-antigravity.md).
