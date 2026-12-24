@@ -62,6 +62,9 @@ export function elapsed(ms: number): string {
 /** What an agent says when its tool does not tell what it does. */
 export const NO_STATUS = "Sin dato de estado";
 
+/** What an agent says while its last error is the news. */
+export const FAILED_TEXT = "Con error";
+
 /** What an agent with a held permission says instead of «En ejecución»: the core does not know that it is stopped. */
 export const ASKING_TEXT = "Pide permiso";
 
@@ -78,7 +81,7 @@ function agentStatus(a: Activity): string {
     case "done":
       return "Terminó";
     default:
-      return a === "sleeping" ? "Inactivo" : a === "error" ? "Con error" : "En espera";
+      return a === "sleeping" ? "Inactivo" : a === "error" ? FAILED_TEXT : "En espera";
   }
 }
 
