@@ -1,6 +1,7 @@
 // The signs of the islands and the tags of their persons as DOM elements over the canvas: their texts, how big each level is,
 // and drawing them where voxel-labels.ts says. Every text comes from outside and goes in by `textContent`.
-import type { Mark } from "../view-models";
+import { FAILED_TEXT, NO_STATUS, type Mark, type PersonModel } from "../view-models";
+import { agentState } from "./voxel-agents";
 import {
   expandBox, overlaps, placeSigns, placeTags, type Line, type Placement, type Rect, type Sign, type SignsInput, type Size,
   type TagPlacement, type TagsInput,
@@ -10,7 +11,15 @@ const statusSymbol: Record<Mark, string> = { work: "●", wait: "○", done: "�
 
 /** Most figures in a sign (ADR 0041); past them, «y N más». */
 export const FIGURES_MAX = 24;
-export type FigureState = "work" | "ask" | "idle" | "done";
+/** `error` is drawn as `idle`; only its word is another. */
+export type FigureState = "work" | "ask" | "error" | "idle" | "done";
+
+/** What the figure of a person is. */
+export function figureOf(person: Pick<PersonModel, "mark" | "statusText" | "asks">): FigureState {
+  if (agentState(person).bang) return "ask";
+  if (person.mark !== "wait") return person.mark;
+  return person.statusText === FAILED_TEXT ? "error" : "idle";
+}
 
 /** `people`: what each person of the island does, one figure for each. `without`: how many of them have no place on it. */
 export interface SignText { title: string; meta: string; mark: Mark; statusText: string; main: boolean; people: readonly FigureState[]; without: number }
@@ -22,6 +31,7 @@ interface Entry {
   mark: HTMLElement;
   people: HTMLElement;
   figures: string;
+  label: string;
   line: HTMLElement | null;
   sizes: { full: Size; short: Size } | null;
 }
@@ -36,7 +46,7 @@ const span = (className: string): HTMLElement => {
 };
 
 const FIGURE_WORDS: Record<FigureState, [string, string]> = {
-  work: ["trabaja", "trabajan"], ask: ["espera respuesta", "esperan respuesta"], idle: ["en espera", "en espera"], done: ["terminó", "terminaron"],
+  work: ["trabaja", "trabajan"], ask: ["espera respuesta", "esperan respuesta"], error: ["con error", "con error"], idle: ["inactivo", "inactivos"], done: ["terminó", "terminaron"],
 };
 
 /** What the figures say, in words: «5 agentes: 2 trabajan, 3 terminaron». Nothing with one, which the sign already says. */
@@ -44,6 +54,12 @@ function figureText(people: readonly FigureState[]): string {
   if (people.length < 2) return "";
   const parts = (Object.keys(FIGURE_WORDS) as FigureState[]).map((state) => [people.filter((p) => p === state).length, state] as const).filter(([n]) => n > 0);
   return `${people.length} agentes: ${parts.map(([n, state]) => `${n} ${FIGURE_WORDS[state][n === 1 ? 0 : 1]}`).join(", ")}`;
+}
+
+/** All that a sign says, for a screen reader. Without a known status the figures say nothing of what anyone does. */
+function labelText(text: SignText): string {
+  const doing = text.statusText === NO_STATUS ? "" : figureText(text.people);
+  return [text.title, text.statusText, doing, text.without > 0 ? `${text.without} sin lugar en la isla` : "", text.meta].filter(Boolean).join(", ");
 }
 
 /** The figures that fit, in the order of the persons: who asks for something first, then who works, then the rest. */
@@ -56,7 +72,7 @@ function drawFigures(host: HTMLElement, people: readonly FigureState[], without:
   const shown = shownFigures(people);
   const figures = shown.map((state) => {
     const el = document.createElement("i");
-    el.dataset.state = state;
+    el.dataset.state = state === "error" ? "idle" : state;
     return el;
   });
   const rest = people.length - shown.length;
@@ -110,12 +126,12 @@ export function createSigns(overlay: HTMLElement) {
         name.append(title, " ", people);
         root.append(mark, name, meta);
         overlay.append(root);
-        entry = { root, title, meta, mark, people, figures: "-", line: null, sizes: null };
+        entry = { root, title, meta, mark, people, figures: "-", label: "", line: null, sizes: null };
         entries.set(id, entry);
       }
       const { root, title, meta, mark } = entry;
-      const figures = [text.without, ...text.people].join(" ");
-      if (title.textContent === text.title && meta.textContent === text.meta && root.dataset.mark === text.mark && entry.figures === figures) return false;
+      const figures = [text.without, ...text.people].join(" "), label = labelText(text);
+      if (title.textContent === text.title && meta.textContent === text.meta && root.dataset.mark === text.mark && entry.figures === figures && entry.label === label) return false;
       if (entry.figures !== figures) {
         const before = entry.figures.split(" ");
         if (before.length !== text.people.length + 1 || before[0] !== String(text.without)) entry.sizes = null;
@@ -127,7 +143,8 @@ export function createSigns(overlay: HTMLElement) {
       meta.textContent = text.meta;
       mark.textContent = statusSymbol[text.mark];
       root.dataset.mark = text.mark;
-      root.setAttribute("aria-label", [text.title, text.statusText, figureText(text.people), text.without > 0 ? `${text.without} sin lugar en la isla` : "", text.meta].filter(Boolean).join(", "));
+      entry.label = label;
+      root.setAttribute("aria-label", label);
       return true;
     },
     /** Drops the signs of the islands that left. */

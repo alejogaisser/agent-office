@@ -59,6 +59,12 @@ export function elapsed(ms: number): string {
   return `${hours} h ${String(minutes % 60).padStart(2, "0")} min`;
 }
 
+/** What an agent says when its tool does not tell what it does. */
+export const NO_STATUS = "Sin dato de estado";
+
+/** What an agent says while its last error is the news. */
+export const FAILED_TEXT = "Con error";
+
 /** What an agent with a held permission says instead of «En ejecución»: the core does not know that it is stopped. */
 export const ASKING_TEXT = "Pide permiso";
 
@@ -75,7 +81,7 @@ function agentStatus(a: Activity): string {
     case "done":
       return "Terminó";
     default:
-      return a === "sleeping" ? "Inactivo" : a === "error" ? "Con error" : "En espera";
+      return a === "sleeping" ? "Inactivo" : a === "error" ? FAILED_TEXT : "En espera";
   }
 }
 
@@ -390,7 +396,7 @@ function signModel(group: AgentView[]): string | null {
 
 /** Mark and status of an island; a tool that does not inform its state is never shown working, nor done. */
 function stateOf(s: SessionView, mark: Mark, activity: Activity): Pick<IslandModel, "mark" | "statusText"> {
-  if (!informs(s, "status")) return { mark: "wait", statusText: "Sin dato de estado" };
+  if (!informs(s, "status")) return { mark: "wait", statusText: NO_STATUS };
   return { mark, statusText: agentStatus(activity) };
 }
 
@@ -860,11 +866,16 @@ function countText(s: SessionView, group: AgentView[], calls: number, asks: Read
   const ask = group.filter((a) => asks.has(a.id)).length;
   if (!informs(s, "status") && ask === 0) return `${calls} agentes: sin dato de estado`;
   const [work, wait] = CARD_ORDER.map((m) => group.filter((a) => !asks.has(a.id) && markOf(a.activity) === m).length) as [number, number];
+  // only «waiting» waits for something; an idle one does not, and its row says so (`agentStatus`)
+  const [idle, failed] = (["sleeping", "error"] as const).map((x) => group.filter((a) => !asks.has(a.id) && a.activity === x).length) as [number, number];
+  const waiting = wait - idle - failed;
   const done = calls - ask - work - wait;
   const parts = [
     ask > 0 && `${ask} ${ask === 1 ? "pide" : "piden"} permiso`,
     work > 0 && `${work} ${work === 1 ? "trabaja" : "trabajan"}`,
-    wait > 0 && `${wait} en espera`,
+    waiting > 0 && `${waiting} en espera`,
+    failed > 0 && `${failed} con error`,
+    idle > 0 && `${idle} ${idle === 1 ? "inactivo" : "inactivos"}`,
     done > 0 && `${done} ${done === 1 ? "terminó" : "terminaron"}`,
   ];
   return `${calls} agentes: ${parts.filter(Boolean).join(", ")}`;

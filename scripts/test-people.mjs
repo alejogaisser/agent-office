@@ -497,6 +497,21 @@ const cases = {
         expect(sign.figures.length === Math.min(24, n), `${sign.figures.length} figuritas para ${n}`);
         expect(sign.more === (n > 24 ? `y ${n - 24} más` : ""), `«${sign.more}» con ${n}`);
         expect(n === 1 || sign.aria.includes(`${n} agentes: `), `el lector de pantalla oye «${sign.aria}»`);
+        // each state on the same figure: all of them end at the same height, and who waits is as big as who works
+        const sizes = await page.evaluate((id) => {
+          const el = document.querySelector(`.voxel-label[data-agent-id="${id}"] .voxel-label-people i`), was = el.dataset.state;
+          const px = (v) => parseFloat(v) || 0;
+          const of = (state) => {
+            el.dataset.state = state;
+            const c = getComputedStyle(el, "::after"), out = c.boxSizing === "border-box" ? [0, 0] : [px(c.borderTopWidth) + px(c.borderBottomWidth), px(c.borderLeftWidth) + px(c.borderRightWidth)];
+            return { height: px(c.top) + px(c.height) + out[0], width: px(c.width) + out[1], box: el.getBoundingClientRect().height };
+          };
+          const all = Object.fromEntries(["work", "idle", "ask", "done"].map((state) => [state, of(state)]));
+          el.dataset.state = was;
+          return all;
+        }, ENGINEER);
+        expect(sizes.idle.height === sizes.work.height && sizes.idle.width === sizes.work.width, `en espera ${JSON.stringify(sizes.idle)}, trabajando ${JSON.stringify(sizes.work)}`);
+        expect(Object.values(sizes).every((x) => x.height <= x.box), `una figurita se sale de su lugar: ${JSON.stringify(sizes)}`);
         const main = await signOf(page, "main");
         expect(main.figures.length === 0, "Main lleva figuritas");
         expect(!errors.length, errors.join("; "));

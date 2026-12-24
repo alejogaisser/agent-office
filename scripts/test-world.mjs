@@ -1031,12 +1031,21 @@ try {
     const s = session([at("d1", "done", 50), at("w1", "running", 40), at("q1", "waiting", 30), at("d2", "done", 10), at("w2", "thinking", 20), at("q2", "sleeping", 45)]);
     const c = testerCard(s);
     eq(c.agents.map((a) => a.id).join(), "w2,w1,q1,q2,d2,d1", "at work, waiting, finished; each newest first");
-    eq(c.statusText, "6 agentes: 2 trabajan, 2 en espera, 2 terminaron");
+    eq(c.statusText, "6 agentes: 2 trabajan, 1 en espera, 1 inactivo, 2 terminaron");
     eq(testerCard(session([at("w", "running", 5), at("d", "done", 9)])).statusText, "2 agentes: 1 trabaja, 1 terminó");
     // the ones that left the list had finished
-    eq(testerCard({ ...s, roleTotals: [rt("software-test-engineer", 9, 0, 0)] }).statusText, "9 agentes: 2 trabajan, 2 en espera, 5 terminaron");
+    eq(testerCard({ ...s, roleTotals: [rt("software-test-engineer", 9, 0, 0)] }).statusText, "9 agentes: 2 trabajan, 1 en espera, 1 inactivo, 5 terminaron");
+    // the summary says of each one what its row says: an idle one waits for nothing
+    const count = (...activities) => testerCard(session(activities.map((a, i) => at(`s${i}`, a, i + 1)))).statusText;
+    eq(count("sleeping", "done"), "2 agentes: 1 inactivo, 1 terminó");
+    eq(count("sleeping", "sleeping"), "2 agentes: 2 inactivos");
+    eq(count("waiting", "waiting"), "2 agentes: 2 en espera");
+    eq(count("error", "sleeping", "running"), "3 agentes: 1 trabaja, 1 con error, 1 inactivo");
     eq(testerCard({ ...s, tool: { id: "x", label: "X", informs: [] } }).statusText, "6 agentes: sin dato de estado");
   });
+
+  // the sign and the card count the same: the sign says it to a screen reader, and only its word for who waits is another
+  await checkSigns();
 
   // AC7: 10 minutes, 3 hours without work, and 5 minutes of the second round
   check("e2-round-time", () => {
@@ -1161,7 +1170,7 @@ try {
     }
     eq(sees("trabaja-sin-modelo"), "Trabaja Sin Modelo | work | En ejecución | 3k tokens | En ejecución");
     // one that was cut beside one that finished: it is counted as waiting, as in Claude
-    eq(card(GENERAL).statusText, "2 agentes: 1 en espera, 1 terminó");
+    eq(card(GENERAL).statusText, "2 agentes: 1 inactivo, 1 terminó");
     // Main alone: at work, just ended, and a while later
     const alone = [0, 1, 2].map((step) => oc("alone", step));
     eq(alone.map((x) => x.w.main.statusText).join(), "En ejecución,En espera,Inactivo");
@@ -1256,6 +1265,57 @@ try {
     // the majority is of all of them, not of the newest ones
     eq(launched([...Array(8).fill("main"), ...Array(9).fill("c1")]).agentsNote, "Claude · Los lanzó Engineer, salvo donde se aclara");
   });
+
+  async function checkSigns() {
+    const outSigns = join(dir, "voxel-signs.mjs");
+    await esbuild.build({ entryPoints: [join(root, "ui/src/scene/voxel-signs.ts")], bundle: true, format: "esm", platform: "node", outfile: outSigns, logLevel: "silent", nodePaths: [join(root, "ui", "node_modules")], define: { "import.meta.env.DEV": "false" } });
+    const { createSigns, figureOf } = await import(pathToFileURL(outSigns).href);
+    /** As little of an element as a sign needs to be written. */
+    const element = () => {
+      const attributes = new Map();
+      return { dataset: {}, style: {}, textContent: "", children: [], append(...x) { this.children.push(...x); }, replaceChildren(...x) { this.children = x; }, setAttribute: (k, v) => attributes.set(k, v), getAttribute: (k) => attributes.get(k) ?? null };
+    };
+    /** A board with the sign of the testers; `write` gives it a session, as `showLabel` of the scene does. */
+    const board = () => {
+      const overlay = element(), signs = createSigns(overlay);
+      return (s, meta) => {
+        const i = sub(worldModel(s, NOW), "tester");
+        const changed = signs.show("x", { title: i.name, meta: meta ?? `${i.timeText} · ${i.tokensText}`, mark: i.mark, statusText: i.statusText, main: false, people: i.people.map(figureOf), without: 0 });
+        const root = overlay.children[0];
+        return { changed, aria: root.getAttribute("aria-label"), drawn: root.children[1].children[2].children.map((x) => x.dataset.state) };
+      };
+    };
+    const team = (activities, o) => session(activities.map((activity, i) => tester(`t${i}`, { activity, startedAt: NOW - (i + 1) * MIN, activitySince: NOW })), o);
+    const words = (text) => text.replace(/esperan? respuesta/, "en espera").match(/\d+ agentes: [^·]*?(?=, (?:recién|\d+ m\b|al menos)|$)/)?.[0].split(": ")[1].split(", ").sort().join() ?? null;
+    globalThis.document = { createElement: element };
+    try {
+      check("e2-sign-as-card", () => {
+        const all = ["sleeping", "error", "waiting", "running", "done"];
+        const cases = [["error", "done"], ["sleeping", "done"], ["waiting", "done"], ["error", "error"], ["sleeping", "sleeping"], ["waiting", "waiting"], ["error", "sleeping", "waiting"], all, [...all, ...all]];
+        for (const activities of cases) {
+          const s = team(activities), { aria } = board()(s), said = testerCard(s).statusText;
+          ok(words(aria) !== null && words(aria) === words(said), `${activities}: the sign «${aria}», the card «${said}»`);
+        }
+        ok(board()(team(["error", "done"])).aria.includes("2 agentes: 1 con error, 1 terminó"), "one with an error");
+        // drawn as an idle one
+        eq(board()(team(["error", "sleeping", "done"])).drawn.sort().join(), "done,idle,idle");
+        // nobody knows what they do: neither says that they are idle
+        const unknown = team(["sleeping", "error", "waiting"], { tool: { id: "x", label: "X", informs: [] } }), { aria } = board()(unknown);
+        eq(testerCard(unknown).statusText, "3 agentes: sin dato de estado");
+        ok(aria.includes("Sin dato de estado") && !/agentes:|inactiv|error|espera/.test(aria), aria);
+      });
+      check("e2-sign-status-alone", () => {
+        // the same time, tokens and drawing, and another status: it is written at once and not at the next minute
+        const write = board();
+        ok(write(team(["error"]), "1 m").aria.includes("Con error"), "the first");
+        const next = write(team(["sleeping"]), "1 m");
+        ok(next.changed && next.aria.includes("Inactivo") && !next.aria.includes("Con error"), next.aria);
+        eq(write(team(["sleeping"]), "1 m").changed, false, "nothing changed");
+        const none = write(team(["sleeping"], { tool: { id: "x", label: "X", informs: [] } }), "1 m");
+        ok(none.changed && none.aria.includes("Sin dato de estado"), none.aria);
+      });
+    } finally { delete globalThis.document; }
+  }
 
   const outRecipes = join(dir, "voxel-recipes.mjs");
   await esbuild.build({ entryPoints: [join(root, "ui/src/scene/voxel-recipes.ts")], bundle: true, format: "esm", platform: "node", outfile: outRecipes, logLevel: "silent" });

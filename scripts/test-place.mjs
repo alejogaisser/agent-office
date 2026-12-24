@@ -1994,7 +1994,7 @@ const SEEN = [
   ["Main ended a while ago", "alone", 2, "main", "wait", "Inactivo", ["6 m", "1 h 6 m"], "3k tokens", LOCAL],
   ["finished", "states", 0, "role:termino", "done", "Terminó", ENDED, "3k tokens\nqwen3:8b", LOCAL, ["Lo lanzó Main"]],
   ["cut", "states", 0, "role:cortado", "wait", "Inactivo", ENDED, "3k tokens\nqwen3:8b", LOCAL, ["Lo lanzó Main"]],
-  ["cut beside one that finished", "states", 0, GEN, "wait", ["Inactivo", "2 agentes: 1 en espera, 1 terminó"], ENDED, "5k tokens\nqwen3:8b", LOCAL, ["Los lanzó Main"]],
+  ["cut beside one that finished", "states", 0, GEN, "wait", ["Inactivo", "2 agentes: 1 inactivo, 1 terminó"], ENDED, "5k tokens\nqwen3:8b", LOCAL, ["Los lanzó Main"]],
   ["read in part", "states", 0, "role:termino-en-parte", "done", "Terminó", [/^empezó /, /^empezó /], "al menos 3k tokens\nqwen3:8b", LOCAL, ["empezó "]],
   ["unknown parent", "withoutParent", 0, GEN, "work", "En ejecución", RUNS, "4k tokens\nqwen3:8b", LOCAL, ["No sé quién lo lanzó"]],
   ["Main that is not there", "withoutParent", 0, "main", "wait", "Inactivo", RUNS, "sin dato de tokens", "Sin dato todavía"],
