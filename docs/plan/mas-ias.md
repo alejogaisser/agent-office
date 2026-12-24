@@ -62,14 +62,14 @@ Estado: **aprobado por Alejo** (23/12/2026), con Antigravity en segundo lugar. L
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Carpeta y tarea | Sí | Sí | Sí | Esquema | Sí | Sí | No |
 | Modelo | Sí | Sí | Sí, y quién lo sirve | Esquema | Esquema | Sí, en las creadas desde el 17/12 | No |
-| Terminó | Sí | Sí | Sí | Esquema | Esquema, con una duda (abajo) | Sin comprobar en vivo | No |
-| Trabajando | Sí | Sí | Sí | Esquema, lo anota mejor que la 1 | Esquema | Sin comprobar | No |
-| Subagentes | Sí | Sí | Sí | Esquema | Esquema | Hay campos, todos vacíos | No |
-| Quién lanzó a cada subagente | Sí | Sí | Sí | Esquema | Esquema | Hay campo, vacío | No |
+| Terminó | Sí | Sí | Sí | Esquema | Esquema, con una duda (abajo) | Sí; un comando largo figura hecho enseguida | No |
+| Trabajando | Sí | Sí | Sí | Esquema, lo anota mejor que la 1 | Esquema | Sí | No |
+| Subagentes | Sí | Sí | Sí | Esquema | Esquema | Sí | No |
+| Quién lanzó a cada subagente | Sí | Sí | Sí | Esquema | Esquema | Sí | No |
 | Quién la lanzó por Orca | Lanza: sí | Lanzado por Claude: sí | No hay prueba | No hay prueba | No hay prueba | No | No |
 | Tokens | Sí | Sí | Sí | Esquema | Solo al cerrar (esquema) | Sí, en las de diciembre | No |
 | Etapas | Sí | No | Esquema, queda para después | Sin mirar | No, no las guarda | No | No |
-| Permisos en espera | Sí, y se contestan | No | No, no los guarda | Sin mirar | Esquema, puede no guardarlos | Sin comprobar | No |
+| Permisos en espera | Sí, y se contestan | No | No, no los guarda | Sin mirar | Esquema, puede no guardarlos | No se vio ninguno; las preguntas, sí | No |
 
 **Modelos por Ollama** (DeepSeek, Qwen, Gemma): no son otra columna. Se ven con lo que informe la herramienta que los usa. Ollama solo no tiene carpeta ni agentes. Que diga «ollama» no prueba que sea local: tu única charla de OpenCode usó `gemma4:31b-cloud`, que corre en la nube.
 
@@ -293,7 +293,7 @@ Todo sale del código público de la 2.6.7, sin datos. Usa **el mismo archivo** 
 - `conversation_summaries.db` para carpeta, estado y padre; `brain/<uuid>/…/transcript/*.jsonl` para horas, modelo y tokens. De `conversations/<uuid>.db`, solo tres columnas de números, y recién con el estado ([ADR 0054](../decisions/0054-antigravity-tres-fuentes.md)).
 - Trabaja solo si el resumen no está en `IDLE` y hubo una señal en los últimos 10 min. Falta ver qué dice mientras trabaja: hoy las 5 están en `IDLE`.
 - El modelo aparece solo en la conversación más nueva. En las otras, «sin dato».
-- `informs`: `model`, y `status` solo si una prueba en vivo lo confirma. También `tokens`: donde los hay, los tiene cada respuesta. Detalle en el [plan de Antigravity](mas-ias-antigravity.md).
+- `informs`: `status`, `subagents`, `tokens`, `model` y `waits` (solo preguntas), confirmados en la prueba en vivo del 24/12. Donde hay tokens, los tiene cada respuesta. Detalle en el [plan de Antigravity](mas-ias-antigravity.md).
 
 ## Una IA sin lector
 **No aparece, y no se inventa una isla para ella.** Si corre dentro de una herramienta con lector, se ve como modelo.
