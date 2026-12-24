@@ -1,7 +1,7 @@
 <!-- software-team plan -->
 # Tramo 3: ver las conversaciones de Antigravity
 
-Estado: **aprobado por Alejo** (24/12/2026). El lector está hecho sin estado; falta la prueba en vivo, y no se publica hasta completar la tabla «Resultado». Plan general: [mas-ias.md](mas-ias.md). Decisión: [ADR 0054](../decisions/0054-antigravity-tres-fuentes.md).
+Estado: **aprobado por Alejo** (24/12/2026). La prueba en vivo se hizo el 24/12 y la tabla «Resultado» está completa. El estado se programa solo con lo confirmado. Plan general: [mas-ias.md](mas-ias.md). Decisión: [ADR 0054](../decisions/0054-antigravity-tres-fuentes.md).
 
 ## Resumen para Alejo
 **Recomiendo hacerlo, empezando por una prueba tuya de unos 10 minutos antes de escribir código.** Los datos alcanzan para ver cada conversación en su proyecto, con modelo y tokens. Lo que no pude comprobar es qué escribe Antigravity *mientras* trabaja o espera un permiso, porque hoy tus 5 conversaciones están en reposo.
@@ -13,9 +13,10 @@ Estado: **aprobado por Alejo** (24/12/2026). El lector está hecho sin estado; f
 | Modelo | Sí en las nuevas. En las viejas, «sin dato» | Comprobado: se guarda desde la actualización del 17/12. Hay 1 conversación posterior |
 | Tokens | Sí en las de diciembre. En las viejas, «sin dato» | Comprobado en 2 conversaciones |
 | Terminó, o se cortó por un error | Sí | Comprobado en reposo: 4 terminadas y 1 con error |
-| Está trabajando, y con qué herramienta | Probablemente | **Supuesto.** Los estados existen; falta ver si se escriben en el momento |
-| Espera un permiso o una respuesta | Quizás. OpenCode no lo permite | **Supuesto.** El estado «esperando» existe; nunca lo vi guardado |
-| Subagentes | Quizás | **Supuesto.** Hay un campo para eso, vacío en las 5 |
+| Está trabajando, y con qué herramienta | Sí | Confirmado en la prueba: se escribe en 1 o 2 segundos |
+| Espera una respuesta | Sí | Confirmado en la prueba |
+| Espera un permiso | No se afirma | Antigravity no pidió ninguno en la prueba |
+| Subagentes | Sí, con su modelo y sus tokens | Confirmado en la prueba |
 | Título y texto de la charla | No, a propósito | Es contenido privado |
 | Límite de contexto, cuota, etapas | No | No se buscó una fuente segura |
 | Antigravity de terminal o el IDE | No por ahora | No hay carpetas de ellos en esta PC |
@@ -48,7 +49,9 @@ Todo se miró en solo lectura, sin sacar contenido. Datos de 5 conversaciones y 
 - **Un error se reconoce por el tipo del paso, no por su estado.** La conversación que terminó mal cierra con `step_type` 17 (`ERROR_MESSAGE`) y `status` 3 (hecho).
 - `steps.status`: 1 pendiente, 2 `RUNNING`, 3 hecho, 4 inválido, 5 borrado, 6 cancelado, 7 error, 8 generando, 9 `WAITING`, 11 en cola, 12 interrumpido. Sale de las definiciones del propio programa. En los datos hay 2, 3, 4, 6 y 7. El 4 y el 7 aparecen a mitad de conversaciones que terminaron bien: un error en el medio no la corta, cuenta el último paso real.
 - `status` del resumen: `CASCADE_RUN_STATUS_` más `IDLE`, `RUNNING`, `CANCELING` o `BUSY`. En los datos, solo `IDLE`.
-- Tipos que importan: 14 `USER_INPUT`, 15 `PLANNER_RESPONSE`, 17 `ERROR_MESSAGE`, 127 `INVOKE_SUBAGENT`, 138 `ASK_QUESTION`. Hay más de 100 y se suman nuevos.
+- Tipos que importan: 14 `USER_INPUT`, 15 `PLANNER_RESPONSE`, 17 `ERROR_MESSAGE`, 127 `INVOKE_SUBAGENT`, 138 `ASK_QUESTION`. Hay más de 100 y se suman nuevos. **En la versión actual toda herramienta es 132**, también la pregunta y el subagente: el tipo no dice cuál es.
+- **`step_index` del transcript es el `idx` de `steps`.** Una respuesta en el lugar N con varias herramientas ocupa N+1, N+2…, en el orden de `tool_calls`. Calzan 136 de 136 respuestas en las 7 conversaciones. Así se sabe qué herramienta es cada paso.
+- La línea de una respuesta se escribe al terminar, y su `created_at` es la hora en que empezó. Una herramienta cancelada puede no tener línea.
 - Donde hay tokens, los tiene cada `PLANNER_RESPONSE` (72 de 72 y 8 de 8) y ningún otro tipo. `input_tokens` no incluye el caché: es menor que `cache_read_tokens` en 73 de 80.
 - **Un `-wal` presente no prueba que la app esté abierta:** quedan vacíos con la app cerrada.
 
@@ -70,17 +73,18 @@ Todo se miró en solo lectura, sin sacar contenido. Datos de 5 conversaciones y 
 
 | Situación | Se muestra |
 | --- | --- |
-| `killed`, o el resumen en `CANCELING` | Cortada: `Sleeping` |
+| `killed`, o el resumen en `CANCELING` | Cortada: `Sleeping`. No se vio en la prueba |
 | `IDLE` y el último paso real es una respuesta (15) hecha | Terminó. Main `Waiting`, y `Sleeping` a los 5 min |
-| `IDLE` y el último paso real es otra cosa: error, cancelado, interrumpido, sin respuesta | Cortada: `Sleeping` |
-| No `IDLE`, con un paso del último turno en 9 `WAITING`, hasta 4 h | Espera respuesta si es 138; permiso si es otro. **Solo si la prueba lo confirma** |
-| `RUNNING` o `BUSY`, con una señal en los últimos 10 min | Trabajando |
+| `IDLE`, el último paso real es un mensaje (14) o uno abierto (1, 2, 8, 9, 11), y hay una señal en los últimos 10 s | Trabajando: el mensaje se escribe cerca de 1 s antes que `RUNNING` |
+| `IDLE` con cualquier otro final: error, cancelado, interrumpido, sin respuesta | Cortada: `Sleeping` |
+| No `IDLE`, con un paso del último turno en 9 `WAITING` que corresponde a `ask_question`, hasta 4 h | Espera respuesta |
+| `RUNNING` o `BUSY`, con una señal en los últimos 10 min | Trabajando. También con cualquier otro 9: no se dice que sea un permiso |
 | Cualquier otro caso | Cortada: `Sleeping` |
 
 - «Paso real» deja afuera los internos: 23, 90, 98 y 101.
 - «Señal» es la hora más nueva escrita en el transcript o en el resumen. No se usa la fecha de los archivos.
 - Una conversación cortada cierra su turno con `turns.cut()`, para no retener la tarea.
-- El tope de 4 h es `finished_max_ms()`, el mismo de «terminó». Una espera no puede depender de los 10 min: un permiso olvidado no da señales. El costo es que, si la app se cierra mientras espera, el aviso puede quedar hasta 4 h.
+- El tope de 4 h es `finished_max_ms()`, el mismo de «terminó». Una espera no puede depender de los 10 min: una pregunta olvidada no da señales. El costo es que, si la app se cierra mientras espera, el aviso puede quedar hasta 4 h.
 - `not_fully_idle` no alcanza para decir que trabaja.
 - `status` nunca se quita dejando `waits`: la pantalla inventaría el encabezado.
 
@@ -107,7 +111,7 @@ Todo se miró en solo lectura, sin sacar contenido. Datos de 5 conversaciones y 
 - Se controla `until` entre archivos. Si no alcanza, `Slow`.
 - Una sesión sin mensaje del usuario no se muestra, salvo que el transcript esté recortado.
 
-**Subagentes.** Si la prueba confirma `parent_conversation_id`, se agrupan bajo su conversación como en OpenCode. Si no, una conversación con padre y `nesting_depth` mayor que 0 no se muestra, y `subagents` no figura en `informs`.
+**Subagentes.** `parent_conversation_id` se confirmó: se agrupan bajo su conversación como en OpenCode, con `parent_id`, modelo y tokens propios. El transcript de un subagente no tiene `USER_INPUT`: esa regla vale solo para la conversación principal. Uno cortado lleva `cut_at`.
 
 ### Constraints
 - Solo lectura. Sin abrir Antigravity, sin escribir su configuración, sin red.
@@ -144,7 +148,7 @@ Los datos inventados se arman en una carpeta temporal con las mismas tablas y ca
 | AC27 | Un `RUNNING` viejo no es trabajo | Tres casos: en el transcript, en `steps` con `IDLE`, y en el resumen sin señales por más de 10 min | `Sleeping` y turno cortado en los tres |
 | AC28 | Un error no se ve como terminado | `IDLE`, último paso 17 con estado 3, ausente del transcript. Otro caso con estado 6 | `Sleeping`, sin espera «terminó» |
 | AC29 | Terminada sigue la regla de Main | Respuesta hecha hace 1 min y hace 6 min | `Waiting` y `Sleeping`. La hora de fin no cambia |
-| AC30 | La espera se distingue | Paso 9 de tipo 138, de otro tipo, hace 30 min y hace 5 h | Pregunta, permiso, sigue esperando, `Sleeping`. Si la prueba no lo confirma: `waits` ausente y nunca una espera |
+| AC30 | La espera se distingue | Paso 9 de `ask_question` y de `run_command`; solo y entre varias herramientas de una respuesta; hace 30 min y hace 5 h; sin su línea en el transcript | Pregunta solo en `ask_question`; sigue a los 30 min; `Sleeping` a las 5 h. En lo demás, nunca una espera |
 | AC31 | Los tokens no mienten | Todos con datos, ninguno, y una parte | Suma exacta, «sin dato» y «al menos» |
 | AC32 | El modelo es el de la última respuesta | Cambio de modelo a mitad, conversación sin modelo, y uno con forma inválida | El último, «sin dato», «sin dato» |
 | AC33 | La misma base da lo mismo | Un lector que siguió los archivos mientras crecían, contra uno nuevo sobre el final | `Found` iguales. Sin cambios, `Ok(None)` |
@@ -153,6 +157,8 @@ Los datos inventados se arman en una carpeta temporal con las mismas tablas y ca
 | AC36 | No se abre nada fuera de su carpeta | Identificadores con `..`, ruta absoluta o `:`; `brain/<uuid>` como enlace; carpeta con servidor o `%2e%2e` | Se descartan. No se abre ningún archivo de afuera |
 | AC37 | Respeta el tiempo | 64 conversaciones de 4 MB, y los datos reales | Vuelve antes de `until`. Reales: menos de 100 ms |
 | AC38 | Las demás no cambian | Antigravity ausente, desconocido y dañado, junto a Claude, Codex y OpenCode. `git diff --stat` | Las otras, idénticas. Solo los archivos de la lista |
+| AC40 | Un mensaje nuevo no parece un corte | `IDLE` con último paso 14, y con uno en 2, hace 3 s y hace 1 min | Trabajando; `Sleeping` |
+| AC41 | Los subagentes van bajo su conversación | Trabajando, terminado, cancelado, sin su base de pasos, y con el padre ausente | Ave con `parent_id`, modelo y tokens propios; `cut_at` solo en el cancelado; nada se afirma sin su base; sin `panic` |
 | AC39 | Funciona con Antigravity real | Repetir la prueba en vivo con Agent Office abierto. Capturas | Aparece en su proyecto y tarea. Cada estado confirmado se ve en menos de 10 s. Carpeta sin archivos nuevos por la lectura |
 
 ## La prueba en vivo
@@ -170,15 +176,19 @@ Los datos inventados se arman en una carpeta temporal con las mismas tablas y ca
 
 **Resultado** (lo completa la coordinación)
 
-| Pregunta | Si es sí | Si es no | Resultado |
-| --- | --- | --- | --- |
-| ¿El resumen cambia de `IDLE` mientras trabaja? | Regla de arriba | Manda `steps`: trabaja si hay un paso en 1, 2, 8 u 11 y una señal reciente | |
-| ¿`steps` cambia mientras trabaja? | Muestra la herramienta | Solo «trabajando», según el resumen | |
-| ¿Ninguno de los dos cambia? | Sin `status` ni `waits`: «sin dato de estado» | | |
-| ¿Aparece el 9 al esperar permiso y al preguntar? | Se informa `waits` | No se informa; se ve trabajando hasta 10 min | |
-| ¿Qué queda al cerrar la app esperando? | Si se corrige, el tope de 4 h alcanza | Si queda en 9, Alejo decide si acepta un aviso viejo | |
-| ¿Se llena el padre en un subagente? | Se informa `subagents` | No se muestran | |
-| ¿Con cuánto atraso se escribe el transcript? | Hasta 10 s, está bien | Más: revisar el plan antes de seguir | |
+Hecha por Alejo el 24/12/2026, de 12:35 a 12:47, con una observación de 858 vueltas. «C6» es la conversación de la prueba y «C7» su subagente.
+
+| Pregunta | Resultado |
+| --- | --- |
+| ¿El resumen cambia de `IDLE` mientras trabaja? | **Sí.** Pasa a `RUNNING` hasta 1 s después del mensaje y vuelve a `IDLE` hasta 1 s después de la respuesta |
+| ¿`steps` cambia mientras trabaja? | **Sí.** Respuesta en 8 y herramienta en 2; después, 3 |
+| ¿Aparece el 9 al preguntar? | **Sí.** Paso 13, los 84 s que Alejo tardó en contestar. Tipo 132, no 138 |
+| ¿Aparece el 9 al esperar permiso? | **No se sabe.** Los tres comandos corrieron sin pasar por 9. Alejo dijo que el paso 5 no pidió permiso; de los pasos 4 y 9 no lo aclaró |
+| ¿Qué queda al cerrar la app? | Con una herramienta en 2: el resumen siguió en `RUNNING` con la app cerrada. Al reabrir, `IDLE`, la herramienta pasó a 6 y la conversación siguió sola. **Cerrarla durante una pregunta no se probó** |
+| ¿Qué queda al cancelar? | Paso 16 (tipo 15) en 6 y el resumen en `IDLE` |
+| ¿Se llena el padre en un subagente? | **Sí.** Padre C6, nivel 1, modelo propio y transcript sin `USER_INPUT` |
+| ¿Con cuánto atraso se escribe el transcript? | La línea aparece en la misma vuelta en que el paso termina: menos de 2 s |
+| ¿Un comando largo se ve trabajando? | **No.** El `ping` de 2 minutos figura hecho a los 3 s y la conversación en `IDLE` a los 7 s |
 
 ## Slices
 Un solo coder, en orden. No hay partes en paralelo.
@@ -201,8 +211,6 @@ Verificación de B: `cargo test -p office-core --test antigravity`, `cargo test 
 - AC24, AC27 a AC30 y AC39 quedan para después de la prueba.
 
 **Límites aceptados**
-- Una conversación lanzada por otra no se muestra: sus tokens no se suman ni se avisa que faltan.
-- La isla cuenta el tiempo desde que empezó la conversación, aunque diga «Sin dato de estado».
 - Un transcript que cambia de contenido con el mismo tamaño y la misma hora no se relee: Antigravity solo agrega líneas.
 - De cada transcript se guardan como máximo sus 8.192 líneas más nuevas; lo recortado queda parcial. El real más grande tiene 184.
 - Un transcript tomado por otro programa conserva lo último leído hasta 60 s. Después, o si nunca se pudo leer, la conversación no se muestra y suma a `unread`.
@@ -222,7 +230,10 @@ Verificación de B: `cargo test -p office-core --test antigravity`, `cargo test 
 ## Riesgos
 - **Pocos datos:** 5 conversaciones, y solo 1 de la versión actual.
 - **Cambio de formato:** probable. Queda en el registro, no en pantalla.
-- **Comando de más de 10 minutos sin señales:** se verá en reposo, como en OpenCode.
+- **Comando largo:** Antigravity lo da por hecho a los pocos segundos. Se ve «terminó» aunque el comando pueda seguir.
+- **App cerrada mientras trabaja:** se ve trabajando hasta 10 minutos, porque el resumen queda en `RUNNING` hasta reabrir.
+- **App cerrada durante una pregunta:** no se probó; el aviso puede quedar hasta 4 h.
+- **Permisos:** no se vieron. Uno real se vería como trabajando hasta 10 minutos.
 - **Cierre abrupto:** hay un [reporte público](https://discuss.ai.google.dev/t/antigravity-feature-proposal-automated-transcript-resilience/171215) de un transcript dañado tras una caída del sistema. Cubierto por AC35.
 
 ## Preguntas para Alejo
@@ -233,3 +244,4 @@ Verificación de B: `cargo test -p office-core --test antigravity`, `cargo test 
 ## Revisions
 - 2026-12-23: primera versión.
 - 2026-12-24: aprobado. La parte B se adelanta sin estado, por decisión de la coordinación con delegación de Alejo. La prueba suma un paso: volver a abrir la app sin contestar.
+- 2026-12-24: prueba en vivo hecha. La pregunta se reconoce por la herramienta y no por el tipo de paso; los permisos no se afirman; regla para el segundo entre el mensaje y `RUNNING`; subagentes confirmados. AC30 cambia; AC40 y AC41 son nuevos.
