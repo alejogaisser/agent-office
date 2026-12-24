@@ -711,3 +711,127 @@ fn a_working_subagent_is_seen_when_the_room_for_latest_rows_is_gone() {
     println!("room for latest rows gone: {status:?} {sub:?}");
     assert_eq!((status, sub.len()), (SessionStatus::Working, 1));
 }
+
+// ---- who sleeps, and what was not counted -------------------------------------------
+
+/// Main and its subagent, as said of each one, and the session.
+fn who(found: Found) -> (SessionStatus, Option<i64>, Vec<(Activity, i64)>) {
+    let mut found = Sieve::new(TOOL_ID, "OpenCode").pass(found, NOW + 60 * MIN).0;
+    let view = found.sessions.remove(0);
+    let agents = view.agents.iter().map(|agent| (agent.activity, agent.activity_since)).collect();
+    (view.status, view.wait.map(|wait| wait.since), agents)
+}
+
+fn ask_with(reader: &mut OpenCode, now: i64, seconds: u32) -> Option<Found> {
+    let cfg = Config { sleep_after_seconds: seconds, ..Config::default() };
+    reader.read(now, Instant::now() + Duration::from_secs(5), now + MIN, &cfg).unwrap()
+}
+
+fn finished_base() -> Base {
+    let base = Base::new();
+    base.session("ses_1", NOW);
+    base.message("ses_1", "m1", NOW - 1_000, &user(NOW - 1_000));
+    base.message("ses_1", "m2", NOW - 500, &done_answer(NOW - 500));
+    base
+}
+
+#[test]
+fn the_term_to_sleep_can_be_zero_or_huge() {
+    let base = finished_base();
+    let end = NOW - 499;
+    let of = |now: i64, seconds: u32| who(ask_with(&mut OpenCode::at(Some(base.path())), now, seconds).unwrap());
+    let asleep = (SessionStatus::Waiting, Some(end), vec![(Activity::Sleeping, end)]);
+    let awake = (SessionStatus::Waiting, Some(end), vec![(Activity::Waiting, end)]);
+    assert_eq!(of(end, 0), asleep);
+    // an end that is a little ahead of the clock
+    assert_eq!(of(end - 30_000, 0), awake);
+    assert_eq!(of(NOW + 60 * MIN, u32::MAX), awake);
+}
+
+#[test]
+fn a_clock_set_back_wakes_and_sleeps_again_by_the_same_hours() {
+    let base = finished_base();
+    let end = NOW - 499;
+    let mut reader = OpenCode::at(Some(base.path()));
+    let mut at = |now: i64| ask_with(&mut reader, now, 300).map(|found| who(found).2[0]);
+    assert_eq!(at(end + 6 * MIN), Some((Activity::Sleeping, end)));
+    assert_eq!(at(end + MIN), Some((Activity::Waiting, end)));
+    assert_eq!(at(end + 7 * MIN), Some((Activity::Sleeping, end)));
+}
+
+/// Asleep after its turn, or cut, and then it goes on.
+#[test]
+fn whoever_sleeps_wakes_with_a_new_message() {
+    let base = finished_base();
+    base.run("insert into session (id, parent_id, time_created, time_updated) values ('ses_2', 'ses_1', 1797978753000, 1797978753000)");
+    base.message("ses_2", "c1", NOW - 900, &done_answer(NOW - 900));
+    let mut reader = OpenCode::at(Some(base.path()));
+    let mut now = NOW + 20 * MIN;
+    let mut next = |reader: &mut OpenCode| {
+        now += 20_000;
+        (now, who(ask_with(reader, now, 300).expect("it changed")))
+    };
+    let (_, (_, _, agents)) = next(&mut reader);
+    assert_eq!((agents[0].0, agents[1].0), (Activity::Sleeping, Activity::Done));
+    // both go on
+    let at = NOW + 20 * MIN + 30_000;
+    base.message("ses_1", "m3", at, &user(at));
+    base.message("ses_1", "m4", at, &open_answer(at));
+    base.message("ses_2", "c2", at, &open_answer(at));
+    let (_, (status, wait, agents)) = next(&mut reader);
+    assert_eq!((status, wait), (SessionStatus::Working, None));
+    assert!(agents.iter().all(|agent| agent.0.is_working()), "{agents:?}");
+    // cut, and back again
+    let quiet = at + 11 * MIN;
+    let (status, _, agents) = who(ask_with(&mut reader, quiet, 300).unwrap());
+    assert_eq!((status, agents[0].0, agents[1].0), (SessionStatus::Idle, Activity::Sleeping, Activity::Sleeping));
+    base.message("ses_2", "c3", quiet, &open_answer(quiet));
+    let (status, _, agents) = who(ask_with(&mut reader, quiet + 20_000, 300).unwrap());
+    assert!(status == SessionStatus::Working && agents[1].0.is_working(), "{agents:?}");
+}
+
+/// Its turn ended and a subagent of it goes on, or was cut.
+#[test]
+fn a_main_that_finished_with_a_subagent_alive_or_cut() {
+    let base = finished_base();
+    base.run("insert into session (id, parent_id, time_created, time_updated) values ('ses_2', 'ses_1', 1797978753000, 1797978753000)");
+    base.message("ses_2", "c1", NOW + 6 * MIN, &open_answer(NOW + 6 * MIN));
+    let end = NOW - 499;
+    let mut reader = OpenCode::at(Some(base.path()));
+    let (status, wait, agents) = who(ask_with(&mut reader, NOW + 7 * MIN, 300).unwrap());
+    assert_eq!((status, wait, agents[0]), (SessionStatus::Working, None, (Activity::Sleeping, end)));
+    assert!(agents[1].0.is_working());
+    let (status, wait, agents) = who(ask_with(&mut reader, NOW + 17 * MIN, 300).unwrap());
+    assert_eq!((status, wait, agents[0].0, agents[1].0), (SessionStatus::Waiting, Some(end), Activity::Sleeping, Activity::Sleeping));
+}
+
+/// A closed answer that says zero, as a server that does not count: there is no count, and the total says so.
+#[test]
+fn a_closed_answer_that_counted_nothing_is_partial_and_so_is_the_total() {
+    let zero = |at: i64| {
+        let mut data = done_answer(at);
+        data["tokens"] = json!({"input": 0, "output": 0, "reasoning": 0, "cache": {"read": 0, "write": 0}});
+        data
+    };
+    let base = Base::new();
+    base.session("ses_1", NOW);
+    base.message("ses_1", "m1", NOW - 1_000, &user(NOW - 1_000));
+    base.message("ses_1", "m2", NOW - 500, &zero(NOW - 500));
+    let view = read(&base.path(), NOW).unwrap().sessions.remove(0);
+    assert_eq!((view.counted_tenths, view.tokens_partial, view.agents[0].tokens.partial), (0, true, true));
+    // only what came out of the cache is a count too
+    let mut data = zero(NOW - 400);
+    data["tokens"]["cache"]["read"] = 7.into();
+    base.message("ses_1", "m3", NOW - 400, &data);
+    let view = read(&base.path(), NOW).unwrap().sessions.remove(0);
+    assert_eq!((view.counted_tenths, view.tokens_partial), (7, false));
+}
+
+/// Without its reader for a minute nobody works. Who already slept goes on asleep.
+#[test]
+fn a_lost_source_does_not_wake_who_sleeps() {
+    let base = finished_base();
+    let mut view = read(&base.path(), NOW + 30 * MIN).unwrap().sessions.remove(0);
+    office_core::readers::forget_status(&mut view);
+    assert_eq!((view.agents[0].activity, view.status, view.wait), (Activity::Sleeping, SessionStatus::Idle, None));
+}
