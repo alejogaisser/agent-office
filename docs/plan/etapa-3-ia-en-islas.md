@@ -211,3 +211,13 @@ Salvo que diga otra cosa, los datos vienen de la cadena de pruebas del punto 5.
 - 2026-12-24: primera versión.
 - 2026-12-24: plan aprobado por la sesión de coordinación, por delegación de Alejo («Segui con la coordinacion de todo, aprobando y tomando las decisiones recomendadas»). Pregunta 1: por ahora no; Codex queda apagado, a una línea, hasta que Alejo vea las aves en OpenCode. Pregunta 2: sí, también en Codex; entra en el tramo 3. Por eso la ficha de Codex cambia en ese texto y en nada más (AC6). Pregunta 3: sí, con un modelo ya instalado, carpeta de prueba nueva y sin tocar la configuración ni las charlas de OpenCode.
 - 2026-12-24: el arreglo de Main ausente (`e93227e`) se juntó en esta rama; el tramo 4 no espera a Antigravity.
+- 2026-12-24: **hora del corte (`cutAt`), campo nuevo y opcional del agente.** El tiempo de un subagente cortado o con error seguía corriendo en «Inactivo». Ahora el lector de OpenCode manda la hora en que se cortó y la pantalla detiene ahí el reloj. No se manda cuando está vacío, así que Claude y Codex no cambian. Si el agente se retoma, desaparece.
+- 2026-12-24: **resultados, sobre `35ad6f5`.** AC1 a AC18 pasan. Reviewer: pass en las dos pasadas. Rust completo sobre `3f93191`: 1040 pasan, 0 fallan, 13 ignoradas; después solo cambiaron dos líneas de pruebas, repetidas en verde. AC6: Claude 0 px contra `38eab12`; Codex, solo la frase nueva y lo que ella corre. AC20 espera a Alejo.
+- 2026-12-24: **AC19 pasa con un matiz.** OpenCode 1.19.6 real con `gemma4:12b` en Ollama, contenido inventado y carpetas de datos propias. Dos aves (1,1 s o menos después de empezar cada agente), un paquete de vuelta (1,4 s), el cortado en «Inactivo» con `cutAt` y sin paquete, `ollama` como proveedor y 3.428 tokens de contexto. Con OpenCode cerrado, la app leyó 50 s y no cambió ninguno de los 27 archivos. **Matiz:** el modelo lanzó los dos subagentes uno tras otro (56 s), no a la vez; ese caso queda comprobado solo con la cadena de pruebas. Tampoco se vio un error distinto del corte.
+- 2026-12-24: **límites aceptados.**
+  - Si un agente sale de la lista y vuelve antes de 60 s de haber empezado, puede salir una segunda ave.
+  - Un huérfano no tiene ave. Si su padre se conoce después, sí tiene paquete de vuelta.
+  - Una hora imposible del origen se corrige antes de llegar a la regla, y el paquete sale con la corregida.
+  - El ave entre un subagente y el que él lanzó puede quedar tapada por una isla según la cámara. Pasa igual en Claude: vuela, pero no se ve.
+  - El tiempo de un agente retomado incluye la pausa.
+  - Si OpenCode guarda un error sin hora de fin, el agente queda «Inactivo» a los 10 min y su tiempo sigue corriendo. No se vio con datos reales.
