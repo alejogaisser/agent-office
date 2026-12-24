@@ -257,11 +257,16 @@ Lo probé con `rusqlite` 0.44 sobre bases inventadas, en Windows. Abrir «en sol
 - **Una sesión pesada no apaga a las demás, y la misma base da siempre lo mismo:** cuánto se lee de cada una se decide por tamaño y cantidad, nunca por el reloj. Lo que no entra queda parcial. Si el tiempo corta una lectura, vale la anterior entera.
 - **Modelo con un nombre que no pasa las reglas:** «sin dato», no el anterior.
 - **OpenCode cerrado a mitad de una respuesta:** sus turnos se cortan, para que no retenga la tarea.
+- **Reposo sin aviso** (pedido de Alejo tras ver la prueba real): un turno cortado, sin señales, queda «Inactivo», en Main y en subagentes. Un Main que terminó pasa a «Inactivo» a los `sleep_after_seconds` (5 min), como en Claude; conserva la espera y la hora de fin. El «!» queda para quien espera a la persona.
+- **Sin ningún token contado no es cero:** la cuenta va con `partial` y la pantalla dice «sin dato de tokens», también en el total de la esquina. OpenCode escribe los tokens al cerrar cada respuesta. Alcanza también a Codex antes de su primera cuenta; Claude no cambia.
 - **Límites aceptados del tramo 2:**
   - Un `-wal` de más de 256 MiB no se lee: sin dato hasta que OpenCode lo achique o se cierre. Lo normal son unos 4 MB.
   - Si las últimas filas de todas las sesiones pasan 64 MB, algún subagente no se ve. Con más de 16.384 filas viejas en el plazo, puede faltar el nombre de la herramienta.
   - Con OpenCode escribiendo sin pausa puede haber rachas cortas de `Busy`: el dato se atrasa unos segundos.
   - De las sesiones con hora vieja se miran 64, y de un mensaje, sus 64 partes más nuevas.
+  - Un permiso sin contestar se ve trabajando y, a los 10 min, «Inactivo»: OpenCode no guarda esa espera.
+  - Si falta en la base la sesión principal de un subagente, el Main que la reemplaza se ve «En espera» con «!» (`readers.rs`). Es código común a todos los lectores; se corrige aparte.
+  - El tiempo de un subagente cortado sigue corriendo en pantalla, porque solo se frena al terminar. La ficha de un rol cuenta a los inactivos como «en espera», igual que en Claude.
 - **AC16, con OpenCode 1.19.6 real (23/12/2026):** pasa. Exe debug con carpetas propias; charla inventada con `deepseek-r1:8b` y `gemma4:12b`.
   - Se vio trabajando, con `bash` en curso, terminada, con cambio de modelo en la misma charla y con un subagente bajo quien lo lanzó, sin reiniciar la app. Lecturas de 49 ms como máximo.
   - Las tablas reales no tienen columnas generadas. Un OpenCode cortado de golpe dejó de verse trabajando a los 601 s.
@@ -385,3 +390,4 @@ El contrato final está en `crates/office-core/src/readers.rs` y manda sobre el 
 - 2026-12-23: AC16 comprueba también en la carpeta real que leer no deja archivos. La investigación había dejado 12 `-shm` y `-wal` por abrir con `mode=ro`. Ese método no se usa más sobre bases reales, tampoco en guiones de prueba. Vale igual para Antigravity (tramo 3).
 - 2026-12-23: revisión del tramo 2. Columnas generadas, topes de texto, formas nuevas y sesiones pesadas de OpenCode.
 - 2026-12-23: contrato final del tramo 1, pendientes para el 2 y security reviewer en el tramo 6.
+- 2026-12-23: tercer ciclo de arreglos del tramo 2, autorizado por Alejo: reposo sin aviso y tokens sin dato.
