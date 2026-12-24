@@ -84,7 +84,9 @@ Todo se miró en solo lectura, sin sacar contenido. Datos de 5 conversaciones y 
 - «Paso real» deja afuera los internos: 23, 90, 98 y 101.
 - «Señal» es la hora más nueva escrita en el transcript o en el resumen. No se usa la fecha de los archivos.
 - Una conversación cortada cierra su turno con `turns.cut()`, para no retener la tarea.
-- El tope de 4 h es `finished_max_ms()`, el mismo de «terminó». Una espera no puede depender de los 10 min: una pregunta olvidada no da señales. El costo es que, si la app se cierra mientras espera, el aviso puede quedar hasta 4 h.
+- La espera tiene un tope de 4 h (`finished_max_ms()`), pero con la configuración normal se va antes: una sesión sin señales sale de la app a los 90 min, y su aviso con ella. Pasa igual con «terminó» y es código común, así que no se cambia. Si la app se cierra durante una pregunta, el aviso puede quedar esos 90 min.
+- La hora de fin es `last_modified_time` del resumen: es la del último paso cerrado y no cambió al reabrir la app.
+- Sin la base de pasos se puede decir «trabajando», pero nunca «terminó» ni «pregunta».
 - `not_fully_idle` no alcanza para decir que trabaja.
 - `status` nunca se quita dejando `waits`: la pantalla inventaría el encabezado.
 
@@ -148,7 +150,7 @@ Los datos inventados se arman en una carpeta temporal con las mismas tablas y ca
 | AC27 | Un `RUNNING` viejo no es trabajo | Tres casos: en el transcript, en `steps` con `IDLE`, y en el resumen sin señales por más de 10 min | `Sleeping` y turno cortado en los tres |
 | AC28 | Un error no se ve como terminado | `IDLE`, último paso 17 con estado 3, ausente del transcript. Otro caso con estado 6 | `Sleeping`, sin espera «terminó» |
 | AC29 | Terminada sigue la regla de Main | Respuesta hecha hace 1 min y hace 6 min | `Waiting` y `Sleeping`. La hora de fin no cambia |
-| AC30 | La espera se distingue | Paso 9 de `ask_question` y de `run_command`; solo y entre varias herramientas de una respuesta; hace 30 min y hace 5 h; sin su línea en el transcript | Pregunta solo en `ask_question`; sigue a los 30 min; `Sleeping` a las 5 h. En lo demás, nunca una espera |
+| AC30 | La espera se distingue | Paso 9 de `ask_question` y de `run_command`; solo y entre varias herramientas de una respuesta; hace 30 min y hace más de 90 min; sin su línea en el transcript | Pregunta solo en `ask_question`; sigue a los 30 min; pasados los 90 min no se muestra la sesión. En lo demás, nunca una espera |
 | AC31 | Los tokens no mienten | Todos con datos, ninguno, y una parte | Suma exacta, «sin dato» y «al menos» |
 | AC32 | El modelo es el de la última respuesta | Cambio de modelo a mitad, conversación sin modelo, y uno con forma inválida | El último, «sin dato», «sin dato» |
 | AC33 | La misma base da lo mismo | Un lector que siguió los archivos mientras crecían, contra uno nuevo sobre el final | `Found` iguales. Sin cambios, `Ok(None)` |
@@ -204,6 +206,7 @@ Subo el modelo de Sonnet a Opus: el código es corto y tiene un ejemplo, pero cr
 Verificación de B: `cargo test -p office-core --test antigravity`, `cargo test -p office-core readers::` y `cargo test -p agent-office worker::`.
 
 ## Lo hecho sin la prueba (24/12)
+- Esto es lo que había antes de la prueba; el estado y los subagentes se sumaron después.
 - El lector muestra proyecto, tarea, modelo y tokens. `informs` lleva `tokens` y `model`; la pantalla dice «Sin dato de estado».
 - El estado se decide solo en `state()`, que hoy responde «no se sabe». No se lee `conversations/<uuid>.db` ni se muestra la herramienta en uso.
 - `workspace_uris` es una lista JSON con la forma `file:///c%3A/…`, en las 5.
@@ -212,6 +215,8 @@ Verificación de B: `cargo test -p office-core --test antigravity`, `cargo test 
 
 **Límites aceptados**
 - Un transcript que cambia de contenido con el mismo tamaño y la misma hora no se relee: Antigravity solo agrega líneas.
+- Al reabrir la app, Antigravity puede corregir unos segundos la hora de un corte, y lo mismo al pasar de `CANCELING` a `IDLE`.
+- Entre el control de la ruta y la apertura de una base, otro programa de la PC podría cambiar la carpeta por un enlace. Ya pasaba con el resumen y OpenCode; ahora alcanza a `conversations/`. Solo saldrían tres números y no se escribe nada. El arreglo es de `sqlite.rs`, que comparten los lectores.
 - De cada transcript se guardan como máximo sus 8.192 líneas más nuevas; lo recortado queda parcial. El real más grande tiene 184.
 - Un transcript tomado por otro programa conserva lo último leído hasta 60 s. Después, o si nunca se pudo leer, la conversación no se muestra y suma a `unread`.
 - Si `USER_INPUT` cambia de nombre en una conversación que ya tiene respuestas, esa conversación no se muestra y el registro no lo dice.
@@ -232,7 +237,8 @@ Verificación de B: `cargo test -p office-core --test antigravity`, `cargo test 
 - **Cambio de formato:** probable. Queda en el registro, no en pantalla.
 - **Comando largo:** Antigravity lo da por hecho a los pocos segundos. Se ve «terminó» aunque el comando pueda seguir.
 - **App cerrada mientras trabaja:** se ve trabajando hasta 10 minutos, porque el resumen queda en `RUNNING` hasta reabrir.
-- **App cerrada durante una pregunta:** no se probó; el aviso puede quedar hasta 4 h.
+- **App cerrada durante una pregunta:** no se probó; el aviso puede quedar hasta 90 min.
+- **Pregunta de un subagente:** no se vio. Él queda en espera y la sesión no avisa.
 - **Permisos:** no se vieron, así que no se informan. Uno real se vería como trabajando hasta 10 minutos. Al declarar las esperas, por las preguntas, la tarjeta deja de decir que Antigravity no las informa. Aceptado por la coordinación el 24/12: el límite se dice acá y en el texto del PR, sin tocar el contrato ni la pantalla.
 - **Cierre abrupto:** hay un [reporte público](https://discuss.ai.google.dev/t/antigravity-feature-proposal-automated-transcript-resilience/171215) de un transcript dañado tras una caída del sistema. Cubierto por AC35.
 

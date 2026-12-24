@@ -160,9 +160,11 @@ const MAX_SESSIONS: usize = 64;
 /// As many as `Launches` keeps.
 const MAX_CLAIMS: usize = 256;
 /// The kinds of tool an agent is seen using, as they are shown. Any other name is no data. A reader adds its own here.
-const TOOLS: [&str; 18] = [
-    "apply_patch", "bash", "codesearch", "edit", "glob", "grep", "list", "lsp", "patch", "question", "read", "skill", "task",
-    "todoread", "todowrite", "webfetch", "websearch", "write",
+const TOOLS: [&str; 31] = [
+    "apply_patch", "ask_question", "bash", "codesearch", "edit", "edit_file", "generate_image", "glob", "grep", "list",
+    "list_dir", "lsp", "manage_task", "patch", "question", "read", "read_file", "replace_file_content", "run_command",
+    "search_web", "skill", "task", "todoread", "todowrite", "update_focus", "view_file", "webfetch", "websearch", "write",
+    "write_file", "write_to_file",
 ];
 
 /// Makes every view again with what can be shown, whatever the reader wrote: numbers, hours, ids, and texts that are

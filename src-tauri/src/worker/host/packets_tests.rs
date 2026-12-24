@@ -342,7 +342,7 @@ fn without_evidence_there_is_no_packet() {
     }
 }
 
-/// AC18: what Antigravity says today.
+/// AC18: a tool that does not say what its agents do.
 #[test]
 fn a_tool_that_only_informs_tokens_and_model_is_published_without_packets() {
     let informs = [Informs::Tokens, Informs::Model];

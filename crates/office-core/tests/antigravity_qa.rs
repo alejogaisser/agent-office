@@ -17,7 +17,8 @@ const TERM: Duration = Duration::from_secs(5);
 const MODEL: &str = "gemini-3-pro";
 
 const COLUMNS: &str = "conversation_id text, title text, preview text, workspace_uris text, last_modified_time datetime,
-    parent_conversation_id text, nesting_depth integer";
+    parent_conversation_id text, nesting_depth integer, status text default 'CASCADE_RUN_STATUS_IDLE', killed integer default 0,
+    last_user_input_time datetime";
 
 fn written(at: i64) -> String {
     let (days, ms) = (at.div_euclid(DAY) + 719_468, at.rem_euclid(DAY));
@@ -348,17 +349,19 @@ fn parents_and_depths_of_every_type() {
 
 #[test]
 fn a_view_a_virtual_table_or_a_generated_column_give_nothing() {
-    let real = "conversation_id text, last_modified_time text, parent_conversation_id text, nesting_depth integer, title text";
-    let good = format!("('{}', '{}', null, 0, 'file:///C:/PRIV_title')", id(1), written(NOW));
+    let real = "conversation_id text, last_modified_time text, parent_conversation_id text, nesting_depth integer,
+        status text, killed integer, last_user_input_time text, title text";
+    let good = format!("('{}', '{}', null, 0, 'CASCADE_RUN_STATUS_IDLE', 0, null, 'file:///C:/PRIV_title')", id(1), written(NOW));
     let cases = [
         format!("create table real ({real}, workspace_uris text); insert into real values {}, null);
             create view conversation_summaries as select conversation_id, last_modified_time, parent_conversation_id, nesting_depth,
-            title as workspace_uris from real", good.trim_end_matches(')')),
+            status, killed, last_user_input_time, title as workspace_uris from real", good.trim_end_matches(')')),
         format!("create table conversation_summaries ({real}, workspace_uris text generated always as (title) virtual);
             insert into conversation_summaries values {good}"),
         format!("create table conversation_summaries ({real}, workspace_uris text generated always as (title) stored);
             insert into conversation_summaries values {good}"),
-        "create virtual table conversation_summaries using fts5(conversation_id, last_modified_time, workspace_uris, parent_conversation_id, nesting_depth)".into(),
+        "create virtual table conversation_summaries using fts5(conversation_id, last_modified_time, workspace_uris, parent_conversation_id, nesting_depth,
+            status, killed, last_user_input_time)".into(),
     ];
     for sql in cases {
         let home = Home::empty();
