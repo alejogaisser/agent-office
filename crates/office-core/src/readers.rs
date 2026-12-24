@@ -1,6 +1,7 @@
 //! The contract of every tool added after Codex (docs/decisions/0050) and what their readers share. A reader is
 //! plain code without threads: the app runs each one apart, so one that is slow, broken or panics stops nobody else.
 //! What it finds goes through a `Sieve` in that same thread, so no reader can publish a text nor flood the worker.
+pub mod antigravity;
 pub mod opencode;
 pub mod sqlite;
 
@@ -27,6 +28,8 @@ pub struct Found {
     pub sessions: Vec<SessionView>,
     pub folders: HashMap<String, Folder>,
     pub traces: HashMap<String, Trace>,
+    /// The recent sessions that its tool lists and whose data is not where it should. Only for the log.
+    pub unread: usize,
 }
 
 /// Why a read gave nothing. It goes to the log as it is, so it carries no text.
@@ -179,7 +182,7 @@ impl Sieve {
     /// An hour after `limit` counts as the last activity of its session, which is its newest right one. Also says how
     /// many sessions it left out: their id is not one of this tool or is repeated, or none of their hours is right.
     pub fn pass(&self, found: Found, limit: i64) -> (Found, usize) {
-        let Found { sessions, folders, mut traces } = found;
+        let Found { sessions, folders, mut traces, unread } = found;
         let total = sessions.len();
         let mut list = Vec::new();
         for view in sessions {
@@ -195,7 +198,7 @@ impl Sieve {
         let left_out = total - list.len();
         list.truncate(MAX_SESSIONS);
 
-        let mut clean = Found::default();
+        let mut clean = Found { unread, ..Found::default() };
         for (view, last) in list {
             let hour = |at: i64| if at <= limit { at.max(0) } else { last };
             let id = view.id.clone();
