@@ -194,7 +194,7 @@ list.add(Apart::start(|| OpenCode::local(), cfg.clone(), wake), now);
 | No está instalada | No es un fallo. No se muestra nada y se vuelve a mirar cada 60 s |
 | Base bloqueada | Espera 50 ms, deja el resultado anterior y reintenta en 1, 2, 4… hasta 60 s |
 | Cambió el formato | `Unknown`. Se comprueban tablas y columnas antes de leer. Nada se adivina |
-| Archivo enorme | Topes por lectura: 64 sesiones, 256 turnos por sesión, 1 MB por fila, 250 ms por consulta y 1 MB nuevo por vuelta en JSONL. Lo que no entra marca `partial` |
+| Archivo enorme | Topes por lectura: 64 sesiones, 256 turnos por sesión, 1 MB por fila, 250 ms por consulta (la primera, que recorre el `-wal`, y la lista de sesiones tienen los 5 s de la lectura) y 1 MB nuevo por vuelta en JSONL. Lo que no entra marca `partial` |
 | Archivo dañado | `Damaged`. La fila o línea mala se saltea; si no se abre, como «cambió el formato» |
 | `panic` | Se contiene y se rehace el lector. Cuenta como fallo |
 | Lento o trabado | Ocupa su hilo y nada más. A los 30 s sin respuesta cuenta como fallo. No se lanza otro hilo |
@@ -231,9 +231,9 @@ Lo probé con `rusqlite` 0.44 sobre bases inventadas, en Windows. Abrir «en sol
 **Costo medido** con 431 MB inventados (2.000 sesiones, 60.000 mensajes, 240.000 partes): 92 ms recorrer las sesiones, 14 ms los mensajes de 64 y 7 ms las partes de sus últimos mensajes. Abrir y cerrar, 1,2 ms. No hay índice por `time_updated`, por eso conviene que no corra junto a Claude.
 
 **Garantía de no leer lo privado**, en cuatro capas:
-1. Autorizador de SQLite con lista cerrada de tabla y columna. Todo lo demás se rechaza al preparar la consulta, también dentro de un `WHERE`. Medido: `title`, `select *`, `credential`, `pragma`, `attach` y `delete`, rechazados. Funciones permitidas: `json_extract`, `json_valid` y `length`.
+1. Autorizador de SQLite con lista cerrada de tabla y columna. Todo lo demás se rechaza al preparar la consulta, también dentro de un `WHERE`. Medido: `title`, `select *`, `credential`, `pragma`, `attach` y `delete`, rechazados. Funciones permitidas: `json_extract`, `json_valid` y `octet_length`, que mide sin cargar la fila. **No alcanza solo:** una columna generada se resuelve al cargar el esquema, sin pasar por el autorizador. Por eso antes se comprueba que `session`, `message` y `part` sean tablas comunes, sin columnas generadas ni ocultas; si no, `Unknown`.
 2. Consultas fijas en el código, sin texto armado. Nunca sale una columna `data` entera: solo campos con nombre, como `$.modelID`.
-3. Filtro `length(data) <= 1048576 AND json_valid(data)` antes de extraer. Sin él, una fila mala tira toda la consulta.
+3. Filtro `octet_length(data) <= 1048576 AND json_valid(data)` antes de extraer. Sin él, una fila mala tira toda la consulta. Los demás textos (ids, carpeta, agente, modelo, herramienta) también llevan tope: sin memoria, Rust cierra la app entera y ningún aislamiento lo contiene.
 4. AC8 y AC9.
 
 **Lo que esto no evita:** para sacar `$.modelID`, SQLite carga la fila entera en memoria, con su texto. No sale de ahí, pero pasa por el proceso.
@@ -246,13 +246,33 @@ Lo probé con `rusqlite` 0.44 sobre bases inventadas, en Windows. Abrir «en sol
 
 ### OpenCode 1
 - Ruta: `OPENCODE_DB` si es absoluta; si no, `XDG_DATA_HOME` o `~/.local/share`, más `opencode/opencode.db`. Comprobado en el código público de la 1.19.6. Las variables son las que ve la app.
-- Columnas permitidas: `session` (`id`, `parent_id`, `directory`, `agent`, `model`, `tokens_*`, `time_created`, `time_updated`, `time_archived`), `message` (`id`, `session_id`, `time_created`, `time_updated`, `data`), `part` (`message_id`, `time_created`, `time_updated`, `data`) y `sqlite_master` para reconocer la forma.
+- Columnas permitidas: `session` (`id`, `parent_id`, `directory`, `agent`, `model`, `tokens_*`, `time_created`, `time_updated`, `time_archived`), `message` (`id`, `session_id`, `time_created`, `time_updated`, `data`), `part` (`id`, `message_id`, `time_created`, `time_updated`, `data`) y `sqlite_master` para reconocer la forma.
 - De `message.data`: `role`, `modelID`, `providerID`, `agent`, `finish`, `time.*`, `tokens.*` y solo el tipo de `error`. De `part.data`, únicamente del último mensaje: `type`, `tool`, `state.status` y `state.time.*`.
 - Sesiones con actividad dentro del plazo de Codex, no archivadas, más sus padres hasta 8 niveles.
 - **Trabaja** si el turno está abierto, hubo una señal en los últimos 10 min y existe `-wal`. Turno abierto: el último mensaje es del usuario, la última respuesta no tiene `time.completed`, o su `finish` es `tool-calls` o `unknown` y no tiene error. Es la regla de salida del propio programa (`prompt.ts`, 1.19.6). Los 10 min cubren a un OpenCode que se cayó. Si un comando pasa más de 10 min sin escribir nada, se ve en reposo hasta la próxima señal.
 - Sin `-wal`, nadie tiene la base abierta: nada trabaja.
 - Una sesión hija es un subagente. Su tipo sale de `agent`. `modelVia` sale de `providerID`.
 - **Tokens:** `input` no incluye lo que salió de caché. Medido en la sesión real: la suma de sus 4 respuestas coincide con los totales de la sesión. `reasoning` se suma a la salida.
+- **Cuándo no se adivina:** `Unknown` si hay mensajes y no se reconoce ninguno, o si las horas no son enteros en milisegundos. Una fila mala entre otras buenas se saltea.
+- **Una sesión pesada no apaga a las demás, y la misma base da siempre lo mismo:** cuánto se lee de cada una se decide por tamaño y cantidad, nunca por el reloj. Lo que no entra queda parcial. Si el tiempo corta una lectura, vale la anterior entera.
+- **Modelo con un nombre que no pasa las reglas:** «sin dato», no el anterior.
+- **OpenCode cerrado a mitad de una respuesta:** sus turnos se cortan, para que no retenga la tarea.
+- **Reposo sin aviso** (pedido de Alejo tras ver la prueba real): un turno cortado, sin señales, queda «Inactivo», en Main y en subagentes. Un Main que terminó pasa a «Inactivo» a los `sleep_after_seconds` (5 min), como en Claude; conserva la espera y la hora de fin. El «!» queda para quien espera a la persona.
+- **Sin ningún token contado no es cero:** la cuenta va con `partial` y la pantalla dice «sin dato de tokens», también en el total de la esquina. OpenCode escribe los tokens al cerrar cada respuesta. Alcanza también a Codex antes de su primera cuenta; Claude no cambia.
+- **Límites aceptados del tramo 2:**
+  - Un `-wal` de más de 256 MiB no se lee: sin dato hasta que OpenCode lo achique o se cierre. Lo normal son unos 4 MB.
+  - Si las últimas filas de todas las sesiones pasan 64 MB, algún subagente no se ve. Con más de 16.384 filas viejas en el plazo, puede faltar el nombre de la herramienta.
+  - Con OpenCode escribiendo sin pausa puede haber rachas cortas de `Busy`: el dato se atrasa unos segundos.
+  - De las sesiones con hora vieja se miran 64, y de un mensaje, sus 64 partes más nuevas.
+  - Un permiso sin contestar se ve trabajando y, a los 10 min, «Inactivo»: OpenCode no guarda esa espera.
+  - Si falta en la base la sesión principal de un subagente, el Main que la reemplaza se ve «En espera» con «!» (`readers.rs`). Es código común a todos los lectores; se corrige aparte.
+  - El tiempo de un subagente cortado sigue corriendo en pantalla, porque solo se frena al terminar. La ficha de un rol cuenta a los inactivos como «en espera», igual que en Claude.
+- **AC16, con OpenCode 1.19.6 real (23/12/2026):** pasa. Exe debug con carpetas propias; charla inventada con `deepseek-r1:8b` y `gemma4:12b`.
+  - Se vio trabajando, con `bash` en curso, terminada, con cambio de modelo en la misma charla y con un subagente bajo quien lo lanzó, sin reiniciar la app. Lecturas de 49 ms como máximo.
+  - Las tablas reales no tienen columnas generadas. Un OpenCode cortado de golpe dejó de verse trabajando a los 601 s.
+  - Leer no cambió ningún archivo: 0 cambios de bytes u hora en 130 s. **Otro programa sí los toca:** sin nada nuestro abierto, cada 60 s aparecían o cambiaban `-wal` y `-shm`. Puede ser Orca; no se comprobó. Por eso un `-wal` puede existir con OpenCode cerrado: un turno que quedó abierto se ve trabajando hasta 10 min.
+  - `deepseek-r1:8b` anuncia herramientas, pero en Ollama el pedido llega sin ellas: sirve para charla simple.
+  - Sin comprobar: que un comando que escribe durante más de 10 min actualice su parte, y el orden de los `id` de las partes.
 - `informs`: `status`, `subagents`, `tokens`, `model`. **No** `waits`: permisos y preguntas pendientes viven solo en su memoria (código público, 1.19.6).
 
 ### OpenCode 2
@@ -334,6 +354,7 @@ El contrato final está en `crates/office-core/src/readers.rs` y manda sobre el 
 - Registrar el primer lector pide pasar `cfg` a `sources()`, sacar `tx` del bloque de Codex y borrar el `expect(dead_code)` de `mod apart`.
 - Un lector que informe lanzamientos necesita antes un tope propio: 64 sesiones por 256 superan las 4.096 marcas comunes (`MAX_PROOFS`) y desplazarían las de Claude. OpenCode no los informa.
 - Antes de Antigravity y Copilot: un lector rehecho que lee por partes tiene que poder responder «todavía no terminé» (`Ok(None)`), o sus sesiones desaparecen unos segundos. Es cambiar el contrato y sumar una prueba; `Apart` ya conserva lo anterior. OpenCode lee todo en una vuelta.
+- **Si una IA nueva informa permisos en espera pero no `status`:** `countText` (`ui/src/view-models.ts`) inventaría en el encabezado el estado de los demás agentes. Antes de sumar `waits`, corregirlo y agregar el caso a `place.asks-card` (`scripts/test-place.mjs`). Aviso de UI/UX; hoy no se alcanza. Mirarlo en Copilot (C5).
 - AC14 con más de 200 agentes: al cortar, entran también los padres de los que trabajan. Hoy uno puede quedar colgado de Main.
 - **Pendiente para el tramo 2:** AC23, que hoy falla. Sobran dos pruebas que no pueden fallar: `nothing_is_remembered_from_one_read_to_the_next` y `a_clock_that_was_behind_…` de `readers.rs`.
 - **Límite aceptado:** si el reloj estuvo adelantado y se corrige, hasta reiniciar la app se aceptan horas de ese rato.
@@ -367,4 +388,6 @@ El contrato final está en `crates/office-core/src/readers.rs` y manda sobre el 
 - 2026-12-23: primera versión.
 - 2026-12-23: orden nuevo (OpenCode 1, Antigravity, Copilot, OpenCode 2). Aprobado por Alejo a través de la sesión de coordinación. OK a la charla inventada en OpenCode; la de Copilot la hace él. No se pasa a OpenCode 2 hasta cerrar el tramo 5 ni se usa la lista de Orca.
 - 2026-12-23: AC16 comprueba también en la carpeta real que leer no deja archivos. La investigación había dejado 12 `-shm` y `-wal` por abrir con `mode=ro`. Ese método no se usa más sobre bases reales, tampoco en guiones de prueba. Vale igual para Antigravity (tramo 3).
+- 2026-12-23: revisión del tramo 2. Columnas generadas, topes de texto, formas nuevas y sesiones pesadas de OpenCode.
 - 2026-12-23: contrato final del tramo 1, pendientes para el 2 y security reviewer en el tramo 6.
+- 2026-12-23: tercer ciclo de arreglos del tramo 2, autorizado por Alejo: reposo sin aviso y tokens sin dato.

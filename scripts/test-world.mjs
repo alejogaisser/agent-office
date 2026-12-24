@@ -764,14 +764,15 @@ try {
     ok(sub(worldModel(mute, NOW), "tester").timeText !== "sin leer");
   });
 
-  // Codex marks `partial` until it has a total: a chat just opened, without turns, is not one that was not read
+  // Codex marks `partial` until it has a total: a chat just opened, without turns, is not one that was not read, and it
+  // has no count to say
   check("unread-codex-quiet", () => {
     for (const activity of ["waiting", "sleeping"]) {
       const o = { activity, countedTenths: 0, tokens: { partial: true }, startedAt: NOW - 5 * MIN, lastActivityAt: NOW - 5 * MIN };
       const s = session([], { tool: CODEX, agents: [agent("main", "main", o), agent("t1", "tester", o)] });
       const w = worldModel(s, NOW);
-      eq(said(w.main), "5 m | 0 tokens", `Main ${activity}`);
-      eq(said(sub(w, "tester")), "5 m | 0 tokens", `subagent ${activity}`);
+      eq(said(w.main), "5 m | sin dato de tokens", `Main ${activity}`);
+      eq(said(sub(w, "tester")), "5 m | sin dato de tokens", `subagent ${activity}`);
       eq(islandCard(s, `role:${ROLES.tester.key}`, NOW).agents[0].head, `${hhmmOf(NOW - 5 * MIN)} · ${activity === "sleeping" ? "Inactivo" : "En espera"}`);
     }
   });
@@ -796,6 +797,39 @@ try {
     ok(!JSON.stringify(worldModel(codex([unreadAgent("t1")], [short(3, 0, 0)]), NOW)).includes("sin leer"), "with some that left");
     const main = agent("main", "main", { countedTenths: 0, tokens: { partial: true }, startedAt: NOW - 9 * MIN, lastActivityAt: NOW - 4 * MIN });
     eq(said(worldModel(session([], { agents: [main], tool: CODEX }), NOW).main), "5 m | sin dato de tokens");
+  });
+
+  // OpenCode writes its count at the end of each step: one at work, or cut before that, has none, and it is no zero
+  check("uncounted-open", () => {
+    const OPENCODE = { id: "opencode", label: "OpenCode", informs: ["status", "subagents", "tokens", "model"] };
+    const none = { countedTenths: 0, tokens: { partial: true }, startedAt: NOW - 5 * MIN, lastActivityAt: NOW - 5 * MIN };
+    const card = (s, id) => said(islandCard(s, id, NOW));
+    for (const activity of ["running", "thinking", "sleeping"]) {
+      const s = session([], { tool: OPENCODE, agents: [agent("main", "main", { ...none, activity }), agent("t1", "tester", { ...none, activity })] });
+      const want = "5 m | sin dato de tokens";
+      eq(said(worldModel(s, NOW).main), want, `Main ${activity}`);
+      eq(said(sub(worldModel(s, NOW), "tester")), want, `subagent ${activity}`);
+      eq(card(s, "main"), want, `card of Main ${activity}`);
+      eq(card(s, `role:${ROLES.tester.key}`), want, `card ${activity}`);
+      // beside one that has a count, the sum of the group falls short
+      const both = { ...s, agents: [...s.agents, agent("t2", "tester", { activity, countedTenths: 20_000, startedAt: NOW - 5 * MIN })] };
+      eq(sub(worldModel(both, NOW), "tester").tokensText, "al menos 2k tokens", `group ${activity}`);
+      // with tokens it is as always, whole or in part
+      const told = (partial) => ({ activity, countedTenths: 20_000, tokens: { partial }, startedAt: NOW - 5 * MIN });
+      for (const [partial, text] of [[false, "2k tokens"], [true, "al menos 2k tokens"]]) {
+        const s = session([], { tool: OPENCODE, agents: [agent("main", "main", told(partial)), agent("t1", "tester", told(partial))] });
+        eq(worldModel(s, NOW).main.tokensText, text, `Main ${activity}`);
+        eq(sub(worldModel(s, NOW), "tester").tokensText, text, `subagent ${activity}`);
+      }
+    }
+    // one of Claude that just began is not one that was not read, also partial: its line stays as it was
+    for (const activity of ["thinking", "running", "waiting", "sleeping"]) {
+      const born = { ...none, activity, startedAt: NOW, lastActivityAt: NOW };
+      const s = session([], { agents: [agent("main", "main", born), agent("t1", "tester", born)] });
+      eq(said(worldModel(s, NOW).main), "recién | 0 tokens", `Main of Claude ${activity}`);
+      eq(said(sub(worldModel(s, NOW), "tester")), "recién | 0 tokens", `subagent of Claude ${activity}`);
+      ok(!islandCard(s, `role:${ROLES.tester.key}`, NOW).agents[0].head.includes("sin leer"), activity);
+    }
   });
 
   check("unread-some", () => {
@@ -867,7 +901,10 @@ try {
     const corner = (o) => cornerModel(session([], o), null, NOW).tokensText;
     eq(corner({ countedTenths: 1_220_000, tokensPartial: true }), "al menos 122k tokens");
     eq(corner({ countedTenths: 1_220_000 }), "122k tokens");
-    eq(corner({ countedTenths: 0, tokensPartial: true }), "0 tokens", "a Codex chat without turns");
+    eq(corner({ countedTenths: 0, tokensPartial: true }), "0 tokens", "one of Claude that just began");
+    eq(corner({ countedTenths: 0, tokensPartial: true, tool: CODEX }), "sin dato de tokens", "a Codex chat without turns");
+    eq(corner({ countedTenths: 0, tool: CODEX }), "0 tokens", "a whole zero");
+    eq(corner({ countedTenths: 20_000, tokensPartial: true, tool: CODEX }), "al menos 2k tokens");
   });
 
   check("unread-card", () => {

@@ -463,7 +463,7 @@ const cases = {
       await emit(page, { sessionsRemoved: [CX, CX_PAUSED] });
       await page.clock.runFor(500);
       const none = await page.evaluate(() => ({ text: document.getElementById("empty").textContent, hidden: document.getElementById("empty").hidden }));
-      expect(!none.hidden && none.text === "No hay sesiones abiertas. Abrí Claude Code o Codex en un proyecto y aparece acá.", JSON.stringify(none));
+      expect(!none.hidden && none.text === "No hay sesiones abiertas. Abrí Claude Code, Codex u OpenCode en un proyecto y aparece acá.", JSON.stringify(none));
       expect(!errors.length, errors.join("; "));
     } finally { await context.close(); }
   },

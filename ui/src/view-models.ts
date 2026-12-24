@@ -424,14 +424,18 @@ const UNREAD_TOKENS = "sin datos";
 /** What it says instead of the tokens of a tool, or of an agent, that does not tell them. */
 const NO_TOKENS = "sin dato de tokens";
 
-/** A finished agent without a token count: the core marks it partial. */
-const uncounted = (s: SessionView, a: AgentView): boolean => a.activity === "done" && informs(s, "tokens") && a.tokens.partial && !a.countedTenths;
-
 /**
  * Whether the core can leave agents of this tool unread: only of one that also informs its story, which it takes from
  * the file of each agent. The others (Codex) come read, and what is missing of them is only their count.
  */
 const mayBeUnread = (s: SessionView): boolean => informs(s, "story");
+
+/**
+ * An agent without a token count: the core marks it partial. Of a tool that takes it from the file of each agent, only
+ * a finished one: until then nothing counted is what it has.
+ */
+const uncounted = (s: SessionView, a: AgentView): boolean =>
+  informs(s, "tokens") && a.tokens.partial && !a.countedTenths && (a.activity === "done" || !mayBeUnread(s));
 
 /**
  * An agent the core never read: finished, partial and with nothing counted. Its model may be known all the same, from
@@ -1254,6 +1258,14 @@ function codexLines(limits: CodexLimits | null, now: number): string[] {
     window ? `Codex ${name}: ${String(window.usedTenths / 10).replace(".", ",")} % observado` : `Codex ${name}: sin dato`);
 }
 
+/** The tokens of all of a session. Null of a tool that does not tell them. One of Claude that just began does have zero. */
+function sessionTokens(s: SessionView): string | null {
+  if (!informs(s, "tokens")) return null;
+  const total = `${tokensShort((s.countedTenths ?? 0) / 10)} tokens`;
+  if (!s.tokensPartial) return total;
+  return s.countedTenths ? atLeast(total) : mayBeUnread(s) ? total : NO_TOKENS;
+}
+
 export function cornerModel(s: SessionView | null, quota: QuotaSnapshot | null, now: number, res: ResourceUsage | null = null, codex: CodexLimits | null = null, trailText: string | null = null): CornerModel {
   let windowText: string | null = null;
   if (quota && quota.estimatedPercent != null) {
@@ -1264,12 +1276,11 @@ export function cornerModel(s: SessionView | null, quota: QuotaSnapshot | null, 
   const active = activeAgent(s);
   const tool = toolLabel(s);
   const age = now - s.startedAt < 60_000 ? "Sesión recién iniciada" : `Sesión ${clock(now - s.startedAt)}`;
-  const total = `${tokensShort((s.countedTenths ?? 0) / 10)} tokens`;
   return {
     sessionText: `${tool} · ${age}`,
     activeText: active ? `${clipLabel(agentName(active, tool), CORNER_NAME_MAX)} ${clock(now - roundStart(active))}` : null,
     trailText,
-    tokensText: !informs(s, "tokens") ? null : s.tokensPartial && s.countedTenths ? atLeast(total) : total,
+    tokensText: sessionTokens(s),
     windowText,
     codexLines: codexLines(codex, now),
     resourceLines: resourceLines(res),
