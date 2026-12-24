@@ -1,7 +1,7 @@
 <!-- software-team plan -->
 # Etapa 3: las IA nuevas en las islas, empezando por OpenCode
 
-Fecha: 24/12/2026 · Estado: propuesto, espera el OK de Alejo · Rama: `alejogaisser/etapa3-plan`
+Fecha: 24/12/2026 · Estado: aprobado por la coordinación el 24/12, con lo que Alejo delegó esa noche · Rama: `alejogaisser/etapa3`
 
 ## Resumen para Alejo
 
@@ -209,3 +209,5 @@ Salvo que diga otra cosa, los datos vienen de la cadena de pruebas del punto 5.
 ## Revisions
 
 - 2026-12-24: primera versión.
+- 2026-12-24: plan aprobado por la sesión de coordinación, por delegación de Alejo («Segui con la coordinacion de todo, aprobando y tomando las decisiones recomendadas»). Pregunta 1: por ahora no; Codex queda apagado, a una línea, hasta que Alejo vea las aves en OpenCode. Pregunta 2: sí, también en Codex; entra en el tramo 3. Por eso la ficha de Codex cambia en ese texto y en nada más (AC6). Pregunta 3: sí, con un modelo ya instalado, carpeta de prueba nueva y sin tocar la configuración ni las charlas de OpenCode.
+- 2026-12-24: el arreglo de Main ausente (`e93227e`) se juntó en esta rama; el tramo 4 no espera a Antigravity.
