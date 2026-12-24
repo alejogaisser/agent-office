@@ -5,12 +5,15 @@ use office_core::codex::CodexLimits;
 use office_core::place::{Folder, Readers, Trace};
 use office_core::tool::{clean_model, clean_model_via, split_session_id};
 use office_core::{
-    Config, Delta, DismissResult, Dismissals, SessionStatus, SessionView, Snapshot, WaitReason,
+    Activity, AgentView, Config, Delta, DismissResult, Dismissals, Handoff, HandoffKind, Informs, SessionStatus,
+    SessionView, Snapshot, WaitReason,
 };
 use std::collections::{HashMap, HashSet};
 
 /// Least time between two deltas of one source.
 const EMIT_MS: i64 = 100;
+/// What began or ended longer ago is not news: an agent can come back to the list, or its source after a failure.
+const PACKET_MS: u64 = 60_000;
 
 /// A reader of the sessions of one tool. It assumes neither files nor JSONL.
 /// `Change` and `CodexLimits` keep the names of Codex, the only one that uses them: they become general
@@ -43,6 +46,11 @@ pub(super) trait Source {
     /// The turns of a session and its branch, as far as the tool says them.
     fn trace(&self, _id: &str) -> Trace {
         Trace::default()
+    }
+
+    /// Whether its launches and returns are drawn. Its host makes them out of what changed (docs/decisions/0048).
+    fn packets(&self) -> bool {
+        true
     }
 
     /// Usage limits to publish with the quota, only when they changed.
@@ -112,13 +120,22 @@ impl<S: Source + ?Sized> Host<S> {
             return None;
         }
         self.dirty = false;
-        let delta = diff(&self.published, &self.sessions);
+        let delta = self.changes(now);
         if delta.is_empty() {
             return None;
         }
         self.published = self.sessions.clone();
         self.next_emit = now + EMIT_MS;
         Some(delta)
+    }
+
+    /// Everything that is not published yet, with its packets.
+    fn changes(&self, now: i64) -> Delta {
+        let mut delta = diff(&self.published, &self.sessions);
+        if self.source.packets() {
+            delta.handoffs = packets(&self.published, &self.sessions, now);
+        }
+        delta
     }
 
     /// What no reader can skip. A source speaks only for its own tool, never for Claude nor for another
@@ -178,7 +195,7 @@ impl<S: Source + ?Sized> Host<S> {
         dismissals.insert(id, now, self.sessions[index].last_activity_at);
         self.sessions.remove(index);
         self.dirty = false;
-        let mut delta = diff(&self.published, &self.sessions);
+        let mut delta = self.changes(now);
         // `get_snapshot` may have shown it before its first delta went out: always name it.
         if !delta.sessions_removed.iter().any(|removed| removed == id) {
             delta.sessions_removed.push(id.to_owned());
@@ -345,12 +362,70 @@ pub(super) fn diff(previous: &[SessionView], current: &[SessionView]) -> Delta {
     delta
 }
 
+/// The launches and returns between two lists of sessions (docs/decisions/0048). One leaves when an agent that was not
+/// there appears, and one comes back when one that was there finishes. Without knowing who launched it, or what it does,
+/// there is none; and what was not on screen yet is history, not news.
+pub(super) fn packets(previous: &[SessionView], current: &[SessionView], now: i64) -> Vec<Handoff> {
+    let old: HashMap<_, _> = previous.iter().map(|s| (s.id.as_str(), s)).collect();
+    let mut found = Vec::new();
+    for session in current {
+        let informs = |what| session.tool.informs.contains(&what);
+        let Some(prior) = old.get(session.id.as_str()) else { continue };
+        if !informs(Informs::Status) || !informs(Informs::Subagents) {
+            continue;
+        }
+        let known: HashMap<_, _> = prior.agents.iter().map(|agent| (agent.id.as_str(), agent.activity)).collect();
+        for agent in &session.agents {
+            let (kind, at_ms) = match known.get(agent.id.as_str()) {
+                None => (HandoffKind::Spawn, agent.started_at),
+                Some(before) if *before != Activity::Done && agent.activity == Activity::Done => {
+                    (HandoffKind::Return, agent.activity_since)
+                }
+                Some(_) => continue,
+            };
+            // an hour that is far ahead is wrong, so it proves nothing either
+            if now.abs_diff(at_ms) > PACKET_MS {
+                continue;
+            }
+            let Some(launcher) = launcher(session, agent) else { continue };
+            let (from, to) = match kind {
+                HandoffKind::Spawn => (launcher, agent),
+                HandoffKind::Return => (agent, launcher),
+            };
+            found.push(Handoff {
+                session_id: session.id.clone(),
+                kind,
+                from_agent_id: from.id.clone(),
+                to_agent_id: to.id.clone(),
+                from_team: from.role.team.clone(),
+                to_team: to.role.team.clone(),
+                relay_from_agent_id: None,
+                at_ms,
+            });
+        }
+    }
+    found
+}
+
+/// Who launched an agent, if it is known and it is there. Nobody launched Main.
+fn launcher<'a>(session: &'a SessionView, agent: &AgentView) -> Option<&'a AgentView> {
+    let parent = agent.parent_id.as_ref().filter(|parent| agent.parent_known && **parent != agent.id)?;
+    session.agents.iter().find(|one| one.id == *parent)
+}
+
 fn header(session: &SessionView) -> SessionView {
     SessionView {
         agents: Vec::new(),
         ..session.clone()
     }
 }
+
+#[cfg(test)]
+mod contract_tests;
+#[cfg(test)]
+mod packets_tests;
+#[cfg(test)]
+mod qa_tests;
 
 /// A third tool that lives only here: neither `Office` nor the Codex reader know it.
 #[cfg(test)]
