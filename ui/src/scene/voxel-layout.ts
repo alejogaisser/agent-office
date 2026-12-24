@@ -31,6 +31,15 @@ export const HUB_PREFIX = "hub:";
 export const FRONT_ANGLE = Math.atan2(OVERVIEW_DIRECTION.z, OVERVIEW_DIRECTION.x);
 export const TEAM_COMPASS: Record<string, number> = { software: 90, general: -90, content: -45, product: 135, game: -135 };
 export const SPARE_COMPASS = [45, 0, 180];
+/**
+ * ADR 0047: the hub of whoever takes over (`relevo`) has the direction of the games, the only free one without a panel over
+ * it. With both, the first to arrive has it and the other goes to the back, in the middle. It is not one more entry of
+ * TEAM_COMPASS: the known directions are kept free of agents, so one more would move islands in worlds without a relay.
+ */
+export const RELAY_HUB = "relevo";
+const SHARED_WITH: Record<string, string> = { [RELAY_HUB]: "game", game: RELAY_HUB };
+const SHARED_BACK = 180;
+const compassTeam = (team: string) => (team === RELAY_HUB ? "game" : team);
 /** Free space between the edges of two islands along the line of their centres, by class of pair. */
 export const GAP = { mainHub: 60, link: 28, team: 24, other: 36 } as const;
 /**
@@ -215,8 +224,11 @@ function candidateTest(islands: Map<string, Island>, model: IslandModel, recipe:
 
 type Test = ReturnType<typeof candidateTest>;
 
-/** The search of always: a heading fan and a growing distance; after ATTEMPT_CAP tries the bridges stop being checked. */
-function search(origin: Vector3, angle: number, distance: number, test: Test): Vector3 {
+/**
+ * The search of always: a heading fan and a growing distance; after ATTEMPT_CAP tries the bridges stop being checked.
+ * `crowded`: with the hub of the relay and that of the games, side by side, it first looks at more headings and farther.
+ */
+function search(origin: Vector3, angle: number, distance: number, test: Test, crowded = false): Vector3 {
   for (let attempt = 0; ; attempt++) {
     const heading = angle + (attempt % 7 === 0 ? 0 : (attempt % 2 ? 1 : -1) * Math.ceil((attempt % 7) / 2) * 0.19);
     const headingVector = new Vector3(Math.cos(heading), 0, Math.sin(heading));
@@ -227,8 +239,8 @@ function search(origin: Vector3, angle: number, distance: number, test: Test): V
     if (point.length() <= origin.length() + 14) continue;
     if (attempt === ATTEMPT_CAP) {
       // before giving up a bridge check: every heading around the origin at growing distances
-      for (let ring = 0; ring < 9; ring++) for (let turn = 0; turn <= 10; turn++) for (const sign of turn === 0 ? [1] : [1, -1]) {
-        const around = angle + sign * turn * Math.PI / 10;
+      for (const [rings, turns] of crowded ? [[9, 10], [24, 24]] : [[9, 10]]) for (let ring = 0; ring < rings; ring++) for (let turn = 0; turn <= turns; turn++) for (const sign of turn === 0 ? [1] : [1, -1]) {
+        const around = angle + sign * turn * Math.PI / turns;
         const spot = new Vector3(Math.round(origin.x + Math.cos(around) * (distance + ring * 10)), 0,
           Math.round(origin.z + Math.sin(around) * (distance + ring * 10)));
         if (test(spot, true)) return spot;
@@ -257,9 +269,12 @@ function compassOf(hub: Island): number {
 
 /** The direction of a hub: its team's compass, else the first free spare one; null when none is left (the spiral). */
 function hubDirection(islands: Map<string, Island>, team: string): number | null {
-  const known = TEAM_COMPASS[team];
-  if (known !== undefined) return known;
-  const used = new Set([...islands.values()].filter((island) => island.hub !== null).map(compassOf));
+  const known = TEAM_COMPASS[compassTeam(team)];
+  const hubs = [...islands.values()].filter((island) => island.hub !== null);
+  const used = new Set(hubs.map(compassOf));
+  const other = SHARED_WITH[team];
+  if (known !== undefined && !(used.has(known) && hubs.some((island) => island.hub === other))) return known;
+  if (known !== undefined && !used.has(SHARED_BACK)) return SHARED_BACK;
   return SPARE_COMPASS.find((deg) => !used.has(deg)) ?? null;
 }
 
@@ -290,7 +305,7 @@ function fanPosition(islands: Map<string, Island>, model: IslandModel, recipe: M
   if (!hub) {
     // a direct child whose hub is missing: the spiral from Main, as before N1
     stats.orphan++;
-    const angle = FRONT_ANGLE + (TEAM_COMPASS[team] ?? 0) * DEG;
+    const angle = FRONT_ANGLE + (TEAM_COMPASS[compassTeam(team)] ?? 0) * DEG;
     const origin = main?.center ?? new Vector3();
     const distance = (main ? radius(main.recipe) : 14) + radius(recipe) + GAP.other;
     return { center: search(origin, angle, distance, candidateTest(islands, model, recipe, main)), anchor: main?.model.agentId ?? null };
@@ -341,7 +356,7 @@ function branchPosition(islands: Map<string, Island>, model: IslandModel, recipe
   const siblingCount = [...islands.values()].filter((island) => island.model.parentId === model.parentId).length;
   const angle = Math.atan2(origin.z - from.z, origin.x - from.x) + (siblingCount % 2 ? 0.77 : -1.05);
   const distance = Math.ceil(support(parent.recipe, unit(angle)) + support(recipe, unit(angle)) + GAP.link) + 1 + 18 * Math.floor(siblingCount / 2);
-  return { center: search(origin, angle, distance, candidateTest(islands, model, recipe, parent)), anchor: parent.model.agentId };
+  return { center: search(origin, angle, distance, candidateTest(islands, model, recipe, parent), [RELAY_HUB, SHARED_WITH[RELAY_HUB]].every((team) => islands.has(hubId(team)))), anchor: parent.model.agentId };
 }
 
 /** The island a bridge to `model` starts from: Main for a hub, its team's hub for a direct child, its parent for the rest. */
@@ -380,6 +395,8 @@ export function createIsland(islands: Map<string, Island>, model: IslandModel, r
   };
 }
 
+const byName = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+
 /** The hub models of a session, one per team with a direct child of Main, in the order their first child arrived. */
 export function hubModels(main: IslandModel, islands: IslandModel[]): IslandModel[] {
   const teams = new Map<string, IslandModel[]>();
@@ -392,7 +409,7 @@ export function hubModels(main: IslandModel, islands: IslandModel[]): IslandMode
     agentId: hubId(team), parentId: main.agentId, roleKey: "", name: "",
     mark: children.every((child) => child.mark === "done") ? "done" : "wait",
     statusText: "", timeText: "", tokensText: "", startedAt: Math.min(...children.map((child) => child.startedAt)), team, people: [],
-  })).sort((a, b) => a.startedAt - b.startedAt || (a.team! < b.team! ? -1 : a.team! > b.team! ? 1 : 0));
+  })).sort((a, b) => a.startedAt - b.startedAt || byName(compassTeam(a.team!), compassTeam(b.team!)) || byName(a.team!, b.team!));
 }
 
 /** The legs a relay between two islands flies, in order: up the anchors from `from` to the meeting island, down to `to`. */

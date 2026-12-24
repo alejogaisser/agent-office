@@ -49,6 +49,19 @@ const CHECK_EVERY_MS = 2000;
 /** An answer already sent keeps showing «Enviando…» for this long while the transcript catches up. */
 const SENT_KEEP_MS = 10_000;
 
+/** ADR 0046: why «Aprobar» is off while some of the request was not in sight. */
+const READ_HINT = "Bajá hasta el final para aprobar";
+/** The same in a window with no room for the text: going to the end there shows nothing. */
+const TINY_HINT = "Agrandá la ventana para leerlo y aprobar";
+/** Three lines of a command, in px: with less of the request in sight at once, nothing counts as read. */
+const READ_MIN = 54;
+
+/** The border that the foot of `dialog` lies on gets its height, with the reason over it: what scrolls ends where they begin. */
+function fitFoot(dialog: HTMLElement, foot: HTMLElement): void {
+  const tall = foot.offsetHeight + (foot.querySelector<HTMLElement>(".wread:not([hidden])")?.offsetHeight ?? 0);
+  if (dialog.style.getPropertyValue("--foot") !== `${tall}px`) dialog.style.setProperty("--foot", `${tall}px`);
+}
+
 /** The one sentence a read-only card shows. The first four of the second block come from the host. */
 export const RO_TEXT: Record<RoReason, string> = {
   off: "Solo lectura: Agent Office no está habilitado para contestar. Podés activar el control en Opciones.",
@@ -193,6 +206,9 @@ export function withHeldPerms(
   );
 }
 
+/** A held permission, for what is remembered of it. */
+const holdKey = (h: ControlPermHold): string => `${h.sessionId}:${h.holdId}`;
+
 /** What the user answered, as «A» y «B, C» (labels only). */
 export function answeredText(h: ControlHold, picks: number[][]): string {
   const parts = h.questions.map((q, i) => `«${(picks[i] ?? []).slice().sort((a, b) => a - b).map((o) => q.options[o]?.label ?? "").join(", ")}»`);
@@ -219,8 +235,11 @@ export class ControlUi {
   private wasDown = new Set<string>();
   /** S14: session -> when the decision went out, with the hold as it was. */
   private sentPerm = new Map<string, { at: number; hold: ControlPermHold }>();
-  /** S14: the scroll of each block of a permission (by `data-fid`), kept across redraws. */
-  private scrollPos = new Map<string, number>();
+  /**
+   * ADR 0046: the held permissions that were in sight to their end, and in which size of the window: in another one they
+   * are measured again. Null for one that was gone through to its end: that one stays read.
+   */
+  private read = new Map<string, string | null>();
   /** S14: set by the panel: the label of a subagent of a session, if the store knows it. */
   agentLabel: (sessionId: string, agentId: string) => string | null = () => null;
   private timer: number | null = null;
@@ -252,6 +271,7 @@ export class ControlUi {
   private apply(s: ControlStatus): void {
     if (this.status && s.rev < this.status.rev) return;
     this.status = s;
+    for (const key of [...this.read.keys()]) if (!s.permHolds.some((h) => holdKey(h) === key)) this.read.delete(key);
     this.onChange();
   }
 
@@ -319,12 +339,44 @@ export class ControlUi {
     return true;
   }
 
-  /** S14: puts every block of a permission back where the user had scrolled it. */
-  restoreScroll(root: ParentNode): void {
-    root.querySelectorAll<HTMLElement>("div.wperm pre[data-fid]").forEach((pre) => {
-      const at = this.scrollPos.get(pre.dataset.fid ?? "");
-      if (at !== undefined && pre.scrollTop !== at) pre.scrollTop = at;
-    });
+  /**
+   * ADR 0046: with the permission of `root` on the page, whether it was in sight to its end; until then «Aprobar» is off,
+   * and says why. What goes after its text (the countdown and «Ver detalle») does not count, and takes no focus until then:
+   * Tab would scroll down to it, and a scroll made by the focus is not reading.
+   */
+  syncRead(root: ParentNode): void {
+    const foot = root.querySelector<HTMLElement>(".wfoot");
+    const dialog = foot?.closest<HTMLElement>(".voxel-dialog--wait");
+    if (!foot || !dialog) return;
+    const card = foot.closest<HTMLElement>("div.wperm");
+    if (!card) return fitFoot(dialog, foot); // one that can only be read here
+    const approve = foot.querySelector<HTMLButtonElement>(".btn--primary")!;
+    const hint = foot.querySelector<HTMLElement>(".wread")!;
+    const sending = card.dataset.sending === "true";
+    const key = card.dataset.read!;
+    const size = `${window.innerWidth}x${window.innerHeight}`;
+    const was = this.read.get(key);
+    if (was === undefined || (was !== null && was !== size)) {
+      hint.hidden = sending;
+      fitFoot(dialog, foot);
+      const tiny = dialog.clientHeight < READ_MIN;
+      if (!tiny && hint.textContent === TINY_HINT) dialog.scrollTop = 0; // what went by with no room is still to be read
+      const end = foot.previousElementSibling!.getBoundingClientRect().bottom;
+      if (tiny || end > foot.getBoundingClientRect().top + 1) this.read.delete(key);
+      else this.read.set(key, dialog.scrollTop > 0 ? null : size);
+      const why = tiny ? TINY_HINT : READ_HINT;
+      if (hint.textContent !== why) hint.textContent = why;
+    }
+    const read = this.read.has(key);
+    hint.hidden = read || sending;
+    fitFoot(dialog, foot);
+    const off = !read || sending;
+    const detail = card.querySelector<HTMLElement>(".wdetail");
+    // a button that is off drops the focus: in the dialog, the keys go on with the text
+    const active = document.activeElement;
+    if ((off && !approve.disabled && active === approve) || (!read && active && detail?.contains(active))) dialog.focus({ preventScroll: true });
+    approve.disabled = off;
+    if (detail) detail.inert = !read;
   }
 
   private permCard(s: SessionView, h: ControlPermHold, compact: boolean): HTMLElement {
@@ -332,6 +384,8 @@ export class ControlUi {
     const box = el("div", compact ? "wperm wperm--compact" : "wperm");
     box.dataset.control = "perm";
     box.dataset.holdId = h.holdId;
+    box.dataset.read = holdKey(h);
+    box.dataset.sending = String(sending);
     const intro = el("p", "whint wintro", "Pide permiso para usar ");
     intro.append(el("strong", undefined, visible(h.toolName, true).text), ":");
     box.append(intro);
@@ -341,13 +395,7 @@ export class ControlUi {
       const who = this.who(s, h);
       box.append(el("p", known ? "wagent wintro" : "wagent", who === SOMEBODY || !h.agentId ? `Lo pide ${who}.` : `Lo pide ${who} (subagente).`));
     }
-    for (const e of permDetail(h, `${s.id}:${h.holdId}`)) {
-      box.append(e);
-      if (e instanceof HTMLPreElement) {
-        const fid = e.dataset.fid ?? "";
-        e.addEventListener("scroll", () => this.scrollPos.set(fid, e.scrollTop));
-      }
-    }
+    box.append(...permDetail(h));
     const more = (this.status?.permHolds ?? []).filter((x) => x.sessionId === s.id).length - 1;
     if (more > 0) {
       box.append(
@@ -364,8 +412,15 @@ export class ControlUi {
     approve.type = "button";
     approve.dataset.fid = `perm-approve:${s.id}:${h.holdId}`;
     approve.dataset.holdId = h.holdId;
-    approve.disabled = sending;
-    approve.addEventListener("click", () => void this.decide(s, h, true));
+    approve.disabled = true; // `syncRead` turns it on
+    approve.setAttribute("aria-describedby", "perm-read");
+    /** Whether the last press began with the request already read. */
+    let knew = false;
+    approve.addEventListener("click", (e) => {
+      const unread = e.detail > 0 && !knew; // by keyboard there is no press
+      knew = false;
+      if (!unread) void this.decide(s, h, true);
+    });
     const reject = el("button", "wbtn btn btn--danger danger", "Rechazar");
     reject.type = "button";
     reject.dataset.fid = `perm-reject:${s.id}:${h.holdId}`;
@@ -378,8 +433,12 @@ export class ControlUi {
     release.dataset.holdId = h.holdId;
     release.disabled = sending;
     release.addEventListener("click", () => void this.releasePerm(s, h));
-    const row = el("div", "wrow");
-    row.append(approve, reject, release);
+    const hint = el("p", "wread", READ_HINT);
+    hint.id = "perm-read";
+    hint.hidden = true;
+    const row = el("div", "wrow wfoot");
+    row.append(approve, reject, release, hint);
+    row.addEventListener("pointerdown", () => void (knew = this.read.has(holdKey(h))), { capture: true, passive: true });
     const help = el("p", "whint wcountdown");
     const time = document.createElement("time");
     time.dataset.countUntil = String(h.deadline);
@@ -586,9 +645,6 @@ export class ControlUi {
     for (const k of [...this.picks.keys()]) if (!live.has(k)) this.picks.delete(k);
     for (const k of [...this.wasDown]) if (!live.has(k)) this.wasDown.delete(k);
     for (const k of [...this.sentPerm.keys()]) if (!live.has(`perm:${k}`)) this.sentPerm.delete(k);
-    for (const k of [...this.scrollPos.keys()]) {
-      if (![...live].some((l) => l.startsWith("perm:") && k.includes(`:${l.slice(5)}`))) this.scrollPos.delete(k);
-    }
     if (nextAt !== null && this.timer === null) {
       this.timer = window.setTimeout(
         () => {

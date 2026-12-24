@@ -42,9 +42,9 @@ import { sessionNames } from "./session-name"; // codex: use display names in th
 import { Store } from "./store";
 import { StoryFeed } from "./story-feed";
 import {
-  alsoNamed, arrivals, cornerTrail, isNews, isShared, RelayWatch, sameAsked, speakerIsland, speakerRef, taskBar, taskCard, taskDialog, taskRelay, taskWorld, waitOf, type Asked, type Task,
+  alsoNamed, arrivals, cornerTrail, isNews, isShared, messageRelays, RelayWatch, sameAsked, speakerIsland, speakerRef, taskBar, taskCard, taskDialog, taskRelay, taskWorld, waitOf, withHolds, type Asked, type Task,
 } from "./task-place";
-import type { CodexLimits, Delta, QuotaSnapshot, QuotaUpdate, ResourceUsage, SessionView } from "./types";
+import type { CodexLimits, Delta, QuotaSnapshot, QuotaUpdate, ResourceUsage, SessionView, StoryEvent } from "./types";
 import { el } from "./ui-kit";
 import { usagePanel } from "./usage-panel";
 import { cornerModel, hhmm, type ChatLine, type CornerModel, type WorldModel } from "./view-models";
@@ -85,10 +85,11 @@ card.onClose(() => {
   canvas.focus({ preventScroll: true });
   world.requestRender(); // the signs may use the corner again: one frame
 });
-function openCard(id: string): void {
-  const m = taskCard(store.selectedTask(), id, Date.now());
+/** `personId`: the one that was clicked, marked in the list (ADR 0041). */
+function openCard(id: string, personId: string | null = null): void {
+  const m = taskCard(store.selectedTask(), id, Date.now(), control.status);
   if (!m) return;
-  card.open(m);
+  card.open(m, personId);
   world.requestRender();
 }
 world.onPick(openCard);
@@ -107,6 +108,7 @@ let lastCorner: CornerModel | null = null;
 
 const control = new ControlUi(() => {
   panel.invalidate();
+  if (!isHidden()) { syncWorld(); syncCard(); } // ADR 0044: the island of who asks, and its card
   syncWaitClock(panel.cards().length > 0 && !isHidden()); // S14: a hold arrives without a core delta
   syncDialog();
   renderHud();
@@ -137,7 +139,7 @@ let lastWorld: WorldModel | null = null;
 let onScreen: Shown | null = null;
 function syncWorld(): void {
   const t = store.selectedTask();
-  const model = t ? taskWorld(t, Date.now()) : null;
+  const model = t ? withHolds(taskWorld(t, Date.now()), t, control.status) : null;
   lastWorld = model;
   const projects = store.projects();
   const prev = onScreen;
@@ -276,6 +278,16 @@ let dialogSig = "";
 let shownWait: Asked | null = null;
 /** The same, with every name it had: held, and then only to be read, it is one request. */
 let toldWait: Asked | null = null;
+/** The request of the notice that was clicked, and the one that came on screen for it. */
+let clicked: { asked: Asked; shown: Asked | null } | null = null;
+/** ADR 0046: what the request on screen says when it is there instead of the one of the notice, which is not answered here. */
+function clickedNotice(): string | undefined {
+  const from = clicked && panel.cards().find((c) => sameAsked(panel.asked(c), clicked!.asked));
+  if (clicked && from && shownWait && !sameAsked(shownWait, clicked.asked) && sameAsked(shownWait, (clicked.shown ??= shownWait)))
+    return `Este es otro pedido de la misma tarea. El del aviso se contesta en ${toolLabel(from)}.`;
+  clicked = null; // solved, on screen, or the one that was there for it is gone
+  return undefined;
+}
 /**
  * One wait of the task on screen as a dialog; the options come from the panel. Redraws only when it changed. The answer
  * goes to `waiting`, the session that asked, which may not be the one that has the task (ADR 0038).
@@ -284,7 +296,9 @@ function syncDialog(force = false): void {
   const task = store.selectedTask();
   const waiting = waitOf(task, panel.cards(), shownWait, (s) => panel.asked(s), (s) => panel.answers(s));
   shownWait = waiting ? panel.asked(waiting) : null;
-  const dialog = task && waiting ? taskDialog(task, waiting, control, Date.now()) : null;
+  const notice = clickedNotice();
+  const said = task && waiting ? taskDialog(task, waiting, control, Date.now()) : null;
+  const dialog = said && notice ? { ...said, notice } : said;
   const request = dialog && waiting ? panel.requestKey(waiting) : null;
   syncGuard();
   guard.show(request);
@@ -297,7 +311,7 @@ function syncDialog(force = false): void {
   // a tool that does not answer from the app gets the question, without buttons
   chat.setWait(dialog, dialog && waiting && informs(waiting, "answers") ? (host) => panel.renderChoices(host, dialog.sessionId) : () => {}, request, news);
   sizes.disconnect();
-  for (const e of document.querySelectorAll(".voxel-dialog--wait, .voxel-dialog--wait > .voxel-dialog__body")) sizes.observe(e);
+  for (const e of document.querySelectorAll(".voxel-dialog--wait, .voxel-dialog--wait > .voxel-dialog__body, .voxel-dialog--wait .wfoot, .voxel-dialog--wait .wfoot > button")) sizes.observe(e);
   syncButtons();
 }
 
@@ -323,7 +337,7 @@ function updateEmpty(): void {
 /** N2: the open card follows the data (it closes when its island or the session goes away). */
 function syncCard(): void {
   const id = card.openId;
-  if (id !== null) card.update(taskCard(store.selectedTask(), id, Date.now()));
+  if (id !== null) card.update(taskCard(store.selectedTask(), id, Date.now(), control.status));
 }
 
 let chatFor: string | null = null;
@@ -432,7 +446,8 @@ function sayPermission(t: Task | null, s: SessionView): void {
 /** Reports and returns of the same agent arrive together; the packet goes once. */
 const reported = new Map<string, number>();
 const REPORT_DEDUPE_MS = 5000;
-function relays(t: Task, d: Delta): void {
+/** `fresh`: the story that is new in this delta. The history that is fetched on opening never comes here. */
+function relays(t: Task, d: Delta, fresh: StoryEvent[]): void {
   const now = Date.now();
   // the scene draws islands (one per role and session): the relay between two instances goes between their islands; the
   // one of a session of another task goes nowhere
@@ -454,6 +469,7 @@ function relays(t: Task, d: Delta): void {
     if (!h.fixtureOnly && now - (reported.get(`${h.sessionId}:${h.fromAgentId}`) ?? 0) < REPORT_DEDUPE_MS) continue;
     out(h.sessionId, { kind: "return", fromAgentId: h.fromAgentId, toAgentId: h.toAgentId, atMs: h.atMs, fixtureOnly: h.fixtureOnly });
   }
+  for (const ev of fresh) for (const r of messageRelays(ev)) out(ev.sessionId, r);
 }
 
 // ---- selection ----
@@ -588,7 +604,7 @@ function onDeltaMsg(d: Delta): void {
     return;
   }
   for (const r of arrivals(before, lastWorld, Date.now())) world.relay(r);
-  relays(task, d);
+  relays(task, d, fresh);
   for (const s of task.sessions) sayPermission(task, s);
   for (const ev of fresh) {
     const s = task.sessions.find((x) => x.id === ev.sessionId);
@@ -618,7 +634,10 @@ async function handleNotifyClick(id: string | null): Promise<void> {
   if (task) {
     closeLayer();
     const waiting = panel.cards().find((c) => c.id === id);
-    if (waiting) shownWait = panel.asked(waiting);
+    if (waiting) {
+      shownWait = panel.asked(waiting);
+      clicked = { asked: shownWait, shown: null };
+    }
     selectTask(task.id);
     syncDialog();
     panel.focusChoices();

@@ -13,7 +13,8 @@
 // One fresh browser context per case, viewport 640x400, page.clock installed and paused. Each case waits for the
 // fixture world (`__ao.world().sessionId`), runs the fixture script to its end and waits for `settled`, then counts
 // `__aoScene.stats().frames` over fake time. Output: `CHECK <name> ok` or `FAIL <name>: <why>`; exit 1 if any fails.
-// Vite: reuses one already answering on http://localhost:5173/, or starts one and stops it on exit.
+// Vite: reuses one already answering on http://localhost:5173/ (TEST_AMBIENT_PORT), or starts one and stops it on exit.
+// TEST_AMBIENT_GPU=1 draws with the GPU instead of by software.
 // Playwright is resolved with createRequire from ui/ (never run `playwright install`).
 import path from "node:path";
 import crypto from "node:crypto";
@@ -24,7 +25,7 @@ import { fileURLToPath } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
-const PORT = 5173;
+const PORT = Number(process.env.TEST_AMBIENT_PORT) || 5173;
 const base = `http://localhost:${PORT}`;
 const T0 = Date.parse("2026-12-17T12:00:00Z");
 // The fixture script ends at 70 s; past it nothing new arrives, and once the chat finished reading the story only the
@@ -1495,17 +1496,17 @@ const cases = {
       return `world:false igual tras 3 s (+${off.frames} cuadros, clocks.world=0); world:true distinto (+${on.frames} cuadros, clocks.world=${on.clocks.world.toFixed(2)}), lift fija`;
     } finally { await context.close(); }
   },
-  // F10c · AC23: one character per island at near or mid detail (none still building), none on far islands.
+  // F10c · AC23, ADR 0041: one character per agent of every island on screen, at any detail; none on a hub.
   async "f10c.count"(browser) {
     let note = "";
     {
       const { context, page } = await open(browser);
       try {
         const s = await stats(page);
-        const shown = s.details.filter((d) => d.level !== "far" && !d.id.startsWith("hub:")).map((d) => d.id).sort();
-        const drawn = s.agents.map((a) => a.id).sort();
-        expect(shown.length > 0, "sin islas near/mid");
-        expect(JSON.stringify(drawn) === JSON.stringify(shown), `personajes ${drawn.join(",")} ≠ islas near/mid ${shown.join(",")}`);
+        const people = await page.evaluate(() => { const w = window.__ao.world(); return [w.main, ...w.islands].flatMap((i) => i.people.map((p) => p.id)).sort(); });
+        const drawn = s.agents.map((a) => a.person).sort();
+        expect(people.length > 1, "sin personas");
+        expect(JSON.stringify(drawn) === JSON.stringify(people), `personajes ${drawn.join(",")} ≠ agentes ${people.join(",")}`);
         note = `${drawn.length} personajes en ${s.details.filter((d) => !d.id.startsWith("hub:")).length} islas`;
       } finally { await context.close(); }
     }
@@ -1514,11 +1515,9 @@ const cases = {
       await page.clock.runFor(3000);
       const s = await stats(page);
       const far = s.details.filter((d) => d.level === "far" && !d.id.startsWith("hub:")).map((d) => d.id);
-      const near = s.details.filter((d) => d.level !== "far" && !d.id.startsWith("hub:")).map((d) => d.id).sort();
+      const all = s.details.filter((d) => !d.id.startsWith("hub:")).map((d) => d.id).sort();
       expect(far.length > 0, `sin islas far (${JSON.stringify(s.lod)})`);
-      const onFar = s.agents.filter((a) => far.includes(a.id)).map((a) => a.id);
-      expect(!onFar.length, `personajes en islas far: ${onFar.join(",")}`);
-      expect(JSON.stringify(s.agents.map((a) => a.id).sort()) === JSON.stringify(near), `lod: ${s.agents.length} personajes, ${near.length} near/mid`);
+      expect(JSON.stringify(s.agents.map((a) => a.id).sort()) === JSON.stringify(all), `lod: ${s.agents.length} personajes, ${all.length} islas`);
       return `${note}; lod overview: ${far.length} far, ${s.agents.length} personajes`;
     } finally { await context.close(); }
   },
@@ -1554,18 +1553,18 @@ const cases = {
       return `nudos al crecer ${up.join(",")}, al bajar ${down.join(",")}; sin cartel ni personaje`;
     } finally { await context.close(); }
   },
-  // AC24: work walks (≥1 block in 5 s, always on walkable cells); «En espera» sits with a bouncing «!»; done sleeps;
+  // AC24: work walks (≥1 block in 5 s, always on walkable cells); «En espera» sits with a bouncing «!»; done sits still, without «!»;
   // «Inactivo» (the paused session's Main) sits without «!».
   async "f10c.states"(browser) {
     let note = "";
     {
-      // main-close: every island at near or mid detail (in the 640x400 overview the satellites are far, no character).
+      // main-close: every island at near or mid detail.
       // Opened at 43 000 so the camera and the detail levels settle before 45 000.
       const { context, page } = await open(browser, { at: 43000, query: "&pose=main-close" });
       try {
         await page.clock.runFor(2100);
         let s = await stats(page);
-        // At 640x400 some islands are far (no character, AC23): every working island with a character is checked.
+        // At 640x400 some islands are far: the ones up close are checked.
         const far = s.details.filter((d) => d.level === "far").map((d) => d.id);
         const working = s.cuts.filter((c) => c.mark === "work" && !far.includes(c.id)).map((c) => c.id);
         expect(working.length > 0, `sin islas trabajando a la vista a 45 000 (far: ${far.join(",")})`);
@@ -1594,7 +1593,13 @@ const cases = {
     try {
       await page.clock.runFor(2500);
       let s = await stats(page);
-      const main = s.agents.find((a) => a.id === "main");
+      // ADR 0041: it shows the «!» at once and walks back to its place before it sits.
+      let main = s.agents.find((a) => a.id === "main");
+      for (let k = 0; k < 50 && main?.state !== "sit"; k++) {
+        expect(main?.bang, "Main vuelve a su lugar sin «!»");
+        await page.clock.runFor(500);
+        main = (await stats(page)).agents.find((a) => a.id === "main");
+      }
       expect(main && main.state === "sit" && main.bang, `Main ${JSON.stringify(main && { state: main.state, bang: main.bang })}`);
       const heights = new Set();
       for (let k = 0; k < 20; k++) {
@@ -1603,7 +1608,7 @@ const cases = {
       }
       expect(heights.size >= 2, `la y del «!» tomó ${heights.size} valores en 2 s`);
       const architect = s.agents.find((a) => a.id.includes("architect"));
-      expect(architect && architect.state === "sleep" && !architect.bang, `Architect ${JSON.stringify(architect && architect.state)}`);
+      expect(architect && architect.state === "sit" && !architect.bang && !architect.moving, `Architect ${JSON.stringify(architect && architect.state)}`);
       // The paused session's Main is «Inactivo»: sits, no «!».
       // The question's options cover the hotbar: click through the DOM.
       await page.evaluate(() => document.querySelector(".voxel-slot--pause").click());
@@ -1615,7 +1620,7 @@ const cases = {
       const text = await page.evaluate(() => window.__ao.world()?.main?.statusText);
       expect(text === "Inactivo", `Main de la sesión en pausa: «${text}»`);
       expect(idle && idle.state === "sit" && !idle.bang && idle.bangY === null, `Inactivo ${JSON.stringify(idle && { state: idle.state, bang: idle.bang })}`);
-      return `${note}; 65 000: Main sit con «!» (${heights.size} alturas en 2 s), Architect sleep; Inactivo sit sin «!»`;
+      return `${note}; 65 000: Main sit con «!» (${heights.size} alturas en 2 s), Architect sentado; Inactivo sit sin «!»`;
     } finally { await context.close(); }
   },
   // AC27: «Personajes» off stills the characters but keeps them drawn, «!» included.
@@ -2277,7 +2282,7 @@ const cases = {
 let failed = 0;
 try {
   await ensureVite();
-  const browser = await playwright.chromium.launch({ args: ["--use-angle=swiftshader"] });
+  const browser = await playwright.chromium.launch({ args: process.env.TEST_AMBIENT_GPU === "1" ? ["--use-angle=d3d11", "--enable-gpu", "--ignore-gpu-blocklist"] : ["--use-angle=swiftshader"] });
   try {
     const only = process.argv[2];
     for (const [name, run] of Object.entries(cases)) {

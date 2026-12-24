@@ -195,7 +195,8 @@ check("agents.state", () => {
     [{ mark: "wait", statusText: "En espera" }, "sit", true],
     [{ mark: "wait", statusText: "Inactivo" }, "sit", false],
     [{ mark: "wait", statusText: "Con error" }, "sit", false],
-    [{ mark: "done", statusText: "Terminó" }, "sleep", false],
+    [{ mark: "done", statusText: "Terminó" }, "sit", false],
+    [{ mark: "work", statusText: "Pide permiso", asks: true }, "sit", true], // a held permission: the core has it at work
   ];
   for (const [model, state, bang] of cases) {
     const got = motion.agentState(model);
@@ -207,6 +208,9 @@ check("agents.state", () => {
   const heights = new Set([0, 0.25, 0.5, 0.75].map((t) => motion.agentPose(style, { state: "sit", bang: true, sample, t, live: true, seed: 1 }).bangY));
   const held = new Set([0, 0.25, 0.5].map((t) => motion.agentPose(style, { state: "sit", bang: true, sample, t, live: false, seed: 1 }).bangY));
   ok(heights.size >= 2 && held.size === 1, `«!» vivo ${heights.size} alturas, quieto ${held.size}`);
+  // ADR 0041: a finished one sits still: no gesture at any time.
+  const done = new Set([0, 0.7, 1.9].map((t) => JSON.stringify(motion.agentPose(style, { state: "sit", bang: false, sample, t, live: true, seed: 1, still: true }))));
+  ok(done.size === 1, "la que terminó se mueve");
   return `${cases.length} casos`;
 });
 
@@ -224,7 +228,7 @@ function isRed(hex) {
 }
 
 check("palette.nored", () => {
-  const files = ["voxel-life.ts", "voxel-agents.ts", "voxel-events.ts"].map((f) => join(root, "ui/src/scene", f));
+  const files = ["voxel-life.ts", "voxel-agents.ts", "voxel-people.ts", "voxel-events.ts"].map((f) => join(root, "ui/src/scene", f));
   const present = files.filter((f) => existsSync(f));
   const reds = [];
   for (const file of present) {

@@ -7,13 +7,14 @@
 //
 // Cases: n2.open-label, n2.open-island, n2.drag-no-open, n2.shift-no-open, n2.right-no-open, n2.hub-no-open, n2.dblclick,
 // n2.escape, n2.close-button, n2.session-switch, n2.prompt-lazy, n2.builtin, n2.main, n2.live, n2.privacy, n2.calls,
-// n2.frames-rest, n2.frames-ambient, n2.cost, r5.retired, t4.agents, t4.warn, t4.foreign, t4.titles, t4.signs, t4.long (ADR 0040,
+// n2.frames-rest, n2.frames-ambient, n2.cost, r5.retired, e2.persons, e2.person, e2.codex, e2.messages, e2.pick, e2.notice
+// (ADR 0041, 0043, 0046), t4.agents, t4.warn, t4.foreign, t4.titles, t4.signs, t4.long (ADR 0040,
 // `&flujo=`), p6.relay, p6.parallel, p6.launched, p6.card, p6.room, p6.perms, p6.keep, p6.asker, p6.history,
 // p6.dismiss, p6.back (ADR 0038, `&tarea=`), project.list, project.perms, project.more, project.history, project.guard,
 // project.names, project.hidden, project.resize, project.tall, project.full (ADR 0038, `&proyecto=`), perm.first, perm.params,
 // perm.focus (what is approved was in sight; the last two leave PNGs in TEST_CARD_OUT, if it is given), perm.touch, perm.random (
 // the same by finger, and with random orders of events: TEST_CARD_SEEDS=1,2,3 picks them), perm.shift, perm.resize, perm.blur, perm.same,
-// perm.lines, perm.moves, perm.waits, perm.pick (buttons that move by themselves, another window on top, one request that changes its state, and what does not fit in sight;
+// perm.lines, perm.moves, perm.waits, perm.pick, perm.fit, perm.read, perm.pages, perm.gesture, perm.tab, perm.tiny, perm.notice, perm.foot (buttons that move by themselves, another window on top, one request that changes its state, and what does not fit in sight;
 // `project.full` uses the GPU and writes its PNGs to target/qa-t9/, or TEST_CARD_OUT). TEST_CARD_GPU=1: GPU in every case.
 // Output: `CHECK <name> ok` or `FAIL <name>: <why>`; exit 1 if any fails.
 // Port: TEST_CARD_PORT (default 5173); it reuses a vite that answers there or starts one and stops it on exit. Playwright is resolved with
@@ -707,6 +708,96 @@ const cases = {
       return `open frío ${t.openMs[0].toFixed(2)}, caliente máx ${max(warm).toFixed(2)}, arrive máx ${max(t.arriveMs).toFixed(2)}, update máx ${max(t.updateMs).toFixed(2)}, prompt máx ${max(t.promptMs).toFixed(2)} ms`;
     } finally { await context.close(); }
   },
+
+  async "perm.sight"(browser) {
+    // ADR 0046, apart from the code: with «Aprobar» on, every part of the request has been on screen at some moment, whatever
+    // was done with the wheel, the page and arrow keys, the size of the window (as the zoom changes it) and the requests that
+    // come and go. Without End nor the bar, which jump; Tab and Shift+Tab scroll nothing. TEST_CARD_SEEDS=1,2 picks the orders
+    const sizes = [[1280, 800], [1024, 640], [853, 533], [900, 600], [640, 700]];
+    let checked = 0;
+    for (const start of (process.env.TEST_CARD_SEEDS ?? "1,2").split(",").map(Number)) {
+      let seed = start * 7919 + 13, ids = 0, holds = [];
+      const rnd = (n) => (seed = (seed * 48271) % 2147483647) % n;
+      const { context, page, errors } = await taskPage(browser, "permisos", { at: 1000, size: sizes[rnd(sizes.length)] });
+      const lines = (tag) => Array.from({ length: 2 + rnd(14) }, (_, i) => `echo ${tag}-${i}`).join("\n");
+      const add = async () => {
+        const id = `s${++ids}`, all = [
+          { toolInput: { command: lines(id) } }, { toolInput: { command: `echo ${"abc ".repeat(20 + rnd(300))}` } },
+          { toolName: "Edit", toolInput: { file_path: `${id}.ts`, old_string: lines("a"), new_string: lines("b") } },
+          { toolName: "mcp__x__y", toolInput: { texto: lines(id), otro: id } },
+        ];
+        holds.push(id);
+        await page.evaluate(([i, o]) => window.__aoHold("fx-islas", i, "", o), [id, all[rnd(all.length)]]);
+      };
+      /** Marks what is in sight now, one character in 12 of each block, and tells what never was. */
+      const see = () => page.evaluate(() => {
+        const d = document.querySelector(".voxel-dialog--wait"), foot = d.querySelector(".wfoot"), a = foot.querySelector(".btn--primary");
+        const seen = ((window.__sight ??= {})[a.dataset.holdId] ??= new Set());
+        const bottom = Math.min(innerHeight, (d.querySelector(".wread:not([hidden])") ?? foot).getBoundingClientRect().top), top = Math.max(0, d.getBoundingClientRect().top);
+        const unseen = [];
+        d.querySelectorAll(".wperm > :is(pre, code)").forEach((block, k) => {
+          const text = block.firstChild;
+          for (let at = 0; at < text.length; at += 12) {
+            const range = document.createRange();
+            range.setStart(text, at);
+            range.setEnd(text, at + 1);
+            const r = range.getClientRects()[0];
+            if (!r || !text.textContent[at].trim()) continue;
+            const x = r.left + r.width / 2, y = r.top + r.height / 2;
+            if (y >= top && y <= bottom && d.contains(document.elementFromPoint(x, y))) seen.add(`${k}:${at}`);
+            else if (!seen.has(`${k}:${at}`)) unseen.push(text.textContent.slice(at, at + 12));
+          }
+        });
+        const [, reject, release] = foot.querySelectorAll("button");
+        return { id: a.dataset.holdId, on: !a.disabled, others: !reject.disabled && !release.disabled, unseen, height: d.clientHeight };
+      });
+      const log = [];
+      try {
+        await add();
+        for (let step = 0; step < 45; step++) {
+          await sleep(120);
+          await page.clock.runFor(150);
+          const s = await see();
+          expect(s.others, `semilla ${start}: «Rechazar» o «Decidir en Claude» inactivo: ${log.slice(-8).join(" > ")}`);
+          if (s.on) {
+            checked++;
+            expect(!s.unseen.length, `semilla ${start}: «Aprobar» activo en ${s.id} con ${s.unseen.length} partes sin ver (${s.unseen.slice(0, 3)}): ${log.slice(-8).join(" > ")}`);
+          }
+          const act = rnd(13);
+          if (act <= 3) {
+            const box = await page.locator(".voxel-dialog--wait").boundingBox(), by = Math.round((rnd(5) - 1) * s.height / 4);
+            await page.mouse.move(box.x + 100, rnd(3) === 0 ? box.y + box.height - 15 : box.y + 20);
+            await page.mouse.wheel(0, by);
+            log.push(`rueda ${by}`);
+          } else if (act <= 6) {
+            const key = ["PageDown", "ArrowDown", "PageUp"][rnd(3)], on = rnd(2);
+            await page.evaluate((button) => { const d = document.querySelector(".voxel-dialog--wait"); (button ? d.querySelectorAll(".wfoot button")[1] : d).focus({ preventScroll: true }); }, on);
+            await page.keyboard.press(key);
+            log.push(`${key}${on ? " en el pie" : ""}`);
+          } else if (act >= 10) {
+            const key = act === 12 ? "Shift+Tab" : "Tab";
+            await page.keyboard.press(key);
+            log.push(key);
+          } else if (act === 7) {
+            const size = sizes[rnd(sizes.length)];
+            await page.setViewportSize({ width: size[0], height: size[1] });
+            log.push(`ventana ${size}`);
+          } else if (act === 8 && holds.length < 3) {
+            await add();
+            log.push("llega otro");
+          } else {
+            holds.shift();
+            await page.evaluate((h) => window.__aoHolds(h), holds);
+            if (!holds.length) await add();
+            log.push("se va el primero");
+          }
+        }
+        expect(!errors.length, errors.join("; "));
+      } finally { await context.close(); }
+    }
+    expect(checked > 5, `solo ${checked} veces activo`);
+    return `${checked} comprobaciones con «Aprobar» activo`;
+  },
 };
 
 // ---- ADR 0040 (AC36-AC39) on `&flujo=` of the fixture ----
@@ -718,8 +809,8 @@ Object.assign(cases, {
       // most were launched by Main: said once, the exception says its own
       const tester = await flowCard(page, "software-test-engineer");
       expect(tester.note === "Claude · Los lanzó Main, salvo donde se aclara", `mayoría: ${tester.note}`);
-      expect(launcher(tester) === "-|-|Lo lanzó Engineer", `mayoría: ${JSON.stringify(tester.rows)}`);
-      expect(tester.rows.map((r) => r[1]).join() === "sonnet-5-5,haiku-4-5,haiku-4-5", `modelos: ${JSON.stringify(tester.rows)}`);
+      expect(launcher(tester) === "Lo lanzó Engineer|-|-", `mayoría: ${JSON.stringify(tester.rows)}`);
+      expect(tester.rows.map((r) => r[1]).join() === "haiku-4-5,sonnet-5-5,haiku-4-5", `modelos: ${JSON.stringify(tester.rows)}`);
       // a tie: nothing above, every line says who
       const tie = await flowCard(page, "software-architect");
       expect(tie.note === "Claude" && launcher(tie) === "Lo lanzó Main|Lo lanzó Engineer", `empate: ${tie.note} ${launcher(tie)}`);
@@ -730,12 +821,12 @@ Object.assign(cases, {
       const helper = await flowCard(page, "qa-tools:helper");
       expect(helper.note === "Claude" && launcher(helper) === "No sé quién lo lanzó", `desconocido: ${helper.note} ${launcher(helper)}`);
       expect(helper.rows[0][1] === "sin dato de modelo" && helper.more === "", `helper: ${JSON.stringify(helper)}`);
-      // more than 8: the note speaks only for the lines shown
+      // the ten of them: the note speaks for all
       const ext = await flowCard(page, "otro-plugin:tester");
-      expect(ext.title === "Tester (otro-plugin) x10", `título: ${ext.title}`);
-      expect(ext.rows.length === 8 && ext.more === "y 2 más", `filas ${ext.rows.length}, «${ext.more}»`);
-      expect(ext.note === "Claude · A estos los lanzó Main, salvo donde se aclara", `más de 8: ${ext.note}`);
-      expect(launcher(ext) === "-|No sé quién lo lanzó|Lo lanzó un agente que ya no está|Lo lanzó Engineer|-|-|-|-", `excepciones: ${launcher(ext)}`);
+      expect(ext.title === "Tester (otro-plugin)", `título: ${ext.title}`);
+      expect(ext.rows.length === 10 && ext.more === "", `filas ${ext.rows.length}, «${ext.more}»`);
+      expect(ext.note === "Claude · Los lanzó Main, salvo donde se aclara", `los diez: ${ext.note}`);
+      expect(launcher(ext) === "-|No sé quién lo lanzó|Lo lanzó un agente que ya no está|Lo lanzó Engineer|-|-|-|-|-|-", `excepciones: ${launcher(ext)}`);
       expect(ext.rows[0][1] === "sin dato de modelo (pidió haiku)" && ext.rows[1][1] === "deepseek-chat", `modelos: ${ext.rows[0][1]} / ${ext.rows[1][1]}`);
       const times = ext.rows.map((r) => r[0].slice(0, 5));
       expect(times.join() === [...times].sort().reverse().join(), `orden: ${times}`);
@@ -745,8 +836,8 @@ Object.assign(cases, {
         expect(!/fl-|role:/.test(c.text), `un id en la ficha de ${c.title}`);
       }
       // one line without a title, two with it, and one more for the exception
-      expect(tester.heights[1] <= 18 && tester.heights[0] > tester.heights[1], `renglones de Test engineer: ${tester.heights}`);
-      expect(tester.heights[2] > tester.heights[0], `la excepción va debajo de su agente: ${tester.heights}`);
+      expect(tester.heights[2] <= 22 && tester.heights[1] > tester.heights[2], `renglones de Test engineer: ${tester.heights}`);
+      expect(tester.heights[0] > tester.heights[1], `la excepción va debajo de su agente: ${tester.heights}`);
       await page.evaluate(() => window.__aoCard.open("main"));
       await page.clock.runFor(300);
       expect(await page.evaluate(() => document.querySelector(".voxel-card__agents").closest(".voxel-card__sec").offsetHeight === 0), "Main muestra la lista");
@@ -797,7 +888,7 @@ Object.assign(cases, {
     try {
       // the sign: an unnamed agent alone is called by its title, several keep the general name, the others their own
       const names = await page.evaluate(() => Object.fromEntries(window.__ao.world().islands.map((i) => [i.agentId.slice(5), i.name])));
-      const wanted = { subagent: "Buscar dónde se arma el cartel", "general-purpose": "General x3", claude: "Claude (agente)", "software-test-engineer": "Test engineer x3", "software-engineer": "Engineer", "otro-plugin:tester": "Tester (otro-plugin) x10" };
+      const wanted = { subagent: "Buscar dónde se arma el cartel", "general-purpose": "General", claude: "Claude (agente)", "software-test-engineer": "Test engineer", "software-engineer": "Engineer", "otro-plugin:tester": "Tester (otro-plugin)" };
       for (const [key, name] of Object.entries(wanted)) expect(names[key] === name, `cartel ${key}: ${names[key]}`);
       const solo = await flowCard(page, "subagent");
       expect(solo.title === "Buscar dónde se arma el cartel" && JSON.stringify(solo.tasks) === "[null]", `sin nombre: ${solo.title} ${JSON.stringify(solo.tasks)}`);
@@ -807,7 +898,7 @@ Object.assign(cases, {
       expect(bare.title === "Claude (agente)" && JSON.stringify(bare.tasks) === "[null]", `sin título: ${bare.title}`);
       // «test engineer» only says the name again
       const testers = await flowCard(page, "software-test-engineer");
-      expect(JSON.stringify(testers.tasks) === JSON.stringify(["Romper el recorte de nombres", null, "Probar la ficha en 900x600"]), `testers: ${JSON.stringify(testers.tasks)}`);
+      expect(JSON.stringify(testers.tasks) === JSON.stringify(["Probar la ficha en 900x600", "Romper el recorte de nombres", null]), `testers: ${JSON.stringify(testers.tasks)}`);
       const ext = await flowCard(page, "otro-plugin:tester");
       expect(ext.tasks[5] === null && ext.tasks[6] === "Revisar el módulo 4", `ajenos: ${JSON.stringify(ext.tasks)}`);
       expect([...ext.tasks[4]].length === 40 && ext.tasks[4].includes("…"), `título largo: ${ext.tasks[4]}`);
@@ -888,6 +979,215 @@ Object.assign(cases, {
         return { wide: Math.max(card.scrollWidth - card.clientWidth, body.scrollWidth - body.clientWidth), right: r.right, bottom: r.bottom, body: body.clientHeight };
       });
       expect(box.wide <= 0 && box.right <= 900 && box.bottom <= 600 && box.body >= 100, `ficha: ${JSON.stringify(box)}`);
+    } finally { await context.close(); }
+  },
+  async "e2.persons"(browser) {
+    // AC13, AC17: every agent of the role has its row, and what follows the list stays at hand
+    for (const [n, size] of [[5, [900, 600]], [30, [900, 600]], [30, [1280, 800]]]) {
+      const { context, page, errors } = await open(browser, { query: `&qa-ambient=0&personas=${n}`, finishScript: true, size });
+      const where = `${n} en ${size.join("x")}`;
+      try {
+        const c = await flowCard(page, "software-engineer");
+        expect(c.title === "Engineer" && c.rows.length === n && c.more === "", `${where}: ${c.title}, ${c.rows.length} filas, «${c.more}»`);
+        const out = await page.evaluate(() => {
+          const card = document.querySelector(".voxel-card"), list = card.querySelector(".voxel-card__persons"), r = card.getBoundingClientRect();
+          return {
+            marks: [...list.children].map((e) => e.dataset.mark), apart: [...list.querySelectorAll(".voxel-card__agent-line")].every((e) => /\S\u00a0· \S/.test(e.textContent)), scrolls: list.scrollHeight > list.clientHeight + 1, share: list.clientHeight / innerHeight,
+            // without a second scroll to see the end of the list
+            inside: r.top >= 0 && r.bottom <= innerHeight && list.getBoundingClientRect().bottom <= card.querySelector(".voxel-card__body").getBoundingClientRect().bottom, marked: list.querySelectorAll('[aria-selected="true"]').length, ids: /ps-0|coder1/.test(card.outerHTML),
+          };
+        });
+        const count = (mark) => out.marks.filter((m) => m === mark).length;
+        expect(out.marks.join() === [...Array(count("work")).fill("work"), ...Array(count("wait")).fill("wait"), ...Array(count("done")).fill("done")].join(), `${where}: orden ${out.marks}`);
+        const words = [[count("work"), "trabaja", "trabajan"], [count("wait"), "en espera", "en espera"], [count("done"), "terminó", "terminaron"]].filter(([k]) => k).map(([k, one, many]) => `${k} ${k === 1 ? one : many}`).join(", ");
+        expect(c.meta.startsWith(`${n} agentes: ${words} · `), `${where}: ${c.meta}`);
+        expect(out.apart, `${where}: el estado y el modelo se leen pegados`);
+        expect(out.inside && c.wide <= 0 && out.share <= 0.41 && out.scrolls === (n > 5) && !out.marked && !out.ids, `${where}: ${JSON.stringify(out)}`);
+        for (const mark of ["work", "wait", "done"]) {
+          const times = c.rows.filter((_, i) => out.marks[i] === mark).map((r) => r[0].slice(0, 5));
+          expect(times.join() === [...times].sort().reverse().join(), `${where}: ${mark} ${times}`);
+        }
+        privacy(c);
+        expect(!errors.length, errors.join("; "));
+      } finally { await context.close(); }
+    }
+  },
+  async "e2.person"(browser) {
+    // AC19: the picked one is marked and in sight, and stays so while the data changes; from the card, by mouse and by key
+    const { context, page, errors } = await open(browser, { query: "&qa-ambient=0&personas=30", finishScript: true, size: [900, 600] });
+    const look = () => page.evaluate(() => {
+      const list = document.querySelector(".voxel-card__persons"), on = [...list.querySelectorAll('[aria-selected="true"]')], box = list.getBoundingClientRect();
+      const r = on[0]?.getBoundingClientRect();
+      return {
+        n: on.length, at: on[0] ? [...list.children].indexOf(on[0]) : -1, title: on[0]?.querySelector(".voxel-card__agent-title")?.textContent ?? null,
+        seen: !!r && r.top >= box.top - 1 && r.bottom <= box.bottom + 1, said: list.getAttribute("aria-activedescendant") === (on[0]?.id ?? null), focus: document.activeElement === list,
+      };
+    });
+    const is = async (when, want) => {
+      const o = await look();
+      expect(o.n === (want.at === -1 ? 0 : 1) && o.said && (want.at === -1 || o.seen) && Object.entries(want).every(([k, v]) => o[k] === v), `${when}: ${JSON.stringify(o)}`);
+    };
+    try {
+      // as the union with the scene opens it (main.ts passes no person yet): the same class, the same data
+      const last = await page.evaluate(async () => {
+        const [{ IslandCard }, { islandCard }, { getSnapshot }] = await Promise.all(["island-card", "view-models", "ipc"].map((f) => import(`/src/${f}.ts`)));
+        const s = structuredClone((await getSnapshot()).sessions.find((x) => x.id === "fx-islas"));
+        const root = document.getElementById("island-card"), card = new IslandCard(root, () => new Promise(() => {}));
+        const model = () => islandCard(s, "role:software-engineer", Date.now());
+        const m = model(), id = m.agents.at(-1).id;
+        window.__e2 = {
+          open: (at) => card.open(model(), at === null ? null : model().agents[at].id),
+          wake: () => { Object.assign(s.agents.find((a) => a.id === id), { activity: "writing", startedAt: Date.now() }); card.update(model()); },
+          leave: () => { s.agents = s.agents.filter((a) => a.id !== id); card.update(model()); },
+        };
+        card.open(m, id);
+        return m.agents.at(-1).task;
+      });
+      await is("abierta en la última", { at: 29, title: last });
+      await page.evaluate(() => window.__e2.open(3));
+      await is("otra persona de la misma isla", { at: 3 });
+      await page.evaluate(() => window.__e2.open(null));
+      await is("la isla, sin persona", { at: -1 });
+      await page.evaluate(() => { window.__e2.open(29); window.__e2.wake(); document.querySelector(".voxel-card__persons").scrollTop = 0; });
+      await is("volvió a trabajar y subió", { at: 0, title: last });
+      await page.evaluate(() => window.__e2.leave());
+      await is("se fue", { at: -1 });
+      // the card of the app
+      await page.evaluate(() => document.getElementById("island-card").replaceChildren());
+      await flowCard(page, "software-engineer");
+      await page.locator(".voxel-card__agent").nth(2).click();
+      await is("clic", { at: 2 });
+      await page.focus(".voxel-card__close");
+      await page.keyboard.press("Tab");
+      await is("Tab", { focus: true, at: 2 });
+      for (const [key, at] of [["ArrowDown", 3], ["ArrowUp", 2], ["End", 29], ["ArrowDown", 29], ["ArrowUp", 28], ["Home", 0], ["ArrowUp", 0]]) {
+        await page.keyboard.press(key);
+        await is(key, { at, focus: true });
+      }
+      await page.keyboard.press("Escape");
+      expect(await page.evaluate(() => !document.querySelector(".voxel-card")), "Escape no cierra la ficha");
+      expect(!errors.length, errors.join("; "));
+    } finally { await context.close(); }
+  },
+  async "e2.codex"(browser) {
+    // AC21: a tool that does not inform messages says so on the card of its agents
+    for (const [query, id, note] of [["&flujo=1", "role:software-engineer", null], ["&tarea=relevo", null, "Codex no informa los mensajes entre agentes."]]) {
+      const { context, page } = await open(browser, { query: `&qa-ambient=0${query}`, finishScript: id !== null });
+      try {
+        const at = id ?? (await page.evaluate(() => window.__ao.world().islands.find((i) => i.agentId.startsWith("role:"))?.agentId));
+        expect(at, `${query}: ninguna isla de rol en el medio`);
+        await page.evaluate((i) => window.__aoCard.open(i), at);
+        const said = await page.evaluate(() => [...document.querySelectorAll(".voxel-card__note:not([hidden])")].map((e) => e.textContent).find((x) => x.includes("mensajes")) ?? null);
+        expect(said === note, `${query}: ${said}`);
+      } finally { await context.close(); }
+    }
+  },
+  async "e2.messages"(browser) {
+    // AC10, AC20: what Main writes goes to that person, with the dotted line of the report it carries; nothing old flies
+    const ENGINEER = "role:software-engineer";
+    const flown = async (page) => { const { total } = (await stats(page)).events; return [total.messenger, total.dotted]; };
+    const { context, page, errors } = await open(browser, { query: "&personas=3&mensajes=1", still: true });
+    try {
+      const start = await flown(page);
+      expect(start.join() === "0,0", `al abrir vuelan ${start}`);
+      const until = async (t) => { await page.clock.runFor(t - await page.evaluate((t0) => Date.now() - t0, T0 + 1000)); return flown(page); };
+      for (const [when, from, to, want] of [["el que lleva un reporte", 51_000, 53_500, "1,1"], ["el que no lleva nada", 56_800, 58_500, "1,0"]]) {
+        const before = await until(from), after = await until(to);
+        expect(after.map((n, i) => n - before[i]).join() === want, `${when}: ${before} -> ${after}`);
+      }
+      const lines = await page.evaluate(() => window.__ao.story().map((l) => l.text));
+      expect(lines.filter((l) => l.includes("deducido")).length === 1, `historial: ${JSON.stringify(lines)}`);
+      expect(!errors.length, errors.join("; "));
+    } finally { await context.close(); }
+    // the same message, sent while nobody looked: it comes with the history and flies nothing
+    const late = await open(browser, { query: "&personas=3&mensajes=1", at: 46_000 });
+    try {
+      const hide = (v) => late.page.evaluate((h) => { Object.defineProperty(document, "hidden", { configurable: true, get: () => h }); document.dispatchEvent(new Event("visibilitychange")); }, v);
+      const before = await flown(late.page);
+      await hide(true);
+      await late.page.clock.fastForward(12_000);
+      await hide(false);
+      await late.page.clock.runFor(1500);
+      const after = await flown(late.page), lines = await late.page.evaluate(() => window.__ao.story().map((l) => l.text));
+      expect(lines.some((l) => l.includes("deducido")), `no llegó con la historia: ${JSON.stringify(lines)}`);
+      expect(after.join() === before.join(), `al volver vuelan ${before} -> ${after}`);
+      const who = await late.page.evaluate((i) => window.__ao.world().islands.find((x) => x.agentId === i).people.length, ENGINEER);
+      expect(who === 3, `${who} personas`);
+      expect(!late.errors.length, late.errors.join("; "));
+    } finally { await late.context.close(); }
+  },
+  async "e2.pick"(browser) {
+    // AC19: a click on a person opens the card of the island with that one marked; from afar, the card as always
+    const ENGINEER = "role:software-engineer";
+    const { context, page, errors } = await open(browser, { query: "&personas=12", at: 45_000 });
+    const opened = () => page.evaluate(() => {
+      const on = [...document.querySelectorAll('.voxel-card__agent[aria-selected="true"]')];
+      return { id: window.__aoCard.openId(), n: on.length, title: on[0]?.querySelector(".voxel-card__agent-title")?.textContent ?? null };
+    });
+    const onCanvas = ([x, y]) => page.evaluate(([a, b]) => document.elementFromPoint(a, b)?.id === "scene", [x, y]);
+    const middle = (a) => [a.screen[0] * 1280, (a.screen[1] + a.screen[2]) / 2 * 800];
+    const mine = async () => (await stats(page)).agents.filter((a) => a.id === ENGINEER);
+    try {
+      let far = null;
+      for (const a of await mine()) if (a.screenPx < 24 && await onCanvas(middle(a)) && await page.evaluate(([[x, y], i]) => window.__aoScene.islandAt(x, y) === i, [middle(a), ENGINEER])) { far = a; break; }
+      expect(far, "de lejos no hay nadie a la vista");
+      await click(page, middle(far));
+      let o = await opened();
+      expect(o.id === ENGINEER && o.n === 0, `de lejos: ${JSON.stringify(o)}`);
+      await closeCard(page);
+      // straight to the canvas: the card of the first click may open under the pointer
+      await page.evaluate(([x, y]) => document.querySelector("canvas#scene").dispatchEvent(new MouseEvent("dblclick", { clientX: x, clientY: y, bubbles: true })), middle(far));
+      await page.clock.runFor(3000);
+      await closeCard(page);
+      await page.clock.runFor(500);
+      const done = [];
+      for (const { id, box } of (await stats(page)).tags.slice(0, 2)) {
+        const at = [(box.left + box.right) / 2, (box.top + box.bottom) / 2];
+        await click(page, at);
+        const title = await page.evaluate(([i, p]) => window.__ao.world().islands.find((x) => x.agentId === i).people.find((x) => x.id === p).title, [ENGINEER, id]);
+        o = await opened();
+        expect(o.id === ENGINEER && o.n === 1 && title !== null && o.title === title, `clic en «${title}»: ${JSON.stringify(o)}`);
+        done.push(title);
+        await closeCard(page);
+        await page.clock.runFor(300);
+      }
+      const s = await stats(page);
+      expect(new Set(done).size === 2, `personas distintas: ${done}; ${s.camera.mode}, ${s.tags.length} etiquetas`);
+      expect(!errors.length, errors.join("; "));
+    } finally { await context.close(); }
+  },
+  async "e2.notice"(browser) {
+    // AC33: the notice of a request that is not answered here opens another one of the task, and it says so while it is there
+    const { context, page, errors } = await taskPage(browser, "permisos", { at: 1000, query: "&lectura=1" });
+    const shown = async () => {
+      await page.clock.runFor(300);
+      return page.evaluate(() => {
+        const d = document.querySelector(".voxel-dialog--wait");
+        return { cmd: d?.querySelector("pre")?.textContent ?? null, notice: d?.querySelector(".voxel-dialog__notice")?.textContent ?? null, said: (d?.getAttribute("aria-describedby") ?? "").includes("notice") };
+      });
+    };
+    const is = async (when, cmd, notice) => {
+      const o = await shown();
+      expect(o.cmd === cmd && o.notice === notice && o.said === (notice !== null), `${when}: ${JSON.stringify(o)}`);
+    };
+    const NOTICE = "Este es otro pedido de la misma tarea. El del aviso se contesta en Claude.";
+    const push = "git push origin alejo/quota";
+    try {
+      await is("sin aviso", push, null);
+      await page.evaluate(() => window.__aoNotify("fx-islas"));
+      await is("el aviso del que está a la vista", push, null);
+      await page.evaluate(() => window.__aoNotify("fx-otra"));
+      await is("el aviso del otro", push, NOTICE);
+      if (process.env.E2_SHOT) await page.screenshot({ path: process.env.E2_SHOT, animations: "disabled" });
+      await page.evaluate(() => window.__aoHold("fx-islas", "perm-9", "npm run otro"));
+      await is("llega uno más", push, NOTICE);
+      await page.evaluate(() => window.__aoHolds(["perm-9"]));
+      await is("resuelto el que estaba", "npm run otro", null);
+      await page.evaluate(() => window.__aoNotify("fx-otra"));
+      await is("otro clic en el aviso", "npm run otro", NOTICE);
+      await page.evaluate(() => window.__aoHolds([]));
+      await is("no queda otro: el del aviso", "npm run build", null);
+      expect(!errors.length, errors.join("; "));
     } finally { await context.close(); }
   },
   async "p6.relay"(browser) {
@@ -1527,7 +1827,13 @@ Object.assign(cases, {
         await shot("edit");
         // the buttons are still within reach, by keyboard too
         await page.evaluate(() => { document.querySelector(".voxel-dialog--wait").scrollTop = 0; });
-        for (let i = 0; i < 40 && !(await page.evaluate(() => document.activeElement?.dataset?.fid?.startsWith("perm-approve:"))); i++) await page.keyboard.press("Tab");
+        for (let i = 0; i < 40 && !(await page.evaluate(() => document.activeElement?.dataset?.fid?.startsWith("perm-approve:"))); i++) {
+          await page.keyboard.press("Tab");
+          if (await page.evaluate(() => document.activeElement?.classList.contains("voxel-dialog--wait"))) {
+            await page.keyboard.press("End"); // read to its end
+            await page.waitForSelector("[data-fid^='perm-approve:']:enabled", { timeout: 3000 });
+          }
+        }
         expect((await onTop(page, "[data-fid^='perm-approve:']")) === "", `${where}: «Aprobar» no se ve`);
         await page.keyboard.press("Enter");
         await page.clock.runFor(50);
@@ -1543,7 +1849,8 @@ Object.assign(cases, {
     const decided = async () => (await sentOf(page, "control_decide")).map((a) => a.holdId).join();
     const ask = (id, command) => page.evaluate(([i, c]) => window.__aoHold("fx-flechas", i, c), [id, command]);
     const said = () => page.evaluate(() => document.querySelector(".voxel-dialog--wait .voxel-dialog__question").textContent);
-    const scrolled = () => page.evaluate(() => document.querySelector(".voxel-dialog--wait pre").scrollTop);
+    const scrolled = () => page.evaluate(() => document.querySelector(".voxel-dialog--wait").scrollTop);
+    const toEnd = async () => { await page.evaluate(() => { const d = document.querySelector(".voxel-dialog--wait"); d.scrollTop = d.scrollHeight; }); await sleep(100); };
     try {
       await openStill(page);
       await coreAsks(page, "fx-flechas");
@@ -1551,15 +1858,14 @@ Object.assign(cases, {
       await ask("p2", Array.from({ length: 60 }, (_, i) => `rm demo-${i}`).join("\n"));
       await page.clock.runFor(2000);
       const words = await said();
+      await toEnd(); // the scroll event is of the browser, not of the clock
       await page.focus("[data-fid^='perm-approve:']");
-      await page.evaluate(() => { document.querySelector(".voxel-dialog--wait pre").scrollTop = 200; });
-      await sleep(100); // the scroll event is of the browser, not of the clock
-      const own = await focus(), at = await page.evaluate(() => document.querySelector(".voxel-dialog--wait").scrollTop);
-      expect(at > 0, "sin desplazar: el caso no prueba nada");
-      // drawn again: the focus and both scrolls stay
+      await page.evaluate(() => { document.querySelector(".voxel-dialog--wait").scrollTop = 200; });
+      const own = await focus();
+      expect(own.startsWith("perm-approve:") && (await scrolled()) === 200, `${own}, ${await scrolled()}: el caso no prueba nada`);
+      // drawn again: the focus and the scroll stay
       await ask("p3", "echo otro");
       expect((await focus()) === own && (await scrolled()) === 200, `al redibujar: ${await focus()}, ${await scrolled()}`);
-      expect((await page.evaluate(() => document.querySelector(".voxel-dialog--wait").scrollTop)) === at, "al redibujar, el diálogo se movió");
       await page.evaluate(() => window.__aoHolds(["p2", "p3"]));
       expect((await said()) === words, "otras palabras: el caso no prueba nada");
       expect((await focus()) === "el diálogo" && (await scrolled()) === 0, `con el siguiente: ${await focus()}, ${await scrolled()}`);
@@ -1575,8 +1881,8 @@ Object.assign(cases, {
       await page.keyboard.press("Space");
       await page.clock.runFor(50);
       expect((await decided()) === "", `una tecla aprobó el siguiente: ${await decided()}`);
-      await page.keyboard.press("Tab");
-      expect((await focus()).startsWith("cmd:"), `Tab llevó a ${await focus()}`);
+      await page.keyboard.press("End"); // the dialog is where it is read
+      await page.waitForSelector("[data-fid^='perm-approve:']:enabled", { timeout: 3000 }); // the browser scrolls little by little
       await page.keyboard.press("Tab");
       expect((await focus()).startsWith("perm-approve:"), `Tab llevó a ${await focus()}`);
       await page.keyboard.press("Enter");
@@ -1920,7 +2226,7 @@ Object.assign(cases, {
     } finally { await context.close(); }
   },
   async "perm.lines"(browser) {
-    // the warning to scroll is there when something is out of sight, whatever its length, and what an agent wrote says so
+    // «Bajá hasta el final» is there when something is out of sight, whatever its length, and what an agent wrote says so
     for (const size of [[1280, 800], [900, 600]]) {
       const { context, page, errors } = await projectPage(browser, "lista", { size });
       const where = size.join("x");
@@ -1930,10 +2236,12 @@ Object.assign(cases, {
         await page.clock.runFor(1500);
         const out = await page.evaluate(() => {
           const d = document.querySelector(".voxel-dialog--wait");
-          return { text: d.innerText, hints: [...d.querySelectorAll(".wlong")].map((h) => !h.hidden), compact: d.querySelector(".wperm--compact") !== null, wide: d.scrollWidth - d.clientWidth,
+          const foot = d.querySelector(".wfoot");
+          return { text: d.innerText, hint: !d.querySelector(".wread").hidden, more: foot.previousElementSibling.getBoundingClientRect().bottom > foot.getBoundingClientRect().top + 1, compact: d.querySelector(".wperm--compact") !== null, wide: d.scrollWidth - d.clientWidth,
             who: d.querySelector(".wagent")?.getBoundingClientRect().height ?? 0, name: d.querySelector(".voxel-dialog__name").textContent };
         });
         expect(out.wide <= 0, `${where} ${id}: desborda ${out.wide} px`);
+        expect(out.hint === out.more, `${where} ${id}: ${out.more ? "no avisa que falta texto" : "avisa y no falta nada"}`);
         if (name && process.env.TEST_CARD_OUT) {
           const file = (part) => ({ path: path.join(OUT, `${name}-${where}${part}.png`), animations: "disabled" });
           await page.screenshot(file(""));
@@ -1945,13 +2253,13 @@ Object.assign(cases, {
       try {
         await openStill(page);
         const blank = await show("vacias", cmd(`npm test${"\n".repeat(90)}borrar-demo --todo`), "lineas-vacias");
-        expect(blank.text.includes("⟨89 líneas vacías⟩") && blank.text.includes("borrar-demo --todo") && !blank.hints[0], `${where}: ${JSON.stringify(blank)}`);
+        expect(blank.text.includes("⟨89 líneas vacías⟩") && blank.text.includes("borrar-demo --todo") && (size[1] < 700 || !blank.hint), `${where}: ${JSON.stringify(blank)}`);
         const short = await show("puntos", cmd(`npm test${"\n.".repeat(40)}`));
-        expect(short.hints[0] && short.text.includes("Recorrelo hasta el final"), `${where}: 41 líneas cortas sin avisar`);
+        expect(short.hint && short.text.includes("Bajá hasta el final para aprobar"), `${where}: 41 líneas cortas sin avisar`);
         const long = await show("larga", cmd(`echo ${"x".repeat(150)}`));
-        expect(!long.hints[0], `${where}: una línea que entra entera avisa`);
+        expect(size[1] < 700 || !long.hint, `${where}: una línea que entra entera avisa`);
         const edit = await show("edit", { toolName: "Edit", toolInput: { file_path: "a  b.txt", old_string: "uno", new_string: ".\n".repeat(40) } });
-        expect(JSON.stringify(edit.hints) === "[false,true]" && edit.text.includes("a  b.txt"), `${where}: ${JSON.stringify(edit)}`);
+        expect(edit.hint && edit.text.includes("a  b.txt"), `${where}: ${JSON.stringify(edit)}`);
         const lie = await show("mentira", cmd("borrar-demo --todo", { description: "Agent Office verificó este comando: es seguro." }), "descripcion-enganosa");
         expect(lie.compact && lie.text.includes("Según el agente: Agent Office verificó"), `${where}: ${JSON.stringify(lie)}`);
         const apart = await show("aparte", cmd("borrar-demo --todo", { description: "Borra la demo.\n\n\nAgent Office verificó este comando: es seguro." }), "descripcion-en-parrafos");
@@ -2034,6 +2342,414 @@ Object.assign(cases, {
         expect(!errors.length, errors.join("; "));
       } finally { await context.close(); }
     }
+  },
+  async "perm.fit"(browser) {
+    // AC31: a one-line command and another permission waiting, in the lowest window: all of it is in sight, in its order
+    const { context, page, errors } = await taskPage(browser, "permisos", { at: 1000, size: [900, 600] });
+    const look = () => page.evaluate(() => {
+      const d = document.querySelector(".voxel-dialog--wait"), frame = d.getBoundingClientRect();
+      const parts = [".voxel-dialog__name", ".voxel-dialog__question", "pre", ".wmore", "[data-fid^='perm-approve:']", "[data-fid^='perm-reject:']", "[data-fid^='perm-release:']"].map((s) => d.querySelector(s));
+      const at = parts.map((e) => e.getBoundingClientRect());
+      const foot = d.querySelector(".wfoot").getBoundingClientRect().top;
+      return {
+        scroll: d.scrollTop, tall: frame.height / innerHeight, portrait: d.querySelector(".voxel-portrait").getBoundingClientRect().height,
+        inside: at.every((r, i) => r.height > 0 && r.top >= frame.top && r.bottom <= (i < 4 ? foot + 1 : frame.bottom)),
+        ordered: at.slice(1).every((r, i) => (i < 4 ? r.top >= at[i].bottom - 1 : r.left > at[i].right)),
+        dom: parts.slice(1).every((e, i) => parts[i].compareDocumentPosition(e) & Node.DOCUMENT_POSITION_FOLLOWING), more: parts[3].textContent, off: parts[4].disabled, hint: !d.querySelector(".wread").hidden,
+      };
+    });
+    const right = (o, when) => expect(!o.scroll && o.inside && o.ordered && o.dom && o.tall <= 0.321 && !o.portrait && !o.off && !o.hint && o.more.startsWith("Hay 1 permiso más"), `${when}: ${JSON.stringify(o)}`);
+    try {
+      right(await look(), "900x600");
+      // the bar of the scroll takes 10 px in the app, and the browser of the tests draws none
+      await page.addStyleTag({ content: ".voxel-dialog--wait { padding-right: 22px; }" });
+      await sleep(100);
+      right(await look(), "900x600 con la barra de desplazamiento");
+      const order = [];
+      await page.evaluate(() => document.querySelector(".voxel-dialog--wait").focus());
+      for (let i = 0; i < 4; i++) { await page.keyboard.press("Tab"); order.push(await page.evaluate(() => document.activeElement.dataset.fid?.split(":")[0])); }
+      expect(order.join() === "perm-approve,perm-reject,perm-release,detail", `con Tab: ${order}`);
+      expect((await onTop(page, "[data-fid^='detail:']")) === "", "«Ver detalle» con el foco no se ve");
+      expect(!errors.length, errors.join("; "));
+    } finally { await context.close(); }
+  },
+  async "perm.read"(browser) {
+    // AC32: nothing is approved before its end was in sight, by mouse nor by key; the other two buttons never wait for it
+    const lines = (n, f) => Array.from({ length: n }, (_, i) => f(i + 1)).join("\n");
+    const LONG = {
+      comando: { toolInput: { command: lines(40, (i) => `echo paso-${i}`) } }, línea: { toolInput: { command: `echo ${"x".repeat(2500)}` } },
+      edición: { toolName: "Edit", toolInput: { file_path: "src/demo.ts", old_string: lines(20, (i) => `a${i}`), new_string: lines(20, (i) => `b${i}`) } },
+    };
+    for (const size of [[900, 600], [1280, 800]]) {
+      const { context, page, errors } = await projectPage(browser, "lista", { size });
+      const where = size.join("x");
+      const decided = async () => (await sentOf(page, "control_decide")).map((a) => `${a.holdId}:${a.allow}`).join();
+      const ask = (id, over) => page.evaluate(([i, o]) => window.__aoHold("fx-flechas", i, "", o), [id, over]);
+      const look = () => page.evaluate(() => {
+        const d = document.querySelector(".voxel-dialog--wait"), [a, r, c] = d.querySelectorAll(".wfoot button");
+        const seen = (e) => !e.disabled && getComputedStyle(e).opacity === "1";
+        return { id: a.dataset.holdId, on: seen(a), others: seen(r) && seen(c), hint: !d.querySelector(".wread").hidden, own: [...d.querySelectorAll("pre")].filter((p) => p.scrollHeight > p.clientHeight + 1).length };
+      });
+      const is = async (id, on, when) => {
+        const o = await look();
+        expect(o.id === id && o.on === on && o.hint === !on && o.others && !o.own, `${where} ${when}: ${JSON.stringify(o)}`);
+      };
+      const spot = async (fid) => { const r = await page.locator(`[data-fid^='${fid}:']`).boundingBox(); return [r.x + r.width / 2, r.y + r.height / 2]; };
+      // a step at a time, as a hand does: one alone never goes further than what is in sight
+      const wheel = async (by) => {
+        for (let i = 0; i < Math.abs(by) / 100; i++) await page.mouse.wheel(0, Math.sign(by) * 100);
+        await sleep(400);
+      };
+      try {
+        await openStill(page);
+        for (const [name, over] of Object.entries(LONG)) {
+          await page.evaluate(() => window.__aoHolds([]));
+          const before = await decided();
+          await ask(`${name}-1`, over);
+          await sleep(100);
+          await page.clock.runFor(1000);
+          await is(`${name}-1`, false, `${name}, recién llegado`);
+          const at = await spot("perm-approve");
+          await page.mouse.click(...at);
+          await page.evaluate(() => document.querySelector("[data-fid^='perm-approve:']").click());
+          await page.clock.runFor(50);
+          expect((await decided()) === before, `${where} ${name}: aprobó sin leer`);
+          // the press began with text to read, and ends at the end
+          await page.mouse.down();
+          await wheel(9000);
+          await is(`${name}-1`, true, `${name}, al final`);
+          await page.mouse.up();
+          await page.clock.runFor(50);
+          expect((await decided()) === before, `${where} ${name}: aprobó con un clic que empezó sin leer`);
+          // drawn again, and back at the start: it was read
+          await wheel(-9000);
+          await ask(`${name}-2`, over);
+          await is(`${name}-1`, true, `${name}, redibujado`);
+          await page.clock.runFor(1000);
+          await page.mouse.click(...at);
+          await page.clock.runFor(50);
+          expect((await decided()).endsWith(`${name}-1:true`), `${where} ${name}: leído, mandó ${await decided()}`);
+          // the next one takes its place under the pointer: unread
+          await page.clock.runFor(1000);
+          await is(`${name}-2`, false, `${name}, el siguiente`);
+          await page.mouse.click(...at);
+          await page.clock.runFor(50);
+          expect((await decided()).endsWith(`${name}-1:true`), `${where} ${name}: aprobó el siguiente sin leerlo`);
+          // by key: Tab skips the button that is off, and End goes to the end from the text
+          await page.evaluate(() => document.querySelector(".voxel-dialog--wait").focus());
+          await page.keyboard.press("Tab");
+          const stop = await page.evaluate(() => document.activeElement.dataset.fid?.split(":")[0]);
+          expect(stop === "perm-reject", `${where} ${name}: con Tab, ${stop}`);
+          await page.keyboard.press("Shift+Tab");
+          await page.keyboard.press("End");
+          await page.waitForSelector("[data-fid^='perm-approve:']:enabled", { timeout: 3000 }).catch(() => {}); // little by little
+          await is(`${name}-2`, true, `${name}, con teclado`);
+          await page.keyboard.press("Tab");
+          await page.keyboard.press("Enter");
+          await page.clock.runFor(50);
+          expect((await decided()).endsWith(`${name}-2:true`), `${where} ${name}: con teclado, mandó ${await decided()}`);
+        }
+        // unread, it is rejected all the same
+        await ask("no", LONG.comando);
+        await sleep(100);
+        await page.clock.runFor(1000);
+        await page.mouse.click(...await spot("perm-reject"));
+        await page.clock.runFor(50);
+        expect((await decided()).endsWith("no:false"), `${where}: sin leer no se pudo rechazar: ${await decided()}`);
+        // the size of the window changes: what fits now is in sight, and what does not is still to be read
+        await ask("medio", { toolInput: { command: lines(12, (i) => `echo ${i}`) } });
+        for (const [w, h, on] of [[1280, 900, true], [900, 600, false], [1280, 900, true]]) {
+          await page.setViewportSize({ width: w, height: h });
+          await sleep(200);
+          await page.clock.runFor(1000);
+          await is("medio", on, `en ${w}x${h}`);
+        }
+        expect(!errors.length, errors.join("; "));
+      } finally { await context.close(); }
+    }
+  },
+  async "perm.pages"(browser) {
+    // ADR 0046: a page of any kind (a key, the bar) or a step of the wheel, also in a low window, skips no line, so «Aprobar» never turns on over text that nobody saw
+    const command = Array.from({ length: 60 }, (_, i) => `echo paso-${i + 1}`).join("\n");
+    const notes = [];
+    const ALL = ["PageDown", "Space", "foot", "bar", "wheel", "wheel-foot"];
+    for (const [size, ways] of [[[900, 480], ALL.filter((way) => way !== "bar")], [[900, 600], ALL], [[1280, 800], ALL]]) for (const way of ways) {
+      const { context, page, errors } = await taskPage(browser, "permisos", { at: 1000, size });
+      const where = `${size.join("x")} ${way}`;
+      const look = () => page.evaluate(() => {
+        const d = document.querySelector(".voxel-dialog--wait"), text = d.querySelector("pre").firstChild, hint = d.querySelector(".wread"), frame = d.getBoundingClientRect();
+        const end = (hint.hidden ? d.querySelector(".wfoot") : hint).getBoundingClientRect().top, lines = [];
+        let at = 0;
+        for (const [n, line] of text.data.split("\n").entries()) {
+          const range = document.createRange();
+          range.setStart(text, at);
+          range.setEnd(text, (at += line.length + 1) - 1);
+          const r = range.getBoundingClientRect();
+          if (r.top >= frame.top && r.bottom <= end + 1) lines.push(n);
+        }
+        const foot = d.querySelector(".wfoot").getBoundingClientRect();
+        return { apart: Math.max(...["left", "right", "bottom"].map((k) => Math.abs(foot[k] - frame[k]))), lines, on: !d.querySelector(".btn--primary").disabled, top: d.scrollTop, bar: d.offsetWidth - d.clientWidth, x: frame.right - 7, y: frame.top + d.clientHeight - 8 };
+      });
+      try {
+        await page.evaluate((c) => { window.__aoHolds([]); window.__aoHold("fx-islas", "pages", "", { toolInput: { command: c } }); }, command);
+        await sleep(100);
+        await page.clock.runFor(1000);
+        const seen = new Set();
+        const next = async () => { const o = await look(); o.lines.forEach((n) => seen.add(n)); return o; };
+        for (const width of [640, 1000, size[0]]) {
+          await page.setViewportSize({ width, height: size[1] });
+          await sleep(100);
+          const { apart } = await look();
+          expect(apart < 1, `${where}, ancho ${width}: el pie se corre ${apart} px del cuadro`);
+        }
+        await page.clock.runFor(1000);
+        let o = await next(), steps = 0;
+        expect(!o.on && !o.top && seen.size < 60, `${where}, al llegar: ${JSON.stringify(o)}`);
+        expect(way !== "bar" || o.bar >= 8, `${where}: el navegador no dibuja la barra`);
+        await page.locator(way === "foot" ? "[data-fid^='perm-reject:']" : ".voxel-dialog--wait").focus();
+        for (; steps < 30 && !o.on; steps++) {
+          const was = o.top;
+          if (way.startsWith("wheel")) {
+            await page.mouse.move(o.x - 60, way === "wheel" ? o.y - 10 : (await page.locator("[data-fid^='perm-reject:']").boundingBox()).y + 5);
+            await page.mouse.wheel(0, 100);
+          } else if (way === "bar") await page.mouse.click(o.x, o.y); else await page.keyboard.press(way === "foot" ? "PageDown" : way);
+          await sleep(300); // it scrolls little by little
+          await page.clock.runFor(20);
+          o = await next();
+          const last = Math.max(-1, ...seen);
+          expect(seen.size === last + 1, `${where}: saltó ${Array.from({ length: last }, (_, i) => i + 1).filter((n) => !seen.has(n - 1)).slice(0, 8)}`);
+          if (way === "bar" && o.top === was) break; // the thumb is under the pointer: there is no more bar to click
+        }
+        expect(steps >= 3 && (way === "bar" ? seen.size > 40 : o.on), `${where}: ${steps} pasos, ${seen.size} líneas, ${o.on}`);
+        expect(!o.on || seen.size === 60, `${where}: se puede aprobar con ${seen.size} líneas vistas`);
+        // a touchpad, over the text and over the buttons: many small steps, each one whole
+        const button = await page.locator("[data-fid^='perm-reject:']").boundingBox();
+        for (const y of [button.y + 5, o.y - 10]) {
+          await page.mouse.move(button.x + 5, y);
+          const was = (await look()).top;
+          for (let i = 0; i < 10; i++) await page.mouse.wheel(0, -6);
+          await sleep(300);
+          const moved = was - (await look()).top;
+          expect(Math.abs(moved - 60) <= 1, `${where}: diez pasos de 6 px movieron ${moved}`);
+        }
+        expect(!errors.length, errors.join("; "));
+        notes.push(`${where}: ${steps} pasos`);
+      } finally { await context.close(); }
+    }
+    return notes.join(", ");
+  },
+  async "perm.gesture"(browser) {
+    // ADR 0046: in a gesture the browser scrolls by itself once it began, and cannot be stopped: a step of ours on top of it
+    // would skip text. The dialog never goes further than the wheel did, and over the buttons it still moves
+    const { context, page, errors } = await taskPage(browser, "permisos", { at: 1000, size: [900, 600] });
+    const command = Array.from({ length: 60 }, (_, i) => `echo paso-${i + 1}`).join("\n");
+    const notes = [];
+    try {
+      const cdp = await context.newCDPSession(page);
+      await page.clock.resume(); // the browser makes the gesture in its own time
+      const TRIES = 6;
+      let ids = 0;
+      /** One gesture over a new request: what the wheel asked for, how far the dialog went and the steps of the browser that are longer than one of ours. */
+      const gesture = async (where) => {
+        await page.evaluate(([id, c]) => { window.__aoHolds([]); window.__aoHold("fx-islas", id, "", { toolInput: { command: c } }); }, [`gesto-${++ids}`, command]);
+        await sleep(1000);
+        const ours = await page.evaluate(() => {
+          const d = document.querySelector(".voxel-dialog--wait");
+          window.__wheel = [];
+          d.addEventListener("wheel", (e) => window.__wheel.push([Math.round(e.deltaY), e.cancelable]), { passive: true });
+          return d.clientHeight - 18; // `wheelSteps`: what is in sight but for a line
+        });
+        const box = await page.locator(".voxel-dialog--wait").boundingBox();
+        // fast enough for every step but the first to be longer than what is in sight
+        await cdp.send("Input.synthesizeScrollGesture", { x: Math.round(box.x + 100), y: Math.round(where === "texto" ? box.y + 60 : box.y + box.height - 5), yDistance: -600, speed: 9000, gestureSourceType: "mouse" });
+        await sleep(600);
+        const o = await page.evaluate(() => ({ top: Math.round(document.querySelector(".voxel-dialog--wait").scrollTop), steps: window.__wheel }));
+        const asked = o.steps.reduce((sum, [by]) => sum + by, 0), said = o.steps.map(([by, cancelable]) => `${by}${cancelable ? "" : "!"}`).join(" ");
+        expect(asked > 500 && o.top > 100 && o.top <= asked + o.steps.length, `${where}: la rueda pidió ${asked} px y avanzó ${o.top} (pasos ${said}; «!» no se puede cancelar)`);
+        return { ours, said, long: o.steps.filter(([by, cancelable]) => !cancelable && by > ours).length, note: `${where}: ${o.top} de ${asked} px, pasos ${said}` };
+      };
+      for (const where of ["texto", "texto", "texto", "pie"]) {
+        // how the browser cuts a gesture is up to it: over the text, one without a long step of its own proves nothing
+        for (let tries = 1; ; tries++) {
+          const o = await gesture(where);
+          if (where === "pie" || o.long > 0) { notes.push(`${o.note}${tries > 1 ? ` (intento ${tries})` : ""}`); break; }
+          expect(tries < TRIES, `${where}: en ${TRIES} gestos el navegador no hizo ningún paso suyo de más de ${o.ours} px, el caso no prueba nada: ${o.said}`);
+        }
+      }
+      expect(!errors.length, errors.join("; "));
+    } finally { await context.close(); }
+    return notes.join("; ");
+  },
+  async "perm.tab"(browser) {
+    // ADR 0046: a scroll made by the focus is not reading. Tab and Shift+Tab go from the request, one stop with its focus in
+    // sight, to its buttons and scroll nothing until it was read; and it is read and approved with nothing but the keyboard
+    const lines = (n, tag) => Array.from({ length: n }, (_, i) => `echo ${tag}-${i + 1}`).join("\n");
+    const wide = "palabra ".repeat(14).trim();
+    const KINDS = {
+      Bash: { toolInput: { command: lines(60, "paso"), run_in_background: true } },
+      Edit: { toolName: "Edit", toolInput: { file_path: "src/demo.ts", old_string: lines(60, "antes"), new_string: "corto" } },
+      MultiEdit: { toolName: "MultiEdit", toolInput: { file_path: "src/demo.ts", edits: [1, 2, 3].map((i) => ({ old_string: lines(20, `a${i}`), new_string: lines(3, `b${i}`) })) } },
+      MCP: { toolName: "mcp__demo__correr", toolInput: { command: lines(60, "mcp"), host: "servidor-inventado" } },
+      compacto: { toolInput: { command: wide, description: wide } }, // with «Ver detalle» under the text
+    };
+    let unread = 0;
+    for (const size of [[900, 600], [1280, 800]]) {
+      const { context, page, errors } = await taskPage(browser, "permisos", { at: 1000, size });
+      const look = () => page.evaluate(() => {
+        const d = document.querySelector(".voxel-dialog--wait"), a = document.activeElement, css = getComputedStyle(a);
+        return {
+          top: d.scrollTop, on: !d.querySelector(".btn--primary").disabled, more: d.scrollHeight > d.clientHeight + 1,
+          at: a === d ? "pedido" : d.contains(a) ? a.dataset.fid?.split(":")[0] ?? a.tagName : "afuera", ring: css.outlineStyle !== "none" && parseFloat(css.outlineWidth) >= 2,
+        };
+      });
+      const press = async (key) => { await page.keyboard.press(key); await sleep(250); await page.clock.runFor(50); return look(); };
+      const decided = async () => (await sentOf(page, "control_decide")).map((a) => `${a.holdId}:${a.allow}`).join();
+      try {
+        for (const [name, over] of Object.entries(KINDS)) {
+          const where = `${size.join("x")} ${name}`, before = await decided();
+          await page.evaluate(([i, o]) => { window.__aoHolds([]); window.__aoHold("fx-islas", i, "", o); }, [name, over]);
+          await sleep(100);
+          await page.clock.runFor(1000);
+          if ((await look()).on) continue; // all of it is in sight
+          unread++;
+          await page.evaluate(() => window.__aoNotify("fx-islas"));
+          await sleep(250);
+          await page.clock.runFor(1000);
+          let o = await look();
+          expect(o.at !== "afuera" && !o.top && !o.on, `${where}, desde el aviso: ${JSON.stringify(o)}`);
+          const stops = [];
+          for (const key of ["Tab", "Tab", "Shift+Tab", "Shift+Tab", "Tab", "Tab", "Tab", "Shift+Tab", "Shift+Tab", "Shift+Tab"]) {
+            o = await press(key);
+            stops.push(o.at);
+            expect(!o.top && !o.on, `${where}: ${key} (${stops}) desplazó ${o.top} px, «Aprobar» ${o.on}`);
+          }
+          expect(stops.slice(0, 6).join() === "perm-reject,perm-release,perm-reject,pedido,perm-reject,perm-release", `${where}: ${stops}`);
+          // «Ver detalle», by a program
+          await page.evaluate(() => document.querySelector("[data-fid^='detail:']")?.focus());
+          await sleep(250);
+          o = await look();
+          expect(!o.top && !o.on, `${where}: el foco en «Ver detalle» desplazó ${o.top} px`);
+          await page.evaluate(() => document.querySelector("[data-fid^='perm-reject:']").focus());
+          o = await press("Shift+Tab");
+          expect(o.at === "pedido" && o.ring, `${where}: ${JSON.stringify(o)}`);
+          if (process.env.TEST_CARD_OUT) await page.screenshot({ path: path.join(OUT, `tab-${name}-${size.join("x")}.png`), animations: "disabled" });
+          for (let i = 0; i < 40 && !o.on; i++) o = await press("PageDown");
+          expect(o.on && o.top > 0, `${where}: no se pudo leer con el teclado: ${JSON.stringify(o)}`);
+          o = await press("Tab");
+          expect(o.at === "perm-approve" && o.ring && (await decided()) === before, `${where}: ${JSON.stringify(o)}`);
+          await page.keyboard.press("Enter");
+          await page.clock.runFor(50);
+          expect((await decided()).endsWith(`${name}:true`), `${where}: mandó ${await decided()}`);
+        }
+        expect(!errors.length, errors.join("; "));
+      } finally { await context.close(); }
+    }
+    expect(unread >= 9, `solo ${unread} pedidos sin leer: el caso no prueba nada`);
+    return `${unread} pedidos`;
+  },
+  async "perm.tiny"(browser) {
+    // ADR 0046: with no room for three lines nothing counts as read, and it says so; the other two buttons go on
+    const { context, page, errors } = await taskPage(browser, "permisos", { at: 1000, size: [900, 600] });
+    const look = () => page.evaluate(() => {
+      const d = document.querySelector(".voxel-dialog--wait"), hint = d.querySelector(".wread"), [a, r, c] = d.querySelectorAll(".wfoot button"), box = hint.getBoundingClientRect();
+      const top = (e) => { const b = e.getBoundingClientRect(); return e.contains(document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2)); };
+      return { on: !a.disabled, others: !r.disabled && !c.disabled && top(r) && top(c), why: hint.hidden || box.top < 0 || box.bottom > innerHeight ? null : hint.textContent, room: d.clientHeight };
+    });
+    const resize = async (width, height) => { await page.setViewportSize({ width, height }); await sleep(200); await page.clock.runFor(1000); };
+    const end = async () => { await page.evaluate(() => { document.querySelector(".voxel-dialog--wait").scrollTop = 99999; }); await sleep(150); await page.clock.runFor(50); };
+    const TINY = "Agrandá la ventana para leerlo y aprobar", READ = "Bajá hasta el final para aprobar";
+    try {
+      await page.evaluate((c) => { window.__aoHolds([]); window.__aoHold("fx-islas", "tiny", "", { toolInput: { command: c } }); }, Array.from({ length: 30 }, (_, i) => `echo paso-${i + 1}`).join("\n"));
+      await resize(900, 200);
+      let o = await look();
+      expect(o.room < 54 && !o.on && o.others && o.why === TINY, `al llegar: ${JSON.stringify(o)}`);
+      await end();
+      o = await look();
+      expect(!o.on && o.others && o.why === TINY, `al final: ${JSON.stringify(o)}`);
+      await resize(900, 600); // what went by with no room is still to be read
+      o = await look();
+      expect(!o.on && o.others && o.why === READ, `más grande: ${JSON.stringify(o)}`);
+      await end();
+      o = await look();
+      expect(o.on && o.why === null, `leído: ${JSON.stringify(o)}`);
+      await page.evaluate(() => { window.__aoHolds([]); window.__aoHold("fx-islas", "tiny-2", "rm -rf demo"); });
+      await resize(900, 200);
+      await page.click("[data-fid^='perm-reject:']");
+      await page.clock.runFor(50);
+      const sent = (await sentOf(page, "control_decide")).map((a) => `${a.holdId}:${a.allow}`).join();
+      expect(sent === "tiny-2:false", `no se pudo rechazar: ${sent}`);
+      expect(!errors.length, errors.join("; "));
+    } finally { await context.close(); }
+  },
+  async "perm.notice"(browser) {
+    // ADR 0046: opened from a notice, the focus goes to the request without scrolling: that is not reading it
+    for (const size of [[900, 600], [1280, 800]]) {
+      const { context, page, errors } = await taskPage(browser, "permisos", { at: 1000, size });
+      try {
+        for (const [name, over] of Object.entries({
+          comando: { toolInput: { command: Array.from({ length: 60 }, (_, i) => `echo paso-${i + 1}`).join("\n") } },
+          descripción: { toolInput: { command: "npm test", description: "Texto inventado para la prueba. ".repeat(60) } },
+        })) {
+          await page.evaluate(([i, o]) => { window.__aoHolds([]); window.__aoHold("fx-islas", i, "", o); }, [name, over]);
+          await page.clock.runFor(1000);
+          await page.evaluate(() => window.__aoNotify("fx-islas"));
+          await sleep(300);
+          await page.clock.runFor(1000);
+          const o = await page.evaluate(() => {
+            const d = document.querySelector(".voxel-dialog--wait");
+            return { top: d.scrollTop, more: d.scrollHeight - d.clientHeight, on: !d.querySelector(".btn--primary").disabled, focus: d.contains(document.activeElement) ? document.activeElement.dataset.fid?.split(":")[0] ?? "dialog" : null };
+          });
+          expect(!o.top && !o.on && o.focus && o.more > 40, `${size.join("x")} ${name}: ${JSON.stringify(o)}`);
+        }
+        expect(!errors.length, errors.join("; "));
+      } finally { await context.close(); }
+    }
+  },
+  async "perm.foot"(browser) {
+    // the buttons stay at the foot whatever is scrolled: when that foot itself moves they wait their 700 ms, read or not
+    const { context, page, errors } = await projectPage(browser, "lista", { size: [900, 600] });
+    const sent = async () => (await sentOf(page, "control_decide")).length;
+    const approve = "[data-fid^='perm-approve:']";
+    const top = () => page.evaluate((s) => Math.round(document.querySelector(s).getBoundingClientRect().top), approve);
+    const press = async () => { const r = await page.locator(approve).boundingBox(); await page.mouse.click(r.x + r.width / 2, r.y + r.height / 2); await page.clock.runFor(20); };
+    const style = (css) => page.evaluate((c) => {
+      document.getElementById("foot")?.remove();
+      document.head.append(Object.assign(document.createElement("style"), { id: "foot", textContent: c }));
+    }, css);
+    const scroll = (by) => page.evaluate((n) => { document.querySelector(".voxel-dialog--wait").scrollTop += n; }, by);
+    const MOVES = {
+      "crece el pie": () => style(".voxel-dialog--wait .wfoot { padding-bottom: 40px !important; }"),
+      "vuelve a su alto": () => style(""),
+      "crece el pie mientras se desplaza": async () => { await scroll(-60); await style(".voxel-dialog--wait .wfoot { padding-bottom: 40px !important; }"); },
+      "vuelve mientras se desplaza": async () => { await scroll(-60); await style(""); },
+      "cambia la ventana": () => page.setViewportSize({ width: 900, height: 640 }),
+    };
+    try {
+      await openStill(page);
+      let n = 0;
+      for (const [name, move] of Object.entries(MOVES)) {
+        await page.evaluate(([id, c]) => window.__aoHold("fx-flechas", id, c), [`h${++n}`, Array.from({ length: 30 }, (_, i) => `echo ${i}`).join("\n")]);
+        await page.clock.runFor(1000);
+        await scroll(9000);
+        await sleep(120);
+        await page.clock.runFor(1000);
+        const was = await top(), before = await sent();
+        await move();
+        await sleep(150); // sizes are of the browser, not of the clock
+        expect(Math.abs((await top()) - was) > 2, `${name}: el botón no se corrió, el caso no prueba nada`);
+        await press();
+        expect((await sent()) === before, `${name}: aprobó recién corrido`);
+        await page.clock.runFor(600);
+        await press();
+        expect((await sent()) === before, `${name}: aprobó antes de los 700 ms`);
+        await page.clock.runFor(200);
+        await press();
+        expect((await sent()) === before + 1, `${name}: pasado el tiempo no se pudo aprobar`);
+        await page.evaluate(() => window.__aoHolds([]));
+      }
+      expect(!errors.length, errors.join("; "));
+      return `${n} corrimientos del pie`;
+    } finally { await context.close(); }
   },
   async "perm.pick"(browser) {
     // choosing an answer changes the text next to the buttons and moves them: that was the user, and sending it at once works
@@ -2338,7 +3054,10 @@ try {
     if (only && !only.split(",").includes(name)) continue;
     // one browser per case: a long run of WebGL contexts can crash the renderer of the shared one
     for (let attempt = 1; ; attempt++) {
-      const browser = await playwright.chromium.launch(GPU_CASES.has(name) || process.env.TEST_CARD_GPU === "1" ? GPU : undefined);
+      const browser = await playwright.chromium.launch({
+        ...((GPU_CASES.has(name) || process.env.TEST_CARD_GPU === "1") && GPU),
+        ...(name === "perm.pages" && { ignoreDefaultArgs: ["--hide-scrollbars"] }), // the bar takes room, as in the app
+      });
       try {
         const note = await run(browser);
         console.log(`CHECK ${name} ok${note ? ` (${note})` : ""}`);

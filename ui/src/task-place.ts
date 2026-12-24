@@ -8,20 +8,18 @@ import type { ControlUi } from "./control";
 import type { EdgeState } from "./session-edges";
 import { taskNames } from "./session-name";
 import { informs, isWorking, toolLabel } from "./session-presentation";
-import type { LaunchedBy, LegView, PlaceView, SessionView } from "./types";
+import type { ControlStatus, LaunchedBy, LegView, PlaceView, SessionView, StoryEvent } from "./types";
 import {
-  agentCalled, agentRole, clock, islandCard, islandIdOf, islandRelay, shortModel, waitDialog, when, worldModel,
+  agentCalled, agentRole, ASKING_TEXT, clock, islandCard, islandIdOf, islandRelay, shortModel, waitDialog, when, worldModel,
   type CardPlace, type HotbarModel, type IslandCardModel, type IslandModel, type Mark, type WaitDialog, type WorldModel,
 } from "./view-models";
 import type { RelayEvent } from "./world-api";
 
 /**
- * The hub of the sessions that took the task on. The scene places a hub by its team, and a team it does not know goes to
- * the front left, under the corner block: the island that a relay has to show was never seen. This is the direction at
- * the back right, where no panel is and no bridge crosses. No sign says the team; if the middle session also has agents
- * of it, they share the hub.
+ * The hub of the sessions that took the task on (ADR 0047). It is the name of no team, so no agent hangs from it; the
+ * scene gives it a direction of its own (voxel-layout.ts). No sign says it.
  */
-export const RELAY_TEAM = "game";
+export const RELAY_TEAM = "relevo";
 /** What the scene draws as the generic shelter with its generic figure. */
 const SESSION_ROLE = "session";
 const NO_DATA = "sin dato";
@@ -327,14 +325,37 @@ export function taskWorld(t: Task, now: number): WorldModel {
   };
 }
 
-/** The card of any island of the task, or null when the island is not there. */
-export function taskCard(t: Task | null, id: string, now: number): IslandCardModel | null {
+/**
+ * The agents of a session whose permission the hook holds now (ADR 0044): the only place that says it, for the signs and
+ * for the card. A hold of an agent that its session does not have is of nobody.
+ */
+function askers(s: SessionView, st: ControlStatus | null): ReadonlySet<string> {
+  if (!st || st.state === "off" || s.status === "closed") return new Set();
+  const ids = st.permHolds.filter((h) => h.sessionId === s.id).map((h) => h.agentId ?? "main");
+  return new Set(ids.filter((id) => id === "main" || s.agents.some((a) => a.id === id)));
+}
+
+/** The world with the agents that ask marked as such. The core has them at work, and so do their marks. */
+export function withHolds(w: WorldModel, t: Task, st: ControlStatus | null): WorldModel {
+  const asking = new Set(t.sessions.flatMap((s) => [...askers(s, st)].map((id) => islandId(t, s.id, id))));
+  if (asking.size === 0) return w;
+  const marked = (island: IslandModel): IslandModel => {
+    if (!island.people.some((p) => asking.has(p.id))) return island;
+    const people = island.people.map((p) => (asking.has(p.id) ? { ...p, asks: true as const, statusText: ASKING_TEXT } : p));
+    return { ...island, people, ...(people.length === 1 && { statusText: ASKING_TEXT }) };
+  };
+  return { ...w, main: marked(w.main), islands: w.islands.map(marked) };
+}
+
+/** The card of any island of the task, or null when the island is not there; it says who asks, as its sign does. */
+export function taskCard(t: Task | null, id: string, now: number, st: ControlStatus | null = null): IslandCardModel | null {
   const spot = t && islandSpot(t, id);
   if (!t || !spot) return null;
-  const card = islandCard(spot.session, spot.local, clockOf(t, spot.session, now), t.toolNames);
+  const card = islandCard(spot.session, spot.local, clockOf(t, spot.session, now), t.toolNames, askers(spot.session, st));
   if (!card) return null;
   const place = spot.local === "main" ? cardPlace(t, spot.session, now) : undefined;
-  return { ...dimmed(t, spot.session, card), islandId: id, ...(place && { place }) };
+  const agents = card.agents.map((a) => ({ ...a, id: islandId(t, spot.session.id, a.id) }));
+  return { ...dimmed(t, spot.session, card), islandId: id, agents, ...(place && { place }) };
 }
 
 /** The part of a session in the task, for its card: the whole way in the middle, its own legs on the others. */
@@ -345,11 +366,27 @@ function cardPlace(t: Task, s: SessionView, now: number): CardPlace | undefined 
   return s === t.center ? { legs: trailRows(t, now), moreLegs: t.place.moreLegs, launched: null } : { legs: trailRows(t, now, s.id), moreLegs: 0, launched: null };
 }
 
-/** A relay between agents of one session of the task, as a relay between islands of its world. */
+/** A relay between agents of one session of the task, as a relay between islands of its world, and between their persons. */
 export function taskRelay(t: Task, sessionId: string, ev: RelayEvent): RelayEvent | null {
   const s = member(t, sessionId);
   const r = s && islandRelay(s, ev);
-  return r ? { ...r, fromAgentId: islandId(t, sessionId, r.fromAgentId), toAgentId: islandId(t, sessionId, r.toAgentId) } : null;
+  if (!r) return null;
+  const here = (id: string): string => islandId(t, sessionId, id);
+  return {
+    ...r, fromAgentId: here(r.fromAgentId), toAgentId: here(r.toAgentId),
+    ...(r.fromPersonId !== undefined && { fromPersonId: here(r.fromPersonId) }),
+    ...(r.toPersonId !== undefined && { toPersonId: here(r.toPersonId) }),
+  };
+}
+
+/** What travels for a message of the story: first the reports it carries (ADR 0043, deduced), then the message itself. */
+export function messageRelays(ev: StoryEvent): RelayEvent[] {
+  if (ev.kind !== "messaged") return [];
+  const to = { toAgentId: ev.toAgentId, atMs: ev.atMs, ...(ev.fixtureOnly && { fixtureOnly: true }) };
+  return [
+    ...ev.afterAgentIds.map((id): RelayEvent => ({ kind: "relay", fromAgentId: id, ...to })),
+    { kind: "message", fromAgentId: ev.fromAgentId, ...to },
+  ];
 }
 
 /** The sessions that just joined the world on screen, as the launch of an agent: their islands build themselves. */

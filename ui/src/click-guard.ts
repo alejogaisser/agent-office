@@ -17,15 +17,18 @@ export interface Placed {
   scroll: number;
   /** Left, top, width and height of the dialog, and all that it scrolls. */
   frame: number[];
-  at: Map<string, [number, number]>;
+  /** `fixed`: at the foot of the dialog (`.wfoot`), where its scroll does not take it. `out`: out of sight, behind that foot. */
+  at: Map<string, { x: number; y: number; fixed: boolean; out: boolean }>;
 }
 
 export function placed(dialog: HTMLElement): Placed {
   const frame = dialog.getBoundingClientRect();
-  const at = new Map<string, [number, number]>();
+  const foot = dialog.querySelector(".wfoot")?.getBoundingClientRect().top;
+  const at: Placed["at"] = new Map();
   for (const e of dialog.querySelectorAll<HTMLElement>("button, input")) {
     const r = e.getBoundingClientRect();
-    at.set(e.dataset.fid ?? "", [r.left, r.top]);
+    const fixed = e.closest(".wfoot") !== null;
+    at.set(e.dataset.fid ?? "", { x: r.left, y: r.top, fixed, out: !fixed && foot !== undefined && r.top >= foot });
   }
   return { scroll: dialog.scrollTop, frame: [frame.left, frame.top, frame.width, frame.height, dialog.scrollHeight], at };
 }
@@ -38,16 +41,21 @@ export function follow(before: Placed, now: Placed): { moved: boolean; base: Pla
   const near = (a: number, b: number): boolean => Math.abs(a - b) <= SAME_PX;
   const slid = now.scroll - before.scroll;
   // with everything in its place inside of the dialog, only the scroll of the user moves it on screen
-  const still = now.frame.every((n, i) => near(n, before.frame[i]!)) && [...now.at].every(([fid, [x, y]]) => {
+  const still = now.frame.every((n, i) => near(n, before.frame[i]!)) && [...now.at].every(([fid, { x, y, fixed, out }]) => {
     const old = before.at.get(fid);
-    return old !== undefined && near(old[0], x) && near(old[1] - slid, y);
+    if (old?.out && out) return true;
+    return old !== undefined && near(old.x, x) && near(old.y - (fixed ? 0 : slid), y);
   });
-  const at = new Map<string, [number, number]>();
-  for (const [fid, [x, y]] of now.at) {
+  const at: Placed["at"] = new Map();
+  for (const [fid, { x, y, fixed, out }] of now.at) {
     const old = before.at.get(fid);
-    const top = old && old[1] - (still ? slid : 0);
-    if (!old || top === undefined || !near(old[0], x) || !near(top, y)) return { moved: true, base: now };
-    at.set(fid, [old[0], top]);
+    if (old?.out && out) {
+      at.set(fid, { x, y, fixed, out }); // nobody can press it, there nor here
+      continue;
+    }
+    const top = old && old.y - (still && !fixed ? slid : 0);
+    if (!old || top === undefined || !near(old.x, x) || !near(top, y)) return { moved: true, base: now };
+    at.set(fid, { x: old.x, y: top, fixed, out });
   }
   return { moved: false, base: { scroll: now.scroll, frame: still ? before.frame : now.frame, at } };
 }
