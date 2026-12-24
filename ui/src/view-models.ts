@@ -461,10 +461,15 @@ const startedText = (at: number, now: number): string => `empezó ${when(at, now
 /** ADR 0042: when the round it is in began, or the last one: what it waited between rounds is no time of work. */
 const roundStart = (a: AgentView): number => a.roundStartedAt ?? a.startedAt;
 
+/** When its time stops: at its end, also if it was cut or it failed, else now. An hour that has not come is wrong. */
+const workEnd = (a: AgentView, now: number): number => (a.activity === "done" ? a.lastActivityAt : Math.min(a.cutAt ?? now, now));
+
+/** How long it has been at it, or was. */
+const workedMs = (a: AgentView, now: number): number => Math.max(0, workEnd(a, now) - roundStart(a));
+
 const atLeast = (text: string): string => `al menos ${text}`;
 
 function islandOf(s: SessionView, a: AgentView, now: number): IslandModel {
-  const end = a.activity === "done" ? a.lastActivityAt : now;
   const lost = unread(s, a);
   const part = readInPart(s, a);
   const tokens = tokensOf(s, a.countedTenths ?? 0);
@@ -476,7 +481,7 @@ function islandOf(s: SessionView, a: AgentView, now: number): IslandModel {
     roleKey: a.role.key,
     name: agentName(a, toolLabel(s)),
     ...stateOf(s, markOf(a.activity), a.activity),
-    timeText: lost ? UNREAD_TIME : part ? partTime : clock(end - roundStart(a)),
+    timeText: lost ? UNREAD_TIME : part ? partTime : clock(workedMs(a, now)),
     tokensText: lost ? UNREAD_TOKENS : uncounted(s, a) ? NO_TOKENS : countsShort(s, a) ? atLeast(tokens) : tokens,
     startedAt: a.startedAt,
     team: a.id === "main" ? null : (a.role.team ?? "general"),
@@ -548,11 +553,12 @@ function roleIsland(s: SessionView, key: string, group: AgentView[], rt: RoleTot
   const rep = representative(group);
   const visibleTenths = group.reduce((acc, a) => acc + (a.countedTenths ?? 0), 0);
   const tenths = rt ? Math.max(rt.countedTenths, visibleTenths) : visibleTenths;
-  const open = group.filter((a) => a.activity !== "done").reduce((acc, a) => acc + Math.max(0, now - roundStart(a)), 0);
+  // the core's total has only the ones that finished: one that was cut is here
+  const open = group.filter((a) => a.activity !== "done").reduce((acc, a) => acc + workedMs(a, now), 0);
   const lost = group.filter((a) => unread(s, a));
   const doneWorked = rt
     ? rt.doneWorkedMs
-    : group.filter((a) => a.activity === "done" && !lost.includes(a)).reduce((acc, a) => acc + Math.max(0, a.lastActivityAt - roundStart(a)), 0);
+    : group.filter((a) => a.activity === "done" && !lost.includes(a)).reduce((acc, a) => acc + workedMs(a, now), 0);
   const mark: Mark = group.some((a) => WORKING.has(a.activity)) ? "work" : group.some((a) => a.activity !== "done") ? "wait" : "done";
   const model = signModel(group);
   const calls = callsOf(group, rt);
@@ -562,7 +568,7 @@ function roleIsland(s: SessionView, key: string, group: AgentView[], rt: RoleTot
   // some of its agents were not read whole, or may not have been (the ones that left the list): the sums fall short
   const short = lost.length > 0 || part.length > 0 || again || (informs(s, "tokens") && rt?.tokensPartial === true && rt.calls > group.length);
   // the spans of the ones read in part may hold pauses: they are no time of work. The core's total has only what it read
-  const spans = part.filter((a) => !rt || a.activity !== "done").reduce((acc, a) => acc + Math.max(0, (a.activity === "done" ? a.lastActivityAt : now) - roundStart(a)), 0);
+  const spans = part.filter((a) => !rt || a.activity !== "done").reduce((acc, a) => acc + workedMs(a, now), 0);
   const worked = Math.max(0, doneWorked + open - spans);
   let timeText = clock(worked);
   let tokensText = tokensOf(s, tenths);
@@ -655,7 +661,10 @@ export interface CardAgent {
   task: string | null;
   /** «14:32 · En ejecución». */
   head: string;
-  /** The model it used; «Pidió opus, usó sonnet-5-5» when `warnModel`; «sin dato de modelo» without one. */
+  /**
+   * The model it used; «Pidió opus, usó sonnet-5-5» when `warnModel`; «sin dato de modelo» without one. With who serves it
+   * only when the others of the island do not have the same one: else the section of the model says it.
+   */
   model: string;
   warnModel: boolean;
   /** Null when the note above the list already says it; else «Lo lanzó Engineer», or that it is not known. */
@@ -689,12 +698,16 @@ export interface IslandCardModel {
   skillsInformed: boolean;
   /** False when the tool does not tell what its agents write to each other: the card says so, and no message is made up. */
   messagesInformed: boolean;
+  /** False when the tool does not tell that it waits for a permission or an answer: it is seen at work, and the card says so. */
+  waitsInformed: boolean;
   plugin: string | null;
   agentName: string | null;
   /** Set only for a retired agent of `gaisser-agents`: the card says so when no definition is installed. */
   retired: RetiredInto | null;
   /** What the role's agents used: the model, «2 modelos», or null when none informed it (the sign counts the same). */
   usedModel: string | null;
+  /** «lo sirve ollama», when the tool informs it and it is the same for every agent with a model; else null. */
+  served: string | null;
   skills: string[];
   skillsPartial: boolean;
   /** All the agents of a role island: the ones that ask, the ones at work, the ones that wait and the finished ones, each newest first; empty on Main. */
@@ -715,6 +728,18 @@ export function modelLabel(id: string | null | undefined): string | null {
   if (!id || id.length > 64 || !/^[\w.:@+-]+(?:\/[\w.:@+-]+)?$/.test(id)) return null;
   return id.replace(/-\d{8}$/, "");
 }
+
+/** Who serves the model of an agent, if its tool informs it and the model is known. */
+const serverOf = (s: SessionView, a: AgentView): string | null =>
+  (informs(s, "modelVia") && modelLabel(a.model) !== null && a.modelVia) || null;
+
+/** The only one that serves the models of these agents; null when they differ, or when it is not known of one of them. */
+function commonServer(s: SessionView, group: AgentView[]): string | null {
+  const servers = new Set(group.filter((a) => modelLabel(a.model) !== null).map((a) => serverOf(s, a)));
+  return servers.size === 1 ? [...servers][0]! : null;
+}
+
+const servedText = (server: string | null, models = 1): string | null => server && `${models > 1 ? "los" : "lo"} sirve ${server}`;
 
 /** The short name of a skill: the part after the last `:` (`gaisser-agents:software-team` -> `software-team`). */
 export function skillLabel(full: string): string {
@@ -805,6 +830,7 @@ function cardAgents(s: SessionView, listed: AgentView[], more: number, header: s
     const who = more > 0 ? (one ? "A este lo lanzó" : "A estos los lanzó") : one ? "Lo lanzó" : "Los lanzó";
     agentsNote += ` · ${who} ${common}${count(common) < listed.length ? ", salvo donde se aclara" : ""}`;
   }
+  const together = commonServer(s, listed) !== null;
   const agents = listed.map((a, i): CardAgent => {
     const { mark, statusText } = stateOf(s, markOf(a.activity), a.activity);
     const used = shortModel(a.model);
@@ -813,13 +839,14 @@ function cardAgents(s: SessionView, listed: AgentView[], more: number, header: s
     const unused = asked === null ? "sin dato de modelo" : `sin dato de modelo (pidió ${asked})`;
     const { by, text } = launchers[i]!;
     const title = titleOf(a);
+    const served = together ? null : servedText(serverOf(s, a));
     return {
       id: a.id,
       mark,
       task: title === header ? null : title,
       // without having read it, its start may be the date of its file
       head: `${unread(s, a) ? UNREAD_TIME : when(a.startedAt, now)} · ${asks.has(a.id) ? ASKING_TEXT : statusText}`,
-      model: warnModel ? `Pidió ${asked}, usó ${used}` : (used ?? unused),
+      model: `${warnModel ? `Pidió ${asked}, usó ${used}` : (used ?? unused)}${served ? ` · ${served}` : ""}`,
       warnModel,
       launcher: common !== null && by === common ? null : text,
       warnLauncher: by === null,
@@ -863,13 +890,13 @@ export function islandCard(s: SessionView | null, islandId: string, now: number,
   const w = worldModel(s, now, others);
   const defs = informs(s, "agentDefs");
   const skillsInformed = informs(s, "skills");
-  const tool = { toolLabel: toolLabel(s), toolDeclared: !!s.tool, skillsInformed, messagesInformed: informs(s, "story") };
+  const tool = { toolLabel: toolLabel(s), toolDeclared: !!s.tool, skillsInformed, messagesInformed: informs(s, "story"), waitsInformed: informs(s, "waits") };
   if (islandId === "main") {
     const a = agentOf(s, "main");
     const m = w.main;
     return {
       islandId, title: m.name, mark: m.mark, statusText: asks.has("main") ? ASKING_TEXT : m.statusText, timeText: m.timeText, tokensText: m.tokensText,
-      kind: defs ? "main" : "nodef", plugin: null, agentName: null, retired: null, usedModel: modelLabel(a?.model), skills: skillNames(a?.skills),
+      kind: defs ? "main" : "nodef", plugin: null, agentName: null, retired: null, usedModel: modelLabel(a?.model), served: a ? servedText(serverOf(s, a)) : null, skills: skillNames(a?.skills),
       skillsPartial: skillsInformed && (a?.tokens.partial ?? false), agents: [], agentsNote: "", moreAgents: 0, ...tool,
     };
   }
@@ -893,6 +920,7 @@ export function islandCard(s: SessionView | null, islandId: string, now: number,
     islandId, title: header, mark: m.mark, statusText: countText(s, group, calls, asks) ?? (group.some((a) => asks.has(a.id)) ? ASKING_TEXT : m.statusText),
     timeText: m.timeText, tokensText: m.tokensText,
     kind: !defs ? "nodef" : plugin ? "plugin" : "builtin", plugin, agentName: name, usedModel: models.length > 1 ? `${models.length} modelos` : (models[0] ?? null),
+    served: servedText(commonServer(s, group), models.length),
     retired: plugin === "gaisser-agents" ? (RETIRED.get(name) ?? null) : null,
     skills: skillNames(rt?.skills, ...group.map((a) => a.skills)), skillsPartial: skillsInformed && (rt?.tokensPartial ?? false),
     ...cardAgents(s, listed, calls - listed.length, header, now, others, asks), moreAgents: calls - listed.length, ...tool,

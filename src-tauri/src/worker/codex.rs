@@ -62,6 +62,9 @@ impl Source for CodexSource {
         self.reader.trace(id)
     }
 
+    /// Off until the user has seen the ones of OpenCode: without this line it has them too.
+    fn packets(&self) -> bool { false }
+
     fn changed(&mut self, change: Change, now: i64) {
         match change {
             Change::Paths(paths) => {
@@ -310,6 +313,81 @@ mod tests {
         for dir in tmp.join(relative).ancestors().skip(1).take(4) {
             fs::remove_dir(dir).unwrap();
         }
+    }
+}
+
+#[cfg(test)]
+mod packets_tests {
+    use super::super::host::packets;
+    use super::*;
+    use office_core::line::parse_ts;
+    use office_core::{Activity, Delta, Dismissals, HandoffKind};
+    use serde_json::{json, Value};
+    use std::io::Write;
+    use std::path::Path;
+
+    const ROOT: &str = "11111111-1111-4111-8111-111111111111";
+    const CHILD: &str = "22222222-2222-4222-8222-222222222222";
+
+    fn write(path: &Path, sec: u8, ordinal: u32, kind: &str, payload: Value) {
+        let row = json!({"timestamp": format!("2026-12-01T11:00:{sec:02}Z"), "type": kind, "ordinal": ordinal, "payload": payload});
+        let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path).unwrap();
+        writeln!(file, "{row}").unwrap();
+    }
+
+    /// AC6 of docs/plan/etapa-3-ia-en-islas.md: a subagent is born and ends, with all that the rule asks for, and Codex
+    /// is as before.
+    #[test]
+    fn a_subagent_of_codex_sends_no_packet() {
+        let nanos = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("agent-office-codex-packets-{}-{nanos}", std::process::id()));
+        let day = dir.join("2026/12/01");
+        std::fs::create_dir_all(&day).unwrap();
+        let file = |id: &str| day.join(format!("rollout-2026-12-01T11-00-00-{id}.jsonl"));
+        let turn = |kind: &str, id: &str| json!({"type": kind, "turn_id": id});
+        write(&file(ROOT), 0, 1, "session_meta", json!({"id": ROOT, "session_id": ROOT, "source": "cli"}));
+        write(&file(ROOT), 1, 2, "event_msg", turn("task_started", "raiz"));
+
+        let mut now = parse_ts("2026-12-01T11:00:10Z");
+        let mut host = test_host(dir.clone(), now);
+        let mut dismissals = Dismissals::default();
+        // what changed, and every delta until there is nothing else to read
+        let mut settle = |host: &mut Host<CodexSource>, path: PathBuf| -> Vec<Delta> {
+            now += 2_000;
+            host.source.changed(Change::Paths(vec![path]), now);
+            let until = now + 1_000;
+            let mut deltas = Vec::new();
+            while now < until {
+                now += PATH_DEBOUNCE_MS;
+                deltas.extend(host.advance(now, &Config::default(), &mut dismissals));
+            }
+            deltas
+        };
+        settle(&mut host, file(ROOT));
+        let alone = host.sessions.clone();
+        assert_eq!((alone.len(), alone[0].agents.len()), (1, 1));
+
+        let source = json!({"subagent": {"thread_spawn": {"parent_thread_id": ROOT, "agent_role": "explorer"}}});
+        let meta = json!({"id": CHILD, "session_id": ROOT, "subagent_history_start_ordinal": 2, "source": source});
+        write(&file(CHILD), 12, 1, "session_meta", meta);
+        write(&file(CHILD), 12, 2, "event_msg", turn("task_started", "hijo"));
+        let mut deltas = settle(&mut host, file(CHILD));
+        let born = host.sessions.clone();
+        assert_eq!((born[0].agents.len(), born[0].agents[1].activity), (2, Activity::Thinking));
+
+        write(&file(CHILD), 14, 3, "event_msg", turn("task_complete", "hijo"));
+        deltas.extend(settle(&mut host, file(CHILD)));
+        let ended = host.sessions.clone();
+        assert_eq!(ended[0].agents[1].activity, Activity::Done);
+        assert!(deltas.len() >= 2 && deltas.iter().all(|delta| delta.handoffs.is_empty()));
+
+        // the rule has all it needs: only the source says no
+        let at = parse_ts("2026-12-01T11:00:16Z");
+        let kinds = |before: &[SessionView], after: &[SessionView]| packets(before, after, at).iter().map(|one| one.kind).collect::<Vec<_>>();
+        assert_eq!(kinds(&alone, &born), [HandoffKind::Spawn]);
+        assert_eq!(kinds(&born, &ended), [HandoffKind::Return]);
+        drop(host);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

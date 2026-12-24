@@ -91,6 +91,7 @@ pub fn agent(id: &str, role: RoleInfo, started_at: i64, last_activity_at: i64) -
         activity_since: last_activity_at,
         started_at,
         round_started_at: None,
+        cut_at: None,
         last_activity_at,
         tokens: Tokens { partial: true, ..Tokens::default() },
         model: None,
@@ -344,7 +345,9 @@ fn clean_agents(mut raw: Vec<AgentView>, started_at: i64, last_activity_at: i64,
     let mut ids = HashSet::new();
     raw.retain(|agent| ids.insert(agent_id(&agent.id)));
     if !ids.contains("main") {
-        raw.push(agent("main", role_for(None, true), started_at, last_activity_at));
+        // nothing is known of this one, so it does not ask for the user
+        let main = agent("main", role_for(None, true), started_at, last_activity_at);
+        raw.push(AgentView { activity: Activity::Sleeping, ..main });
     }
     let above = above_work(&raw);
     raw.sort_by_key(|agent| {
@@ -377,6 +380,7 @@ fn clean_agents(mut raw: Vec<AgentView>, started_at: i64, last_activity_at: i64,
             started_at: hour(one.started_at),
             // no reader tells rounds yet
             round_started_at: None,
+            cut_at: one.cut_at.map(|at| hour(at).max(hour(one.started_at))),
             last_activity_at: hour(one.last_activity_at),
             tokens: one.tokens,
             model_differs: asked_model.as_deref().zip(model.as_deref()).is_some_and(|(asked, used)| model_differs(asked, used)),
@@ -758,6 +762,24 @@ mod tests {
         // main is always there
         let empty = session(ToolView::new("inventada", "Inventada", &[]), "ses_01", Vec::new());
         assert_eq!(sieve().pass(one(empty), NOW).0.sessions[0].agents[0].id, "main");
+    }
+
+    /// «En espera» is said of who waits for the user.
+    #[test]
+    fn a_main_that_was_not_there_asks_for_nobody() {
+        let main = |agents: Vec<AgentView>| {
+            let view = session(ToolView::new("inventada", "Inventada", &[Informs::Status, Informs::Subagents]), "ses_01", agents);
+            let main = sieve().pass(one(view), NOW).0.sessions.remove(0).agents.remove(0);
+            assert_eq!(main.id, "main");
+            main.activity
+        };
+        let doing = |id: &str, activity: Activity| AgentView { activity, ..agent(id, role(None), NOW - 1_000, NOW) };
+        assert_eq!(main(Vec::new()), Activity::Sleeping);
+        for activity in [Activity::Running, Activity::Waiting, Activity::Done] {
+            assert_eq!(main(vec![doing("hijo", activity)]), Activity::Sleeping, "{activity:?}");
+            // the one that its reader gives stays as it says
+            assert_eq!(main(vec![doing("hijo", Activity::Done), doing("main", activity)]), activity);
+        }
     }
 
     #[test]

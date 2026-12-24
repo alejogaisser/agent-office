@@ -4,6 +4,7 @@
 //! file and are not read yet.
 use super::sqlite::{self, Allowed, Base, Files, Row};
 use super::{agent, gone_ms, newest, role, session, Failure, Found, Reader};
+use crate::context::ContextView;
 use crate::model::{Activity, AgentView, SessionStatus, SessionView, Tokens, WaitInfo, WaitReason};
 use crate::place::{Folder, Trace, Turns};
 use crate::roles::role_for;
@@ -589,9 +590,14 @@ impl Chat {
         newest([last.at].into_iter().chain(last.completed), limit)
     }
 
+    /// Its last answer was cut or failed: it ended, and it did not finish what it was asked.
+    fn broke(&self, limit: i64) -> bool {
+        self.last(limit).is_some_and(|last| matches!(last.end, End::Aborted | End::Failed))
+    }
+
     fn view(&self, main: bool, now: i64, limit: i64, cfg: &Config, live: bool) -> AgentView {
         let answers = || self.messages.iter().rev().filter(|message| !message.user);
-        let kind = self.agent.as_deref().or_else(|| answers().find_map(|message| message.agent.as_deref()));
+        let kind = self.agent.as_deref().or_else(|| answers().find_map(|message| message.agent.as_deref())).map(own_name);
         let (id, role) = if main { ("main", role_for(None, true)) } else { (self.id.as_str(), role(kind)) };
         let mut view = agent(id, role, self.created, self.active(limit));
         view.tokens = self.tokens();
@@ -606,11 +612,13 @@ impl Chat {
             // like the Main of Claude: a while after its turn it only sleeps, and when it ended does not change
             let asleep = now.saturating_sub(at) >= i64::from(cfg.sleep_after_seconds) * 1_000;
             view.activity = match (main, asleep) {
+                (false, _) if self.broke(limit) => Activity::Sleeping,
                 (false, _) => Activity::Done,
                 (true, false) => Activity::Waiting,
                 (true, true) => Activity::Sleeping,
             };
             view.activity_since = at;
+            view.cut_at = (!main && self.broke(limit)).then_some(at);
         } else {
             // cut before its end: it waits for nobody
             view.activity = Activity::Sleeping;
@@ -647,6 +655,12 @@ impl Chat {
         }
         turns
     }
+}
+
+/// Its own agent for anything is the one that the catalog calls `general-purpose`. In another tool nothing says that
+/// `general` is one of ours, so it is told here.
+fn own_name(name: &str) -> &str {
+    if name == "general" { "general-purpose" } else { name }
 }
 
 /// What an agent does with each tool. One that is not here has no name on screen either.
@@ -719,6 +733,13 @@ fn views(chats: &[Chat], now: i64, limit: i64, cfg: &Config, has_wal: bool) -> G
         });
         let mut view = session(tool(), native, agents.collect());
         view.tokens_partial = group.iter().any(|chat| chat.fewer || chat.unread());
+        // it does not say how much fits, so it is a number alone, as in Codex
+        view.context = main.map(|main| main.tokens().context).filter(|used| *used > 0).map(|used_tokens| ContextView {
+            used_tokens,
+            limit_tokens: None,
+            percent: None,
+            level: None,
+        });
         let done = view.agents.iter().filter(|agent| agent.activity == Activity::Done).map(|agent| agent.activity_since);
         let since = main.and_then(|main| main.finished(limit)).map(|at| done.fold(at, i64::max));
         if let Some(since) = since.filter(|since| {
@@ -749,7 +770,7 @@ fn views(chats: &[Chat], now: i64, limit: i64, cfg: &Config, has_wal: bool) -> G
 /// Permits and questions that wait are only in its memory, so it does not inform them.
 fn tool() -> ToolView {
     use Informs::*;
-    ToolView::new(TOOL_ID, LABEL, &[Status, Subagents, Tokens, Model])
+    ToolView::new(TOOL_ID, LABEL, &[Status, Subagents, Tokens, Model, ModelVia])
 }
 
 #[cfg(test)]

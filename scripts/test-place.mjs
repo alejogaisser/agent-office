@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { decodeGrid } from "../ui/src/scene/baked/grid.mjs";
+import { CHAIN, chain } from "./opencode-chain.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 let failed = false;
@@ -52,6 +53,7 @@ writeFileSync(entry, [
   `export { ControlUi } from ${src("control.ts")};`,
   `export { mcpServer, permDetail, permSummary, visible } from ${src("perm-card.ts")};`,
   `export { Panel } from ${src("panel.ts")};`,
+  `export { IslandCard } from ${src("island-card.ts")};`,
   `export { ClickGuard, follow, GUARD_MS, placed } from ${src("click-guard.ts")};`,
   `export { createChat } from ${src("chat.ts")};`,
   `export { StoryFeed } from ${src("story-feed.ts")};`,
@@ -63,14 +65,18 @@ writeFileSync(entry, [
 ].join("\n"));
 const out = join(dir, "place.mjs");
 
-// ---- the least DOM that the panel, the control and the chat ask for, and the commands they send ----
+// ---- the least DOM that the panel, the control, the chat and the card ask for, and the commands they send ----
 let focused = null;
 class Node0 {
   constructor(tag = "") { this.tagName = tag.toUpperCase(); this.children = []; this.dataset = {}; this.attrs = {}; this.on = {}; const vars = {}; this.style = { getPropertyValue: (k) => vars[k] ?? "", setProperty: (k, v) => { vars[k] = v; } }; this.parent = null; this.className = ""; this.scrollTop = this.scrollHeight = this.offsetHeight = 0; this.clientHeight = 150; }
   append(...nodes) { for (const n of nodes) if (n instanceof Node0) n.parent = this; this.children.push(...nodes); }
   replaceChildren(...nodes) { for (const c of this.children) if (c instanceof Node0) c.parent = null; this.children = []; this.append(...nodes); }
   remove() { if (this.parent) this.parent.children = this.parent.children.filter((c) => c !== this); this.parent = null; }
+  before(node) { node.remove(); node.parent = this.parent; this.parent.children.splice(this.parent.children.indexOf(this), 0, node); }
+  get isConnected() { return page.contains(this); }
+  get firstChild() { return this.children[0] ?? null; }
   setAttribute(k, v) { this.attrs[k] = v; }
+  removeAttribute(k) { delete this.attrs[k]; }
   addEventListener(type, fn) { (this.on[type] ??= []).push(fn); }
   contains(node) { for (let n = node; n; n = n.parent) if (n === this) return true; return false; }
   closest(sel) { for (let n = this; n; n = n.parent) if (n.matches(sel)) return n; return null; }
@@ -1939,6 +1945,220 @@ await check("place.privacy", () => {
   const shown = texts([w, p.trailRows(t, NOW), p.trailLine(t), p.taskBar(store.tasks().values(), T, NOW), p.edgeModel(p.taskInputs(store.tasks().values()), T),
     [w.main, ...w.islands].map((i) => p.taskCard(t, i.agentId, NOW))]).join(" | ");
   for (const bad of ["PRIV-", "codex:", CL, CX2.slice(6), "task:", "proj:"]) ok(!shown.includes(bad), `shows ${bad}`);
+});
+
+// ---- stage 3: a session of OpenCode, as the reader and the worker give it (docs/plan/etapa-3-ia-en-islas.md) ----
+/** What is seen, by paragraph, row or heading: nothing of what is hidden. */
+function drawn(node) {
+  if (node.hidden) return [];
+  if (["P", "H2", "H3", "LI"].includes(node.tagName)) return node.text === "" ? [] : [node.text];
+  return node.children.flatMap((c) => (c instanceof Node0 ? drawn(c) : []));
+}
+/** The real card over the real store, at a step of the chain. `tool` puts another one in its place. */
+function cardAt(name, step, islandId, tool) {
+  const { store, at, s } = chain(Store, name, step);
+  if (tool) s.tool = tool;
+  const host = new Node0("div");
+  page.append(host);
+  const asked = [];
+  const card = new p.IslandCard(host, async (plugin, name) => { asked.push(name); return { status: "missing", description: null, model: null, prompt: null, promptBytes: 0, promptTruncated: false, plugin: null, version: null }; });
+  card.open(p.taskCard(store.selectedTask(), islandId, at));
+  const seen = () => ({ mark: host.querySelector(".voxel-card__mark").text, lines: drawn(host) });
+  /** The next delta comes with the card open. */
+  const next = () => {
+    const { at, delta } = CHAIN[name][++step];
+    store.apply(structuredClone(delta));
+    card.update(p.taskCard(store.selectedTask(), islandId, at));
+  };
+  return { store, at, asked, seen, next };
+}
+const GEN = "role:general-purpose";
+const GLYPH = { work: "●", wait: "○", done: "✓" };
+const noWaits = (label) => `${label} no informa si espera un permiso o una respuesta.`;
+const LOCAL = "qwen3:8b en uso · lo sirve ollama";
+
+/** The time that the sign and the card of an island say at that hour. */
+function timesOf(store, islandId, now) {
+  const w = p.taskWorld(store.selectedTask(), now);
+  return [(islandId === "main" ? w.main : island(w, islandId)).timeText, p.taskCard(store.selectedTask(), islandId, now).timeText];
+}
+/** Its time at the hour of the step and one hour later: the first ones still run, and the others ended. */
+const RUNS = ["recién", "1 h 0 m"];
+const ENDED = ["recién", "recién"];
+// «Estado × lo que se lee en pantalla», row by row: case, step, island, mark, state, times, tokens of the sign, «Modelo» of
+// the card, and what else its card says. A group is counted only in its card.
+const SEEN = [
+  ["at work", "states", 0, "role:trabaja", "work", "En ejecución", RUNS, "3k tokens\nqwen3:8b", LOCAL, ["Lo lanzó Main"]],
+  ["Main at work", "alone", 0, "main", "work", "En ejecución", RUNS, "3k tokens", LOCAL],
+  ["Main just ended", "alone", 1, "main", "wait", "En espera", RUNS, "3k tokens", LOCAL],
+  ["Main ended a while ago", "alone", 2, "main", "wait", "Inactivo", ["6 m", "1 h 6 m"], "3k tokens", LOCAL],
+  ["finished", "states", 0, "role:termino", "done", "Terminó", ENDED, "3k tokens\nqwen3:8b", LOCAL, ["Lo lanzó Main"]],
+  ["cut", "states", 0, "role:cortado", "wait", "Inactivo", ENDED, "3k tokens\nqwen3:8b", LOCAL, ["Lo lanzó Main"]],
+  ["cut beside one that finished", "states", 0, GEN, "wait", ["Inactivo", "2 agentes: 1 inactivo, 1 terminó"], ENDED, "5k tokens\nqwen3:8b", LOCAL, ["Los lanzó Main"]],
+  ["read in part", "states", 0, "role:termino-en-parte", "done", "Terminó", [/^empezó /, /^empezó /], "al menos 3k tokens\nqwen3:8b", LOCAL, ["empezó "]],
+  ["unknown parent", "withoutParent", 0, GEN, "work", "En ejecución", RUNS, "4k tokens\nqwen3:8b", LOCAL, ["No sé quién lo lanzó"]],
+  ["Main that is not there", "withoutParent", 0, "main", "wait", "Inactivo", RUNS, "sin dato de tokens", "Sin dato todavía"],
+  ["no tokens, at work", "states", 0, "role:trabaja-sin-cuenta", "work", "En ejecución", RUNS, "sin dato de tokens\nqwen3:8b", LOCAL],
+  ["no tokens, finished", "states", 0, "role:termino-sin-cuenta", "done", "Terminó", ENDED, "sin dato de tokens\nqwen3:8b", LOCAL],
+  ["no tokens, failed", "states", 0, "role:fallo-sin-cuenta", "wait", "Inactivo", ENDED, "sin dato de tokens\nqwen3:8b", LOCAL],
+  ["no model", "states", 0, "role:trabaja-sin-modelo", "work", "En ejecución", RUNS, "3k tokens", "Sin dato todavía", ["· sin dato de modelo"]],
+  ["no model, Main", "servers", 3, "main", "work", "En ejecución", RUNS, "sin dato de tokens", "Sin dato todavía"],
+  ["no state, Main", "underWay", 2, "main", "wait", "Sin dato de estado", ["1 m", "1 h 1 m"], "21k tokens", LOCAL],
+  ["no state, it worked", "underWay", 2, "role:explore", "wait", "Sin dato de estado", ["1 m", "1 h 1 m"], "4k tokens\nqwen3:8b", LOCAL, ["· Sin dato de estado"]],
+  ["no state, it had finished", "underWay", 2, GEN, "wait", "Sin dato de estado", ENDED, "3k tokens\nqwen3:8b", LOCAL, ["· Sin dato de estado"]],
+  ["only tokens and model", "tokensAndModel", 0, "main", "wait", "Sin dato de estado", RUNS, "3k tokens", "qwen3:8b en uso"],
+];
+await check("place.opencode-seen", () => {
+  for (const [what, name, step, islandId, mark, status, times, tokens, model, says = []] of SEEN) {
+    const { store, at, seen } = cardAt(name, step, islandId);
+    const [onSign, onCard = onSign] = [status].flat();
+    const w = p.taskWorld(store.selectedTask(), at);
+    const i = islandId === "main" ? w.main : island(w, islandId);
+    eq([i.mark, i.statusText, i.tokensText], [mark, onSign, tokens], `${what}: the sign`);
+    const { mark: glyph, lines } = seen();
+    const all = lines.join(" | ");
+    eq(glyph, GLYPH[mark], what);
+    const meta = lines[1].split(" · ");
+    eq([meta[0], meta.at(-1)], [onCard, tokens], `${what}: the head of the card`);
+    for (const [k, want] of times.entries()) {
+      const later = k * 60 * MIN;
+      const got = timesOf(store, islandId, at + later);
+      ok([...got, ...(k === 0 ? [meta[1]] : [])].every((x) => (want instanceof RegExp ? want.test(x) : x === want)), `${what}: ${got.join(" and ")} after ${later / MIN} min, not ${want}`);
+    }
+    eq(lines[lines.indexOf("Modelo") + 1], model, what);
+    // without subagents there is no list, and one of a subagent always has it
+    eq(lines.includes("Agentes"), islandId !== "main", what);
+    for (const x of says) ok(all.includes(x), `${what}: «${x}» in ${all}`);
+    ok(!/PRIV|opencode:|ses_/.test(all), what);
+  }
+  // the session of a Main that just ended, or did a while ago, is «Pausa»
+  for (const [step, state] of [[0, "working"], [1, "paused"], [2, "paused"]]) {
+    const { store, at } = chain(Store, "alone", step);
+    eq(p.taskState(store.selectedTask()), state);
+    eq(p.taskBar(store.tasks().values(), store.selectedTaskId, at).paused.length, Number(state === "paused"));
+  }
+  return `${SEEN.length} estados`;
+});
+
+await check("place.opencode-cut-time", () => {
+  const HOUR = 60 * MIN;
+  /** At the hour of the step, 1 h later and 3 h later, in the sign and in the card. */
+  const reads = ({ store, at }, id, want) => {
+    for (const [k, hours] of [0, 1, 3].entries()) eq(timesOf(store, id, at + hours * HOUR), [want[k], want[k]], `${id} after ${hours} h`);
+  };
+  const still = (text) => [text, text, text];
+  const first = chain(Store, "cut", 0);
+  reads(first, "role:cortado", still("3 m"));
+  reads(first, "role:fallo", still("4 m"));
+  reads(first, GEN, still("7 m")); // 2 of the cut one and 5 of the one that finished
+  // nobody knows whether one that is only quiet ended
+  reads(first, "role:callado", ["12 m", "1 h 12 m", "3 h 12 m"]);
+  const w = p.taskWorld(first.store.selectedTask(), first.at + HOUR);
+  for (const id of ["role:cortado", "role:fallo", GEN]) eq([island(w, id).mark, island(w, id).statusText], ["wait", "Inactivo"], id);
+  // taken up again its time goes on, and then it finishes
+  const again = chain(Store, "cut", 1);
+  eq(island(p.taskWorld(again.store.selectedTask(), again.at), "role:cortado").mark, "work");
+  reads(again, "role:cortado", ["15 m", "1 h 15 m", "3 h 15 m"]);
+  reads(again, "role:fallo", still("4 m"));
+  const last = chain(Store, "cut", 2);
+  eq(island(p.taskWorld(last.store.selectedTask(), last.at), "role:cortado").mark, "done");
+  reads(last, "role:cortado", still("15 m"));
+  // just cut, in the journey: 26 s
+  reads(chain(Store, "journey", 5), GEN, still("recién"));
+
+  // what the reader does not give: each one changes a field of the chain
+  const odd = (id, change, want) => {
+    const one = chain(Store, "cut", 0);
+    change(one.s, one.s.agents.find((a) => `role:${a.role.key}` === id && a.cutAt !== undefined), one.at);
+    reads(one, id, want);
+  };
+  odd(GEN, (_, a) => { a.tokens.partial = true; }, still("al menos 5 m")); // read in part: only the one that finished counts
+  odd("role:cortado", (_, a, at) => { a.cutAt = at + 9 * HOUR; }, ["15 m", "1 h 15 m", "3 h 15 m"]);
+  odd("role:cortado", (_, a) => { a.cutAt = a.startedAt - HOUR; }, still("recién"));
+  odd(GEN, (_, a) => { a.cutAt = a.startedAt - HOUR; }, still("5 m"));
+  odd(GEN, (_, a) => { a.roundStartedAt = a.cutAt - MIN; }, still("6 m"));
+  // the total of the core has the one that finished: the cut one is added once
+  odd(GEN, (s) => { s.roleTotals = [{ key: "general-purpose", calls: 2, doneWorkedMs: 5 * MIN, countedTenths: 0, tokensPartial: false }]; }, still("7 m"));
+});
+
+await check("place.opencode-part-of-main", () => {
+  // the chain has no Main read in part that has a count, so this changes that field alone
+  const { s, at, store } = chain(Store, "alone", 1);
+  Object.assign(s.agents[0].tokens, { partial: true });
+  const { main } = p.taskWorld(store.selectedTask(), at);
+  eq([main.timeText, main.tokensText], ["leído en parte", "al menos 3k tokens"]);
+});
+
+await check("place.card-served", () => {
+  const whole = cardAt("alone", 0, "main").seen().lines;
+  ok(whole.includes(LOCAL), whole.join(" | "));
+  // the card stays open while its agents change
+  const { asked, seen, next } = cardAt("servers", 0, GEN);
+  const model = () => seen().lines[seen().lines.indexOf("Modelo") + 1];
+  const rows = () => seen().lines.filter((x) => x.startsWith("●")).map((x) => x.split("En ejecución\u00a0· ")[1]);
+  eq([model(), ...rows()], [LOCAL, "qwen3:8b"]);
+  for (const want of [
+    ["2 modelos en uso · los sirve ollama", "gemma4:31b", "qwen3:8b"],
+    ["2 modelos en uso", "deepseek/deepseek-v3 · lo sirve openrouter", "qwen3:8b · lo sirve ollama"],
+    ["qwen3:8b en uso", "qwen3:8b · lo sirve lmstudio", "qwen3:8b · lo sirve ollama"],
+    ["qwen3:8b en uso", "qwen3:8b", "qwen3:8b · lo sirve ollama"],
+    [LOCAL, "sin dato de modelo", "qwen3:8b"],
+    ["qwen3:8b en uso", "sin dato de modelo", "qwen3:8b"],
+    ["Sin dato todavía", "sin dato de modelo", "sin dato de modelo"],
+  ]) {
+    next();
+    eq([model(), ...rows()], want);
+  }
+  ok(!/sirve/.test(seen().lines.join()));
+  eq(asked, [], "it asks for a definition that its tool does not have");
+  const silent = cardAt("serverNotInformed", 0, GEN).seen().lines;
+  ok(silent.includes("2 modelos en uso") && !/sirve/.test(silent.join()), "a tool that does not say that it informs it");
+});
+
+await check("place.card-waits", () => {
+  for (const [label, tool] of [["OpenCode"], ["Codex", CODEX]]) for (const islandId of ["main", GEN]) {
+    const { lines } = cardAt("servers", 0, islandId, tool).seen();
+    eq(lines.filter((x) => x.includes("espera un permiso")), [noWaits(label)], `${label} ${islandId}`);
+    ok(lines.indexOf(noWaits(label)) === 2, "it goes under the state");
+  }
+  for (const islandId of ["main", GEN]) {
+    const seen = cardAt("servers", 0, islandId, CLAUDE).seen().lines.join(" | ");
+    ok(!/espera un permiso|sirve/.test(seen), seen);
+  }
+  // it is the only new thing in the card of Codex, which sends who serves its model and does not say that it informs it
+  eq(cardAt("alone", 0, "main", CODEX).seen().lines, ["Codex", "En ejecución · recién · 3k tokens", noWaits("Codex"), "Qué hace", "El agente principal de la sesión.", "Modelo", "qwen3:8b en uso", "Skills usadas"]);
+});
+
+/** What the scene is told of each delta, as `main.ts` does: kind, from which island, to which one, and the step. */
+function flights(name) {
+  const out = [];
+  let step = 0;
+  chain(Store, name, undefined, (store, d, at) => {
+    const w = p.taskWorld(store.selectedTask(), at);
+    for (const h of d.handoffs) {
+      const r = p.taskRelay(store.selectedTask(), h.sessionId, { kind: h.kind, fromAgentId: h.fromAgentId, toAgentId: h.toAgentId, atMs: h.atMs });
+      ok(at - r.atMs <= MIN && r.atMs <= at, `${name}: old news`);
+      // the scene draws it only between an island and the one it hangs from
+      const [above, below] = r.kind === "spawn" ? [r.fromAgentId, r.toAgentId] : [r.toAgentId, r.fromAgentId];
+      eq(island(w, below).parentId, above, `${name}: ${r.kind}`);
+      out.push([step, r.kind, r.fromAgentId, r.toAgentId]);
+    }
+    step++;
+  });
+  return out;
+}
+await check("place.opencode-flights", () => {
+  eq(flights("journey"), [
+    [1, "spawn", "main", "role:explore"], [1, "spawn", "main", GEN], // two at once
+    [2, "spawn", "role:explore", "role:revisor"], // one of theirs
+    [3, "return", "role:revisor", "role:explore"],
+    [4, "return", "role:explore", "main"],
+    // and nothing of the one that was cut, nor of the end of Main
+  ]);
+  eq(flights("cut"), [[2, "return", "role:cortado", "main"]], "it was cut, and it came back when it did finish");
+  eq(flights("servers"), [[1, "spawn", "main", GEN]], "one more in an island that is there");
+  // it was there, it is old, its source failed, nobody knows who launched it, there is nobody, or its tool does not inform it
+  for (const name of Object.keys(CHAIN).filter((x) => !["journey", "servers", "cut"].includes(x))) eq(flights(name), [], name);
 });
 
 process.exit(failed ? 1 : 0);
