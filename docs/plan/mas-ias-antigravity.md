@@ -164,6 +164,7 @@ Los datos inventados se arman en una carpeta temporal con las mismas tablas y ca
 5. Cambiar de modelo y pedir algo largo. Cancelarlo a mitad.
 6. Pedir que use un subagente, si lo ofrece.
 7. Pedir otro comando con permiso y cerrar la app sin contestar.
+8. Esperar un minuto, volver a abrir la app sin contestar, abrir una conversación vieja sin escribir y cerrar. Dice si la espera se corrige sola y si abrir una charla la marca como reciente.
 
 **Parte del coder.** Un guion temporal, fuera del repo, mira cada segundo las columnas y campos permitidos y anota solo estados, tipos y horas. Cumple el ADR 0051: con `-wal` pendiente usa `mode=ro&readonly_shm=1` y mantiene tomados `-wal` y `-shm`. Se borra al terminar.
 
@@ -202,6 +203,11 @@ Verificación de B: `cargo test -p office-core --test antigravity`, `cargo test 
 **Límites aceptados**
 - Una conversación lanzada por otra no se muestra: sus tokens no se suman ni se avisa que faltan.
 - La isla cuenta el tiempo desde que empezó la conversación, aunque diga «Sin dato de estado».
+- Un transcript que cambia de contenido con el mismo tamaño y la misma hora no se relee: Antigravity solo agrega líneas.
+- De cada transcript se guardan como máximo sus 8.192 líneas más nuevas; lo recortado queda parcial. El real más grande tiene 184.
+- Un transcript tomado por otro programa conserva lo último leído hasta 60 s. Después, o si nunca se pudo leer, la conversación no se muestra y suma a `unread`.
+- Si `USER_INPUT` cambia de nombre en una conversación que ya tiene respuestas, esa conversación no se muestra y el registro no lo dice.
+- AC38 se prueba con Codex. Con OpenCode y Claude vale por diseño: cada lector tiene su hilo.
 
 ## Alternativas descartadas
 
