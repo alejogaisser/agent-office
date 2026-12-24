@@ -916,10 +916,9 @@ mod tests {
         sources.add(tool.start(&wake), NOW);
         let turn = |sources: &mut Sources, dismissals: &mut Dismissals, now: i64| {
             let mut deltas = sources.advance(now, &cfg, dismissals);
-            // a read was asked: every one here answers at once
-            if let Ok(WorkerMsg::Source { .. }) = inbox.recv_timeout(Duration::from_millis(500)) {
-                deltas.extend(sources.advance(now + 200, &cfg, dismissals));
-            }
+            // a read was asked, however long its thread takes to begin
+            answers(&inbox, 1);
+            deltas.extend(sources.advance(now + 200, &cfg, dismissals));
             deltas
         };
         tool.finds(NOW).script().rest = || Err(Failure::Damaged);

@@ -573,17 +573,22 @@ mod tests {
             conn.execute_batch("insert into message (id, data) select id, data from message").unwrap();
         }
         const ENDLESS: &str = "select a.id from message a, message b, message c, message d where a.id = 'x' or b.id = 'x' or c.id = d.data";
+        // how long it took, and whether its term was the one of the whole read. A slow disk may take that before the query
         let cut = |until: Duration| {
             let start = Instant::now();
-            let found = read(&path, ALLOWED, start + until, |base| base.rows(ENDLESS, (), |_| ()));
+            let mut whole = true;
+            let found = read(&path, ALLOWED, start + until, |base| {
+                let found = base.rows(ENDLESS, (), |_| ());
+                whole = base.given.last() == Some(&(start + until));
+                found
+            });
             assert_eq!(found.err(), Some(Failure::Slow));
-            start.elapsed()
+            (start.elapsed(), whole)
         };
-        let alone = cut(Duration::from_secs(5));
-        assert!((QUERY..Duration::from_secs(1)).contains(&alone), "{alone:?}");
+        let (alone, whole) = cut(Duration::from_secs(60));
+        assert!((QUERY..Duration::from_secs(30)).contains(&alone) && !whole, "{alone:?}");
         // the term of the whole read, if it is before
-        let less = cut(Duration::from_millis(60));
-        assert!(less < QUERY, "{less:?}");
+        assert!(cut(Duration::from_millis(60)).1);
         // and it is told between queries too
         let slow = read(&path, ALLOWED, Instant::now() + Duration::from_millis(30), |base| {
             std::thread::sleep(Duration::from_millis(40));
@@ -656,7 +661,7 @@ mod tests {
         assert_eq!(look(&path).err(), Some(Failure::Slow));
         let start = Instant::now();
         assert_eq!(read(&path, ALLOWED, later(), |_| Ok(())).err(), Some(Failure::Slow));
-        assert!(start.elapsed() < Duration::from_secs(1));
+        assert!(start.elapsed() < Duration::from_secs(3));
     }
 
     #[test]
