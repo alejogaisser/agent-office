@@ -330,7 +330,7 @@ function updateEmpty(): void {
   const empty = document.getElementById("empty");
   if (!empty) return;
   const none = !store.error && store.sessions.size === 0;
-  empty.textContent = none ? "No hay sesiones abiertas. Abrí Claude Code, Codex u OpenCode en un proyecto y aparece acá." : (store.error ?? "");
+  empty.textContent = none ? "No hay sesiones abiertas. Abrí Claude Code, Codex, OpenCode o Antigravity en un proyecto y aparece acá." : (store.error ?? "");
   empty.hidden = !none && !store.error;
 }
 
