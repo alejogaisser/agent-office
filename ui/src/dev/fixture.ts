@@ -10,10 +10,13 @@
 // `tarea=relevo|paralelo|lanzado|lanzados|largo|permisos` (ADR 0038: fx-islas shares its task with other sessions),
 // `lectura=1` (with `tarea=permisos`: the other session's permission can only be read), `personas=N` (ADR 0041: N agents
 // on the Engineer island), `mensajes=1` (ADR 0042/0043: Main writes again to two agents, one of them with a relay),
+// `opencode=recorrido|abierta|sin-padre|proveedores|estados|sola|solo-tokens|sin-declarar` (docs/plan/etapa-3-ia-en-islas.md:
+// only a session of OpenCode, with the deltas of the tests of Rust at their hours; `paso=N` opens at that delta and stays),
 // `proyecto=lista|llena` (ADR 0038: fx-islas is one task of a repository with others), `roles=1` (Fase 1.1: after the first run, each role
 // is called a second time: `islas-roles.ndjson`, offsets from the same script start; 6 relays). The script is the one
 // `simulate.mjs --scenario islas` plays (phases 1-6; `--repeat` plays the roles tail), plus `fixtureOnly` sibling legs
 // the real data never has.
+import chain from "../../../crates/office-core/tests/fixtures/opencode/deltas.json";
 import raw from "./islas.ndjson?raw";
 import rolesRaw from "./islas-roles.ndjson?raw";
 import { informs } from "../session-presentation";
@@ -660,7 +663,41 @@ function laterWaits(snap: Snapshot): () => void {
   };
 }
 
+// Stage 3: `&opencode=` shows one case of the chain of tests, as the reader and the worker gave it. Nothing here is invented.
+const CHAIN_CASES: Record<string, keyof typeof chain> = {
+  recorrido: "journey", abierta: "underWay", "sin-padre": "withoutParent", proveedores: "servers", estados: "states", sola: "alone",
+  "solo-tokens": "tokensAndModel", "sin-declarar": "serverNotInformed",
+};
+const chainCase = query.get("opencode");
+const chainStep = query.get("paso");
+
+function playChain(name: string, first: boolean): void {
+  const steps = chain[CHAIN_CASES[name]] as unknown as { at: number; delta: Delta }[] | undefined;
+  if (!steps) throw new Error(`fixture: opencode desconocido: ${name}`);
+  const stays = chainStep === null ? null : Number(chainStep);
+  if (stays !== null && !steps[stays]) throw new Error(`fixture: paso fuera de 0-${steps.length - 1}: ${chainStep}`);
+  // what is already there when the app opens, and its hour is now
+  const open = stays ?? 0;
+  const from = steps[open].at;
+  base = Date.now();
+  const at = (n: number): Delta => shift(steps[n].delta, base - from);
+  // the page gets it with its snapshot, and nothing of it is news
+  for (let n = 0; n <= open; n++) if (first) state.apply(at(n)); else emit(at(n));
+  if (stays !== null) return;
+  for (let n = 1; n < steps.length; n++) timers.push(window.setTimeout(() => emit(at(n)), (steps[n].at - from) / speed));
+  if (loop) {
+    timers.push(window.setTimeout(() => {
+      emit({ sessionsUpserted: [], sessionsRemoved: [...state.sessions.keys()], agentsUpserted: [], agentsRemoved: [], spawned: [], handoffs: [] });
+      playChain(name, false);
+    }, (steps[steps.length - 1].at - from + LOOP_GAP_MS) / speed));
+  }
+}
+
 function play(first: boolean): void {
+  if (chainCase !== null) {
+    playChain(chainCase, first);
+    return;
+  }
   base = Date.now();
   story = [];
   const [head, ...rest] = played;

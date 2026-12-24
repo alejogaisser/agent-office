@@ -152,7 +152,7 @@ fn qwen(at: i64) -> Value {
 // ---- the cases -----------------------------------------------------------------------
 
 /// Main launches two at once and one of them launches another. One comes back, then who launched it; the other one is cut,
-/// and Main ends. It is also the demo (`ui/src/dev/fixture.ts`, `tarea=opencode`).
+/// and Main ends. It is also the demo (`ui/src/dev/fixture.ts`, `opencode=recorrido`).
 fn journey() -> Talk {
     let mut talk = Talk::new();
     talk.says("main", -30 * S, qwen(-30 * S));

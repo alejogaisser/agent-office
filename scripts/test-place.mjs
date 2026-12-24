@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { decodeGrid } from "../ui/src/scene/baked/grid.mjs";
+import { CHAIN, chain } from "./opencode-chain.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 let failed = false;
@@ -1946,68 +1947,163 @@ await check("place.privacy", () => {
   for (const bad of ["PRIV-", "codex:", CL, CX2.slice(6), "task:", "proj:"]) ok(!shown.includes(bad), `shows ${bad}`);
 });
 
-// ---- stage 3: the card as it is drawn (docs/plan/etapa-3-ia-en-islas.md) ----
-/** The real card over the real store: the sessions come as a delta brings them. */
-function cardOf(sessions, id, islandId = "main") {
-  const store = opened([], []);
-  store.apply(delta(arrive(...sessions)));
-  store.select(id);
-  const host = new Node0("div");
-  page.append(host);
-  const asked = [];
-  const card = new p.IslandCard(host, async (plugin, name) => { asked.push(name); return { status: "missing", description: null, model: null, prompt: null, promptBytes: 0, promptTruncated: false, plugin: null, version: null }; });
-  card.open(p.taskCard(store.selectedTask(), islandId, NOW));
-  const update = (...next) => { store.apply(delta(arrive(...next))); card.update(p.taskCard(store.selectedTask(), islandId, NOW)); };
-  return { host, asked, update };
-}
+// ---- stage 3: a session of OpenCode, as the reader and the worker give it (docs/plan/etapa-3-ia-en-islas.md) ----
 /** What is seen, by paragraph, row or heading: nothing of what is hidden. */
 function drawn(node) {
   if (node.hidden) return [];
   if (["P", "H2", "H3", "LI"].includes(node.tagName)) return node.text === "" ? [] : [node.text];
   return node.children.flatMap((c) => (c instanceof Node0 ? drawn(c) : []));
 }
-const OPENCODE = { id: "opencode", label: "OpenCode", informs: ["status", "subagents", "tokens", "model", "modelVia"] };
-const LOCAL = { model: "qwen3:8b", modelVia: "ollama" };
-const GENERAL = { key: "general-purpose", label: "General", color: "#A0A0A0", team: "general", room: "general-purpose" };
-const OC = "opencode:ses_1";
-const ofTool = (tool, id, kids, o = {}) => {
-  const s = session(id, tool, NOW - 20 * MIN, { ...working, ...o }, kids);
-  return { ...s, agents: s.agents.map((a) => (a.id === "main" ? { ...a, activity: "running", ...LOCAL } : a)) };
-};
-const kid = (id, o = {}) => agent(id, GENERAL, { activity: "running", ...LOCAL, ...o });
+/** The real card over the real store, at a step of the chain. `tool` puts another one in its place. */
+function cardAt(name, step, islandId, tool) {
+  const { store, at, s } = chain(Store, name, step);
+  if (tool) s.tool = tool;
+  const host = new Node0("div");
+  page.append(host);
+  const asked = [];
+  const card = new p.IslandCard(host, async (plugin, name) => { asked.push(name); return { status: "missing", description: null, model: null, prompt: null, promptBytes: 0, promptTruncated: false, plugin: null, version: null }; });
+  card.open(p.taskCard(store.selectedTask(), islandId, at));
+  const seen = () => ({ mark: host.querySelector(".voxel-card__mark").text, lines: drawn(host) });
+  /** The next delta comes with the card open. */
+  const next = () => {
+    const { at, delta } = CHAIN[name][++step];
+    store.apply(structuredClone(delta));
+    card.update(p.taskCard(store.selectedTask(), islandId, at));
+  };
+  return { store, at, asked, seen, next };
+}
+const GEN = "role:general-purpose";
+const GLYPH = { work: "●", wait: "○", done: "✓" };
 const noWaits = (label) => `${label} no informa si espera un permiso o una respuesta.`;
+const LOCAL = "qwen3:8b en uso · lo sirve ollama";
+
+// «Estado × lo que se lee en pantalla», row by row: case, step, island, mark, state, tokens of the sign, «Modelo» of the
+// card, and what else its card says. A group is counted only in its card.
+const SEEN = [
+  ["at work", "states", 0, "role:trabaja", "work", "En ejecución", "3k tokens\nqwen3:8b", LOCAL, ["Lo lanzó Main"]],
+  ["Main at work", "alone", 0, "main", "work", "En ejecución", "3k tokens", LOCAL],
+  ["Main just ended", "alone", 1, "main", "wait", "En espera", "3k tokens", LOCAL],
+  ["Main ended a while ago", "alone", 2, "main", "wait", "Inactivo", "3k tokens", LOCAL],
+  ["finished", "states", 0, "role:termino", "done", "Terminó", "3k tokens\nqwen3:8b", LOCAL, ["Lo lanzó Main"]],
+  ["cut", "states", 0, "role:cortado", "wait", "Inactivo", "3k tokens\nqwen3:8b", LOCAL, ["Lo lanzó Main"]],
+  ["cut beside one that finished", "states", 0, GEN, "wait", ["Inactivo", "2 agentes: 1 en espera, 1 terminó"], "5k tokens\nqwen3:8b", LOCAL, ["Los lanzó Main"]],
+  ["read in part", "states", 0, "role:termino-en-parte", "done", "Terminó", "al menos 3k tokens\nqwen3:8b", LOCAL, ["empezó "]],
+  ["unknown parent", "withoutParent", 0, GEN, "work", "En ejecución", "4k tokens\nqwen3:8b", LOCAL, ["No sé quién lo lanzó"]],
+  ["Main that is not there", "withoutParent", 0, "main", "wait", "Inactivo", "sin dato de tokens", "Sin dato todavía"],
+  ["no tokens, at work", "states", 0, "role:trabaja-sin-cuenta", "work", "En ejecución", "sin dato de tokens\nqwen3:8b", LOCAL],
+  ["no tokens, finished", "states", 0, "role:termino-sin-cuenta", "done", "Terminó", "sin dato de tokens\nqwen3:8b", LOCAL],
+  ["no tokens, failed", "states", 0, "role:fallo-sin-cuenta", "wait", "Inactivo", "sin dato de tokens\nqwen3:8b", LOCAL],
+  ["no model", "states", 0, "role:trabaja-sin-modelo", "work", "En ejecución", "3k tokens", "Sin dato todavía", ["· sin dato de modelo"]],
+  ["no model, Main", "servers", 3, "main", "work", "En ejecución", "sin dato de tokens", "Sin dato todavía"],
+  ["no state, Main", "underWay", 2, "main", "wait", "Sin dato de estado", "21k tokens", LOCAL],
+  ["no state, it worked", "underWay", 2, "role:explore", "wait", "Sin dato de estado", "4k tokens\nqwen3:8b", LOCAL, ["· Sin dato de estado"]],
+  ["no state, it had finished", "underWay", 2, GEN, "wait", "Sin dato de estado", "3k tokens\nqwen3:8b", LOCAL, ["· Sin dato de estado"]],
+  ["only tokens and model", "tokensAndModel", 0, "main", "wait", "Sin dato de estado", "3k tokens", "qwen3:8b en uso"],
+];
+await check("place.opencode-seen", () => {
+  for (const [what, name, step, islandId, mark, status, tokens, model, says = []] of SEEN) {
+    const { store, at, seen } = cardAt(name, step, islandId);
+    const [onSign, onCard = onSign] = [status].flat();
+    const w = p.taskWorld(store.selectedTask(), at);
+    const i = islandId === "main" ? w.main : island(w, islandId);
+    eq([i.mark, i.statusText, i.tokensText], [mark, onSign, tokens], `${what}: the sign`);
+    const { mark: glyph, lines } = seen();
+    const all = lines.join(" | ");
+    eq(glyph, GLYPH[mark], what);
+    const meta = lines[1].split(" · ");
+    eq([meta[0], meta.at(-1)], [onCard, tokens], `${what}: the head of the card`);
+    eq(lines[lines.indexOf("Modelo") + 1], model, what);
+    // without subagents there is no list, and one of a subagent always has it
+    eq(lines.includes("Agentes"), islandId !== "main", what);
+    for (const x of says) ok(all.includes(x), `${what}: «${x}» in ${all}`);
+    ok(!/PRIV|opencode:|ses_/.test(all), what);
+  }
+  // the session of a Main that just ended, or did a while ago, is «Pausa»
+  for (const [step, state] of [[0, "working"], [1, "paused"], [2, "paused"]]) {
+    const { store, at } = chain(Store, "alone", step);
+    eq(p.taskState(store.selectedTask()), state);
+    eq(p.taskBar(store.tasks().values(), store.selectedTaskId, at).paused.length, Number(state === "paused"));
+  }
+  return `${SEEN.length} estados`;
+});
+
+await check("place.opencode-part-of-main", () => {
+  // the chain has no Main read in part that has a count, so this changes that field alone
+  const { s, at, store } = chain(Store, "alone", 1);
+  Object.assign(s.agents[0].tokens, { partial: true });
+  const { main } = p.taskWorld(store.selectedTask(), at);
+  eq([main.timeText, main.tokensText], ["leído en parte", "al menos 3k tokens"]);
+});
 
 await check("place.card-served", () => {
-  const seen = drawn(cardOf([ofTool(OPENCODE, OC, [])], OC).host);
-  ok(seen.includes("qwen3:8b en uso · lo sirve ollama"), seen.join(" | "));
-  // «Agentes» goes away with its list, as there is none
-  ok(!seen.includes("Agentes"), seen.join(" | "));
-  const other = kid("b", { model: "deepseek/deepseek-v3", modelVia: "openrouter", startedAt: NOW - 25 * MIN });
-  const { host, asked, update } = cardOf([ofTool(OPENCODE, OC, [kid("a")])], OC, "role:general-purpose");
-  ok(drawn(host).includes("qwen3:8b en uso · lo sirve ollama"));
-  const rows = () => drawn(host).filter((x) => x.startsWith("●"));
-  ok(rows()[0].endsWith("· qwen3:8b"), rows()[0]);
-  update(ofTool(OPENCODE, OC, [kid("a"), other]));
-  ok(drawn(host).includes("2 modelos en uso"), drawn(host).join(" | "));
-  eq(rows().map((x) => x.split("· ").slice(-2).join("· ")).sort(), ["deepseek/deepseek-v3 · lo sirve openrouter", "qwen3:8b · lo sirve ollama"]);
-  update(ofTool(OPENCODE, OC, [kid("a", { model: null }), { ...other, model: null }]));
-  ok(drawn(host).includes("Sin dato todavía") && !/sirve/.test(drawn(host).join()), drawn(host).join(" | "));
+  const whole = cardAt("alone", 0, "main").seen().lines;
+  ok(whole.includes(LOCAL), whole.join(" | "));
+  // the card stays open while its agents change
+  const { asked, seen, next } = cardAt("servers", 0, GEN);
+  const model = () => seen().lines[seen().lines.indexOf("Modelo") + 1];
+  const rows = () => seen().lines.filter((x) => x.startsWith("●")).map((x) => x.split("En ejecución\u00a0· ")[1]);
+  eq([model(), ...rows()], [LOCAL, "qwen3:8b"]);
+  for (const want of [
+    ["2 modelos en uso · los sirve ollama", "gemma4:31b", "qwen3:8b"],
+    ["2 modelos en uso", "deepseek/deepseek-v3 · lo sirve openrouter", "qwen3:8b · lo sirve ollama"],
+    ["qwen3:8b en uso", "qwen3:8b · lo sirve lmstudio", "qwen3:8b · lo sirve ollama"],
+    ["qwen3:8b en uso", "qwen3:8b", "qwen3:8b · lo sirve ollama"],
+    [LOCAL, "sin dato de modelo", "qwen3:8b"],
+    ["qwen3:8b en uso", "sin dato de modelo", "qwen3:8b"],
+    ["Sin dato todavía", "sin dato de modelo", "sin dato de modelo"],
+  ]) {
+    next();
+    eq([model(), ...rows()], want);
+  }
+  ok(!/sirve/.test(seen().lines.join()));
   eq(asked, [], "it asks for a definition that its tool does not have");
+  const silent = cardAt("serverNotInformed", 0, GEN).seen().lines;
+  ok(silent.includes("2 modelos en uso") && !/sirve/.test(silent.join()), "a tool that does not say that it informs it");
 });
 
 await check("place.card-waits", () => {
-  for (const [tool, id] of [[OPENCODE, OC], [CODEX, CX]]) for (const islandId of ["main", "role:general-purpose"]) {
-    const seen = drawn(cardOf([ofTool(tool, id, [kid("a")])], id, islandId).host);
-    eq(seen.filter((x) => x.includes("espera un permiso")), [noWaits(tool.label)], `${tool.label} ${islandId}`);
-    ok(seen.indexOf(noWaits(tool.label)) === 2, "it goes under the state");
+  for (const [label, tool] of [["OpenCode"], ["Codex", CODEX]]) for (const islandId of ["main", GEN]) {
+    const { lines } = cardAt("servers", 0, islandId, tool).seen();
+    eq(lines.filter((x) => x.includes("espera un permiso")), [noWaits(label)], `${label} ${islandId}`);
+    ok(lines.indexOf(noWaits(label)) === 2, "it goes under the state");
   }
-  for (const islandId of ["main", "role:general-purpose"]) {
-    const seen = drawn(cardOf([ofTool(CLAUDE, CL, [kid("a")])], CL, islandId).host).join(" | ");
+  for (const islandId of ["main", GEN]) {
+    const seen = cardAt("servers", 0, islandId, CLAUDE).seen().lines.join(" | ");
     ok(!/espera un permiso|sirve/.test(seen), seen);
   }
   // it is the only new thing in the card of Codex, which sends who serves its model and does not say that it informs it
-  const seen = drawn(cardOf([ofTool(CODEX, CX, [])], CX).host);
-  eq(seen, ["Codex", "En ejecución · 20 m · 1k tokens", noWaits("Codex"), "Qué hace", "El agente principal de la sesión.", "Modelo", "qwen3:8b en uso", "Skills usadas"]);
+  eq(cardAt("alone", 0, "main", CODEX).seen().lines, ["Codex", "En ejecución · recién · 3k tokens", noWaits("Codex"), "Qué hace", "El agente principal de la sesión.", "Modelo", "qwen3:8b en uso", "Skills usadas"]);
+});
+
+/** What the scene is told of each delta, as `main.ts` does: kind, from which island, to which one, and the step. */
+function flights(name) {
+  const out = [];
+  let step = 0;
+  chain(Store, name, undefined, (store, d, at) => {
+    const w = p.taskWorld(store.selectedTask(), at);
+    for (const h of d.handoffs) {
+      const r = p.taskRelay(store.selectedTask(), h.sessionId, { kind: h.kind, fromAgentId: h.fromAgentId, toAgentId: h.toAgentId, atMs: h.atMs });
+      ok(at - r.atMs <= MIN && r.atMs <= at, `${name}: old news`);
+      // the scene draws it only between an island and the one it hangs from
+      const [above, below] = r.kind === "spawn" ? [r.fromAgentId, r.toAgentId] : [r.toAgentId, r.fromAgentId];
+      eq(island(w, below).parentId, above, `${name}: ${r.kind}`);
+      out.push([step, r.kind, r.fromAgentId, r.toAgentId]);
+    }
+    step++;
+  });
+  return out;
+}
+await check("place.opencode-flights", () => {
+  eq(flights("journey"), [
+    [1, "spawn", "main", "role:explore"], [1, "spawn", "main", GEN], // two at once
+    [2, "spawn", "role:explore", "role:revisor"], // one of theirs
+    [3, "return", "role:revisor", "role:explore"],
+    [4, "return", "role:explore", "main"],
+    // and nothing of the one that was cut, nor of the end of Main
+  ]);
+  eq(flights("servers"), [[1, "spawn", "main", GEN]], "one more in an island that is there");
+  // it was there, it is old, its source failed, nobody knows who launched it, there is nobody, or its tool does not inform it
+  for (const name of Object.keys(CHAIN).filter((x) => x !== "journey" && x !== "servers")) eq(flights(name), [], name);
 });
 
 process.exit(failed ? 1 : 0);
