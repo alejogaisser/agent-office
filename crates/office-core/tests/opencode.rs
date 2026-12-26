@@ -1322,6 +1322,29 @@ fn a_big_wal_that_does_not_change_is_not_read_so_often() {
     assert_eq!(read(&base.path(), NOW).unwrap().sessions[0].last_activity_at, NOW);
 }
 
+/// Neither is it opened again so soon for the sessions of before that are left.
+#[test]
+fn a_big_wal_is_not_read_so_often_for_the_sessions_of_before() {
+    let mut base = Base::new();
+    base.session("ses_1", None, NOW - MIN, NOW).user("ses_1", "msg_1", NOW - 1_000);
+    base.session("ses_old", None, NOW - 2 * DAY, NOW - DAY).user("ses_old", "msg_o1", NOW - 2 * DAY).user("ses_old", "msg_o2", NOW - DAY);
+    // it is over what SQLite takes, so this session fails each time
+    base.run("update message set time_updated = printf('%.*c', 5000000, 'x') where id = 'msg_o1'");
+    base.close();
+    let mut owner = Owner::of(&base.path());
+    assert_eq!(owner.does("sql pragma wal_autocheckpoint = 0"), "Ok(())");
+    let known = |after: &[i64]| {
+        let mut reader = OpenCode::at(Some(base.path()));
+        let mut past = false;
+        after.iter().for_each(|after| past = ask(&mut reader, NOW + after).unwrap().map_or(past, |found| found.past.is_some()));
+        past
+    };
+    // the third time nobody waits for it
+    assert_eq!([&[0, 2_000, 4_000][..], &[0, 2_000, 4_000, 6_000]].map(known), [false, true]);
+    assert_eq!(owner.does("sql insert into todo values ('big', hex(zeroblob(20000000)))"), "Ok(())");
+    assert_eq!([&[0, 2_000, 4_000, 6_000, 121_000][..], &[0, 2_000, 122_000, 242_000]].map(known), [false, true]);
+}
+
 #[test]
 fn a_wrong_hour_hides_neither_the_right_ones_nor_the_status() {
     let base = Base::new();

@@ -493,14 +493,18 @@ pub struct Offered(Arc<Mutex<Offer>>);
 struct Offer {
     /// Which one it is. What was kept of another one does not count.
     number: u64,
-    list: Option<Vec<Past>>,
+    list: Option<Arc<Vec<Past>>>,
+    /// The ones that were listed last. A search goes on for some cycles, and until its end it has what it listed,
+    /// whatever its reader says meanwhile. There is only one search at a time.
+    listed: Arc<Vec<Past>>,
 }
 
 impl Offered {
     /// These from now on, or nobody knows yet.
     pub fn set(&self, list: Option<Vec<Past>>) {
         let mut offer = self.open();
-        *offer = Offer { number: offer.number + 1, list };
+        offer.number += 1;
+        offer.list = list.map(Arc::new);
     }
 
     fn open(&self) -> MutexGuard<'_, Offer> {
@@ -514,12 +518,13 @@ impl Shelf for Offered {
     }
 
     fn list(&self, _roots: &[Folder], since: i64) -> Listing {
-        let offer = self.open();
+        let mut offer = self.open();
+        offer.listed = offer.list.clone().unwrap_or_default();
         let file = |one: &Past| {
             let modified = one.worked_at.filter(|at| *at >= since)?;
             Some(OldFile { path: PathBuf::from(&one.id), len: offer.number, modified })
         };
-        let files: Vec<_> = offer.list.iter().flatten().map(file).collect();
+        let files: Vec<_> = offer.listed.iter().map(file).collect();
         Box::new(files.into_iter())
     }
 
@@ -528,7 +533,7 @@ impl Shelf for Offered {
     }
 
     fn head(&self, key: &Path) -> (Option<Past>, usize) {
-        (self.open().list.iter().flatten().find(|one| Path::new(&one.id) == key).cloned(), 0)
+        (self.open().listed.iter().find(|one| Path::new(&one.id) == key).cloned(), 0)
     }
 
     fn rest(&self, _key: &Path, _past: &mut Past) -> usize {
@@ -747,11 +752,17 @@ mod tests {
         let (past, bytes) = shelf.head(&files[0].path);
         assert_eq!((past.unwrap().id.as_str(), bytes, shelf.file_bytes()), (ID, 0, 0));
         assert!(shelf.head(Path::new(r"C:\Windows\win.ini")).0.is_none() && shelf.head(Path::new("inventada:")).0.is_none());
-        // what was kept of a file is of that offer and of no other
-        shelf.set(Some(vec![before(ID, NOW)]));
-        assert_ne!(list(0)[0].len, files[0].len);
+        // what was listed is there until it is listed again, as it was
+        let worked = || shelf.head(&files[0].path).0.map(|past| past.worked_at);
         shelf.set(None);
-        assert!(!shelf.is_ready() && shelf.head(&files[0].path).0.is_none());
+        assert_eq!((shelf.is_ready(), worked()), (false, Some(Some(NOW))));
+        shelf.set(Some(vec![before(ID, NOW - 1)]));
+        assert_eq!((shelf.is_ready(), worked()), (true, Some(Some(NOW))));
+        // what was kept of a file is of that offer and of no other
+        assert_ne!(list(0)[0].len, files[0].len);
+        assert_eq!(worked(), Some(Some(NOW - 1)));
+        shelf.set(None);
+        assert!(list(0).is_empty() && worked().is_none());
     }
 
     #[test]

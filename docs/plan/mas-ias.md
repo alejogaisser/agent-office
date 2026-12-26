@@ -346,11 +346,16 @@ Un solo coder y en orden. **No recomiendo varios a la vez:** todos registran su 
   - El lector las ofrece desde su hilo, filtradas por el `Sieve`. La búsqueda las toma de memoria con un `Shelf`; su «ruta» es una clave y nunca se abre.
   - Cada tarea busca una vez en cada lugar. Lo que un lector sabe recién después se busca al llegar, sin volver a recorrer las carpetas de Claude y Codex.
   - En OpenCode, primero se entregan las sesiones actuales. Las viejas van en la vuelta siguiente, con tope propio de tiempo y tamaño, y no se releen si no cambiaron.
+  - Una búsqueda usa hasta el final lo que listó al empezar, aunque el lector cambie o falle en el medio.
   - **Límites aceptados:**
     - OpenCode: las 128 viejas más nuevas, entre las 512 sesiones más nuevas contando subagentes. De cada una se miran los últimos 16 mensajes.
     - Antigravity: las 64 conversaciones más nuevas, contando subagentes. Si otro programa tiene tomado un transcript justo al abrir la app, esa conversación puede faltar hasta que la tarea vuelva a empezar.
     - Si abrir la base de OpenCode lleva más de unos 2 segundos (un `-wal` enorme de una caída), las viejas no aparecen hasta que eso se resuelva.
     - Si la base tiene también las tablas de OpenCode 2 y ninguna sesión reciente de la 1, no se lee, como antes: tampoco aparecen las viejas.
+    - En OpenCode, solo la primera entrega va antes que las viejas. Después, mientras falten viejas, lo actual puede esperar hasta unos 500 ms más lo que tardó la lectura anterior.
+    - Una vieja de OpenCode que falla 3 veces deja de frenar a las demás. Si la falla es pasajera, se reintenta cada 5 minutos; si no, queda afuera hasta que cambie. Una tarea que ya buscó no suma la que se recupera después.
+    - Con un `-wal` de más de 16 MB, las viejas que falten se piden cada 2 minutos.
+    - En Antigravity, si los transcripts pasan 64 MB en total, los más viejos no aparecen.
     - Son un solo tramo por sesión, parcial y con el último modelo, igual que en Claude y Codex.
 - Verificación de cada tramo: `cargo test -p office-core --test <el suyo>` y `cargo test -p agent-office worker::`. La primera compilación de `agent-office` y la suite entera, una vez antes del PR, piden turno.
 

@@ -531,6 +531,38 @@ fn only_a_session_of_its_own_with_an_answer_is_a_leg() {
     assert_eq!(app.ids().iter().filter(|id| **id == "opencode:ses_good").count(), 1);
 }
 
+/// SQLite fails with it each time: one of its messages has a value over what it takes.
+#[test]
+fn one_that_cannot_be_read_holds_up_none_of_the_others() {
+    let mut app = App::new();
+    let day = now() - DAY;
+    for n in 0..3 {
+        app.repo.talked(&format!("ses_{n}"), "wt/una", day + n * HOUR, day + n * HOUR + MIN, "gemma4:12b");
+    }
+    let sql = "update message set time_updated = printf('PRIV_%.*c', 5000000, 'x') where session_id = 'ses_1' and time_created = ?1";
+    assert_eq!(app.repo.opencode.execute(sql, [day + HOUR]).unwrap(), 1);
+    let mut reader = OpenCode::at(Some(app.repo.root.join("opencode.db")));
+    let mut reads = 0;
+    let past = loop {
+        reads += 1;
+        let found = reader.read(now() + reads, Instant::now() + TERM, now() + AHEAD, &Config::default());
+        if let Some(past) = found.unwrap().and_then(|found| found.past) {
+            break past;
+        }
+        // in a slow computer each of its tries can take more than one read
+        assert!(reads < 100, "it is waited for");
+    };
+    // the first read is not for them, and it is tried three times
+    assert!(reads >= 4, "{reads}");
+    // it has no answer that is known
+    let known = |id: &str| past.iter().find(|one| one.id == opencode(id)).and_then(|one| one.worked_at);
+    assert_eq!(["ses_0", "ses_1", "ses_2"].map(known), [Some(day + MIN), None, Some(day + 2 * HOUR + MIN)]);
+    app.read();
+    app.start();
+    app.search();
+    assert_eq!(app.ids(), ["opencode:ses_0", "opencode:ses_2", LIVE]);
+}
+
 // ---- what they cost ------------------------------------------------------------------------
 
 fn models(found: &Found) -> HashMap<&str, Option<&str>> {

@@ -51,8 +51,10 @@ const MAX_OLD_MESSAGES: usize = 16;
 /// The bytes and the time that they have in each read, once the others are read. The rest wait for the next one.
 const OLD_ROOM: Room = Room { latest: 16 << 20, others: 16 << 20 };
 const OLD_TIME: Duration = Duration::from_millis(500);
-/// One that fails this many times is left alone until it changes.
+/// One that fails this many times holds up the others no more, and is left alone until it changes.
 const MAX_FAILS: u8 = 3;
+/// Unless it was for something that passes: then it is tried again each time this goes by.
+const REST_MS: i64 = 5 * 60_000;
 /// The bytes of a name that is kept. A longer one is none.
 const MAX_NAME: usize = 128;
 /// An hour in milliseconds is between these two: 1973 and 5138. In seconds or in microseconds it is not.
@@ -223,7 +225,10 @@ struct Old {
     /// As the list has it, and its messages once they are read.
     chat: Chat,
     read: bool,
+    /// How many times it failed, how many of them for something that does not pass, and when the last one was.
     fails: u8,
+    faults: u8,
+    failed: i64,
 }
 
 /// The sessions of before, the newest first. They are read after the others and apart from them: they take neither their
@@ -231,8 +236,8 @@ struct Old {
 #[derive(Default)]
 struct Older {
     list: Vec<Old>,
-    /// When all of them failed.
-    failed: Option<i64>,
+    /// When the base was opened for them, and whether it failed for all.
+    tried: Option<(i64, bool)>,
 }
 
 /// A row of `message`.
@@ -300,7 +305,8 @@ impl OpenCode {
         }
         // the first time the others do not wait for them
         if self.given.is_some() {
-            self.older.read(path, now, until, self.took);
+            let read = |base: &mut Base, id: &str, room: &mut Room| messages(base, id, MAX_OLD_MESSAGES, room);
+            self.older.read(path, now, until, self.took, files.has_big_wal(), read);
         }
         let mut given = views(&self.chats, now, limit, cfg, files.has_wal());
         given.past = self.older.is_whole().then(|| {
@@ -409,9 +415,12 @@ fn chats(base: &mut Base, since: i64, limit: i64) -> Result<(Vec<Chat>, Vec<Chat
     Ok((chats, old))
 }
 
+/// What `messages` gives.
+type Messages = (Vec<Message>, bool, bool);
+
 /// The latest messages of a session, up to `most` and to what fits, oldest first. Also whether some were not read, and
 /// whether there is one that this does not know.
-fn messages(base: &mut Base, id: &str, most: usize, room: &mut Room) -> Result<(Vec<Message>, bool, bool), Failure> {
+fn messages(base: &mut Base, id: &str, most: usize, room: &mut Room) -> Result<Messages, Failure> {
     let sizes = base.rows(SIZES, (id, most as i64), |row| row.int(0).unwrap_or(0))?;
     let rows = base.rows(MESSAGES, (id, room.take(&sizes) as i64), message)?;
     let odd = rows.iter().any(|row| matches!(row, Seen::Odd));
@@ -428,26 +437,38 @@ impl Older {
         self.list = recent
             .map(|chat| match known.remove(&chat.id) {
                 Some(old) if old.chat.updated == chat.updated => old,
-                _ => Old { chat, read: false, fails: 0 },
+                _ => Old { chat, read: false, fails: 0, faults: 0, failed: 0 },
             })
             .collect();
     }
 
-    /// Nothing is left to read of them.
+    /// None is waited for.
     fn is_whole(&self) -> bool {
-        self.list.iter().all(Old::is_over)
+        self.list.iter().all(|old| old.read || old.fails == MAX_FAILS)
     }
 
-    /// Reads the ones that are left, as far as there is time. `took` is how long the last read of the others did: some
-    /// bases take most of that only to be opened, and that cannot be cut.
-    fn read(&mut self, path: &Path, now: i64, until: Instant, took: Duration) {
+    /// Reads with `read` the ones that are left, as far as there is time. `took` is how long the last read of the others
+    /// did: some bases take most of that only to be opened, and that cannot be cut. One with a `big_wal` is not opened
+    /// again so soon.
+    fn read(
+        &mut self,
+        path: &Path,
+        now: i64,
+        until: Instant,
+        took: Duration,
+        big_wal: bool,
+        mut read: impl FnMut(&mut Base, &str, &mut Room) -> Result<Messages, Failure>,
+    ) {
         let start = Instant::now();
-        let rests = self.failed.is_some_and(|at| (at..at + AGAIN_MS).contains(&now));
-        if self.is_whole() || rests || start + took * 2 >= until {
+        let rests = self.tried.is_some_and(|(at, failed)| {
+            let pause = if big_wal { AGAIN_BIG_MS } else if failed { AGAIN_MS } else { 0 };
+            (at..at + pause).contains(&now)
+        });
+        let mut left: Vec<usize> = (0..self.list.len()).filter(|at| self.list[*at].is_left(now)).collect();
+        if left.is_empty() || rests || start + took * 2 >= until {
             return;
         }
         let term = until.min(start + took + OLD_TIME);
-        let mut left: Vec<usize> = (0..self.list.len()).filter(|at| !self.list[*at].is_over()).collect();
         left.sort_by_key(|at| self.list[*at].fails);
         let got = sqlite::read(path, ALLOWED, term, |base| {
             let (mut got, mut room) = (Vec::new(), OLD_ROOM);
@@ -456,7 +477,7 @@ impl Older {
                 if room.latest < MAX_ROW || room.others < MAX_CHAT || Instant::now() >= term {
                     break;
                 }
-                let read = messages(base, &self.list[at].chat.id, MAX_OLD_MESSAGES, &mut room);
+                let read = read(base, &self.list[at].chat.id, &mut room);
                 if read.is_err() && !got.is_empty() && Instant::now() >= term {
                     // the others took its time
                     break;
@@ -465,20 +486,29 @@ impl Older {
             }
             Ok(got)
         });
-        self.failed = got.is_err().then_some(now);
+        self.tried = Some((now, got.is_err()));
         for (at, read) in got.map(|(got, _)| got).unwrap_or_default() {
             let old = &mut self.list[at];
             match read {
                 Ok((messages, cut, _)) => (old.chat.messages, old.chat.cut, old.read) = (messages, cut, true),
-                Err(_) => old.fails += 1,
+                Err(failure) => old.fail(failure, now),
             }
         }
     }
 }
 
 impl Old {
-    fn is_over(&self) -> bool {
-        self.read || self.fails == MAX_FAILS
+    /// Whether it has to be read now.
+    fn is_left(&self, now: i64) -> bool {
+        let rests = self.fails == MAX_FAILS && (self.failed..self.failed + REST_MS).contains(&now);
+        !self.read && self.faults < MAX_FAILS && !rests
+    }
+
+    fn fail(&mut self, failure: Failure, now: i64) {
+        let passes = matches!(failure, Failure::Slow | Failure::Busy | Failure::Io);
+        self.fails = MAX_FAILS.min(self.fails + 1);
+        self.faults += u8::from(!passes);
+        self.failed = now;
     }
 }
 
@@ -1000,27 +1030,83 @@ mod tests {
         let mut older = Older::default();
         older.follow(vec![listed("ses_1", NOW), listed("ses_ahead", NOW + 1), listed("ses_late", NOW - PAST_AGE_MS - 1)], NOW, NOW);
         assert_eq!(older.list.len(), 1);
-        let messages = |older: &Older| older.list[0].chat.messages.len();
+        let count = |older: &Older| older.list[0].chat.messages.len();
+        let read = |older: &mut Older, path: &Path, now, until, took| older.read(path, now, until, took, false, latest);
         // the time is over, or opening the base again could take what is left
-        older.read(&path, NOW, Instant::now(), Duration::ZERO);
-        older.read(&path, NOW, Instant::now() + AMPLE, AMPLE / 2);
-        assert_eq!((older.is_whole(), messages(&older), older.failed), (false, 0, None));
+        read(&mut older, &path, NOW, Instant::now(), Duration::ZERO);
+        read(&mut older, &path, NOW, Instant::now() + AMPLE, AMPLE / 2);
+        assert_eq!((older.is_whole(), count(&older), older.tried), (false, 0, None));
         // a base that cannot be read is not asked each time
         let other = path.with_file_name("other.db");
-        older.read(&other, NOW, Instant::now() + AMPLE, Duration::ZERO);
-        assert_eq!((older.is_whole(), older.failed), (false, Some(NOW)));
-        older.read(&path, NOW + AGAIN_MS - 1, Instant::now() + AMPLE, Duration::ZERO);
+        read(&mut older, &other, NOW, Instant::now() + AMPLE, Duration::ZERO);
+        assert_eq!((older.is_whole(), older.tried), (false, Some((NOW, true))));
+        read(&mut older, &path, NOW + AGAIN_MS - 1, Instant::now() + AMPLE, Duration::ZERO);
         assert!(!older.is_whole());
-        older.read(&path, NOW + AGAIN_MS, Instant::now() + AMPLE, Duration::ZERO);
-        assert_eq!((older.is_whole(), messages(&older), older.failed), (true, 1, None));
+        read(&mut older, &path, NOW + AGAIN_MS, Instant::now() + AMPLE, Duration::ZERO);
+        assert_eq!((older.is_whole(), count(&older), older.tried), (true, 1, Some((NOW + AGAIN_MS, false))));
         // the same row again, and one that changed
         older.follow(vec![listed("ses_1", NOW)], NOW, NOW);
-        assert_eq!((older.is_whole(), messages(&older)), (true, 1));
+        assert_eq!((older.is_whole(), count(&older)), (true, 1));
         older.follow(vec![listed("ses_1", NOW - 1)], NOW, NOW);
-        assert_eq!((older.is_whole(), messages(&older)), (false, 0));
-        // one that always fails does not hold up the others for ever
-        older.list[0].fails = MAX_FAILS;
-        assert!(older.is_whole());
+        assert_eq!((older.is_whole(), count(&older)), (false, 0));
+    }
+
+    /// As the reader does it.
+    fn latest(base: &mut Base, id: &str, room: &mut Room) -> Result<Messages, Failure> {
+        messages(base, id, MAX_OLD_MESSAGES, room)
+    }
+
+    /// `ses_1` fails and `ses_2` does not. What passes is tried again later, and what does not, never.
+    #[test]
+    fn one_that_failed_for_something_that_passes_is_tried_again() {
+        const NOW: i64 = 1_797_978_753_000;
+        let (_dir, path) = invented("");
+        for failure in [Failure::Slow, Failure::Busy, Failure::Io, Failure::Damaged, Failure::Unknown] {
+            let mut older = Older::default();
+            older.follow(vec![listed("ses_1", NOW), listed("ses_2", NOW)], NOW, NOW);
+            // which ones were asked for at that hour, and whether they are waited for
+            let mut turn = |now: i64, well: bool| {
+                let mut asked = Vec::new();
+                older.read(&path, now, Instant::now() + Duration::from_secs(60), Duration::ZERO, false, |_, id, _| {
+                    asked.push(id.to_owned());
+                    if id == "ses_1" && !well { Err(failure) } else { Ok((Vec::new(), false, false)) }
+                });
+                (asked.join(" "), older.is_whole(), older.list[0].read)
+            };
+            assert_eq!(turn(NOW, false), ("ses_1 ses_2".into(), false, false));
+            assert_eq!(turn(NOW + 1, false), ("ses_1".into(), false, false));
+            assert_eq!(turn(NOW + 2, false), ("ses_1".into(), true, false));
+            let nobody = || (String::new(), true, false);
+            assert_eq!(turn(NOW + 2 + REST_MS - 1, true), nobody());
+            let passes = !matches!(failure, Failure::Damaged | Failure::Unknown);
+            // it fails again, and nobody waits for it
+            let again = if passes { ("ses_1".into(), true, false) } else { nobody() };
+            assert_eq!(turn(NOW + 2 + REST_MS, false), again);
+            assert_eq!(turn(NOW + 2 + 2 * REST_MS - 1, true), nobody());
+            let well = if passes { ("ses_1".into(), true, true) } else { nobody() };
+            assert_eq!(turn(NOW + 2 + 2 * REST_MS, true), well);
+            assert_eq!(turn(NOW + 2 + 9 * REST_MS, true), (String::new(), true, passes));
+        }
+    }
+
+    /// Each time it is opened SQLite goes over all of it.
+    #[test]
+    fn a_base_with_a_big_wal_is_not_opened_again_so_soon() {
+        const NOW: i64 = 1_797_978_753_000;
+        let (_dir, path) = invented("");
+        for big_wal in [true, false] {
+            let mut older = Older::default();
+            older.follow(vec![listed("ses_1", NOW)], NOW, NOW);
+            let mut asks = |now: i64| {
+                let mut asked = false;
+                older.read(&path, now, Instant::now() + Duration::from_secs(60), Duration::ZERO, big_wal, |_, _, _| {
+                    asked = true;
+                    Err(Failure::Slow)
+                });
+                asked
+            };
+            assert_eq!([NOW, NOW + AGAIN_BIG_MS - 1, NOW + AGAIN_BIG_MS].map(&mut asks), [true, !big_wal, true]);
+        }
     }
 
     /// The variables are given: the ones of this computer are not looked at.

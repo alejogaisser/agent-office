@@ -759,6 +759,11 @@ impl History {
         self.shelves.push(Box::new(shelf));
     }
 
+    /// How many places it looks in.
+    pub fn shelves(&self) -> usize {
+        self.shelves.len()
+    }
+
     /// Another clock than the one of the computer.
     pub fn set_clock(&mut self, clock: impl FnMut() -> u64 + 'static) {
         self.clock = Box::new(clock);

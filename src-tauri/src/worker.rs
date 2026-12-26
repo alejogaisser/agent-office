@@ -540,8 +540,11 @@ mod tests {
             let (base, folder) = (nowhere.join("opencode.db"), nowhere.join("antigravity"));
             let cfg = Config::default();
             let opencode = move || OpenCode::at(Some(base.clone()));
-            let mut sources = tools(tx, root, opencode, move || Antigravity::at(Some(folder.clone())), &cfg, NOW, &mut History::default());
+            let mut history = History::default();
+            let mut sources = tools(tx, root, opencode, move || Antigravity::at(Some(folder.clone())), &cfg, NOW, &mut history);
             assert_eq!(sources.tools(), tools_there);
+            // the ones of before of each one, but for Codex, that has them in `history()`
+            assert_eq!(history.shelves(), 2);
             asked(&mut sources, &rx, &cfg);
             assert!(!nowhere.exists());
         }
