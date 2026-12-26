@@ -163,10 +163,10 @@ fn dismiss(office: &mut Office, sources: &mut host::Sources, id: &str, now: i64)
 }
 
 /// Every tool besides Claude, each one whether the others are here or not.
-fn sources(app: &AppHandle, cfg: &Config) -> host::Sources {
+fn sources(app: &AppHandle, cfg: &Config, history: &mut History) -> host::Sources {
     let state = tauri::Manager::try_state::<crate::commands::AppState>(app);
     let Some(tx) = state.map(|state| state.tx.clone()) else { return host::Sources::default() };
-    tools(tx, crate::watcher::codex::sessions_root(), OpenCode::local, Antigravity::local, cfg, now_ms())
+    tools(tx, crate::watcher::codex::sessions_root(), OpenCode::local, Antigravity::local, cfg, now_ms(), history)
 }
 
 /// A new tool is a `Reader` added here with `apart::Apart::start`.
@@ -177,6 +177,7 @@ fn tools(
     antigravity: impl Fn() -> Antigravity + Send + 'static,
     cfg: &Config,
     now: i64,
+    history: &mut History,
 ) -> host::Sources {
     let mut list = host::Sources::default();
     if let Some(root) = codex_root {
@@ -186,12 +187,18 @@ fn tools(
         });
         list.add(source, now);
     }
-    list.add(apart::Apart::start(opencode, cfg.clone(), tx.clone()), now);
-    list.add(apart::Apart::start(antigravity, cfg.clone(), tx), now);
+    add_apart(&mut list, history, apart::Apart::start(opencode, cfg.clone(), tx.clone()), now);
+    add_apart(&mut list, history, apart::Apart::start(antigravity, cfg.clone(), tx), now);
     list
 }
 
-/// Where the sessions of before are looked for. A new tool adds its `Shelf` here.
+/// Its sessions, and the ones of before for the tasks.
+fn add_apart(list: &mut host::Sources, history: &mut History, source: apart::Apart, now: i64) {
+    history.add(source.shelf());
+    list.add(source, now);
+}
+
+/// Where the sessions of before of Claude and Codex are looked for. The others go with their readers (`add_apart`).
 fn history(claude_dir: &std::path::Path) -> History {
     let mut history = History::default();
     history.add(ClaudeShelf::new(claude_dir.join("projects")));
@@ -210,10 +217,10 @@ pub fn run(app: AppHandle, cfg: Config, rx: Receiver<WorkerMsg>, mut watcher: Op
         office.set_dismissals(Dismissals::load(&p, now_ms(), true));
     }
     let snap = office.initial_scan(now_ms());
-    let mut sources = sources(&app, office.config());
+    let mut history = history(&office.config().claude_dir);
+    let mut sources = sources(&app, office.config(), &mut history);
     log(&format!("initial scan sessions={}", snap.sessions.len()));
     let mut book = Book::local();
-    let mut history = history(&office.config().claude_dir);
     whole(&mut book, &office, &sources, now_ms());
     let mut notifier = Notifier::new(office.config().notify);
     notifier.seed(&office.current_waits());
@@ -533,8 +540,11 @@ mod tests {
             let (base, folder) = (nowhere.join("opencode.db"), nowhere.join("antigravity"));
             let cfg = Config::default();
             let opencode = move || OpenCode::at(Some(base.clone()));
-            let mut sources = tools(tx, root, opencode, move || Antigravity::at(Some(folder.clone())), &cfg, NOW);
+            let mut history = History::default();
+            let mut sources = tools(tx, root, opencode, move || Antigravity::at(Some(folder.clone())), &cfg, NOW, &mut history);
             assert_eq!(sources.tools(), tools_there);
+            // the ones of before of each one, but for Codex, that has them in `history()`
+            assert_eq!(history.shelves(), 2);
             asked(&mut sources, &rx, &cfg);
             assert!(!nowhere.exists());
         }
@@ -559,7 +569,7 @@ mod tests {
             let nobody = tmp.join("opencode.db");
             let cfg = Config::default();
             let opencode = move || OpenCode::at(Some(nobody.clone()));
-            let mut sources = tools(tx, Some(tmp.join("codex")), opencode, move || Antigravity::at(Some(root.clone())), &cfg, NOW);
+            let mut sources = tools(tx, Some(tmp.join("codex")), opencode, move || Antigravity::at(Some(root.clone())), &cfg, NOW, &mut History::default());
             asked(&mut sources, &rx, &cfg);
             // Codex reads in parts, one in each cycle
             for n in 1..=20 {

@@ -137,7 +137,7 @@ Todo se miró en solo lectura, sin sacar contenido. Datos de 5 conversaciones y 
 Nombres vistos para `TOOLS`: `ask_question`, `search_web`, `write_to_file`, `generate_image`, `run_command`, `list_dir`, `view_file`, `manage_task`, `replace_file_content`, `read_file`, `write_file`, `edit_file`, `update_focus`.
 
 ### Out of scope
-Responder permisos desde Agent Office, Antigravity de terminal y el IDE, conversaciones viejas en el recorrido, cuota, títulos, campos binarios y modo de comparación entre modelos.
+Responder permisos desde Agent Office, Antigravity de terminal y el IDE, conversaciones viejas en el recorrido (hechas después, en el tramo 6 del [plan general](mas-ias.md)), cuota, títulos, campos binarios y modo de comparación entre modelos.
 
 ### Acceptance criteria
 Los datos inventados se arman en una carpeta temporal con las mismas tablas y campos. Los del plan general para este tramo (AC6 a AC10, AC20 a AC22) quedan cubiertos por estos.
@@ -268,3 +268,4 @@ Verificación de B: `cargo test -p office-core --test antigravity`, `cargo test 
 - 2026-12-24: aprobado. La parte B se adelanta sin estado, por decisión de la coordinación con delegación de Alejo. La prueba suma un paso: volver a abrir la app sin contestar.
 - 2026-12-24: prueba en vivo hecha. La pregunta se reconoce por la herramienta y no por el tipo de paso; los permisos no se afirman; regla para el segundo entre el mensaje y `RUNNING`; subagentes confirmados. AC30 cambia; AC40 y AC41 son nuevos.
 - 2026-12-24: AC39 hecha y PR 52 en main.
+- 2026-12-26: las conversaciones viejas aparecen en el recorrido de su tarea (tramo 6 del plan general). Salen de lo que el lector ya tenía en memoria, sin leer nada más.

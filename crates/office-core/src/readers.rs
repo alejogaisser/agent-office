@@ -8,9 +8,9 @@ pub mod sqlite;
 use crate::codex::safe_role;
 use crate::config::PEOPLE_MAX;
 use crate::model::{
-    Activity, AgentView, RoleInfo, SessionSource, SessionStatus, SessionView, StaleReason, Tokens, WaitInfo,
+    Activity, AgentView, RoleInfo, SessionSource, SessionStatus, SessionView, StaleReason, Tokens, ToolTag, WaitInfo,
 };
-use crate::place::{Folder, Trace, Turns};
+use crate::place::{Folder, Listing, OldFile, Past, Shelf, Trace, Turns};
 use crate::roles::{role_for, team_order};
 use crate::tool::{clean_model, clean_model_via, model_differs, split_session_id, Informs, ToolView};
 use crate::Config;
@@ -18,8 +18,8 @@ use std::cmp::Reverse;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
-use std::path::PathBuf;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
 /// Everything a reader knows, not only what changed. The maps go by session id, with its prefix.
@@ -28,6 +28,9 @@ pub struct Found {
     pub sessions: Vec<SessionView>,
     pub folders: HashMap<String, Folder>,
     pub traces: HashMap<String, Trace>,
+    /// The sessions of the last days (`place::PAST_AGE_MS`), for the way of their tasks: also the ones of `sessions`,
+    /// which count once they leave the app. Nothing while the reader has not looked at all of them.
+    pub past: Option<Vec<Past>>,
     /// The recent sessions that its tool lists and whose data is not where it should. Only for the log.
     pub unread: usize,
 }
@@ -144,6 +147,22 @@ pub fn session(tool: ToolView, native: &str, agents: Vec<AgentView>) -> SessionV
     }
 }
 
+/// A session of before, whose last work of a model was at `worked_at`. `native` is the id its tool gives it.
+pub fn past(tool: ToolView, native: &str, folder: Folder, started_at: i64, worked_at: i64, model: Option<String>) -> Past {
+    Past {
+        id: format!("{}:{native}", tool.id),
+        tool: ToolTag { id: tool.id, label: tool.label },
+        folder,
+        started_at,
+        worked_at: Some(worked_at),
+        model,
+        first_message: None,
+        launched: Vec::new(),
+        bytes: 0,
+        offset: 0,
+    }
+}
+
 fn teams(agents: &[AgentView]) -> Vec<String> {
     let mut teams: Vec<_> = agents.iter().filter_map(|agent| agent.role.team.clone()).collect();
     teams.sort_by_key(|team| team_order(team));
@@ -157,6 +176,7 @@ fn teams(agents: &[AgentView]) -> Vec<String> {
 // ---- what no reader can skip ---------------------------------------------------
 
 const MAX_SESSIONS: usize = 64;
+const MAX_PAST: usize = 256;
 /// As many as `Launches` keeps.
 const MAX_CLAIMS: usize = 256;
 /// The kinds of tool an agent is seen using, as they are shown. Any other name is no data. A reader adds its own here.
@@ -185,7 +205,7 @@ impl Sieve {
     /// An hour after `limit` counts as the last activity of its session, which is its newest right one. Also says how
     /// many sessions it left out: their id is not one of this tool or is repeated, or none of their hours is right.
     pub fn pass(&self, found: Found, limit: i64) -> (Found, usize) {
-        let Found { sessions, folders, mut traces, unread } = found;
+        let Found { sessions, folders, mut traces, past, unread } = found;
         let total = sessions.len();
         let mut list = Vec::new();
         for view in sessions {
@@ -201,7 +221,8 @@ impl Sieve {
         let left_out = total - list.len();
         list.truncate(MAX_SESSIONS);
 
-        let mut clean = Found { unread, ..Found::default() };
+        let past = past.map(|past| self.past(past, limit));
+        let mut clean = Found { past, unread, ..Found::default() };
         for (view, last) in list {
             let hour = |at: i64| if at <= limit { at.max(0) } else { last };
             let id = view.id.clone();
@@ -215,6 +236,35 @@ impl Sieve {
             }
         }
         (clean, left_out)
+    }
+
+    /// The newest ones, each one once, and only the ones with a right hour of their last work: without it there is no leg.
+    /// The folder stays in the core, like the others. No reader of these says yet who launched whom.
+    fn past(&self, raw: Vec<Past>, limit: i64) -> Vec<Past> {
+        let mut list: Vec<Past> = raw
+            .into_iter()
+            .filter(|one| split_session_id(&one.id).is_some_and(|(tool, _)| tool == self.tool))
+            .filter_map(|one| {
+                let worked_at = newest(one.worked_at, limit).filter(|at| *at > 0)?;
+                Some(Past {
+                    tool: ToolTag { id: self.tool.into(), label: self.label.into() },
+                    started_at: one.started_at.clamp(0, worked_at),
+                    worked_at: Some(worked_at),
+                    model: one.model.and_then(|name| clean_model(&name)),
+                    first_message: None,
+                    launched: Vec::new(),
+                    bytes: 0,
+                    offset: 0,
+                    id: one.id,
+                    folder: one.folder,
+                })
+            })
+            .collect();
+        list.sort_by(|a, b| b.worked_at.cmp(&a.worked_at).then_with(|| a.id.cmp(&b.id)));
+        let mut ids = HashSet::new();
+        list.retain(|one| ids.insert(one.id.clone()));
+        list.truncate(MAX_PAST);
+        list
     }
 
     fn view(&self, raw: SessionView, folder: Option<&Folder>, hour: impl Fn(i64) -> i64) -> SessionView {
@@ -432,6 +482,65 @@ fn clean_agents(mut raw: Vec<AgentView>, started_at: i64, last_activity_at: i64,
     People { agents, gone, tenths, partial }
 }
 
+// ---- the sessions of before ------------------------------------------------------
+
+/// The sessions of before of one tool, as its reader left them. Whoever looks for them never waits for the reader, and
+/// nothing is read: the path of each one is its id, a key that is looked for only here.
+#[derive(Clone, Default)]
+pub struct Offered(Arc<Mutex<Offer>>);
+
+#[derive(Default)]
+struct Offer {
+    /// Which one it is. What was kept of another one does not count.
+    number: u64,
+    list: Option<Arc<Vec<Past>>>,
+    /// The ones that were listed last. A search goes on for some cycles, and until its end it has what it listed,
+    /// whatever its reader says meanwhile. There is only one search at a time.
+    listed: Arc<Vec<Past>>,
+}
+
+impl Offered {
+    /// These from now on, or nobody knows yet.
+    pub fn set(&self, list: Option<Vec<Past>>) {
+        let mut offer = self.open();
+        offer.number += 1;
+        offer.list = list.map(Arc::new);
+    }
+
+    fn open(&self) -> MutexGuard<'_, Offer> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Shelf for Offered {
+    fn is_ready(&self) -> bool {
+        self.open().list.is_some()
+    }
+
+    fn list(&self, _roots: &[Folder], since: i64) -> Listing {
+        let mut offer = self.open();
+        offer.listed = offer.list.clone().unwrap_or_default();
+        let file = |one: &Past| {
+            let modified = one.worked_at.filter(|at| *at >= since)?;
+            Some(OldFile { path: PathBuf::from(&one.id), len: offer.number, modified })
+        };
+        let files: Vec<_> = offer.listed.iter().map(file).collect();
+        Box::new(files.into_iter())
+    }
+
+    fn file_bytes(&self) -> usize {
+        0
+    }
+
+    fn head(&self, key: &Path) -> (Option<Past>, usize) {
+        (self.open().listed.iter().find(|one| Path::new(&one.id) == key).cloned(), 0)
+    }
+
+    fn rest(&self, _key: &Path, _past: &mut Past) -> usize {
+        0
+    }
+}
+
 // ---- what time does to it ------------------------------------------------------
 
 /// Its reader has not been able to read for a while, so nobody knows what it does now: neither working nor waiting
@@ -585,6 +694,75 @@ mod tests {
         assert!(view.agents.iter().any(|agent| agent.id == trace.launches[0].agent));
         assert_eq!((view.title.as_str(), view.project.as_str(), view.tool.informs.len()), ("Inventada", "Inventada", 2));
         assert_eq!((view.status, view.wait.unwrap().reason), (SessionStatus::Working, WaitReason::Question));
+    }
+
+    fn before(id: &str, worked_at: i64) -> Past {
+        let folder = Folder::new(r"C:\PRIV-U\demo").unwrap();
+        let past = past(ToolView::new("inventada", "Inventada", &[]), "x", folder, NOW - 9_000, worked_at, Some("qwen3:8b".into()));
+        Past { id: id.into(), ..past }
+    }
+
+    #[test]
+    fn of_the_sessions_of_before_only_what_can_be_shown_goes_through() {
+        let mark = Mark::parse(&format!("{NOW}-{:032x}", 1)).unwrap();
+        let lying = Past {
+            tool: ToolTag { id: PRIV.into(), label: PRIV.into() },
+            started_at: NOW + 7,
+            model: Some(PRIV.into()),
+            first_message: Some(Some(mark)),
+            launched: vec![mark],
+            bytes: 9,
+            offset: 9,
+            ..before(ID, NOW - 1)
+        };
+        let found = |past| Found { past: Some(past), ..Found::default() };
+        let clean = sieve().pass(found(vec![lying]), NOW).0.past.unwrap().remove(0);
+        assert_eq!((clean.id.as_str(), clean.tool.id.as_str(), clean.tool.label.as_str(), clean.model), (ID, "inventada", "Inventada", None));
+        assert_eq!((clean.started_at, clean.worked_at), (NOW - 1, Some(NOW - 1)));
+        assert_eq!((clean.first_message, clean.launched, clean.bytes, clean.offset), (None, Vec::new(), 0, 0));
+
+        // whose it is not, one that is no id, and hours that prove nothing
+        let stray = format!("inventada:{PRIV}");
+        let mut all: Vec<_> = [PRIV, "33333333-3333-4333-8333-333333333333", "codex:x", "inventada", &stray].map(|id| before(id, NOW)).into();
+        all.extend([before("inventada:ahead", NOW + 1), before("inventada:never", 0), before("inventada:min", i64::MIN)]);
+        all.push(Past { worked_at: None, ..before("inventada:asked", NOW) });
+        // twice, and the older one first
+        all.extend([before(ID, NOW - 5), before(ID, NOW - 3), before("inventada:ok", NOW - 4)]);
+        let ids = |past: Option<Vec<Past>>| past.unwrap().into_iter().map(|one| (one.id, one.worked_at.unwrap())).collect::<Vec<_>>();
+        let clean = sieve().pass(found(all), NOW).0.past;
+        assert_eq!(ids(clean), [(ID.to_owned(), NOW - 3), ("inventada:ok".to_owned(), NOW - 4)]);
+
+        // the newest of too many
+        let many = (0..1_000).map(|n| before(&format!("inventada:s{n}"), NOW - 1_000 + n)).collect();
+        let clean = ids(sieve().pass(found(many), NOW).0.past);
+        assert_eq!((clean.len(), clean[0].1, clean[255].1), (256, NOW - 1, NOW - 256));
+        // that it has not looked at them yet goes through too
+        assert!(sieve().pass(Found::default(), NOW).0.past.is_none());
+    }
+
+    /// The path of each one is a key: it leads nowhere, and nobody gives anything for another.
+    #[test]
+    fn what_is_offered_is_only_in_memory() {
+        let shelf = Offered::default();
+        assert!(!shelf.is_ready() && shelf.list(&[], 0).next().is_none());
+        shelf.set(Some(vec![before(ID, NOW), before("inventada:old", NOW - 10)]));
+        let list = |since| shelf.list(&[], since).flatten().collect::<Vec<_>>();
+        let files = list(NOW - 9);
+        assert_eq!((shelf.is_ready(), files.len(), files[0].modified), (true, 1, NOW));
+        let (past, bytes) = shelf.head(&files[0].path);
+        assert_eq!((past.unwrap().id.as_str(), bytes, shelf.file_bytes()), (ID, 0, 0));
+        assert!(shelf.head(Path::new(r"C:\Windows\win.ini")).0.is_none() && shelf.head(Path::new("inventada:")).0.is_none());
+        // what was listed is there until it is listed again, as it was
+        let worked = || shelf.head(&files[0].path).0.map(|past| past.worked_at);
+        shelf.set(None);
+        assert_eq!((shelf.is_ready(), worked()), (false, Some(Some(NOW))));
+        shelf.set(Some(vec![before(ID, NOW - 1)]));
+        assert_eq!((shelf.is_ready(), worked()), (true, Some(Some(NOW))));
+        // what was kept of a file is of that offer and of no other
+        assert_ne!(list(0)[0].len, files[0].len);
+        assert_eq!(worked(), Some(Some(NOW - 1)));
+        shelf.set(None);
+        assert!(list(0).is_empty() && worked().is_none());
     }
 
     #[test]

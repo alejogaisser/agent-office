@@ -4,10 +4,10 @@
 //! names of the tools. All of them have the text of the talks too: only the columns and the fields named here leave them.
 //! They are read one after the other while Antigravity writes, so they may not agree for a moment (`state`).
 use super::sqlite::{self, Allowed, Files, Row};
-use super::{agent, gone_ms, newest, role, session, Failure, Found, Reader};
+use super::{agent, gone_ms, newest, past, role, session, Failure, Found, Reader};
 use crate::line::parse_ts;
 use crate::model::{Activity, AgentView, SessionStatus, SessionView, Tokens, WaitInfo, WaitReason};
-use crate::place::{elsewhere, Folder, Trace, Turns};
+use crate::place::{elsewhere, Folder, Past, Trace, Turns};
 use crate::roles::role_for;
 use crate::tool::{clean_model, Informs, ToolView};
 use crate::Config;
@@ -284,6 +284,8 @@ struct Given {
     sessions: Vec<SessionView>,
     /// In the order of the sessions.
     more: Vec<(Option<Turns>, Option<String>)>,
+    /// `Found::past`: of the same files, whatever their hours.
+    past: Vec<Past>,
     /// `Found::unread`.
     unread: usize,
 }
@@ -340,7 +342,7 @@ impl Antigravity {
         read_steps(&mut self.steps, &mut self.bigs, root, &alive(&latest, &by_id, now, limit, cfg), now, until, marks)?;
         read_changed(&mut self.transcripts, root, &latest, now, until)?;
 
-        let mut given = Given { sessions: Vec::new(), more: Vec::new(), unread: 0 };
+        let mut given = Given { sessions: Vec::new(), more: Vec::new(), past: Vec::new(), unread: 0 };
         let mut groups: BTreeMap<&str, Vec<One>> = BTreeMap::new();
         // the sessions that miss somebody
         let mut fewer: HashSet<&str> = HashSet::new();
@@ -365,6 +367,7 @@ impl Antigravity {
             if here.contains(native) && group.iter().all(|one| one.talk.id != native) {
                 continue;
             }
+            given.past.extend(group.iter().find(|one| one.talk.id == native).and_then(|main| main.past(limit)));
             let Some((mut view, turns)) = view(native, &group, now, limit, cfg) else { continue };
             // the ones that were not listed are older than that one, and nobody is older than who launched it
             view.tokens_partial = fewer.contains(native) || self.oldest.is_some_and(|oldest| view.started_at <= oldest);
@@ -375,7 +378,8 @@ impl Antigravity {
         if self.given.as_ref() == Some(&given) {
             return Ok(None);
         }
-        let mut found = Found { sessions: given.sessions.clone(), unread: given.unread, ..Found::default() };
+        let (sessions, past) = (given.sessions.clone(), Some(given.past.clone()));
+        let mut found = Found { sessions, past, unread: given.unread, ..Found::default() };
         for (view, (turns, folder)) in given.sessions.iter().zip(&given.more) {
             found.traces.insert(view.id.clone(), Trace { turns: turns.clone(), ..Trace::default() });
             if let Some(folder) = folder.as_deref().and_then(Folder::new) {
@@ -924,6 +928,31 @@ impl<'a> One<'a> {
         Some(Self { talk, said, steps, started: hours().min()?, active: newest(hours(), limit)? })
     }
 
+    /// As it is offered for the way of its task, if a model answered in it. It ended when its leg did while it was shown:
+    /// a line has the hour when its step began, and the list the one when the last step ended.
+    fn past(&self, limit: i64) -> Option<Past> {
+        if self.talk.parent.is_some() {
+            return None;
+        }
+        let folder = Folder::new(self.talk.folder.as_deref()?)?;
+        let answers = self.said.steps.iter().filter(|step| matches!(step.kind, Kind::Answer(_)));
+        let answered = newest(answers.map(|step| step.at), limit)?;
+        let last = self.said.steps.iter().rfind(|step| step.of_turn())?;
+        let worked_at = if matches!(last.kind, Kind::Answer(_)) {
+            let lines = self.said.steps.iter().filter(|step| !matches!(step.kind, Kind::Inner)).map(|step| step.at);
+            let listed = (self.talk.run == Some(Run::Idle)).then_some(self.talk.modified);
+            newest(lines.chain(listed), limit)?
+        } else {
+            answered
+        };
+        Some(past(tool(), &self.talk.id, folder, self.started, worked_at, self.model()))
+    }
+
+    /// The one of its last answer that has a name.
+    fn model(&self) -> Option<String> {
+        self.said.answers().rfind(|answer| answer.named).and_then(|last| last.model.clone())
+    }
+
     fn view(&self, main: Option<&str>, state: State, now: i64, cfg: &Config) -> AgentView {
         let is_main = self.talk.parent.is_none();
         let (id, role) = if is_main { ("main", role_for(None, true)) } else { (self.talk.id.as_str(), role(None)) };
@@ -933,7 +962,7 @@ impl<'a> One<'a> {
         }
         view.tokens = self.said.tokens();
         view.counted_tenths = view.tokens.counted_tenths();
-        view.model = self.said.answers().rfind(|answer| answer.named).and_then(|last| last.model.clone());
+        view.model = self.model();
         (view.activity, view.activity_since) = match state {
             State::Working { tool, since } => (tool.map_or(Activity::Thinking, activity), since),
             State::Asking(since) => (Activity::Waiting, since),
@@ -975,7 +1004,7 @@ fn view(native: &str, group: &[One], now: i64, limit: i64, cfg: &Config) -> Opti
     }
     let states: Vec<State> = group.iter().map(|one| state(one, signs[one.talk.id.as_str()], now, limit, cfg)).collect();
     let agents = group.iter().zip(&states).map(|(one, state)| one.view(main.map(|main| main.talk.id.as_str()), *state, now, cfg));
-    let mut view = session(ToolView::new(TOOL_ID, LABEL, INFORMS), native, agents.collect());
+    let mut view = session(tool(), native, agents.collect());
     let own = main.and_then(|main| group.iter().zip(&states).find(|(one, _)| one.talk.id == main.talk.id)).map(|(_, state)| *state);
     let done = view.agents.iter().filter(|agent| agent.activity == Activity::Done).map(|agent| agent.activity_since);
     view.wait = match own {
@@ -1018,6 +1047,10 @@ fn view(native: &str, group: &[One], now: i64, limit: i64, cfg: &Config) -> Opti
 
 /// It never says that it waits for a permission: nobody saw how Antigravity writes that.
 const INFORMS: &[Informs] = &[Informs::Status, Informs::Subagents, Informs::Tokens, Informs::Model, Informs::Waits];
+
+fn tool() -> ToolView {
+    ToolView::new(TOOL_ID, LABEL, INFORMS)
+}
 
 const ASK: &str = "ask_question";
 /// The names of its tools that were seen, and what an agent does with each one. Any other is a tool without a name.

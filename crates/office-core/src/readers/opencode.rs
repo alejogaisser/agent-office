@@ -3,18 +3,18 @@
 //! permission or for an answer, so then it is seen working. The sessions of OpenCode 2 are in other tables of the same
 //! file and are not read yet.
 use super::sqlite::{self, Allowed, Base, Files, Row};
-use super::{agent, gone_ms, newest, role, session, Failure, Found, Reader};
+use super::{agent, gone_ms, newest, past, role, session, Failure, Found, Reader};
 use crate::context::ContextView;
 use crate::model::{Activity, AgentView, SessionStatus, SessionView, Tokens, WaitInfo, WaitReason};
-use crate::place::{Folder, Trace, Turns};
+use crate::place::{Folder, Past, Trace, Turns, PAST_AGE_MS};
 use crate::roles::role_for;
 use crate::tool::{clean_model, clean_model_via, Informs, ToolView};
 use crate::Config;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsString;
-use std::path::PathBuf;
-use std::time::Instant;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 /// Id of the tool, the prefix of its session ids.
 pub const TOOL_ID: &str = "opencode";
@@ -45,6 +45,16 @@ const MIN_ROW: i64 = 4 << 10;
 const MAX_CHAT: i64 = 4 << 20;
 /// The bytes of a whole read: for the latest row of everything, and for the others.
 const ROOM: Room = Room { latest: 64 << 20, others: 64 << 20 };
+/// The sessions of before that are offered, and the messages of each one that are looked at: only its last answer counts.
+const MAX_OLD: usize = 128;
+const MAX_OLD_MESSAGES: usize = 16;
+/// The bytes and the time that they have in each read, once the others are read. The rest wait for the next one.
+const OLD_ROOM: Room = Room { latest: 16 << 20, others: 16 << 20 };
+const OLD_TIME: Duration = Duration::from_millis(500);
+/// One that fails this many times holds up the others no more, and is left alone until it changes.
+const MAX_FAILS: u8 = 3;
+/// Unless it was for something that passes: then it is tried again each time this goes by.
+const REST_MS: i64 = 5 * 60_000;
 /// The bytes of a name that is kept. A longer one is none.
 const MAX_NAME: usize = 128;
 /// An hour in milliseconds is between these two: 1973 and 5138. In seconds or in microseconds it is not.
@@ -210,6 +220,26 @@ enum End {
     Failed,
 }
 
+/// A session of before.
+struct Old {
+    /// As the list has it, and its messages once they are read.
+    chat: Chat,
+    read: bool,
+    /// How many times it failed, how many of them for something that does not pass, and when the last one was.
+    fails: u8,
+    faults: u8,
+    failed: i64,
+}
+
+/// The sessions of before, the newest first. They are read after the others and apart from them: they take neither their
+/// time nor their room, and what fails here is no failure of the read. One that did not change is not read again.
+#[derive(Default)]
+struct Older {
+    list: Vec<Old>,
+    /// When the base was opened for them, and whether it failed for all.
+    tried: Option<(i64, bool)>,
+}
+
 /// A row of `message`.
 enum Seen {
     Known(Message),
@@ -234,13 +264,18 @@ struct Given {
     sessions: Vec<SessionView>,
     /// In the order of the sessions.
     more: Vec<(Option<Turns>, Option<String>)>,
+    /// `Found::past`.
+    past: Option<Vec<Past>>,
 }
 
 pub struct OpenCode {
     path: Option<PathBuf>,
     chats: Vec<Chat>,
+    older: Older,
     /// How the files were in the last read, and when it was.
     read: Option<(Files, i64)>,
+    /// How long it took.
+    took: Duration,
     given: Option<Given>,
 }
 
@@ -253,7 +288,7 @@ impl OpenCode {
 
     /// The one at `path`, or none.
     pub fn at(path: Option<PathBuf>) -> Self {
-        Self { path, chats: Vec::new(), read: None, given: None }
+        Self { path, chats: Vec::new(), older: Older::default(), read: None, took: Duration::ZERO, given: None }
     }
 
     fn advance(&mut self, now: i64, until: Instant, limit: i64, cfg: &Config) -> Result<Option<Found>, Failure> {
@@ -262,15 +297,28 @@ impl OpenCode {
         let again = if files.has_big_wal() { AGAIN_BIG_MS } else { AGAIN_MS };
         let same = self.read.is_some_and(|(before, at)| before == files && (at..at + again).contains(&now));
         if !same || self.given.is_none() {
-            let since = now - gone_ms(cfg);
-            (self.chats, files) = sqlite::read(path, ALLOWED, until, |base| chats(base, since, limit))?;
-            self.read = Some((files, now));
+            let (start, since) = (Instant::now(), now - gone_ms(cfg));
+            let old;
+            ((self.chats, old), files) = sqlite::read(path, ALLOWED, until, |base| chats(base, since, limit))?;
+            self.older.follow(old, now, limit);
+            (self.read, self.took) = (Some((files, now)), start.elapsed());
         }
-        let given = views(&self.chats, now, limit, cfg, files.has_wal());
+        // the first time the others do not wait for them
+        if self.given.is_some() {
+            let read = |base: &mut Base, id: &str, room: &mut Room| messages(base, id, MAX_OLD_MESSAGES, room);
+            self.older.read(path, now, until, self.took, files.has_big_wal(), read);
+        }
+        let mut given = views(&self.chats, now, limit, cfg, files.has_wal());
+        given.past = self.older.is_whole().then(|| {
+            let all = self.chats.iter().chain(self.older.list.iter().map(|old| &old.chat));
+            let mut past: Vec<Past> = all.filter_map(|chat| chat.past(limit)).collect();
+            past.sort_by(|one, other| one.id.cmp(&other.id));
+            past
+        });
         if self.given.as_ref() == Some(&given) {
             return Ok(None);
         }
-        let mut found = Found { sessions: given.sessions.clone(), ..Found::default() };
+        let mut found = Found { sessions: given.sessions.clone(), past: given.past.clone(), ..Found::default() };
         for (view, (turns, folder)) in given.sessions.iter().zip(&given.more) {
             found.traces.insert(view.id.clone(), Trace { turns: turns.clone(), ..Trace::default() });
             if let Some(folder) = folder.as_deref().and_then(Folder::new) {
@@ -317,12 +365,13 @@ fn base_path(own: Option<OsString>, data: Option<OsString>, home: Option<OsStrin
 
 // ---- what is read ----------------------------------------------------------------
 
-fn chats(base: &mut Base, since: i64, limit: i64) -> Result<Vec<Chat>, Failure> {
+/// The sessions that can be shown, and the ones of before without their messages.
+fn chats(base: &mut Base, since: i64, limit: i64) -> Result<(Vec<Chat>, Vec<Chat>), Failure> {
     // if it is not the shape this knows, nothing of it is read
     for sql in [VERSION_2, LISTED, SIGN, BY_ID, OLD_CHILDREN, SIZES, MESSAGES, PART_SIZES, PARTS] {
         base.check(sql)?;
     }
-    let (mut chats, fewer) = lately(base, since, limit)?;
+    let (mut chats, mut old, fewer) = lately(base, since, limit)?;
     if chats.is_empty() && !base.rows(VERSION_2, (), |_| ())?.is_empty() {
         // only OpenCode 2 is used here
         return Err(Failure::Unknown);
@@ -342,14 +391,13 @@ fn chats(base: &mut Base, since: i64, limit: i64) -> Result<Vec<Chat>, Failure> 
             }
         }
     }
+    old.retain(|chat| !ids.contains(&chat.id));
     let (mut known, mut odd, mut room) = (false, false, ROOM);
     for chat in &mut chats {
-        let sizes = base.rows(SIZES, (&chat.id, MAX_MESSAGES as i64), |row| row.int(0).unwrap_or(0))?;
-        let rows = base.rows(MESSAGES, (&chat.id, room.take(&sizes) as i64), message)?;
-        odd |= rows.iter().any(|row| matches!(row, Seen::Odd));
-        chat.messages = rows.into_iter().rev().filter_map(Seen::known).collect();
+        let is_odd;
+        (chat.messages, chat.cut, is_odd) = messages(base, &chat.id, MAX_MESSAGES, &mut room)?;
+        odd |= is_odd;
         known |= !chat.messages.is_empty();
-        chat.cut = sizes.len() == MAX_MESSAGES || chat.messages.len() < sizes.len();
         if let Some(last) = chat.last(limit).filter(|last| last.is_open()) {
             let sizes = |row: Row<'_>| (row.int(0).unwrap_or(0), [row.int(1), row.int(2)]);
             let (sizes, hours): (Vec<_>, Vec<_>) = base.rows(PART_SIZES, (&last.id, MAX_PARTS as i64), sizes)?.into_iter().unzip();
@@ -364,11 +412,109 @@ fn chats(base: &mut Base, since: i64, limit: i64) -> Result<Vec<Chat>, Failure> 
     if odd && !known {
         return Err(Failure::Unknown);
     }
-    Ok(chats)
+    Ok((chats, old))
 }
 
-/// The sessions with something new since `since`, and whether there may be more subagents.
-fn lately(base: &mut Base, since: i64, limit: i64) -> Result<(Vec<Chat>, bool), Failure> {
+/// What `messages` gives.
+type Messages = (Vec<Message>, bool, bool);
+
+/// The latest messages of a session, up to `most` and to what fits, oldest first. Also whether some were not read, and
+/// whether there is one that this does not know.
+fn messages(base: &mut Base, id: &str, most: usize, room: &mut Room) -> Result<Messages, Failure> {
+    let sizes = base.rows(SIZES, (id, most as i64), |row| row.int(0).unwrap_or(0))?;
+    let rows = base.rows(MESSAGES, (id, room.take(&sizes) as i64), message)?;
+    let odd = rows.iter().any(|row| matches!(row, Seen::Odd));
+    let messages: Vec<Message> = rows.into_iter().rev().filter_map(Seen::known).collect();
+    let cut = sizes.len() == most || messages.len() < sizes.len();
+    Ok((messages, cut, odd))
+}
+
+impl Older {
+    /// The ones of before are these from now on. One whose row is the same keeps what was read of it.
+    fn follow(&mut self, listed: Vec<Chat>, now: i64, limit: i64) {
+        let mut known: HashMap<String, Old> = self.list.drain(..).map(|old| (old.chat.id.clone(), old)).collect();
+        let recent = listed.into_iter().filter(|chat| (now - PAST_AGE_MS..=limit).contains(&chat.updated)).take(MAX_OLD);
+        self.list = recent
+            .map(|chat| match known.remove(&chat.id) {
+                Some(old) if old.chat.updated == chat.updated => old,
+                _ => Old { chat, read: false, fails: 0, faults: 0, failed: 0 },
+            })
+            .collect();
+    }
+
+    /// None is waited for.
+    fn is_whole(&self) -> bool {
+        self.list.iter().all(|old| old.read || old.fails == MAX_FAILS)
+    }
+
+    /// Reads with `read` the ones that are left, as far as there is time. `took` is how long the last read of the others
+    /// did: some bases take most of that only to be opened, and that cannot be cut. One with a `big_wal` is not opened
+    /// again so soon.
+    fn read(
+        &mut self,
+        path: &Path,
+        now: i64,
+        until: Instant,
+        took: Duration,
+        big_wal: bool,
+        mut read: impl FnMut(&mut Base, &str, &mut Room) -> Result<Messages, Failure>,
+    ) {
+        let start = Instant::now();
+        let rests = self.tried.is_some_and(|(at, failed)| {
+            let pause = if big_wal { AGAIN_BIG_MS } else if failed { AGAIN_MS } else { 0 };
+            (at..at + pause).contains(&now)
+        });
+        let mut left: Vec<usize> = (0..self.list.len()).filter(|at| self.list[*at].is_left(now)).collect();
+        if left.is_empty() || rests || start + took * 2 >= until {
+            return;
+        }
+        let term = until.min(start + took + OLD_TIME);
+        left.sort_by_key(|at| self.list[*at].fails);
+        let got = sqlite::read(path, ALLOWED, term, |base| {
+            let (mut got, mut room) = (Vec::new(), OLD_ROOM);
+            for &at in &left {
+                // each one has room for all it can take, so how much is read of it does not go by the others
+                if room.latest < MAX_ROW || room.others < MAX_CHAT || Instant::now() >= term {
+                    break;
+                }
+                let read = read(base, &self.list[at].chat.id, &mut room);
+                if read.is_err() && !got.is_empty() && Instant::now() >= term {
+                    // the others took its time
+                    break;
+                }
+                got.push((at, read));
+            }
+            Ok(got)
+        });
+        self.tried = Some((now, got.is_err()));
+        for (at, read) in got.map(|(got, _)| got).unwrap_or_default() {
+            let old = &mut self.list[at];
+            match read {
+                Ok((messages, cut, _)) => (old.chat.messages, old.chat.cut, old.read) = (messages, cut, true),
+                Err(failure) => old.fail(failure, now),
+            }
+        }
+    }
+}
+
+impl Old {
+    /// Whether it has to be read now.
+    fn is_left(&self, now: i64) -> bool {
+        let rests = self.fails == MAX_FAILS && (self.failed..self.failed + REST_MS).contains(&now);
+        !self.read && self.faults < MAX_FAILS && !rests
+    }
+
+    fn fail(&mut self, failure: Failure, now: i64) {
+        let passes = matches!(failure, Failure::Slow | Failure::Busy | Failure::Io);
+        self.fails = MAX_FAILS.min(self.fails + 1);
+        self.faults += u8::from(!passes);
+        self.failed = now;
+    }
+}
+
+/// The sessions with something new since `since`, the ones without it that nobody launched, and whether there may be more
+/// subagents.
+fn lately(base: &mut Base, since: i64, limit: i64) -> Result<(Vec<Chat>, Vec<Chat>, bool), Failure> {
     let listed = base.scan(LISTED, (MAX_READ as i64,), chat)?;
     let (none, all) = (listed.is_empty(), listed.len() < MAX_READ);
     let right = |chat: &Chat| HOURS.contains(&chat.created) && HOURS.contains(&chat.updated);
@@ -384,12 +530,15 @@ fn lately(base: &mut Base, since: i64, limit: i64) -> Result<(Vec<Chat>, bool), 
     chats.truncate(MAX_SESSIONS);
     chats.extend(children.into_iter().take(MAX_CHILDREN));
     // the ones whose own hour is old, or wrong
-    for chat in outside.into_iter().take(MAX_SESSIONS) {
-        if !base.rows(SIGN, (&chat.id, since, limit, MAX_PARTS as i64), |_| ())?.is_empty() {
+    let mut old = Vec::new();
+    for (n, chat) in outside.into_iter().enumerate() {
+        if n < MAX_SESSIONS && !base.rows(SIGN, (&chat.id, since, limit, MAX_PARTS as i64), |_| ())?.is_empty() {
             chats.push(chat);
+        } else if chat.parent.is_none() {
+            old.push(chat);
         }
     }
-    Ok((chats, fewer))
+    Ok((chats, old, fewer))
 }
 
 fn chat(row: Row<'_>) -> Option<Chat> {
@@ -512,6 +661,11 @@ impl Message {
         self.end == End::Open
     }
 
+    /// A model answered. One that failed at once has no answer of anybody.
+    fn is_answer(&self) -> bool {
+        !self.user && (matches!(self.end, End::Open | End::Done) || self.tokens.output > 0)
+    }
+
     fn hours(&self) -> impl Iterator<Item = i64> {
         [self.at, self.updated].into_iter().chain(self.completed)
     }
@@ -521,6 +675,23 @@ impl Chat {
     /// It has messages and none could be read: nothing is said of it.
     fn unread(&self) -> bool {
         self.cut && self.messages.is_empty()
+    }
+
+    /// A session begins with a message of the user, which may be before the ones that were read.
+    fn is_shown(&self) -> bool {
+        !self.archived && !self.unread() && (self.cut || self.messages.iter().any(|message| message.user))
+    }
+
+    /// As it is offered for the way of its task, if a model answered in it.
+    fn past(&self, limit: i64) -> Option<Past> {
+        if self.parent.is_some() || !self.is_shown() {
+            return None;
+        }
+        let folder = Folder::new(self.directory.as_deref()?)?;
+        let answers = || self.messages.iter().filter(|message| message.is_answer());
+        let worked_at = newest(answers().flat_map(|answer| [answer.at].into_iter().chain(answer.completed)), limit)?;
+        let model = answers().rfind(|answer| answer.named).and_then(|last| last.model.clone());
+        Some(past(tool(), &self.id, folder, self.created, worked_at, model))
     }
 
     /// Its last message, as far as the hours are right.
@@ -641,8 +812,7 @@ impl Chat {
             }
             let end = newest([at].into_iter().chain(message.completed), limit).unwrap_or(at);
             before = Some(end);
-            // one that failed at once has no answer of anybody
-            if matches!(message.end, End::Open | End::Done) || message.tokens.output > 0 {
+            if message.is_answer() {
                 turns.answer(at, message.model.as_deref());
                 turns.touch(end);
             }
@@ -711,13 +881,12 @@ fn views(chats: &[Chat], now: i64, limit: i64, cfg: &Config, has_wal: bool) -> G
     for chat in chats {
         groups.entry(top(chat, &by_id)).or_default().push(chat);
     }
-    let mut given = Given { sessions: Vec::new(), more: Vec::new() };
+    let mut given = Given { sessions: Vec::new(), more: Vec::new(), past: None };
     for (native, group) in groups {
         // without it nobody knows who launched the others: its place stays empty and they say so
         let main = by_id.get(native).copied().filter(|chat| chat.parent.is_none());
-        // a session begins with a message of the user, which may be before the ones that were read
         let shown = match main {
-            Some(main) => !main.archived && !main.unread() && (main.cut || main.messages.iter().any(|message| message.user)),
+            Some(main) => main.is_shown(),
             None => group.iter().any(|chat| !chat.messages.is_empty()),
         };
         if !shown {
@@ -796,9 +965,8 @@ mod tests {
         assert_eq!((0..MAX_READ).map(|_| room.take(&[MAX_ROW; MAX_PARTS])).sum::<usize>(), 128);
     }
 
-    /// Asks an invented base that has the tables and nothing that says that an id is only once. The term begins once the
-    /// base is there, however long the disk takes to make it, and `work` is told which one it is.
-    fn ask<T>(rows: &str, mut work: impl FnMut(&mut Base, Instant) -> Result<T, Failure>) -> T {
+    /// A base with nothing but this in its tables, in a folder of its own.
+    fn invented(rows: &str) -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("invented.db");
         let conn = rusqlite::Connection::open(&path).unwrap();
@@ -808,6 +976,13 @@ mod tests {
         }
         conn.execute_batch(rows).unwrap();
         conn.close().unwrap();
+        (dir, path)
+    }
+
+    /// Asks an invented base that has the tables and nothing that says that an id is only once. The term begins once the
+    /// base is there, however long the disk takes to make it, and `work` is told which one it is.
+    fn ask<T>(rows: &str, mut work: impl FnMut(&mut Base, Instant) -> Result<T, Failure>) -> T {
+        let (_dir, path) = invented(rows);
         let until = Instant::now() + std::time::Duration::from_secs(60);
         sqlite::read(&path, ALLOWED, until, |base| work(base, until)).unwrap().0
     }
@@ -834,6 +1009,103 @@ mod tests {
             assert_eq!(hours.len() as i64, most.min(4), "{hours:?}");
             // none is of the other message, and the last ones go first
             assert!(if most > 3 { hours == [1, 2, 3, 4] } else { hours.iter().all(|at| (2..=4).contains(at)) }, "{hours:?}");
+        }
+    }
+
+    fn listed(id: &str, updated: i64) -> Chat {
+        let (parent, directory, agent) = (None, None, None);
+        Chat {
+            id: id.into(), parent, directory, agent, created: updated, updated, archived: false, totals: Tokens::default(),
+            messages: Vec::new(), parts: Vec::new(), changed: Vec::new(), cut: false, fewer: false,
+        }
+    }
+
+    /// They only have what the others left, and nothing that happens to them is a failure of the read.
+    #[test]
+    fn the_ones_of_before_wait_for_their_time() {
+        const NOW: i64 = 1_797_978_753_000;
+        const AMPLE: Duration = Duration::from_secs(60);
+        let (_dir, path) = invented("insert into message (id, session_id, time_created, time_updated, data) values
+            ('msg_1', 'ses_1', 1, 1, '{\"role\":\"user\"}')");
+        let mut older = Older::default();
+        older.follow(vec![listed("ses_1", NOW), listed("ses_ahead", NOW + 1), listed("ses_late", NOW - PAST_AGE_MS - 1)], NOW, NOW);
+        assert_eq!(older.list.len(), 1);
+        let count = |older: &Older| older.list[0].chat.messages.len();
+        let read = |older: &mut Older, path: &Path, now, until, took| older.read(path, now, until, took, false, latest);
+        // the time is over, or opening the base again could take what is left
+        read(&mut older, &path, NOW, Instant::now(), Duration::ZERO);
+        read(&mut older, &path, NOW, Instant::now() + AMPLE, AMPLE / 2);
+        assert_eq!((older.is_whole(), count(&older), older.tried), (false, 0, None));
+        // a base that cannot be read is not asked each time
+        let other = path.with_file_name("other.db");
+        read(&mut older, &other, NOW, Instant::now() + AMPLE, Duration::ZERO);
+        assert_eq!((older.is_whole(), older.tried), (false, Some((NOW, true))));
+        read(&mut older, &path, NOW + AGAIN_MS - 1, Instant::now() + AMPLE, Duration::ZERO);
+        assert!(!older.is_whole());
+        read(&mut older, &path, NOW + AGAIN_MS, Instant::now() + AMPLE, Duration::ZERO);
+        assert_eq!((older.is_whole(), count(&older), older.tried), (true, 1, Some((NOW + AGAIN_MS, false))));
+        // the same row again, and one that changed
+        older.follow(vec![listed("ses_1", NOW)], NOW, NOW);
+        assert_eq!((older.is_whole(), count(&older)), (true, 1));
+        older.follow(vec![listed("ses_1", NOW - 1)], NOW, NOW);
+        assert_eq!((older.is_whole(), count(&older)), (false, 0));
+    }
+
+    /// As the reader does it.
+    fn latest(base: &mut Base, id: &str, room: &mut Room) -> Result<Messages, Failure> {
+        messages(base, id, MAX_OLD_MESSAGES, room)
+    }
+
+    /// `ses_1` fails and `ses_2` does not. What passes is tried again later, and what does not, never.
+    #[test]
+    fn one_that_failed_for_something_that_passes_is_tried_again() {
+        const NOW: i64 = 1_797_978_753_000;
+        let (_dir, path) = invented("");
+        for failure in [Failure::Slow, Failure::Busy, Failure::Io, Failure::Damaged, Failure::Unknown] {
+            let mut older = Older::default();
+            older.follow(vec![listed("ses_1", NOW), listed("ses_2", NOW)], NOW, NOW);
+            // which ones were asked for at that hour, and whether they are waited for
+            let mut turn = |now: i64, well: bool| {
+                let mut asked = Vec::new();
+                older.read(&path, now, Instant::now() + Duration::from_secs(60), Duration::ZERO, false, |_, id, _| {
+                    asked.push(id.to_owned());
+                    if id == "ses_1" && !well { Err(failure) } else { Ok((Vec::new(), false, false)) }
+                });
+                (asked.join(" "), older.is_whole(), older.list[0].read)
+            };
+            assert_eq!(turn(NOW, false), ("ses_1 ses_2".into(), false, false));
+            assert_eq!(turn(NOW + 1, false), ("ses_1".into(), false, false));
+            assert_eq!(turn(NOW + 2, false), ("ses_1".into(), true, false));
+            let nobody = || (String::new(), true, false);
+            assert_eq!(turn(NOW + 2 + REST_MS - 1, true), nobody());
+            let passes = !matches!(failure, Failure::Damaged | Failure::Unknown);
+            // it fails again, and nobody waits for it
+            let again = if passes { ("ses_1".into(), true, false) } else { nobody() };
+            assert_eq!(turn(NOW + 2 + REST_MS, false), again);
+            assert_eq!(turn(NOW + 2 + 2 * REST_MS - 1, true), nobody());
+            let well = if passes { ("ses_1".into(), true, true) } else { nobody() };
+            assert_eq!(turn(NOW + 2 + 2 * REST_MS, true), well);
+            assert_eq!(turn(NOW + 2 + 9 * REST_MS, true), (String::new(), true, passes));
+        }
+    }
+
+    /// Each time it is opened SQLite goes over all of it.
+    #[test]
+    fn a_base_with_a_big_wal_is_not_opened_again_so_soon() {
+        const NOW: i64 = 1_797_978_753_000;
+        let (_dir, path) = invented("");
+        for big_wal in [true, false] {
+            let mut older = Older::default();
+            older.follow(vec![listed("ses_1", NOW)], NOW, NOW);
+            let mut asks = |now: i64| {
+                let mut asked = false;
+                older.read(&path, now, Instant::now() + Duration::from_secs(60), Duration::ZERO, big_wal, |_, _, _| {
+                    asked = true;
+                    Err(Failure::Slow)
+                });
+                asked
+            };
+            assert_eq!([NOW, NOW + AGAIN_BIG_MS - 1, NOW + AGAIN_BIG_MS].map(&mut asks), [true, !big_wal, true]);
         }
     }
 
