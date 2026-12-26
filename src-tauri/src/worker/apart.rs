@@ -5,10 +5,11 @@
 use super::host::Source;
 use super::{Hint, WorkerMsg};
 use crate::logging::log;
-use office_core::place::{Folder, Trace};
-use office_core::readers::{age, forget_status, Failure, Found, Reader, Sieve};
+use office_core::place::{Folder, Past, Trace};
+use office_core::readers::{age, forget_status, Failure, Found, Offered, Reader, Sieve};
 use office_core::{Config, SessionView};
 use std::cell::Cell;
+use std::collections::HashSet;
 use std::panic::{catch_unwind, set_hook, take_hook, AssertUnwindSafe};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, Once, PoisonError};
@@ -77,6 +78,8 @@ pub(super) struct Apart {
     /// When time alone changes the sessions.
     ages: i64,
     found: Found,
+    /// The ones of before that are not shown now.
+    offered: Offered,
 }
 
 impl Apart {
@@ -134,7 +137,13 @@ impl Apart {
             last: None,
             ages: i64::MAX,
             found: Found::default(),
+            offered: Offered::default(),
         }
+    }
+
+    /// Where the tasks look for its sessions of before. It is ready while the reader says which ones they are.
+    pub(super) fn shelf(&self) -> Offered {
+        self.offered.clone()
     }
 
     fn say(&mut self, state: State) {
@@ -217,6 +226,9 @@ impl Apart {
             sessions.iter_mut().for_each(forget_status);
         }
         self.ages = age(&mut sessions, now, cfg).unwrap_or(i64::MAX);
+        let shown: HashSet<&str> = sessions.iter().map(|session| session.id.as_str()).collect();
+        let old = |past: &Vec<_>| past.iter().filter(|one: &&Past| !shown.contains(one.id.as_str())).cloned().collect();
+        self.offered.set(self.found.past.as_ref().map(old));
         sessions
     }
 }
@@ -363,10 +375,11 @@ fn contained<T>(work: impl FnOnce() -> T) -> Option<T> {
 #[cfg(test)]
 mod tests {
     use super::super::host::{Host, Sources};
-    use super::super::{placed, whole};
+    use super::super::{add_apart, placed, whole};
     use super::*;
-    use office_core::place::{Book, Turns};
-    use office_core::readers::{agent, role, session};
+    use office_core::place::{Book, History, Listing, Shelf, Turns};
+    use office_core::model::ToolTag;
+    use office_core::readers::{agent, past, role, session};
     use office_core::{
         Activity, AgentView, Delta, Dismissals, Informs, Office, SessionStatus, StaleReason, SystemProbe, ToolView,
     };
@@ -1474,6 +1487,216 @@ mod tests {
         // each line begins with its hour
         let said: Vec<_> = file.lines().filter_map(|line| Some(line.split_once(' ')?.1)).collect();
         assert_eq!(said, ["source inventada unread=2", "source inventada unread=0"]);
+    }
+
+    // ---- the sessions of before ------------------------------------------------------
+
+    /// A linked worktree in a folder of its own, that goes when this is dropped.
+    struct Tree(std::path::PathBuf);
+
+    impl Tree {
+        fn new(name: &str) -> Self {
+            let path = std::env::temp_dir().join(format!("agent-office-{name}-{}", std::process::id()));
+            std::fs::create_dir_all(&path).unwrap();
+            std::fs::write(path.join(".git"), "gitdir: ../repo/.git/worktrees/relevo\n").unwrap();
+            Self(path)
+        }
+
+        fn folder(&self) -> Folder {
+            Folder::new(self.0.to_str().unwrap()).unwrap()
+        }
+
+        fn before(&self, native: &str, at: i64) -> Past {
+            past(ToolView::new("inventada", "Inventada", &[]), native, self.folder(), at - 1_000, at, Some("qwen3:8b".into()))
+        }
+    }
+
+    impl Drop for Tree {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Says how many times it was looked at. It has nothing, like the folders of Claude and Codex here.
+    struct Empty(Arc<std::sync::atomic::AtomicUsize>);
+
+    impl Shelf for Empty {
+        fn list(&self, _: &[Folder], _: i64) -> Listing {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Box::new(std::iter::empty())
+        }
+
+        fn file_bytes(&self) -> usize {
+            0
+        }
+
+        fn head(&self, _: &std::path::Path) -> (Option<Past>, usize) {
+            (None, 0)
+        }
+
+        fn rest(&self, _: &std::path::Path, _: &mut Past) -> usize {
+            0
+        }
+    }
+
+    /// The worker with a tool that has a live session in the worktree, and the one that is looked at.
+    struct Way {
+        tree: Tree,
+        tool: Tool,
+        inbox: Receiver<WorkerMsg>,
+        sources: Sources,
+        office: Office,
+        book: Book,
+        history: History,
+        /// How many times the other shelf was looked at.
+        listed: Arc<std::sync::atomic::AtomicUsize>,
+        now: i64,
+    }
+
+    impl Way {
+        fn new(name: &str) -> Self {
+            let (tree, tool, live) = (Tree::new(name), Tool::new("inventada"), Tool::new("viva"));
+            let mut found = working("viva", NOW);
+            found.folders.insert("viva:ses_01".into(), tree.folder());
+            live.then(move || Ok(Some(found)));
+            let (wake, inbox) = channel();
+            let (mut sources, mut history, listed) = (Sources::default(), History::default(), Arc::default());
+            history.set_clock(|| 0);
+            history.add(Empty(Arc::clone(&listed)));
+            sources.add(live.start(&wake), NOW);
+            add_apart(&mut sources, &mut history, tool.start(&wake), NOW);
+            let cfg = Config { claude_dir: std::env::temp_dir().join("agent-office-none"), ..Config::default() };
+            let office = Office::new(cfg, Box::new(SystemProbe));
+            Self { tree, tool, inbox, sources, office, book: Book::local(), history, listed, now: NOW }
+        }
+
+        fn offers(&self, past: Vec<Past>) {
+            self.tool.then(move || Ok(Some(Found { past: Some(past), ..Found::default() })));
+        }
+
+        /// A read of both, at its hour, and what there is to look for up to its end. It returns every delta that is sent.
+        fn turn(&mut self) -> Vec<Delta> {
+            let cfg = Config::default();
+            let mut sent = Vec::new();
+            for step in 0..2 {
+                for delta in self.sources.advance(self.now + step * 200, &cfg, &mut Dismissals::default()) {
+                    sent.extend(placed(&mut self.book, &self.office, &self.sources, Some(delta), self.now));
+                }
+                if step == 0 {
+                    answers(&self.inbox, 2);
+                }
+            }
+            for n in 0..100 {
+                if self.history.deadline(&self.book).is_none() {
+                    // the retry after a failure is late by then too
+                    self.now += 70_000;
+                    return sent;
+                }
+                sent.extend(self.history.step(&mut self.book, self.office.dismissals(), self.now + 200 + n * 20));
+            }
+            panic!("it is looked for again and again");
+        }
+
+        fn legs(&mut self) -> Vec<String> {
+            let mut all = whole(&mut self.book, &self.office, &self.sources, self.now);
+            assert_eq!(all.places.len(), 1);
+            all.places.remove(0).legs.into_iter().map(|leg| leg.session_id).collect()
+        }
+
+        fn listed(&self) -> usize {
+            self.listed.load(std::sync::atomic::Ordering::Relaxed)
+        }
+    }
+
+    /// The first good read comes after a failure, when it is installed, or without them yet.
+    #[test]
+    fn what_a_reader_offers_late_is_looked_for_once() {
+        type First = fn() -> Read;
+        let firsts: [(&str, First); 4] = [
+            ("damaged", || Err(Failure::Damaged)),
+            ("absent", || Err(Failure::Absent)),
+            ("panic", || panic!("PRIV_")),
+            ("some", || Ok(Some(Found::default()))),
+        ];
+        for (case, first) in firsts {
+            let mut way = Way::new(&format!("late-{case}"));
+            way.tool.then(first);
+            way.turn();
+            assert_eq!((way.legs(), way.listed()), (vec!["viva:ses_01".into()], 1), "{case}");
+            assert_eq!(way.history.deadline(&way.book), None, "nobody stays awake for it");
+            way.offers(vec![way.tree.before("ses_old", NOW - 86_400_000)]);
+            let sent = way.turn();
+            assert_eq!((sent.len(), sent[0].places_upserted.len(), sent[0].sessions_upserted.len()), (1, 1, 0), "{case}");
+            assert_eq!(way.legs(), ["inventada:ses_old", "viva:ses_01"], "{case}");
+            // others that it finds later say nothing to a task that was looked for, nor to the window
+            for n in 0..3 {
+                way.offers(vec![way.tree.before(&format!("ses_{n}"), NOW - 3_600_000)]);
+                assert!(way.turn().is_empty(), "{case}");
+            }
+            assert_eq!((way.legs().len(), way.listed()), (2, 1), "{case}");
+        }
+    }
+
+    /// What it says of a session that is shown is for when it leaves, which can be by time alone.
+    #[test]
+    fn a_session_is_offered_once_it_is_not_shown() {
+        let tree = Tree::new("shown");
+        let mut bench = Bench::new();
+        let past = vec![tree.before("ses_01", NOW), tree.before("ses_02", NOW - 86_400_000)];
+        bench.tool.then(move || Ok(Some(Found { past: Some(past), ..working("inventada", NOW) })));
+        let shelf = bench.host.source.shelf();
+        let keys = || shelf.list(&[], 0).flatten().map(|file| file.path.to_str().unwrap().to_owned()).collect::<Vec<_>>();
+        assert!(!shelf.is_ready());
+        bench.run(NOW + life() - 1);
+        assert_eq!(keys(), ["inventada:ses_02"]);
+        bench.run(NOW + life());
+        assert_eq!(keys(), ["inventada:ses_01", "inventada:ses_02"]);
+        // it fails: what is known stays. It is taken away: nothing does
+        bench.tool.script().rest = || Err(Failure::Busy);
+        bench.run(NOW + life() + 100_000);
+        assert_eq!(keys().len(), 2);
+        bench.tool.script().rest = || Err(Failure::Absent);
+        bench.run(NOW + life() + 200_000);
+        assert!(!shelf.is_ready() && keys().is_empty());
+    }
+
+    /// Nothing of what is offered is a text, neither in what is sent nor in the log.
+    #[test]
+    fn no_text_of_what_is_offered_leaves_the_app() {
+        const CHILD_PAST: &str = "AGENT_OFFICE_TEST_PAST";
+        if std::env::var_os(CHILD_PAST).is_some() {
+            let mut way = Way::new("PRIV_tree");
+            let good = way.tree.before("ses_old", NOW - 9_000);
+            let tag = ToolTag { id: PRIV.into(), label: PRIV.into() };
+            let past = vec![
+                Past { model: Some(PRIV.into()), tool: tag, ..good.clone() },
+                Past { id: format!("inventada:{PRIV}"), ..good.clone() },
+                Past { id: "viva:PRIV_ajena".into(), ..good.clone() },
+                Past { id: "inventada:PRIV_ahead".into(), worked_at: Some(NOW + 86_400_000), ..good },
+            ];
+            way.offers(past);
+            let sent = way.turn();
+            let all = whole(&mut way.book, &way.office, &way.sources, way.now);
+            let legs: Vec<_> = all.places[0].legs.iter().map(|leg| (leg.session_id.as_str(), leg.tool.label.as_str())).collect();
+            assert_eq!(legs, [("inventada:ses_old", "Inventada"), ("viva:ses_01", "Inventada")]);
+            // the name of the worktree is shown, so it does not count
+            let name = way.tree.0.file_name().unwrap().to_str().unwrap();
+            let text = format!("{sent:?}{all:?}{}{}", serde_json::to_string(&sent).unwrap(), serde_json::to_string(&all).unwrap());
+            assert!(text.contains(name) && !text.replace(name, "").contains("PRIV"), "{text}");
+            return;
+        }
+        let logs = std::env::temp_dir().join(format!("agent-office-apart-past-{}", std::process::id()));
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["worker::apart::tests::no_text_of_what_is_offered_leaves_the_app", "--exact", "--nocapture"])
+            .envs([(CHILD_PAST, "1"), ("AGENT_OFFICE_LOG", "debug")])
+            .env("LOCALAPPDATA", &logs)
+            .output()
+            .unwrap();
+        let file = std::fs::read_to_string(logs.join("agent-office/agent-office.log")).unwrap_or_default();
+        let _ = std::fs::remove_dir_all(&logs);
+        let printed = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{printed}");
+        assert!(!file.contains("PRIV") && !printed.contains("PRIV"), "{file}{printed}");
     }
 
     #[test]

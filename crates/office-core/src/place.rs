@@ -57,7 +57,7 @@ const MAX_CACHED: usize = 4_096;
 // ---- the folder of a session -----------------------------------------------
 
 /// The folder where a session started, as its transcript says. It has no `Debug` nor `Serialize` on purpose.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct Folder(String);
 
 impl Folder {
@@ -659,7 +659,7 @@ fn work_started(turns: &Turns) -> Option<i64> {
 // ---- the sessions of before ----------------------------------------------------
 
 /// What the file of a session that may have left the app says of it. No `Debug` nor `Serialize`: it has its folder.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct Past {
     pub id: String,
     pub tool: ToolTag,
@@ -703,6 +703,11 @@ pub type Listing = Box<dyn Iterator<Item = Option<OldFile>>>;
 /// Where a tool keeps its old sessions. Each file is read in two parts: the one that says where the session started,
 /// and the rest only if that folder is one of a task that is looked for.
 pub trait Shelf: Send {
+    /// Whether what it has can be looked at. While it cannot, the tasks wait for it: once it can, it is looked at for
+    /// each of them.
+    fn is_ready(&self) -> bool {
+        true
+    }
     /// The files touched since `since` that may hold a session of one of these folders.
     fn list(&self, roots: &[Folder], since: i64) -> Listing;
     /// Most bytes that `head` and `rest` read of one file, together.
@@ -761,7 +766,11 @@ impl History {
 
     /// When it wants to run again. Nothing while there is nothing to look for.
     pub fn deadline(&self, book: &Book) -> Option<i64> {
-        (self.search.is_some() || book.wanted().next().is_some()).then_some(self.next)
+        (self.search.is_some() || book.wanted(&self.ready()).next().is_some()).then_some(self.next)
+    }
+
+    fn ready(&self) -> Vec<usize> {
+        (0..self.shelves.len()).filter(|at| self.shelves[*at].is_ready()).collect()
     }
 
     /// One cycle: it lists files, or reads up to `CYCLE_BYTES` of them, for up to `CYCLE_MS` and `CYCLE_FILES`. The
@@ -771,12 +780,12 @@ impl History {
         let since = now.saturating_sub(PAST_AGE_MS);
         let began = (self.clock)();
         if self.search.is_none() {
-            let roots = book.take_wanted();
+            let (roots, shelves) = book.take_wanted(&self.ready());
             if roots.is_empty() {
                 return None;
             }
             let folders: Vec<Folder> = roots.iter().filter_map(|(_, root)| Folder::new(root.path().to_str()?)).collect();
-            let listing = self.shelves.iter().map(|shelf| shelf.list(&folders, since)).enumerate().collect();
+            let listing = shelves.into_iter().map(|at| (at, self.shelves[at].list(&folders, since))).collect();
             let (listed, files, found) = (Vec::new(), VecDeque::new(), BTreeMap::new());
             self.search = Some(Search { roots, listing, listed, files, found });
         }
@@ -1024,8 +1033,8 @@ struct Task {
     due: Option<i64>,
     /// Sessions found on disk. They only add their legs.
     past: Vec<Past>,
-    /// Whether they were looked for.
-    searched: bool,
+    /// The shelves where they were looked for, each one once.
+    searched: BTreeSet<usize>,
 }
 
 /// By launched session, the agent that launched it. It has no circles.
@@ -1320,24 +1329,32 @@ impl Book {
         (!delta.is_empty()).then_some(delta)
     }
 
-    /// The linked worktrees with a live session whose sessions of before were not looked for, and their roots.
-    fn wanted(&self) -> impl Iterator<Item = (&String, &Route)> {
-        self.tasks.iter().filter(|(_, task)| !task.searched).filter_map(|(place, task)| {
+    /// The linked worktrees with a live session whose sessions of before were not looked for in some of these shelves,
+    /// with their roots and which ones.
+    fn wanted<'a>(&'a self, shelves: &'a [usize]) -> impl Iterator<Item = (&'a String, &'a Route, Vec<usize>)> {
+        self.tasks.iter().filter_map(|(place, task)| {
+            let missing: Vec<usize> = shelves.iter().copied().filter(|at| !task.searched.contains(at)).collect();
+            if missing.is_empty() {
+                return None;
+            }
             let members = || task.members.iter().filter_map(|id| self.members.get(id));
             let live = |m: &Member| m.here == Here::Live && m.view.status != SessionStatus::Closed;
             let tree = members().filter_map(|m| m.spot.as_ref()?.task.as_ref()).find(|tree| tree.id == *place)?;
-            members().any(live).then_some((place, &tree.root))
+            members().any(live).then_some((place, &tree.root, missing))
         })
     }
 
-    fn take_wanted(&mut self) -> Vec<(String, Route)> {
-        let wanted: Vec<(String, Route)> = self.wanted().map(|(place, root)| (place.clone(), root.clone())).collect();
+    /// What the next search looks for, and in which shelves: the tasks that miss others wait for theirs.
+    fn take_wanted(&mut self, shelves: &[usize]) -> (Vec<(String, Route)>, Vec<usize>) {
+        let first = self.wanted(shelves).next().map(|(.., missing)| missing).unwrap_or_default();
+        let same = self.wanted(shelves).filter(|(.., missing)| *missing == first);
+        let wanted: Vec<(String, Route)> = same.map(|(place, root, _)| (place.clone(), root.clone())).collect();
         for (place, _) in &wanted {
             if let Some(task) = self.tasks.get_mut(place) {
-                task.searched = true;
+                task.searched.extend(&first);
             }
         }
-        wanted
+        (wanted, first)
     }
 
     /// The linked worktree where a folder is.
@@ -1345,7 +1362,7 @@ impl Book {
         locate(folder, &*self.disk, self.home.as_ref()).task.map(|tree| tree.id)
     }
 
-    /// Adds to each task what was found on disk for it: once per session, the newest first.
+    /// Adds to each task what was found for it, next to what other shelves had: once per session, the newest first.
     fn recover(&mut self, found: BTreeMap<String, Vec<Past>>, dismissals: &Dismissals, now: i64) -> Option<Delta> {
         let mut delta = Delta::default();
         for (place, mut past) in found {
@@ -1356,6 +1373,7 @@ impl Book {
             let since = now.saturating_sub(PAST_AGE_MS);
             // what is in the app says more than its file
             past.retain(|one| !self.members.contains_key(&one.id) && one.worked_at.is_some_and(|at| at >= since));
+            past.append(&mut task.past);
             past.sort_by(|a, b| b.worked_at.cmp(&a.worked_at).then_with(|| a.id.cmp(&b.id)));
             let mut seen = HashSet::new();
             past.retain(|one| seen.insert(one.id.clone()));
@@ -1551,7 +1569,7 @@ impl Book {
                 lost: 0,
                 due: None,
                 past: Vec::new(),
-                searched: false,
+                searched: BTreeSet::new(),
             };
             self.tasks.entry(place.clone()).or_insert_with(new).members.insert(id);
             touched.insert(place);
