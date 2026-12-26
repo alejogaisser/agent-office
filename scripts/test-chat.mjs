@@ -330,7 +330,7 @@ try {
     const later = AT + 24 * 60 * MIN;
     eq(feed.taskLines(t, later).slice(0, 2).map((l) => l.time).join(), "01/01 09:40,01/01 10:05");
     eq(feed.lines(a, later)[0].time, "01/01 10:05", "also in a session alone");
-    eq(lines[0].text, "Sin historial de Claude: esa sesión ya no está");
+    eq(lines[0].text, "Claude trabajó acá; el detalle no está disponible");
     eq(lines[2].text, "Codex no informa historial");
     ok(lines.every((l) => l.live === false && l.time), "an old line without its hour");
     eq(new Set(lines.map((l) => l.key)).size, lines.length, "two lines share a key: the history would lose one");

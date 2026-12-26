@@ -1436,7 +1436,7 @@ Object.assign(cases, {
       await page.clock.runFor(300);
       const lines = await page.evaluate(() => [...document.querySelectorAll(".voxel-history__line")].map((e) => e.textContent));
       const at = (x) => lines.findIndex((l) => l.includes(x));
-      const order = [at("Sin historial de Claude: esa sesión ya no está"), at("Sin historial de Claude: esa sesión ya se cerró"), at("Codex no informa historial"), at("Architect")];
+      const order = [at("Claude trabajó acá; el detalle no está disponible"), at("Sin historial de Claude: esa sesión ya se cerró"), at("Codex no informa historial"), at("Architect")];
       expect(order.every((i) => i >= 0) && order.join() === [...order].sort((a, b) => a - b).join(), `orden ${order}: ${JSON.stringify(lines)}`);
       const hours = lines.map((l) => l.match(/\d\d:\d\d/)?.[0]);
       expect(hours.every(Boolean), `una línea sin hora: ${JSON.stringify(lines)}`);
