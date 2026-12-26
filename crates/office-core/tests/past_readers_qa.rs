@@ -713,3 +713,127 @@ fn heavy_talks_of_before_take_nothing_from_the_ones_of_now() {
     assert_eq!(found.sessions.len(), 4);
     assert!(found.sessions.iter().all(|view| view.agents[0].model.is_some()));
 }
+
+// ---- a search that goes on with what it listed --------------------------------------------------------
+
+/// Whatever happens to a reader, at each point of a search: the task that is looked for has all of its own, and so has
+/// another one that begins right then, which is looked for later.
+#[test]
+fn at_each_point_of_a_search_what_changes_takes_nothing_from_anybody() {
+    type Event = fn(&mut App);
+    fn other(app: &App, name: &str) -> Box<dyn Reader> {
+        Box::new(OpenCode::at(Some(app.repo.root.join(name))))
+    }
+    let same: Event = |_| {};
+    let events: [(&str, Event); 6] = [
+        ("nothing", same),
+        ("unknown", |app| {
+            app.sources[0].reader = other(app, "opencode.db");
+            app.read();
+            assert!(app.sources[0].found.past.is_none());
+        }),
+        ("absent", |app| {
+            app.sources[0].reader = other(app, "nobody.db");
+            app.read();
+            assert!(app.sources[0].found.past.is_none());
+            app.sources[0].reader = other(app, "opencode.db");
+        }),
+        ("others", |app| {
+            app.repo.run("update session set time_archived = 1 where directory like '%otra' and id < 'ses_1_050'");
+            app.now += 20_000;
+            app.read();
+        }),
+        ("resumed", |app| {
+            app.now += 20_000;
+            app.repo.talked("ses_0_000", "una", app.now - 2, app.now - 1, "dos");
+            app.read();
+            assert!(app.sources[0].shown.contains("opencode:ses_0_000"));
+        }),
+        ("dismissed", |app| app.dismissals.insert("opencode:ses_0_000", app.now, now() - 2 * DAY)),
+    ];
+    for (what, event) in events {
+        let mut points = 0;
+        for point in 0.. {
+            let mut app = App::new();
+            let t = now();
+            app.repo.run("begin");
+            for n in 0..9 {
+                app.repo.talked(&format!("ses_0_{n:03}"), "una", t - 3 * DAY + n, t - 2 * DAY + n, "uno");
+            }
+            // newer, so they are read before
+            for n in 0..100 {
+                app.repo.talked(&format!("ses_1_{n:03}"), "otra", t - 2 * DAY + n, t - DAY + n, "uno");
+            }
+            app.repo.run("commit");
+            // both of them say what they have, and nobody has looked yet
+            while app.sources.iter().any(|source| source.found.past.is_none()) {
+                app.read();
+            }
+            app.live("viva", "una");
+            let mut over = false;
+            for _ in 0..point {
+                let delta = app.history.step(&mut app.book, &app.dismissals, app.now);
+                over |= delta.is_some();
+                app.take(delta);
+            }
+            event(&mut app);
+            app.live("otra-viva", "otra");
+            // it goes on before the reader says anything else
+            for _ in 0..50 {
+                let delta = app.history.step(&mut app.book, &app.dismissals, app.now);
+                app.take(delta);
+            }
+            app.turn();
+            let way = app.way("viva");
+            let ids: HashSet<&str> = way.iter().copied().collect();
+            assert_eq!(ids.len(), if what == "dismissed" && !over { 9 } else { 10 }, "{what} at {point}: {way:?}");
+            if what == "resumed" {
+                let legs = || app.places.values().flat_map(|place| &place.legs).filter(|leg| leg.session_id == "opencode:ses_0_000");
+                assert_eq!(legs().last().unwrap().ended_at, Some(app.now - 1), "at {point}");
+                assert_eq!(legs().filter(|leg| leg.partial).count(), 0, "at {point}");
+            } else {
+                assert_eq!(way.len(), ids.len(), "{what} at {point}");
+            }
+            let place = app.places.values().find(|place| place.session_ids.iter().any(|id| id == "otra-viva")).unwrap();
+            let all = place.legs.len() + place.more_legs as usize;
+            assert!(if what == "others" { [51, 101].contains(&all) } else { all == 101 }, "{what} at {point}: {all}");
+            points = point;
+            if over {
+                break;
+            }
+        }
+        assert!(points > 3, "{what}: a search of many cycles");
+    }
+}
+
+/// Tasks that begin one after the other look at the same copy, or at the one that came between them.
+#[test]
+fn searches_in_a_row_have_each_one_its_own() {
+    for changes in [false, true] {
+        let mut app = App::new();
+        let t = now();
+        for (n, dir) in ["una", "una/dentro", "otra"].into_iter().enumerate() {
+            app.repo.talked(&format!("ses_{n}"), dir, t - 2 * DAY, t - DAY + n as i64, MODEL);
+        }
+        app.turn();
+        for round in 0..3i64 {
+            for (n, dir) in ["una", "una/dentro", "otra"].into_iter().enumerate() {
+                let live = format!("viva-{n}");
+                app.live(&live, dir);
+                app.search();
+                assert_eq!(app.way(&live), [format!("opencode:ses_{n}"), live.clone()], "{changes} {round}");
+                let legs = &app.places.values().find(|place| place.session_ids.contains(&live)).unwrap().legs;
+                assert_eq!(legs[0].ended_at, Some(t - DAY + n as i64 + if changes { round } else { 0 }));
+                app.close(&live);
+            }
+            if changes {
+                // each one worked a millisecond more
+                app.repo.run("update session set time_updated = time_updated + 1;
+                    update message set time_created = time_created + 1, data = json_set(data, '$.time.completed', time_created + 1)
+                        where json_extract(data, '$.role') = 'assistant'");
+                app.now += 20_000;
+                app.turn();
+            }
+        }
+    }
+}
