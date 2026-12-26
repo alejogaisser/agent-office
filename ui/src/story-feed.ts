@@ -203,7 +203,7 @@ function gaps(t: Task, lost: (s: SessionView) => "all" | "some" | null): Local[]
     const s = here.get(l.sessionId);
     if (s && informs(s, "story")) return [];
     const tool = toolLabel({ tool: { ...l.tool, informs: [] } });
-    return [line(l.sessionId, tool, l.startedAt, s ? `${tool} no informa historial` : `Sin historial de ${tool}: esa sesión ya no está`)];
+    return [line(l.sessionId, tool, l.startedAt, s ? `${tool} no informa historial` : `${tool} trabajó acá; el detalle no está disponible`)];
   });
   // one without legs: launched by another, or no model answered yet
   const rest = t.sessions.filter((s) => !informs(s, "story") && !t.place.legs.some((l) => l.sessionId === s.id));
