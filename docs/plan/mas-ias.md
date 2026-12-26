@@ -335,13 +335,23 @@ Un solo coder y en orden. **No recomiendo varios a la vez:** todos registran su 
 | 3 | Antigravity | `readers/antigravity.rs`, `tests/antigravity.rs` (nuevos) | `worker.rs`: una línea | Media. Sonnet | 2 | **Sí**, datos de afuera |
 | 4 | Copilot | `readers/copilot.rs`, `tests/copilot.rs` (nuevos) | `worker.rs`: una línea | Media. Sonnet | 1 y la charla de prueba | **Sí**, datos de afuera |
 | 5 | OpenCode 2 | `readers/opencode.rs`, `tests/opencode.rs` | Ninguno | Media. Sonnet | 2 y una base de prueba | **Sí**, columnas nuevas |
-| 6 | Sesiones viejas en el recorrido | `readers.rs`, `readers/opencode.rs`, `worker/apart.rs`, `place.rs` | `worker.rs`: registrar un `Shelf` | Media. Opus | 2 | **Sí**: `Past` no pasa por el filtro común |
+| 6 | Sesiones viejas en el recorrido. **Hecho** | `readers.rs`, `readers/opencode.rs`, `readers/antigravity.rs`, `worker/apart.rs`, `place.rs`, `tests/past_readers.rs` (nuevo) | `worker.rs`: registrar un `Shelf` | Media. Opus | 2 | **Sí**: `Past` no pasa por el filtro común |
 
 - `readers.rs` recibe una línea `pub mod` por herramienta. Los archivos del core están en `crates/office-core/`, los del worker en `src-tauri/src/worker/`.
 - `model.rs`, `types.ts` y `src-tauri/src/lib.rs` **no se tocan** en ningún tramo. `docs/lessons-learned.md` lo edita la coordinación.
 - El texto «Abrí Claude Code o Codex…» de `ui/src/main.ts` se actualiza en el tramo 2. Ese archivo no figura en el reparto: avisar antes.
 - **Tramo 1:** AC1 a AC5. **2:** AC6 a AC16, AC22 y AC23. **3:** AC6 a AC10, AC20 y AC22. **4:** AC9, AC18, AC19 y AC22. **5:** AC9 y AC17. **AC21**, del 3 al 5.
-- **Tramo 6:** el lector ya conoce las sesiones de los últimos 7 días por la misma lectura. Las ofrece desde memoria con un `Shelf`, cuya «ruta» es una clave y nunca se abre. Falta un detalle en `place.rs`: volver a buscar cuando llega el primer resultado, porque la búsqueda ocurre una vez por tarea. Se comprueba con una sesión cerrada inventada que aparece en el recorrido.
+- **Tramo 6 (hecho el 26/12, OpenCode y Antigravity):** una sesión cerrada antes de abrir la app aparece en el recorrido de su tarea, hasta 7 días atrás.
+  - **Corrección:** este plan decía que el lector ya conocía las sesiones de 7 días. No era así: solo leía los mensajes de los últimos 90 minutos. OpenCode suma una lectura chica y aparte de las viejas. Antigravity ya las tenía en memoria.
+  - El lector las ofrece desde su hilo, filtradas por el `Sieve`. La búsqueda las toma de memoria con un `Shelf`; su «ruta» es una clave y nunca se abre.
+  - Cada tarea busca una vez en cada lugar. Lo que un lector sabe recién después se busca al llegar, sin volver a recorrer las carpetas de Claude y Codex.
+  - En OpenCode, primero se entregan las sesiones actuales. Las viejas van en la vuelta siguiente, con tope propio de tiempo y tamaño, y no se releen si no cambiaron.
+  - **Límites aceptados:**
+    - OpenCode: las 128 viejas más nuevas, entre las 512 sesiones más nuevas contando subagentes. De cada una se miran los últimos 16 mensajes.
+    - Antigravity: las 64 conversaciones más nuevas, contando subagentes. Si otro programa tiene tomado un transcript justo al abrir la app, esa conversación puede faltar hasta que la tarea vuelva a empezar.
+    - Si abrir la base de OpenCode lleva más de unos 2 segundos (un `-wal` enorme de una caída), las viejas no aparecen hasta que eso se resuelva.
+    - Si la base tiene también las tablas de OpenCode 2 y ninguna sesión reciente de la 1, no se lee, como antes: tampoco aparecen las viejas.
+    - Son un solo tramo por sesión, parcial y con el último modelo, igual que en Claude y Codex.
 - Verificación de cada tramo: `cargo test -p office-core --test <el suyo>` y `cargo test -p agent-office worker::`. La primera compilación de `agent-office` y la suite entera, una vez antes del PR, piden turno.
 
 ### Lo que dejó el tramo 1 para los siguientes
@@ -392,3 +402,4 @@ El contrato final está en `crates/office-core/src/readers.rs` y manda sobre el 
 - 2026-12-23: contrato final del tramo 1, pendientes para el 2 y security reviewer en el tramo 6.
 - 2026-12-23: tercer ciclo de arreglos del tramo 2, autorizado por Alejo: reposo sin aviso y tokens sin dato.
 - 2026-12-24: la tabla por IA refleja la prueba real de OpenCode (AC16) y lo medido en Antigravity.
+- 2026-12-26: tramo 6 hecho, con la corrección sobre lo que el lector conocía y sus límites.
