@@ -9,9 +9,9 @@
 // n7.drag, n7.layout, n7.rest, n7.ambient, n7.sheets.
 // QA (union A+B, edge cases): n7.qa-repeat, n7.qa-gone, n7.qa-counts, n7.qa-codex-privacy, n7.qa-card, n7.qa-pan,
 // n7.qa-hidden, n7.qa-notify, n7.qa-dblclick.
-// ADR 0055 («Esperan»): espera.list, espera.keys, espera.loop, espera.enter, espera.ways, espera.still, espera.mark,
+// ADR 0055 («Esperan»): espera.list, espera.keys, espera.loop, espera.option, espera.enter, espera.ways, espera.still, espera.mark,
 // espera.layout, espera.base. The last one compares pixels with another commit, served from target/base-<commit> in the
-// next port: TEST_EDGES_BASE=d79a6a6 (the one before «Esperan»); without that variable it compares nothing.
+// next port: TEST_EDGES_BASE=571f92f (the one before «Esperan»); without that variable it is skipped (`SKIP <name>`).
 // Output: `CHECK <name> ok` or `FAIL <name>: <why>`; exit 1 if any fails.
 // `n7.sheets` writes the PNG sheets to target/qa-n7a/ (or TEST_EDGES_OUT). Port: TEST_EDGES_PORT (default 5173), GPU: TEST_EDGES_GPU=1; it
 // reuses a vite that answers there or starts one and stops it on exit. Playwright comes from ui/ or from NODE_PATH.
@@ -90,6 +90,8 @@ async function ensureVite() {
 
 // --- helpers ---
 class Check extends Error {}
+/** The case did not run: neither ok nor a failure. */
+class Skip extends Error {}
 const expect = (cond, why) => { if (!cond) throw new Check(why); };
 
 async function open(browser, { from = base, query = "&qa-ambient=0", at = AT, finishScript = false, size = [1280, 800], reducedMotion = "no-preference", pose = "overview" } = {}) {
@@ -1017,16 +1019,17 @@ async function serveCommit(commit) {
     execFileSync("tar", ["-xf", "base.tar"], { cwd: dir });
   }
   if (!fs.existsSync(link)) fs.symlinkSync(deps, link, "junction");
+  // left there, clearing target/ could go through it and delete the dependencies. Only the link goes, whatever happens next
+  const unlink = () => { if (fs.lstatSync(link, { throwIfNoEntry: false })?.isSymbolicLink()) fs.unlinkSync(link); };
+  process.once("exit", unlink);
   const { createServer } = await import(pathToFileURL(path.join(deps, "vite", "dist", "node", "index.js")).href);
   const root = path.join(dir, "ui"), port = PORT + 1;
   const server = await createServer({
     root, configFile: path.join(root, "vite.config.ts"), cacheDir: path.join(dir, "vite-cache"), logLevel: "error", server: { port, strictPort: true, fs: { allow: [dir, deps] } },
   });
-  await server.listen();
-  return { url: `http://localhost:${port}`, close: async () => {
-    await server.close();
-    fs.unlinkSync(link); // left there, clearing target/ could go through it and delete the dependencies
-  } };
+  const close = async () => { try { await server.close(); } finally { unlink(); } };
+  try { await server.listen(); } catch (error) { await close(); throw error; }
+  return { url: `http://localhost:${port}`, close };
 }
 
 Object.assign(cases, {
@@ -1103,6 +1106,9 @@ Object.assign(cases, {
         await still(`en un <${tag}>`);
         await page.evaluate(() => document.getElementById("qa-field").remove());
       }
+      await page.evaluate(() => { const i = Object.assign(document.createElement("div"), { id: "qa-field", contentEditable: "true" }); document.body.append(i); i.focus(); });
+      await still("en un contenteditable");
+      await page.evaluate(() => document.getElementById("qa-field").remove());
       await page.evaluate(() => { const d = Object.assign(document.createElement("dialog"), { id: "qa-dialog" }); d.setAttribute("open", ""); document.body.append(d); });
       await still("con un dialog[open]");
       await page.evaluate(() => document.getElementById("qa-dialog").remove());
@@ -1111,6 +1117,14 @@ Object.assign(cases, {
       await page.click("[data-fid='layer:back']");
       await page.keyboard.press("Control+ArrowDown");
       expect((await waitsNow(page)).marked === W3, "cerrada la capa, no siguió");
+      // back by «Tareas» to a task that does not wait: the one gone to before no longer counts, and the oldest is next
+      await page.keyboard.press("Control+ArrowDown");
+      expect((await waitsNow(page)).marked === W1, "no volvió al primero");
+      if (await page.evaluate(() => document.querySelector("#voxel-tasks").hidden)) await page.click("[data-fid='voxel-tasks']");
+      await page.click(`[data-fid='voxel-task:${HOME}']`);
+      expect((await waitsNow(page)).world === HOME && (await waitsNow(page)).text === null, "no volvió a la tarea sin esperas");
+      await page.keyboard.press("Control+ArrowDown");
+      expect((await waitsNow(page)).marked === W1, `desde una tarea sin esperas fue a ${(await waitsNow(page)).marked}`);
       expect(!errors.length, errors.join("; "));
     } finally { await context.close(); }
     // nobody waits: nothing, and the key is not taken
@@ -1141,6 +1155,58 @@ Object.assign(cases, {
       expect(!errors.length, errors.join("; "));
     } finally { await context.close(); }
   },
+  async "espera.option"(browser) {
+    // the focus is in an option of a question, chosen: Ctrl+down leaves it, with one wait or with several, and the Enter after
+    // it sends nothing. The key does not change what was chosen. Also from a field to write in, which no request has today:
+    // the case adds it to the form
+    for (const multi of [false, true]) for (const way of ["mouse", "teclado", "campo de texto"]) for (const single of [false, true]) {
+      const when = `${multi ? "casilla" : "radio"}, ${way}, ${single ? "una espera" : "varias"}`;
+      const { context, page, errors } = await waitPage(browser);
+      try {
+        if (single) {
+          await page.evaluate(() => window.__aoHolds([]));
+          await patch(page, { [W3]: QUIET });
+        }
+        if (multi) await page.evaluate((id) => {
+          const { waitDetail } = window.__aoSessions().find((s) => s.id === id);
+          window.__aoAsks([{ sessionId: id, toolUseId: "ask-espera", questions: waitDetail.questions.map((q) => ({ ...q, multiSelect: true })), deadline: Date.now() + 600_000, sending: false }]);
+        }, W1);
+        await page.focus("#scene");
+        await page.keyboard.press("Control+ArrowDown");
+        await page.clock.runFor(2000);
+        if (way !== "teclado") await page.locator(".voxel-dialog--wait label", { hasText: "La corta" }).click();
+        else {
+          await page.keyboard.press("Tab");
+          await page.keyboard.press("Space");
+        }
+        const chosen = multi ? "checkbox:true,checkbox:false" : "radio:true,radio:false";
+        if (way === "campo de texto") await page.evaluate(() => {
+          const field = Object.assign(document.createElement("input"), { type: "text", id: "qa-text" });
+          document.querySelector(".voxel-dialog--wait form fieldset").append(field);
+          field.focus();
+        });
+        const options = () => page.evaluate(() => [...document.querySelectorAll(".voxel-dialog--wait input:not(#qa-text)")].map((i) => `${i.type}:${i.checked}`).join());
+        const ready = await page.evaluate(() => document.activeElement.matches(".voxel-dialog--wait input") && !document.querySelector("[data-fid^='send:']").disabled);
+        expect(ready && (await options()) === chosen, `${when}: ${await options()}, el caso no prueba nada`);
+        await page.keyboard.press("Control+ArrowRight");
+        expect((await waitsNow(page)).marked === W1 && await page.evaluate(() => document.activeElement.matches(".voxel-dialog--wait input")), `${when}: Ctrl+→ actuó`);
+        await page.keyboard.press("Control+ArrowDown");
+        const s = await waitsNow(page);
+        const sends = async (key) => {
+          await page.keyboard.press(key);
+          await page.clock.runFor(50);
+          expect((await answered(page)).length === 0, `${when}: ${key} mandó ${await answered(page)}`);
+        };
+        for (const key of ["Enter", "Space"]) await sends(key);
+        await page.clock.runFor(2000);
+        for (const key of ["Enter", "Space"]) await sends(key);
+        expect(s.focus === "pedido" && s.marked === (single ? W1 : W2), `${when}: ${JSON.stringify(s)}`);
+        if (!single) for (let i = 0; i < 2; i++) await page.keyboard.press("Control+ArrowDown");
+        expect((await options()) === chosen, `${when}: la tecla cambió lo elegido, ${await options()}`);
+        expect(!errors.length, errors.join("; "));
+      } finally { await context.close(); }
+    }
+  },
   async "espera.enter"(browser) {
     // Ctrl+down and then Enter or Space never answers: at once, again and again, held down, and with the guard over
     const { context, page, errors } = await waitPage(browser);
@@ -1163,7 +1229,6 @@ Object.assign(cases, {
       await page.clock.runFor(2000);
       await page.locator(".voxel-dialog--wait label", { hasText: "La corta" }).click();
       expect(await page.evaluate(() => document.querySelector(".voxel-dialog--wait [data-fid^='send:']").disabled === false), "la respuesta no quedó lista: el caso no prueba nada");
-      await page.focus("#scene");
       const lost = [];
       for (const [when, wait] of [["enseguida", 0], ["pasado el protector", 2000]]) {
         for (let i = 0; i < 3; i++) {
@@ -1307,6 +1372,18 @@ Object.assign(cases, {
       await patch(page, { [W3]: QUIET });
       s = await waitsNow(page);
       expect(s.rows.join() === W2 && s.button.blink === "false", `queda el que se ve: ${JSON.stringify(s)}`);
+      // it is solved outside with the focus in its dialog: to the scene. With the focus somewhere else, it stays there
+      const held = "npm run release -- --dir C:/demo/llms";
+      const solved = async (from) => {
+        await page.focus(from);
+        await page.evaluate(() => window.__aoHolds([]));
+        const { text, focus } = await waitsNow(page);
+        expect(text === null, "sigue el diálogo");
+        await page.evaluate(([id, command]) => window.__aoHold(id, "perm-espera", command), [W2, held]);
+        return [focus, await page.evaluate(() => document.activeElement.id)];
+      };
+      expect((await solved(".voxel-dialog--wait"))[1] === "scene", "el foco del pedido resuelto no fue a la escena");
+      expect((await solved("[data-fid='voxel-options']"))[0] === "voxel-options", "el foco que no estaba en el pedido se movió");
       await page.evaluate((only) => window.__aoDelta({ sessionsUpserted: [], sessionsRemoved: window.__aoSessions().map((x) => x.id).filter((id) => id !== only), agentsUpserted: [], agentsRemoved: [], spawned: [], handoffs: [] }), W2);
       const bar = () => page.evaluate(() => [...document.querySelectorAll(".voxel-toolbar button")].map((b) => b.dataset.fid).join());
       expect((await bar()) === "voxel-waits", `una sola sesión: ${await bar()}`);
@@ -1314,6 +1391,42 @@ Object.assign(cases, {
       await page.evaluate(() => window.__aoHolds([]));
       s = await waitsNow(page);
       expect((await bar()) === "" && s.focus === "voxel-consumo", `resuelta la única: ${await bar()}, foco ${s.focus}`);
+      expect(!errors.length, errors.join("; "));
+    } finally { await context.close(); }
+  },
+  async "espera.same"(browser) {
+    // an answer sent stops counting after a while, and nothing tells the page. A redraw of the bar alone (the quota, the
+    // resources, the minute) says the same as the dialog, and the key goes on from what is seen
+    const { context, page, errors } = await waitPage(browser, { query: "&limites=ok" });
+    try {
+      await page.focus("#scene");
+      await page.keyboard.press("Control+ArrowDown");
+      // the script redraws all of it at 20.3 s and 30.1 s: sent at 15 s, the answer stops counting between the two
+      const since = async () => (await page.evaluate(() => Date.now())) - T0 - 1000;
+      const go = async (to) => { expect((await since()) < to, `ya pasaron ${await since()} ms`); await page.clock.runFor(to - (await since())); };
+      await go(15_000);
+      await page.locator(".voxel-dialog--wait label", { hasText: "La corta" }).click();
+      await page.locator(".voxel-dialog--wait button", { hasText: "Enviar respuesta" }).click();
+      await go(27_000);
+      expect((await answered(page)).join() === `control_answer:${W1}` && (await waitsNow(page)).text === ASKS_OF[W1], "el diálogo ya no está en el contestado: el caso no prueba nada");
+      const quota = () => page.evaluate(() => {
+        const now = Date.now();
+        window.__aoQuota({
+          revision: now, snapshot: { status: "estimated", start: now, resetsAt: now + 3_600_000, usage: { input: 1, cacheWrite: 0, cacheRead: 0, output: 0 }, countedTenths: 10, estimatedPercent: 1, calibrationSamples: 1 },
+          rankings: { sessions: [], agents: [], moreSessions: 0, moreAgents: 0 }, threshold: 90, costs: null,
+        });
+      });
+      const agree = async (when) => {
+        const s = await waitsNow(page);
+        expect(ASKS_OF[s.marked] === s.text, `${when}: la lista marca ${s.marked} y el diálogo dice «${s.text}»`);
+        return s;
+      };
+      await quota();
+      const last = await agree("al redibujar la barra");
+      await page.focus("#scene");
+      await page.keyboard.press("Control+ArrowDown");
+      const next = await agree("la tecla");
+      expect(last.marked === W1 && next.marked === W2, `desde ${last.marked} fue a ${next.marked}`);
       expect(!errors.length, errors.join("; "));
     } finally { await context.close(); }
   },
@@ -1363,7 +1476,7 @@ Object.assign(cases, {
   },
   async "espera.base"(browser) {
     // AC11: without waits, the arrows, the bar, the lists and the corner are the ones of before, pixel by pixel
-    if (!process.env.TEST_EDGES_BASE) return "sin TEST_EDGES_BASE: no se comparó";
+    if (!process.env.TEST_EDGES_BASE) throw new Skip("no se comparó, falta TEST_EDGES_BASE");
     const old = await serveCommit(process.env.TEST_EDGES_BASE);
     const PARTS = [".voxel-corner", ".voxel-tools", ".voxel-toolbar", "#voxel-tasks", "#voxel-paused", ".voxel-edges--left", ".voxel-edges--right"];
     let count = 0;
@@ -1409,6 +1522,7 @@ Object.assign(cases, {
         } finally { for (const { context } of pages) await context.close(); }
       }
     } finally { await old.close(); }
+    expect(count > 0, "no comparó ningún recorte");
     return `${count} recortes iguales`;
   },
 });
@@ -1428,6 +1542,7 @@ try {
         expect(!frames.length, frames.join("; "));
         console.log(`CHECK ${name} ok${note ? ` (${note})` : ""}`);
       } catch (error) {
+        if (error instanceof Skip) { console.log(`SKIP ${name}: ${error.message}`); break; }
         if (attempt < 3 && /Target crashed|ERR_ABORTED/.test(String(error?.message ?? error))) { await browser.close().catch(() => {}); continue; }
         failed++;
         console.log(`FAIL ${name}: ${error instanceof Check ? error.message : error?.stack ?? error}`);

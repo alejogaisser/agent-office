@@ -217,8 +217,8 @@ function renderHud(): void {
   lastEdges = edgeModel(projectInputs(projects, waits), here);
   edges.render(lastEdges, (id) => selectProject(id));
   const tasks = taskList(projects.find((p) => p.id === here), store.selectedTaskId, waits, now);
-  // the one that will be on screen: this may run before `syncDialog`, with the request of before still there
-  const waiting = waitList(projects, waits, onScreenWait()?.id ?? null, now);
+  // the row marked is the one of the dialog, as `syncDialog` left it: who changes the data calls that one first
+  const waiting = waitList(projects, waits, shownWait?.sessionId ?? null, now);
   const active = lastEdges.visible || tasks || (waiting && all.active.length < 2) ? [] : all.active;
   const bar = {
     visible: active.length > 1 || all.paused.length > 0 || tasks !== null || waiting !== null, active, paused: all.paused, ...(tasks && { tasks }), ...(waiting && { waiting }),
@@ -297,16 +297,13 @@ function clickedNotice(): string | undefined {
   clicked = null; // solved, on screen, or the one that was there for it is gone
   return undefined;
 }
-/** Whose request the dialog of the task on screen has to show now. */
-const onScreenWait = (): SessionView | undefined =>
-  waitOf(store.selectedTask(), panel.cards(), shownWait, (s) => panel.asked(s), (s) => panel.answers(s));
 /**
  * One wait of the task on screen as a dialog; the options come from the panel. Redraws only when it changed. The answer
  * goes to `waiting`, the session that asked, which may not be the one that has the task (ADR 0038).
  */
 function syncDialog(force = false): void {
   const task = store.selectedTask();
-  const waiting = onScreenWait();
+  const waiting = waitOf(task, panel.cards(), shownWait, (s) => panel.asked(s), (s) => panel.answers(s));
   shownWait = waiting ? panel.asked(waiting) : null;
   if (went && went.shown !== waiting?.id) went = null;
   const notice = clickedNotice();
@@ -321,8 +318,10 @@ function syncDialog(force = false): void {
   const news = !toldWait || !shownWait || !sameAsked(shownWait, toldWait);
   toldWait = dialog && shownWait && (news || !toldWait ? shownWait : alsoNamed(shownWait, toldWait));
   syncButtons();
+  const left = !dialog && document.activeElement?.closest(".voxel-dialog--wait");
   // a tool that does not answer from the app gets the question, without buttons
   chat.setWait(dialog, dialog && waiting && informs(waiting, "answers") ? (host) => panel.renderChoices(host, dialog.sessionId) : () => {}, request, news);
+  if (left) canvas.focus({ preventScroll: true }); // it was solved with the focus in it: not to <body>
   sizes.disconnect();
   for (const e of document.querySelectorAll(".voxel-dialog--wait, .voxel-dialog--wait > .voxel-dialog__body, .voxel-dialog--wait .wfoot, .voxel-dialog--wait .wfoot > button")) sizes.observe(e);
   syncButtons();
@@ -365,9 +364,9 @@ function refreshAll(): void {
   }
   syncWorld();
   syncCard();
-  renderHud();
   refreshWaits();
   syncDialog();
+  renderHud();
   updateEmpty();
   updateAmbient();
 }
@@ -623,9 +622,11 @@ document.addEventListener("keydown", (e) => {
   if (e.key !== "ArrowLeft" && e.key !== "ArrowRight" && e.key !== "ArrowDown") return;
   if (layerKey !== null || document.querySelector("dialog[open]")) return;
   const target = e.target instanceof HTMLElement ? e.target : null;
-  if (target?.closest("input, textarea, select, [contenteditable]")) return;
+  // Ctrl+down leaves any field of a request: staying in it, the Enter that follows would send that answer (ADR 0055)
+  const leaves = e.key === "ArrowDown" && target?.closest(".voxel-dialog--wait");
+  if (!leaves && target?.closest("input, textarea, select, [contenteditable]")) return;
   if (e.key === "ArrowDown") {
-    const next = nextWait(panel.cards(), went?.id ?? null, onScreenWait()?.id ?? null);
+    const next = nextWait(panel.cards(), went?.id ?? null, shownWait?.sessionId ?? null);
     if (!next) return;
     e.preventDefault();
     if (!e.repeat) goToWait(next); // held down, it would run through all of them and stop anywhere
