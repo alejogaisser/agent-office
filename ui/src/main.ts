@@ -200,7 +200,7 @@ const hudHandlers: HudHandlers = {
   onDismiss: (id) => void dismiss(id),
   onConsumo: () => openLayer("consumo"),
   onOptions: () => openLayer("opciones"),
-  onHistory: () => void toggleHistory(),
+  onHistory: toggleHistory,
 };
 function renderHud(): void {
   const now = Date.now();
@@ -367,17 +367,21 @@ function historyLines(): ChatLine[] {
 }
 
 let historySig = "";
+/** The loads that opening it asked for and that did not come yet: until then, an empty one is not known to be empty. */
+let historyLoads = 0;
+const historyOpen = (): boolean => document.getElementById("voxel-history")?.hidden === false;
 /** The history of the whole task (ADR 0038). While it is closed there is nothing to do: opening it makes it again. */
 function drawHistory(opening = false): void {
-  if (!opening && document.getElementById("voxel-history")?.hidden !== false) return;
+  if (!opening && !historyOpen()) return;
   const t = store.selectedTask();
   // a session alone without story has nothing to list: the empty text says it
   const mute = t && t.sessions.length === 1 && !isShared(t) && !informs(t.holder, "story") ? `${toolLabel(t.holder)} no informa historial` : undefined;
   const lines = mute ? [] : historyLines();
-  const sig = JSON.stringify([mute, lines]);
+  const none = mute ?? (historyLoads > 0 ? "Cargando…" : undefined);
+  const sig = JSON.stringify([none, lines]);
   if (!opening && sig === historySig) return;
   historySig = sig;
-  chat.setHistory(lines, mute);
+  chat.setHistory(lines, none);
 }
 
 /** Asks the core for the story of the sessions of the task that have a newer one. */
@@ -387,10 +391,19 @@ async function loadHistory(force = false): Promise<void> {
   if (news.includes(true)) drawHistory();
 }
 
-async function toggleHistory(): Promise<void> {
-  await loadHistory(true);
+/** It opens at once with what is known; what the core says comes later, and only to a history that is still open. */
+function toggleHistory(): void {
+  if (historyOpen()) {
+    chat.toggleHistory(false);
+    return;
+  }
+  historyLoads++;
+  void loadHistory(true).finally(() => {
+    historyLoads--;
+    drawHistory();
+  });
   drawHistory(true);
-  chat.toggleHistory();
+  chat.toggleHistory(true);
 }
 
 function localLine(sessionId: string, speaker: string, text: string): ChatLine {

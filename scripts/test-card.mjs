@@ -700,6 +700,36 @@ const cases = {
       expect(!errors.length, errors.join("; "));
     } finally { await context.close(); }
   },
+  // I9: Historial opens at once and loads later; closed before the answer it stays closed, and a second click closes it
+  async "history.instant"(browser) {
+    const { context, page, errors } = await open(browser, { query: "&qa-ambient=0&lento=3000" });
+    try {
+      const seen = () => page.evaluate(() => {
+        const h = document.getElementById("voxel-history");
+        return { open: !h.hidden, text: h.querySelector(".voxel-history__list").textContent, lines: h.querySelectorAll(".voxel-history__line").length,
+          said: document.getElementById("voxel-history-toggle").getAttribute("aria-expanded"), focus: document.activeElement?.getAttribute("aria-label") };
+      });
+      await page.click("#voxel-history-toggle");
+      let s = await seen(); // the clock did not move: the core did not answer yet
+      expect(s.open && s.said === "true" && s.focus === "Cerrar historial", `al clic: ${JSON.stringify(s)}`);
+      expect(!s.text.includes("Todavía no hay mensajes"), "dice que no hay mensajes antes de saberlo");
+      // the second click closes it, and the answer does not open it again
+      await page.click("#voxel-history-toggle");
+      s = await seen();
+      expect(!s.open && s.said === "false", `segundo clic: ${JSON.stringify(s)}`);
+      await page.clock.runFor(8000);
+      expect(!(await seen()).open, "la respuesta lo volvió a abrir");
+      // open until the answer comes: the lines are there, and what is read does not move
+      await page.click("#voxel-history-toggle");
+      await page.clock.runFor(4000);
+      s = await seen();
+      expect(s.open && s.lines > 0, `cargado: ${JSON.stringify(s)}`);
+      await page.keyboard.press("Escape");
+      expect(!(await seen()).open, "Escape no lo cerró");
+      expect(!errors.length, errors.join("; "));
+      return `${s.lines} líneas`;
+    } finally { await context.close(); }
+  },
   async "n2.session-switch"(browser) {
     const { context, page } = await open(browser, { query: "&qa-ambient=0" });
     try {
