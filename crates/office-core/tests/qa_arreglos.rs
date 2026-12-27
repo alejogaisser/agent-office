@@ -70,7 +70,7 @@ fn esc_with_agents() {
 }
 
 fn w(calls: &[&str]) -> Vec<WaitEntry> {
-    vec![WaitEntry { session_id: "s".into(), title: "t".into(), reason: WaitReason::Permission, since: 0, calls: calls.iter().map(|c| c.to_string()).collect() }]
+    vec![WaitEntry { session_id: "s".into(), title: "t".into(), reason: WaitReason::Permission, since: 0, calls: calls.iter().map(|c| c.to_string()).collect(), of_agents: Vec::new() }]
 }
 fn told(n: &mut Notifier, v: &[WaitEntry], at: i64) -> bool { matches!(n.flush(v, at, false), Flush::Toast(_)) }
 

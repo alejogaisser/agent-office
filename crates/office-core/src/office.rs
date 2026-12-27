@@ -1543,6 +1543,11 @@ impl Session {
         calls
     }
 
+    fn calls_of_agents(&self, reason: WaitReason) -> Vec<String> {
+        let agents = self.subs.values().filter(|sub| reason == WaitReason::Permission && sub.tracker.activity != Activity::Done);
+        agents.flat_map(|sub| &sub.tracker.pending).map(|p| p.id.clone()).collect()
+    }
+
     /// When a pending background-settle turns into «Finished» (None when not applicable).
     fn settle_deadline(&self) -> Option<i64> {
         if self.closed_at.is_some() || self.main.turn_ended_at.is_none() || self.subs_blocking() {
@@ -2715,6 +2720,7 @@ impl Office {
                     reason: w.reason,
                     since: w.since,
                     calls: s.wait_calls(w.reason),
+                    of_agents: s.calls_of_agents(w.reason),
                 })
             })
             .collect()

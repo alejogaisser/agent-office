@@ -1262,7 +1262,7 @@ fn ac51_a_notice_names_the_task_only_in_a_linked_worktree() {
     let task = working(&mut bench, CLAUDE, NOW, NOW);
     bench.reads.folders.insert(CLAUDE2.into(), at("dev/agent-office"));
     bench.show(vec![task, session(CLAUDE2, NOW, NOW, "idle")], NOW);
-    let wait = |id: &str| WaitEntry { session_id: id.into(), title: "de hoy".into(), reason: WaitReason::Permission, since: NOW, calls: Vec::new() };
+    let wait = |id: &str| WaitEntry { session_id: id.into(), title: "de hoy".into(), reason: WaitReason::Permission, since: NOW, calls: Vec::new(), of_agents: Vec::new() };
     let named = bench.book.name_waits(vec![wait(CLAUDE), wait(CLAUDE2), wait("otra")]);
     let titles: Vec<_> = named.iter().map(|w| (w.session_id.as_str(), w.title.as_str())).collect();
     assert_eq!(titles, [(CLAUDE, "agent-office · relevo"), (CLAUDE2, "de hoy"), ("otra", "de hoy")]);

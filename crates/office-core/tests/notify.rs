@@ -105,7 +105,7 @@ impl Env {
 }
 
 fn w(id: &str, reason: WaitReason, since: i64) -> WaitEntry {
-    WaitEntry { session_id: id.into(), title: format!("T-{id}"), reason, since, calls: Vec::new() }
+    WaitEntry { session_id: id.into(), title: format!("T-{id}"), reason, since, calls: Vec::new(), of_agents: Vec::new() }
 }
 
 /// The same with what it waits on.

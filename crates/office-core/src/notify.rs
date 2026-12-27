@@ -20,6 +20,8 @@ pub struct WaitEntry {
     pub since: i64,
     /// What it may be waiting on: the pending calls, or the turn that ended. Empty while it is not known.
     pub calls: Vec<String>,
+    /// For a permission, the pending calls of every agent that has not ended: one in the background can be asking too.
+    pub of_agents: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,6 +75,7 @@ struct Seen {
     reason: WaitReason,
     /// The ones there were when it was told, or the last ones while nobody was told.
     calls: Vec<String>,
+    of_agents: Vec<String>,
     /// When it stopped waiting.
     gone: Option<i64>,
     /// When it is told, while nobody was told of it yet.
@@ -80,12 +83,28 @@ struct Seen {
 }
 
 impl Seen {
+    fn new(w: &WaitEntry, due: Option<i64>) -> Seen {
+        Seen { reason: w.reason, calls: w.calls.clone(), of_agents: w.of_agents.clone(), gone: None, due }
+    }
+
     /// Whether `w` is this same wait: any of its calls is still pending, since nothing says which one asked. It is
     /// another one only when none is left. Calls that are known later do not make it another.
+    ///
+    /// While it goes on without a break, the call of an agent in the background counts too: Main can go on meanwhile.
+    /// After a break it does not, or the long call of an agent would hide every permission of Main.
     fn is(&self, w: &WaitEntry, now: i64) -> bool {
-        self.reason == w.reason
-            && (self.calls.is_empty() || self.calls.iter().any(|call| w.calls.contains(call)))
-            && self.gone.is_none_or(|gone| now - gone < SEEN_GRACE_MS)
+        let left = |before: &[String], now: &[String]| before.iter().any(|call| now.contains(call));
+        let same = match self.gone {
+            None => left(&self.calls, &w.calls) || left(&self.of_agents, &w.of_agents),
+            Some(gone) => now - gone < SEEN_GRACE_MS && left(&self.calls, &w.calls),
+        };
+        let unknown = self.calls.is_empty() && self.gone.is_none_or(|gone| now - gone < SEEN_GRACE_MS);
+        self.reason == w.reason && (same || unknown)
+    }
+
+    fn know(&mut self, w: &WaitEntry) {
+        self.calls.clone_from(&w.calls);
+        self.of_agents.clone_from(&w.of_agents);
     }
 }
 
@@ -102,8 +121,7 @@ impl Notifier {
     /// Waits that exist at startup count as already seen (no burst on open).
     pub fn seed(&mut self, waits: &[WaitEntry]) {
         for w in waits {
-            let seen = Seen { reason: w.reason, calls: w.calls.clone(), gone: None, due: None };
-            self.seen.insert(w.session_id.clone(), seen);
+            self.seen.insert(w.session_id.clone(), Seen::new(w, None));
         }
     }
 
@@ -117,7 +135,7 @@ impl Notifier {
                         seen.due = seen.due.map(|due| if due > now { due } else { now + BATCH_MS });
                     }
                     if seen.due.is_some() || seen.calls.is_empty() {
-                        seen.calls.clone_from(&w.calls);
+                        seen.know(w);
                     }
                 }
                 last => {
@@ -127,8 +145,7 @@ impl Notifier {
                     let held = ended.map(|at| at + SEEN_GRACE_MS).filter(|until| *until > now);
                     let due = held.map_or(soon, |until| until.max(now + BATCH_MS));
                     let due = self.cfg.allows(w.reason).then_some(due);
-                    let seen = Seen { reason: w.reason, calls: w.calls.clone(), gone: None, due };
-                    self.seen.insert(w.session_id.clone(), seen);
+                    self.seen.insert(w.session_id.clone(), Seen::new(w, due));
                 }
             }
         }
@@ -156,7 +173,7 @@ impl Notifier {
             match waits.iter().find(|w| &w.session_id == id && self.cfg.allows(w.reason)) {
                 Some(wait) => {
                     seen.due = None;
-                    seen.calls.clone_from(&wait.calls);
+                    seen.know(wait);
                     entries.push(wait);
                 }
                 None => seen.gone = Some(now),
@@ -193,6 +210,7 @@ mod tests {
             reason: WaitReason::Permission,
             since: 1,
             calls: Vec::new(),
+            of_agents: Vec::new(),
         };
         let mut notifier = Notifier::new(NotifyConfig::default());
         notifier.observe(std::slice::from_ref(&wait), 1);
