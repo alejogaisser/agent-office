@@ -329,6 +329,14 @@ impl People for BTreeMap<String, Sub> {
     }
 }
 
+/// The first read of the hour of a status.
+struct StatusRead {
+    proc_start: Option<u64>,
+    session_id: String,
+    hour: i64,
+    at: i64,
+}
+
 struct Emitted {
     header: SessionView,
     agents: HashMap<String, AgentView>,
@@ -1413,18 +1421,20 @@ impl Session {
     fn permission_since(&self) -> Option<i64> {
         let call = self.main.pending.iter().map(|p| p.ts).min();
         let Some(reg) = self.reg.as_ref() else { return call };
-        let good = |at: &i64| *at > 0 && *at <= reg.read_at + REG_AHEAD_MS;
-        let asked = Some(reg.status_updated_at).filter(good);
+        let good = |at: i64, read: i64| at > 0 && at <= read + REG_AHEAD_MS;
+        // judged and capped by its first read: a later one must not give another `since` to the same wait
+        let asked = Some(reg.status_updated_at).filter(|at| good(*at, reg.status_read_at));
+        let capped = |at: i64| at.min(reg.status_read_at);
         let hour = match call {
-            Some(call) => asked.filter(|at| *at >= call),
+            Some(call) => asked.filter(|at| *at >= call).map(capped),
             None => {
                 // nothing that the process says is older than it
                 let began = if reg.began_at > 0 { reg.began_at } else { self.started() };
-                asked.filter(|at| *at >= began).or_else(|| Some(reg.updated_at).filter(good))
+                let updated = || Some(reg.updated_at).filter(|at| good(*at, reg.read_at));
+                asked.filter(|at| *at >= began).map(capped).or_else(|| updated().map(|at| at.min(reg.read_at)))
             }
         };
-        // not the `now` of the caller: it would move with every tick
-        hour.map(|at| at.min(reg.read_at)).or(call)
+        hour.or(call)
     }
 
     /// S14: when the grace of a registry «waiting» without a pending call ends
@@ -1942,6 +1952,8 @@ pub struct Office {
     rejected: HashMap<String, i64>,
     /// The live processes of each session in the registry.
     holders: HashMap<String, Vec<Proc>>,
+    /// By pid of the live processes, the hour of status each one has and when it was first read.
+    status_reads: HashMap<u32, StatusRead>,
     /// What is remembered of the sessions that are not here, or that came back by their file.
     left: HashMap<String, Left>,
     /// The session registry is on and its folder exists (enables «sin proceso»).
@@ -1965,6 +1977,7 @@ impl Office {
             last_now: 0,
             rejected: HashMap::new(),
             holders: HashMap::new(),
+            status_reads: HashMap::new(),
             left: HashMap::new(),
             registry_ok: false,
             dismissals: Dismissals::default(),
@@ -2042,12 +2055,15 @@ impl Office {
     fn reload_registry(&mut self, now: i64) {
         self.registry.clear();
         self.holders.clear();
+        // not the ones missing from this read: a file can be read while it is being written
+        self.status_reads.retain(|pid, read| self.probe.is_alive(*pid, read.proc_start));
         self.registry_ok = self.cfg.use_session_registry && self.sessions_dir().is_dir();
         if !self.cfg.use_session_registry {
             return;
         }
         for mut e in read_registry(&self.sessions_dir()) {
             e.read_at = now;
+            e.status_read_at = self.status_read_at(&e, now);
             let alive = self.alive(&e);
             if alive {
                 self.holders.entry(e.session_id.clone()).or_default().push(Proc::of(&e));
@@ -2066,6 +2082,24 @@ impl Office {
             }
             self.registry.insert(e.session_id.clone(), e);
         }
+    }
+
+    /// When the hour of status of `e` was first read, `now` if it is new.
+    fn status_read_at(&mut self, e: &RegistryEntry, now: i64) -> i64 {
+        let same = |read: &&StatusRead| {
+            read.hour == e.status_updated_at && read.proc_start == e.proc_start && read.session_id == e.session_id
+        };
+        if let Some(read) = self.status_reads.get(&e.pid).filter(same) {
+            return read.at;
+        }
+        let read = StatusRead {
+            proc_start: e.proc_start,
+            session_id: e.session_id.clone(),
+            hour: e.status_updated_at,
+            at: now,
+        };
+        self.status_reads.insert(e.pid, read);
+        now
     }
 
     /// Every live process of the registry.

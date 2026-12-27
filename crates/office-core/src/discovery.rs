@@ -21,6 +21,8 @@ pub struct RegistryEntry {
     pub began_at: i64,
     /// The `now` of whoever read it, or 0 as it comes from the parser.
     pub read_at: i64,
+    /// The `read_at` of the first read of this `status_updated_at` in this process and session.
+    pub status_read_at: i64,
 }
 
 #[derive(Debug, Clone)]
@@ -169,6 +171,7 @@ pub fn parse_registry_file(path: &Path) -> Option<RegistryEntry> {
         proc_start,
         began_at: began_at(proc_start, started_at),
         read_at: 0,
+        status_read_at: 0,
     })
 }
 
