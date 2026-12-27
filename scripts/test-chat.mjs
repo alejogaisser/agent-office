@@ -142,7 +142,7 @@ try {
 
   await check("format", () => {
     const allowed = /^[\x20-\x7E áéíóúñ¿¡]+$/;
-    for (const { s, line } of all) {
+    for (const { ev, s, line } of all) {
       ok(line.text.startsWith(`${line.speaker}: `), `prefix: ${line.text}`);
       const b = bodyOf(line);
       ok(b.length > 0 && b.length <= 90, `length ${b.length}: ${line.text}`);
@@ -151,7 +151,8 @@ try {
       ok(allowed.test(b), `characters: ${b}`);
       ok(!/[▸—…«»]/u.test(b) && !/\p{Extended_Pictographic}/u.test(b), `forbidden glyph: ${b}`);
       ok(!/<1|un rato/.test(line.text), `bad text: ${line.text}`);
-      eq(Object.keys(line).sort().join(","), "key,live,roleKey,sessionId,speaker,speakerAgentId,text,time", "ChatLine fields");
+      // `asks` only on a question: the queue of the chat never drops that one
+      eq(Object.keys(line).sort().join(","), `${ev.kind === "question" ? "asks," : ""}key,live,roleKey,sessionId,speaker,speakerAgentId,text,time`, "ChatLine fields");
       ok(/^sess-A:\d+$/.test(line.key), `key ${line.key}`);
       ok(s.id === "sess-A");
     }

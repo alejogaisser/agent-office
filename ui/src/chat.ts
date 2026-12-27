@@ -8,6 +8,8 @@ import "./scene/hud-chat.css";
 const LIVE_MS = 5800;
 const FADE_MS = 180;
 const MAX_TYPING_MS = 1280;
+/** The lines that wait for their turn: older ones would be told as if they had just happened, and are read in the history. */
+const MAX_WAITING = 5;
 
 function speech(roleKey: string, speaker: string): {
   box: HTMLElement;
@@ -108,6 +110,15 @@ export const createChat: CreateChat = (root) => {
     current = null;
   }
 
+  /** Leaves the last lines of the queue; what asks for something and what answers the user are never dropped. */
+  function dropOld(): void {
+    while (queue.length > MAX_WAITING) {
+      const oldest = queue.findIndex((line) => !line.asks && !line.urgent);
+      if (oldest < 0) return;
+      queue.splice(oldest, 1);
+    }
+  }
+
   function nextSpeech(): void {
     if (current || waiting) return;
     const line = queue.shift();
@@ -170,6 +181,7 @@ export const createChat: CreateChat = (root) => {
         queue.push(line);
       }
       nextSpeech();
+      dropOld();
     },
     hush() {
       // the answer to something the user just did is still theirs to read

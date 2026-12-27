@@ -1094,6 +1094,46 @@ await check("place.focus", () => {
   chat.setWait(null, () => {}, null, true);
 });
 
+// ---- the lines of the story that wait while a request is on screen ----
+await check("place.queue", () => {
+  // the clock of the chat, by hand
+  const real = [globalThis.setTimeout, globalThis.clearTimeout];
+  let timers = [], ids = 0;
+  globalThis.setTimeout = (fn) => { timers.push([++ids, fn]); return ids; };
+  globalThis.clearTimeout = (id) => { timers = timers.filter(([x]) => x !== id); };
+  try {
+    const line = (n, o = {}) => ({ key: `k${n}`, sessionId: CL, speakerAgentId: `a${n}`, roleKey: "main", speaker: "Claude", text: `Claude: ${n}`, time: "10:00", live: true, ...o });
+    /** Says `lines` with a request on screen and answers it: who speaks from then on, in order, and what the history has. */
+    const told = (lines) => {
+      const root = new Node0("div");
+      page.append(root);
+      const chat = p.createChat(root);
+      const said = [];
+      chat.setWait({ sessionId: CL, speakerAgentId: "main", roleKey: "main", speaker: "Claude", kind: "question", text: "¿Sigo?" }, () => {}, "r1", true);
+      chat.onSpeaker((id) => said.push(id));
+      for (const l of lines) chat.say(l);
+      eq(said, [], "nobody speaks over a request");
+      chat.setWait(null, () => {}, null, true);
+      for (let i = 0; i < 50 && timers.length; i++) timers.shift()[1]();
+      chat.toggleHistory(true);
+      return { said, history: root.querySelectorAll("li").length };
+    };
+    const forty = Array.from({ length: 40 }, (_, i) => line(i + 1));
+    eq(told(forty), { said: ["a36", "a37", "a38", "a39", "a40"], history: 40 });
+    eq(told(forty.slice(0, 5)).said, ["a1", "a2", "a3", "a4", "a5"], "five are not too many");
+    const asked = forty.map((l, i) => (i === 2 || i === 9 ? { ...l, asks: true } : l));
+    eq(told(asked), { said: ["a3", "a10", "a38", "a39", "a40"], history: 40 }, "what asks for something stays, in its place");
+    eq(told(asked.map((l) => ({ ...l, asks: true }))).said.length, 40, "never dropped, however many");
+    // the real lines: a question of the story, and a permission of this window
+    const s = opened([asks(claude, 1, "Bash")]).selected();
+    const feed = new p.StoryFeed(async () => null);
+    const ev = (kind) => ({ sessionId: CL, seq: 1, atMs: NOW, agentId: "main", kind });
+    eq([feed.say(ev("question"), s).asks, feed.say(ev("compact"), s).asks, feed.permissionLine(s, { speakerAgentId: "main", roleKey: "main", speaker: "Claude", text: "¿Puedo?" }, "h1").asks], [true, undefined, true]);
+  } finally {
+    [globalThis.setTimeout, globalThis.clearTimeout] = real;
+  }
+});
+
 await check("place.same-buttons", () => {
   // what grows above the buttons does not move them while they are in sight
   const root = new Node0("div");
