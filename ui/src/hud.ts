@@ -423,8 +423,7 @@ export const createHud: CreateHud = (root) => {
       if (hadFocus) {
         const match = fid ? sessions.querySelector<HTMLElement>(`[data-fid="${CSS.escape(fid)}"]`) : null;
         // a row that left the list: the focus stays in it, on the task on screen
-        const row = fid?.startsWith("voxel-task") ? tasks.querySelector<HTMLElement>('[aria-current="true"]')
-          : fid?.startsWith("voxel-wait:") ? waitsButton : null;
+        const row = fid?.startsWith("voxel-task") ? tasks.querySelector<HTMLElement>('[aria-current="true"]') : null;
         // one that is hidden does not take it: the next one, so that it never ends on <body>
         for (const next of [match, row, fallback, corner]) {
           next?.focus();
