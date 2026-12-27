@@ -428,17 +428,25 @@ body:has(.voxel-canvas) .layer-back {
   pointer-events: none;
 }
 
-/* The card has the same corner: the notices go beside it, clear of the arrows of the right (208 px), and in a window
-   without room for both, under its head. Its title and «Cerrar» are always at hand. */
+/* The card has the same corner: the notices go beside it, short of the arrows of the right (208 px); with the Historial,
+   short of the lists that go above it, a quarter of the window up to 1100 px. Under 864 px less than 240 px would be left:
+   there they go under the head of the card. Its title and «Cerrar» are always at hand. */
 #stage:has(.voxel-canvas):has(.voxel-card) #notices {
   left: calc(16px + min(360px, 100vw - 32px) + var(--space-3));
-  width: clamp(240px, calc(100vw - 616px), 380px);
+  width: min(380px, calc(100vw - 616px));
 }
-@media (max-width: 660px) {
-  #stage:has(.voxel-canvas):has(.voxel-card) #notices {
+@media (max-width: 1100px) {
+  #stage:has(.voxel-canvas):has(.voxel-card):has(.voxel-history:not([hidden])) #notices { width: min(380px, calc(75vw - 408px)); }
+}
+@media (max-width: 863px) {
+  #stage:has(.voxel-canvas):has(.voxel-card) #notices,
+  #stage:has(.voxel-canvas):has(.voxel-card):has(.voxel-history:not([hidden])) #notices {
     inset: 96px auto auto 16px;
     width: min(360px, calc(100% - 32px));
   }
+}
+@media (max-width: 660px) { /* the lists take 42 % there */
+  #stage:has(.voxel-canvas):has(.voxel-card):has(.voxel-history:not([hidden])) #notices { width: min(360px, calc(58vw - 32px)); }
 }
 
 #stage:has(.voxel-canvas) #notices :is(.pbanner, .wnote) {

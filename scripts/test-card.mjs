@@ -623,9 +623,10 @@ const cases = {
     }
     return `${notes.join("; ")}; PNG en ${path.relative(repo, OUT)}`;
   },
-  // I7: with the card open, neither the confirmation nor «Abrí Claude» is over its title or «Cerrar»
+  // I7: with the card open, neither the confirmation nor «Abrí Claude» is over its title or «Cerrar», nor over the arrows, the
+  // tasks or a button, with the Historial closed and open. 863 and 864 px are the two sides of where they stop going beside it
   async "n2.notices"(browser) {
-    const sizes = [[1280, 800], [900, 600], [640, 700]], over = [];
+    const sizes = [[1280, 800], [1101, 600], [1100, 600], [900, 600], [864, 600], [863, 600], [851, 600], [700, 600], [640, 700]], over = [];
     for (const size of sizes) {
       const { context, page, errors } = await projectPage(browser, "lista", { size });
       try {
@@ -633,15 +634,15 @@ const cases = {
         await page.evaluate(() => window.__aoHold("fx-islas", "p-aviso", "npm test"));
         await page.clock.runFor(500);
         const where = size.join("x");
-        /** What is over the notice, over the title and over «Cerrar», and whether it is whole inside of the window. */
+        /** What the notice is over, and whether it is whole inside of the window. */
         const look = (sel) => page.evaluate((s) => {
           const n = document.querySelector(`#notices ${s}`), c = document.querySelector(".voxel-card");
           if (!n) return `sin ${s}`;
           const box = (e) => e.getBoundingClientRect(), r = box(n);
           const over = (e) => { const b = box(e); return r.left < b.right && b.left < r.right && r.top < b.bottom && b.top < r.bottom; };
-          const bad = [".voxel-card__title", ".voxel-card__close", ".voxel-corner", ".voxel-dialog--wait"].filter((x) => { const e = document.querySelector(x); return e && over(e); });
-          if (innerWidth > 660 && over(c)) bad.push(".voxel-card");
-          for (const e of document.querySelectorAll("button.voxel-edge")) if (over(e)) bad.push(e.dataset.fid);
+          const bad = [".voxel-card__title", ".voxel-card__close", ".voxel-corner", ".voxel-dialog--wait", "#voxel-tasks:not([hidden])", "#voxel-history:not([hidden]) button"].filter((x) => { const e = document.querySelector(x); return e && over(e); });
+          if (innerWidth > 863 && over(c)) bad.push(".voxel-card");
+          for (const e of document.querySelectorAll("button.voxel-edge, .voxel-slot, .voxel-tool")) if (over(e)) bad.push(e.dataset.fid ?? e.id ?? e.className);
           if (r.left < 0 || r.right > innerWidth || r.bottom > innerHeight) bad.push("fuera de la ventana");
           const close = box(c.querySelector(".voxel-card__close"));
           if (!c.contains(document.elementFromPoint(close.left + close.width / 2, close.top + close.height / 2))) bad.push("«Cerrar» no recibe el clic");
@@ -650,6 +651,11 @@ const cases = {
         const shot = async (name) => {
           fs.mkdirSync(OUT, { recursive: true });
           await page.screenshot({ path: path.join(OUT, `${name}-${where}.png`), animations: "disabled" });
+        };
+        const history = async (open) => {
+          await page.evaluate(() => document.getElementById("voxel-history-toggle").click());
+          await page.clock.runFor(500);
+          expect(await page.evaluate((o) => document.getElementById("voxel-history").hidden !== o, open), `${where}: el Historial no quedó ${open ? "abierto" : "cerrado"}`);
         };
         // the buttons ignore a click that was on its way when the request came
         await page.clock.runFor(2000);
@@ -670,6 +676,12 @@ const cases = {
         const banner = await look(".pbanner");
         await shot("aviso-abri-claude");
         if (banner !== "") over.push(`${where}: «Abrí Claude» tapa ${banner}`);
+        expect((await taskRows(page)).open, `${where}: la lista de tareas no está abierta`);
+        await history(true);
+        const beside = await look(".pbanner");
+        await shot("aviso-abri-claude-historial");
+        if (beside !== "") over.push(`${where} con Historial: «Abrí Claude» tapa ${beside}`);
+        await history(false);
         await page.evaluate(() => document.querySelector(".voxel-card__close").click()); // it may be under the notice
         await page.clock.runFor(300);
         const left = await page.evaluate(() => document.querySelector("#notices .pbanner").getBoundingClientRect().left);
