@@ -266,7 +266,7 @@ const cases = {
       checkBadges(await badges(page), "Claude elegida");
       await privacy(page, "Claude elegida");
       await click(page, '[data-fid="voxel-pause"]');
-      const small = await page.evaluate(() => [...document.querySelectorAll(".voxel-paused__select")].map((b) => [b.dataset.fid.replace("voxel-paused-select:", ""), b.querySelector("small").textContent]));
+      const small = await page.evaluate(() => [...document.querySelectorAll("#voxel-paused .voxel-paused__select")].map((b) => [b.dataset.fid.replace("voxel-paused-select:", ""), b.querySelector("small").textContent]));
       expect(small.some(([id]) => id === CX_PAUSED) && small.some(([id]) => id === "fx-pausa"), `«Pausa»: ${JSON.stringify(small)}`);
       for (const [id, meta] of small) expect(meta.startsWith(`${toolOf(id)} · en pausa`), `«Pausa» de ${id}: ${meta}`);
 

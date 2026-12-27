@@ -37,7 +37,8 @@ writeFileSync(entry, [
   `export { adjacent, edgeModel } from ${src("session-edges.ts")};`,
   `export { projectNames } from ${src("session-name.ts")};`,
   `export { askedBy, taskBar, taskDialog, waitOf } from ${src("task-place.ts")};`,
-  `export { ControlUi } from ${src("control.ts")};`,
+  `export { ControlUi, withHeldPerms } from ${src("control.ts")};`,
+  `export { nextWait, waitList } from ${src("waiting-list.ts")};`,
 ].join("\n"));
 const out = join(dir, "project.mjs");
 
@@ -437,6 +438,124 @@ await check("project.privacy", () => {
   store.select("g1");
   const rest = texts(edges(store)).join(" | ");
   for (const bad of ["SECRET", "task:", "proj:"]) ok(!`${shown} | ${rest}`.includes(bad), `shows ${bad}`);
+});
+
+// ---- ADR 0055: «Esperan» ----
+const ANTIGRAVITY = { id: "antigravity", label: "Antigravity", informs: ["status", "subagents", "tokens", "model", "waits"] };
+/** `x`, with another session in its task. */
+const joined = (x, y) => {
+  const place = { ...x.place, sessionIds: [...x.place.sessionIds, y.session.id] };
+  return [{ ...x, place }, { session: { ...y.session, placeId: place.id }, place }];
+};
+const heldPerm = (sessionId, ago, o = {}) => ({
+  sessionId, holdId: `h-${sessionId}`, agentId: null, agentType: null, toolName: "SECRET-TOOL", toolInput: { command: "SECRET-CMD" }, createdAt: NOW - ago * MIN, deadline: NOW + MIN, sending: false, ...o,
+});
+/** As the panel gives them: the core's and the ones of the hook. */
+const cards = (store, held = []) => p.withHeldPerms(store.waitingForUser(), store.sessions.values(), { state: "active", permHolds: held });
+const waitingOf = (store, held, onScreen = null) => p.waitList(store.projects(), cards(store, held), onScreen, NOW);
+const said = (m) => m.rows.map((r) => `${r.mark} ${[r.name, r.suffix].filter(Boolean).join(" \u00b7 ")} | ${r.meta.replaceAll("\u00a0", " ")}`);
+const hour = (from) => new Date(NOW - from * MIN).toLocaleTimeString("es-AR", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+
+await check("waiting.rows", () => {
+  // AC6: three projects, two waits in one task (the later one only the hook knows of), and one without a project
+  const [one, two] = joined(task("w1", { from: 40, name: "llms", o: asking(NOW - 7 * MIN, "question") }), task("w2", { from: 25, o: working }));
+  const read = task("w3", { from: 20, name: "guion", project: C, tool: ANTIGRAVITY, o: asking(NOW - 72 * MIN, "question") });
+  const twin = task("w4", { from: 10, name: "agent-office", project: B, o: asking(NOW - 20_000) });
+  const alone = task("w5", { from: 50, name: null, branch: null, project: null, o: { ...asking(NOW - 5 * MIN), displayName: "Mi sesión" } });
+  const still = task("w6", { from: 5, name: "quieta", o: paused() });
+  const store = opened([one, two, read, twin, alone, still, main]);
+  const held = [heldPerm("w2", 9)];
+  const m = waitingOf(store, held, "w2");
+  eq(m.rows.map((r) => r.sessionId), ["w3", "w2", "w1", "w5", "w4"], "one per session, the oldest first");
+  eq(said(m), [
+    "? otro \u00b7 guion | pregunta \u00b7 Antigravity \u00b7 1 h 12 m",
+    `! agent-office \u00b7 dev \u00b7 llms \u00b7 inicio ${hour(25)} | pide permiso \u00b7 Claude \u00b7 9 m`,
+    `? agent-office \u00b7 dev \u00b7 llms \u00b7 inicio ${hour(40)} | pregunta \u00b7 Claude \u00b7 7 m`,
+    "! Mi sesión \u00b7 agent-office | pide permiso \u00b7 Claude \u00b7 5 m",
+    "! agent-office \u00b7 orca-prueba | pide permiso \u00b7 Claude \u00b7 recién",
+  ]);
+  eq(m.rows.filter((r) => r.selected).map((r) => r.sessionId), ["w2"]);
+  eq([m.blink, m.rows.at(-1).aria], [true, "agent-office \u00b7 orca-prueba: pide permiso, Claude, recién"]);
+  // it blinks for the ones that are not on screen, and without any there is no list
+  const only = opened([one, main]);
+  eq([waitingOf(only, [], "w1").blink, waitingOf(only, [], null).blink, waitingOf(opened([main, still]))], [false, true, null]);
+});
+
+await check("waiting.future", () => {
+  // the core may date a wait a little ahead: it has just begun, and never a negative time
+  const [row] = waitingOf(opened([task("f1", { name: "guion", o: asking(NOW + 90 * MIN) })])).rows;
+  eq([row.meta, row.aria.split(", ").at(-1)], ["pide permiso \u00b7 Claude \u00b7 recién", "recién"]);
+});
+
+await check("waiting.twins", () => {
+  // the same task, tool and minute: a number, and it stays with its session whoever waits longer
+  const [one, two] = joined(task("v1", { from: 30, o: asking(NOW - MIN) }), task("v2", { from: 30, o: asking(NOW - 9 * MIN) }));
+  eq(waitingOf(opened([one, two])).rows.map((r) => [r.sessionId, r.suffix]), [["v2", "v1 \u00b7 2"], ["v1", "v1 \u00b7 1"]]);
+  // another tool already tells them apart
+  const [a, b] = joined(task("v3", { from: 30, o: asking(NOW - 2 * MIN) }), task("v4", { from: 20, tool: ANTIGRAVITY, o: asking(NOW - MIN) }));
+  eq(waitingOf(opened([a, b])).rows.map((r) => r.suffix), ["v3", "v3"]);
+});
+
+await check("waiting.privacy", () => {
+  // AC7: a secret in every field with a text that an AI, the user or the system wrote
+  const secret = (s) => ({
+    ...s, title: "SECRET-TITLE", cwd: "C:/SECRET-CWD", waitToolUseId: "SECRET-USE",
+    waitDetail: s.wait?.reason === "question"
+      ? { kind: "questions", questions: [{ question: "SECRET-QUESTION", header: "SECRET-HEADER", multiSelect: false, options: [{ label: "SECRET-LABEL", description: "SECRET-DESCRIPTION" }] }] }
+      : { kind: "tool", tool: "SECRET-TOOL", command: "SECRET-CMD", target: "C:/SECRET-PATH", truncated: false },
+    agents: s.agents.map((x) => ({ ...x, description: "SECRET-AGENT", target: "SECRET-TARGET", toolName: "SECRET-NAME" })),
+  });
+  const list = [
+    ...joined(task("x1", { from: 40, o: asking(NOW - 3 * MIN, "question") }), task("x2", { from: 40, o: { ...asking(NOW - 2 * MIN), launchedBy: { sessionId: "x1", agentId: "SECRET-LAUNCHER" } } })),
+    task("x3", { from: 30, name: null, project: null, o: working }),
+    task("x4", { from: 20, name: "C:/SECRET-DIR/carpeta", project: { ...C, name: "C:/SECRET-DIR/repo" }, o: asking(NOW - MIN) }), orca,
+    task("x5", { from: 10, tool: CODEX, o: working }),
+  ].map((x) => ({ ...x, session: secret(x.session) }));
+  const m = waitingOf(opened(list), [heldPerm("x3", 1, { agentId: "SECRET-ID", agentType: "SECRET-TYPE" })]);
+  eq([m.rows.length, m.silent], [4, "Codex no avisa si espera."]);
+  const shown = texts(m).join(" | ");
+  for (const bad of ["SECRET", "task:", "proj:", ":/", "x5"]) ok(!shown.includes(bad), `shows ${bad}: ${shown}`);
+});
+
+await check("waiting.silent", () => {
+  // AC13: by what each tool informs, whatever its id or its name says
+  const asks = task("y0", { o: asking() });
+  const at = (id, tool, o = working) => task(id, { tool, o });
+  const foot = (...list) => waitingOf(opened([asks, ...list])).silent;
+  const tool = (id, label, informs) => ({ id, label, informs });
+  const OPEN = tool("opencode", "OpenCode", ["status", "tokens"]);
+  eq(foot(at("y1", CLAUDE)), null, "only Claude");
+  eq(foot(at("y1", CODEX), at("y2", CODEX)), "Codex no avisa si espera.");
+  eq(foot(at("y1", OPEN), at("y2", CODEX)), "Codex y OpenCode no avisan si esperan.");
+  eq(foot(at("y1", OPEN), at("y2", CODEX), at("y3", tool("z", "Zeta", ["status"]))), "Codex, OpenCode y Zeta no avisan si esperan.");
+  eq(foot(at("y1", tool("codex", "Codex", ["status", "waits"]))), null, "a Codex that tells its waits");
+  eq(foot(at("y1", tool("claude", "Claude", ["status"]))), "Claude no avisa si espera.", "a Claude that does not");
+  eq(foot(at("y1", CODEX, { status: "idle" })), null, "not at work");
+  eq(foot(at("y1", CODEX, { ...working, stale: true })), null, "old");
+  eq(foot(at("y1", tool("w", "Sin estado", []))), null, "nobody knows whether it works");
+});
+
+await check("waiting.next", () => {
+  const ids = (...list) => list.map((id) => ({ id }));
+  const three = ids("a", "b", "c");
+  // AC9: around the list; from what does not wait, the oldest; alone, the same one; without waits, none
+  eq(["a", "b", "c", "x", null].map((from) => p.nextWait(three, null, from)), ["b", "c", "a", "a", "a"]);
+  eq([p.nextWait(ids("a"), "a", "a"), p.nextWait([], "a", "a")], ["a", null]);
+  // B is answered here, A (same task) is only read, C is of another task: going to A shows B, and the next is C
+  const [b, a] = joined(task("n1", { from: 40, o: asking(NOW - 9 * MIN) }), task("n2", { from: 30, o: asking(NOW - 8 * MIN) }));
+  const c = task("n3", { from: 20, project: C, o: asking(NOW - 7 * MIN) });
+  const store = opened([b, a, c]);
+  const waits = cards(store);
+  let shown = null, went = null;
+  const visited = [];
+  for (let i = 0; i < 6; i++) {
+    const id = p.nextWait(waits, went, shown?.id ?? null);
+    store.select(store.taskOf(id).id);
+    shown = p.waitOf(store.selectedTask(), waits, p.askedBy(waits.find((w) => w.id === id)), undefined, (s) => s.id !== "n2");
+    went = id;
+    visited.push(`${id}>${shown.id}`);
+  }
+  eq(visited, ["n1>n1", "n2>n1", "n3>n3", "n1>n1", "n2>n1", "n3>n3"]);
 });
 
 process.exit(failed ? 1 : 0);

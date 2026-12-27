@@ -8,15 +8,19 @@
 // Cases: n7.render, n7.privacy, n7.click, n7.right-click, n7.blink, n7.focus-kept, n7.more, n7.keys, n7.keys-blocked,
 // n7.drag, n7.layout, n7.rest, n7.ambient, n7.sheets.
 // QA (union A+B, edge cases): n7.qa-repeat, n7.qa-gone, n7.qa-counts, n7.qa-codex-privacy, n7.qa-card, n7.qa-pan,
-// n7.qa-hidden, n7.qa-notify, n7.qa-dblclick. Output: `CHECK <name> ok` or `FAIL <name>: <why>`; exit 1 if any fails.
+// n7.qa-hidden, n7.qa-notify, n7.qa-dblclick.
+// ADR 0055 («Esperan»): espera.list, espera.keys, espera.loop, espera.option, espera.held, espera.enter, espera.ways, espera.still, espera.mark, espera.same,
+// espera.layout, espera.base. The last one compares pixels with another commit, served from target/base-<commit> in the
+// next port: TEST_EDGES_BASE=571f92f (the one before «Esperan»); without that variable it is skipped (`SKIP <name>`).
+// Output: `CHECK <name> ok` or `FAIL <name>: <why>`; exit 1 if any fails.
 // `n7.sheets` writes the PNG sheets to target/qa-n7a/ (or TEST_EDGES_OUT). Port: TEST_EDGES_PORT (default 5173), GPU: TEST_EDGES_GPU=1; it
 // reuses a vite that answers there or starts one and stops it on exit. Playwright comes from ui/ or from NODE_PATH.
 import path from "node:path";
 import fs from "node:fs";
 import http from "node:http";
 import { createRequire } from "node:module";
-import { spawn } from "node:child_process";
-import { fileURLToPath } from "node:url";
+import { execFileSync, spawn } from "node:child_process";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { watchFrames } from "./frame-errors.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -86,9 +90,11 @@ async function ensureVite() {
 
 // --- helpers ---
 class Check extends Error {}
+/** The case did not run: neither ok nor a failure. */
+class Skip extends Error {}
 const expect = (cond, why) => { if (!cond) throw new Check(why); };
 
-async function open(browser, { query = "&qa-ambient=0", at = AT, finishScript = false, size = [1280, 800], reducedMotion = "no-preference", pose = "overview" } = {}) {
+async function open(browser, { from = base, query = "&qa-ambient=0", at = AT, finishScript = false, size = [1280, 800], reducedMotion = "no-preference", pose = "overview" } = {}) {
   const context = await browser.newContext({
     viewport: { width: size[0], height: size[1] }, deviceScaleFactor: 1, timezoneId: "UTC", locale: "es-AR", reducedMotion,
   });
@@ -97,7 +103,7 @@ async function open(browser, { query = "&qa-ambient=0", at = AT, finishScript = 
   page.on("pageerror", (e) => errors.push(String(e.message ?? e)));
   await page.clock.install({ time: T0 });
   await page.clock.pauseAt(T0 + 1000);
-  await page.goto(`${base}/?fixture=islas&pose=${pose}${query}`);
+  await page.goto(`${from}/?fixture=islas&pose=${pose}${query}`);
   const deadline = Date.now() + 60000;
   for (;;) {
     const ready = await page.evaluate(() => {
@@ -163,7 +169,7 @@ const cases = {
       expect(left.join() === "fx-extra-1,fx-pausa", `izquierda: ${left}`);
       expect(right.join() === "fx-extra-2,fx-extra-3,fx-extra-4", `derecha: ${right}`);
       const slots = await page.evaluate(() => ({
-        active: document.querySelectorAll(".voxel-slot:not(.voxel-slot--pause)").length,
+        active: document.querySelectorAll(".voxel-slot:not(.voxel-slot--pause, .voxel-slot--waits)").length,
         pause: document.querySelector('[data-fid="voxel-pause"]') !== null,
         nav: [...document.querySelectorAll("nav.voxel-edges")].map((n) => n.getAttribute("aria-label")),
       }));
@@ -939,6 +945,628 @@ cases["n7.qa-dblclick"] = async function (browser) {
   return out.join("; ");
 };
 
+// --- ADR 0055: «Esperan» and Ctrl+down, with `&proyecto=lista&esperan=1`: fx-espera-1 (a question held, the oldest) and
+// fx-espera-2 (a permission that only the hook knows of) in the task «llms», and fx-espera-3 (a question of Antigravity,
+// only read here) in «guion», of another repository. The app opens on fx-islas, which asks for nothing until 60 s.
+const [W1, W2, W3] = ["fx-espera-1", "fx-espera-2", "fx-espera-3"];
+const HOME = "task:00000000000000c0", LLMS = "task:00000000000000f0", GUION = "task:00000000000000f1";
+const waitPage = (browser, { query = "", size } = {}) => open(browser, { at: 1000, size, query: `&qa-ambient=0&proyecto=lista&esperan=1${query}` });
+/** What was answered or let go, in order. */
+const answered = (page) => page.evaluate(() => window.__aoSent().filter(([cmd]) => /^control_(decide|answer|release)/.test(cmd)).map(([cmd, a]) => `${cmd}:${a.sessionId}`));
+const loadsOf = (page) => page.evaluate(() => window.__aoCalls().get_snapshot);
+const waitsNow = (page) => page.evaluate(() => {
+  const list = document.querySelector("#voxel-waits"), button = document.querySelector("[data-fid='voxel-waits']"), a = document.activeElement;
+  const dialog = document.querySelector(".voxel-dialog--wait");
+  const rows = [...(list?.querySelectorAll("[data-fid^='voxel-wait:']") ?? [])];
+  return {
+    world: window.__ao.world()?.sessionId ?? null, open: !!list && !list.hidden, scroll: list?.scrollTop ?? 0,
+    rows: rows.map((b) => b.dataset.fid.slice(11)), marked: rows.filter((b) => b.getAttribute("aria-current") === "true").map((b) => b.dataset.fid.slice(11)).join(),
+    meta: rows.map((b) => b.querySelector("small").textContent.replaceAll("\u00a0", " ")), button: button && { aria: button.getAttribute("aria-label"), blink: button.dataset.blink },
+    foot: list?.querySelector(".voxel-waits__silent")?.textContent ?? null, notice: dialog?.querySelector(".voxel-dialog__notice")?.textContent ?? null,
+    text: dialog?.querySelector(".wbody pre")?.textContent ?? dialog?.querySelector("legend, .voxel-dialog__question")?.textContent ?? null,
+    focus: a === dialog && a ? "pedido" : a?.dataset?.fid ?? (a?.className || a?.tagName),
+  };
+});
+/** The text that tells whose request is on screen. */
+const ASKS_OF = { [W1]: "¿Qué versión dejo?", [W2]: "npm run release -- --dir C:/demo/llms", [W3]: "¿Sumo el segundo ejemplo?" };
+/** Changes sessions as the core does. */
+const patch = (page, changes) => page.evaluate((all) => {
+  const sessions = window.__aoSessions();
+  window.__aoDelta({
+    sessionsUpserted: Object.entries(all).map(([id, over]) => ({ ...sessions.find((s) => s.id === id), ...over, agents: [] })),
+    sessionsRemoved: [], agentsUpserted: [], agentsRemoved: [], spawned: [], handoffs: [],
+  });
+}, changes);
+const QUIET = { status: "working", wait: null, waitDetail: null };
+const asksNow = { status: "waiting", wait: { reason: "permission", since: T0 }, waitDetail: { kind: "tool", tool: "Bash", command: "SECRET-CMD", target: "C:/SECRET-PATH", truncated: false } };
+/** fx-espera-2 asks in Claude and the hook holds nothing: it is read here, and fx-espera-1, of its task, is answered here. */
+const onlyRead = async (page) => {
+  await page.evaluate(() => window.__aoHolds([]));
+  await patch(page, { [W2]: { ...asksNow, wait: { reason: "permission", since: T0 - 7 * 60_000 } } });
+};
+/** What is on screen once `ok` takes it: a notice loads before it goes. The clock of the page is still, so it is asked from here. */
+async function waitsUntil(page, ok, when) {
+  const deadline = Date.now() + 10_000;
+  for (;;) {
+    const s = await waitsNow(page);
+    if (ok(s)) return s;
+    expect(Date.now() < deadline, `${when}: ${JSON.stringify(s)}`);
+    await sleep(50);
+  }
+}
+/** The three ways to a request. */
+const WAYS = {
+  aviso: (page, id) => page.evaluate((i) => window.__aoNotify(i), id),
+  lista: async (page, id) => {
+    if (!(await waitsNow(page)).open) await page.click("[data-fid='voxel-waits']");
+    await page.click(`[data-fid='voxel-wait:${id}']`);
+  },
+  tecla: async (page, id) => {
+    await page.focus("#scene");
+    const { rows, marked } = await waitsNow(page);
+    const from = rows.indexOf(marked), to = rows.indexOf(id);
+    for (let i = 0; i < (from < 0 ? to + 1 : (to - from + rows.length) % rows.length || rows.length); i++) await page.keyboard.press("Control+ArrowDown");
+  },
+};
+
+/** The app of another commit: its files go to target/, with the dependencies and the vite of this one. */
+async function serveCommit(commit) {
+  const dir = path.join(repo, "target", `base-${commit}`), deps = fs.realpathSync(path.join(repo, "ui", "node_modules"));
+  const link = path.join(dir, "ui", "node_modules");
+  if (!fs.existsSync(path.join(dir, "ui", "src"))) {
+    fs.mkdirSync(dir, { recursive: true });
+    execFileSync("git", ["-C", repo, "archive", "-o", path.join(dir, "base.tar"), commit, "ui", "crates/office-core/tests/fixtures/opencode"]);
+    execFileSync("tar", ["-xf", "base.tar"], { cwd: dir });
+  }
+  if (!fs.existsSync(link)) fs.symlinkSync(deps, link, "junction");
+  // left there, clearing target/ could go through it and delete the dependencies. Only the link goes, whatever happens next
+  const unlink = () => { if (fs.lstatSync(link, { throwIfNoEntry: false })?.isSymbolicLink()) fs.unlinkSync(link); };
+  process.once("exit", unlink);
+  const { createServer } = await import(pathToFileURL(path.join(deps, "vite", "dist", "node", "index.js")).href);
+  const root = path.join(dir, "ui"), port = PORT + 1;
+  const server = await createServer({
+    root, configFile: path.join(root, "vite.config.ts"), cacheDir: path.join(dir, "vite-cache"), logLevel: "error", server: { port, strictPort: true, fs: { allow: [dir, deps] } },
+  });
+  const close = async () => { try { await server.close(); } finally { unlink(); } };
+  try { await server.listen(); } catch (error) { await close(); throw error; }
+  return { url: `http://localhost:${port}`, close };
+}
+
+Object.assign(cases, {
+  async "espera.list"(browser) {
+    // AC6 to AC8: a row per session of all the projects, with nothing of what they ask; a click opens that request, and the
+    // answer goes to its session. The app opens nothing by itself, neither when they come nor once they are answered
+    const { context, page, errors } = await waitPage(browser);
+    try {
+      let s = await waitsNow(page);
+      expect(s.world === HOME && !s.open && s.text === null, `al llegar las esperas: ${JSON.stringify(s)}`);
+      expect(s.button.aria === "Te esperan 3" && s.button.blink === "true", JSON.stringify(s.button));
+      await page.click("[data-fid='voxel-waits']");
+      s = await waitsNow(page);
+      expect(s.open && s.rows.join() === [W1, W2, W3].join() && s.focus === `voxel-wait:${W1}` && s.world === HOME, `abierta: ${JSON.stringify(s)}`);
+      expect(s.meta.join("|") === "pregunta · Claude · 12 m|pide permiso · Claude · 7 m|pregunta · Antigravity · 4 m", s.meta.join("|"));
+      expect(s.foot === "Codex no avisa si espera.", `pie: ${s.foot}`);
+      const bar = await page.evaluate(() => [...document.querySelectorAll(".voxel-sessions, .voxel-sessions *")].flatMap((e) => [e.textContent, e.title, e.getAttribute("aria-label")]).join("\n"));
+      for (const bad of ["SECRET", "¿Qué versión", "¿Sumo", "La corta", "npm run", "C:/", "task:", "proj:", "fx-"]) expect(!bar.includes(bad), `la barra muestra «${bad}»`);
+      // the second one of a task with two that are answered here
+      await page.click(`[data-fid='voxel-wait:${W2}']`);
+      s = await waitsNow(page);
+      expect(s.world === LLMS && s.text === ASKS_OF[W2] && s.marked === W2 && s.focus === "pedido" && s.notice === null, `el segundo: ${JSON.stringify(s)}`);
+      await page.clock.runFor(3000);
+      await page.locator(".voxel-dialog--wait button", { hasText: /^Aprobar/ }).click();
+      await page.clock.runFor(500);
+      s = await waitsNow(page);
+      expect((await answered(page)).join() === `control_decide:${W2}`, `mandó ${await answered(page)}`);
+      expect(s.world === LLMS && s.rows.join() === [W1, W3].join(), `contestado: ${JSON.stringify(s)}`);
+      await page.keyboard.press("Escape");
+      await page.click(`[data-fid='voxel-waits']`);
+      await page.clock.runFor(2000);
+      await page.locator(".voxel-dialog--wait label", { hasText: "La corta" }).click();
+      await page.locator(".voxel-dialog--wait button", { hasText: "Enviar respuesta" }).click();
+      await patch(page, { [W1]: QUIET });
+      await page.clock.runFor(500);
+      s = await waitsNow(page);
+      expect((await answered(page)).at(-1) === `control_answer:${W1}`, `mandó ${await answered(page)}`);
+      expect(s.world === LLMS && s.rows.join() === W3 && s.text === null && s.button.aria === "Te espera 1", `sin más en la tarea: ${JSON.stringify(s)}`);
+      expect(!errors.length, errors.join("; "));
+    } finally { await context.close(); }
+  },
+  async "espera.keys"(browser) {
+    // AC9: around the list; one press, one request, also held down; and not from a field, a layer nor a dialog
+    const { context, page, errors } = await waitPage(browser);
+    const eaten = (p) => p.evaluate(() => { window.__eaten = 0; addEventListener("keydown", (e) => { if (e.key === "ArrowDown" && e.defaultPrevented) window.__eaten++; }); });
+    try {
+      await eaten(page);
+      await page.focus("#scene");
+      const seen = [];
+      for (let i = 0; i < 4; i++) {
+        await page.keyboard.press("Control+ArrowDown");
+        const s = await waitsNow(page);
+        const id = Object.keys(ASKS_OF).find((x) => ASKS_OF[x] === s.text);
+        expect(s.focus === "pedido" && s.marked === id && !s.open && s.world === (id === W3 ? GUION : LLMS), `${i + 1}: ${JSON.stringify(s)}`);
+        seen.push(id);
+        await page.clock.runFor(700);
+      }
+      expect(seen.join() === [W1, W2, W3, W1].join(), `recorrió ${seen}`);
+      expect((await page.evaluate(() => window.__eaten)) === 4, "no frenó la tecla al actuar");
+      await page.keyboard.down("Control");
+      for (let i = 0; i < 6; i++) await page.keyboard.down("ArrowDown");
+      await page.keyboard.up("ArrowDown");
+      await page.keyboard.up("Control");
+      expect((await waitsNow(page)).marked === W2, `sostenida llegó a ${(await waitsNow(page)).marked}`);
+      const still = async (when) => {
+        await page.evaluate(() => { window.__eaten = 0; });
+        await page.keyboard.press("Control+ArrowDown");
+        await page.clock.runFor(100);
+        const s = await waitsNow(page);
+        expect(s.marked === W2 && (await page.evaluate(() => window.__eaten)) === 0, `${when}: actuó, ${JSON.stringify(s)}`);
+      };
+      for (const tag of ["input", "textarea", "select"]) {
+        await page.evaluate((t) => { const i = Object.assign(document.createElement(t), { id: "qa-field" }); document.body.append(i); i.focus(); }, tag);
+        await still(`en un <${tag}>`);
+        await page.evaluate(() => document.getElementById("qa-field").remove());
+      }
+      await page.evaluate(() => { const i = Object.assign(document.createElement("div"), { id: "qa-field", contentEditable: "true" }); document.body.append(i); i.focus(); });
+      await still("en un contenteditable");
+      await page.evaluate(() => document.getElementById("qa-field").remove());
+      await page.evaluate(() => { const d = Object.assign(document.createElement("dialog"), { id: "qa-dialog" }); d.setAttribute("open", ""); document.body.append(d); });
+      await still("con un dialog[open]");
+      await page.evaluate(() => document.getElementById("qa-dialog").remove());
+      await page.click("[data-fid='voxel-options']");
+      await still("con Opciones");
+      await page.click("[data-fid='layer:back']");
+      await page.keyboard.press("Control+ArrowDown");
+      expect((await waitsNow(page)).marked === W3, "cerrada la capa, no siguió");
+      // back by «Tareas» to a task that does not wait: the one gone to before no longer counts, and the oldest is next
+      await page.keyboard.press("Control+ArrowDown");
+      expect((await waitsNow(page)).marked === W1, "no volvió al primero");
+      if (await page.evaluate(() => document.querySelector("#voxel-tasks").hidden)) await page.click("[data-fid='voxel-tasks']");
+      await page.click(`[data-fid='voxel-task:${HOME}']`);
+      expect((await waitsNow(page)).world === HOME && (await waitsNow(page)).text === null, "no volvió a la tarea sin esperas");
+      await page.keyboard.press("Control+ArrowDown");
+      expect((await waitsNow(page)).marked === W1, `desde una tarea sin esperas fue a ${(await waitsNow(page)).marked}`);
+      expect(!errors.length, errors.join("; "));
+    } finally { await context.close(); }
+    // nobody waits: nothing, and the key is not taken
+    const none = await open(browser, { at: 1000, query: "&qa-ambient=0&proyecto=lista" });
+    try {
+      await eaten(none.page);
+      await none.page.focus("#scene");
+      await none.page.keyboard.press("Control+ArrowDown");
+      await none.page.clock.runFor(300);
+      const s = await waitsNow(none.page);
+      expect(s.world === HOME && s.button === null && !s.open && (await none.page.evaluate(() => window.__eaten)) === 0, `sin esperas: ${JSON.stringify(s)}`);
+    } finally { await none.context.close(); }
+  },
+  async "espera.loop"(browser) {
+    // the second one is only read here, and its task shows the first instead: the next is the third, not the two in circles
+    const { context, page, errors } = await waitPage(browser);
+    try {
+      await onlyRead(page);
+      await page.focus("#scene");
+      const seen = [];
+      for (let i = 0; i < 6; i++) {
+        await page.keyboard.press("Control+ArrowDown");
+        const s = await waitsNow(page);
+        seen.push(`${s.marked.slice(-1)}${s.notice ? "*" : ""}`);
+        await page.clock.runFor(700);
+      }
+      expect(seen.join() === "1,1*,3,1,1*,3", `recorrió ${seen}`);
+      expect(!errors.length, errors.join("; "));
+    } finally { await context.close(); }
+  },
+  async "espera.option"(browser) {
+    // the focus is in an option of a question, chosen: Ctrl+down leaves it, with one wait or with several, and the Enter after
+    // it sends nothing. The key does not change what was chosen. Also from a field to write in, which no request has today:
+    // the case adds it to the form
+    for (const multi of [false, true]) for (const way of ["mouse", "teclado", "campo de texto"]) for (const single of [false, true]) {
+      const when = `${multi ? "casilla" : "radio"}, ${way}, ${single ? "una espera" : "varias"}`;
+      const { context, page, errors } = await waitPage(browser);
+      try {
+        if (single) {
+          await page.evaluate(() => window.__aoHolds([]));
+          await patch(page, { [W3]: QUIET });
+        }
+        if (multi) await page.evaluate((id) => {
+          const { waitDetail } = window.__aoSessions().find((s) => s.id === id);
+          window.__aoAsks([{ sessionId: id, toolUseId: "ask-espera", questions: waitDetail.questions.map((q) => ({ ...q, multiSelect: true })), deadline: Date.now() + 600_000, sending: false }]);
+        }, W1);
+        await page.focus("#scene");
+        await page.keyboard.press("Control+ArrowDown");
+        await page.clock.runFor(2000);
+        if (way !== "teclado") await page.locator(".voxel-dialog--wait label", { hasText: "La corta" }).click();
+        else {
+          await page.keyboard.press("Tab");
+          await page.keyboard.press("Space");
+        }
+        const chosen = multi ? "checkbox:true,checkbox:false" : "radio:true,radio:false";
+        if (way === "campo de texto") await page.evaluate(() => {
+          const field = Object.assign(document.createElement("input"), { type: "text", id: "qa-text" });
+          document.querySelector(".voxel-dialog--wait form fieldset").append(field);
+          field.focus();
+        });
+        const options = () => page.evaluate(() => [...document.querySelectorAll(".voxel-dialog--wait input:not(#qa-text)")].map((i) => `${i.type}:${i.checked}`).join());
+        const ready = await page.evaluate(() => document.activeElement.matches(".voxel-dialog--wait input") && !document.querySelector("[data-fid^='send:']").disabled);
+        expect(ready && (await options()) === chosen, `${when}: ${await options()}, el caso no prueba nada`);
+        await page.keyboard.press("Control+ArrowRight");
+        expect((await waitsNow(page)).marked === W1 && await page.evaluate(() => document.activeElement.matches(".voxel-dialog--wait input")), `${when}: Ctrl+→ actuó`);
+        await page.keyboard.press("Control+ArrowDown");
+        const s = await waitsNow(page);
+        const sends = async (key) => {
+          await page.keyboard.press(key);
+          await page.clock.runFor(50);
+          expect((await answered(page)).length === 0, `${when}: ${key} mandó ${await answered(page)}`);
+        };
+        for (const key of ["Enter", "Space"]) await sends(key);
+        await page.clock.runFor(2000);
+        for (const key of ["Enter", "Space"]) await sends(key);
+        expect(s.focus === "pedido" && s.marked === (single ? W1 : W2), `${when}: ${JSON.stringify(s)}`);
+        if (!single) for (let i = 0; i < 2; i++) await page.keyboard.press("Control+ArrowDown");
+        expect((await options()) === chosen, `${when}: la tecla cambió lo elegido, ${await options()}`);
+        expect(!errors.length, errors.join("; "));
+      } finally { await context.close(); }
+    }
+  },
+  async "espera.held"(browser) {
+    // the arrow goes down before Ctrl, so that every Ctrl+down is a repeat: it goes to no other, but it leaves the control
+    const { context, page, errors } = await waitPage(browser);
+    try {
+      for (const [id, control] of [[W1, "input:checked"], [W2, "[data-fid^='perm-approve']"]]) {
+        await WAYS.tecla(page, id);
+        await page.clock.runFor(2000);
+        if (id === W1) await page.locator(".voxel-dialog--wait label", { hasText: "La corta" }).click();
+        await page.focus(`.voxel-dialog--wait ${control}`);
+        await page.keyboard.down("ArrowDown");
+        await page.keyboard.down("Control");
+        for (let i = 0; i < 3; i++) await page.keyboard.down("ArrowDown");
+        await page.keyboard.up("ArrowDown");
+        await page.keyboard.up("Control");
+        const s = await waitsNow(page);
+        await page.keyboard.press("Enter");
+        await page.clock.runFor(50);
+        expect((await answered(page)).length === 0, `${id}: Enter mandó ${await answered(page)}`);
+        expect(s.marked === id && s.focus === "pedido", `${id}: ${JSON.stringify(s)}`);
+      }
+      expect(!errors.length, errors.join("; "));
+    } finally { await context.close(); }
+  },
+  async "espera.enter"(browser) {
+    // Ctrl+down and then Enter or Space never answers: at once, again and again, held down, and with the guard over
+    const { context, page, errors } = await waitPage(browser);
+    const none = async (when) => {
+      await page.clock.runFor(50);
+      expect((await answered(page)).length === 0, `${when}: contestó ${await answered(page)}`);
+    };
+    const hammer = async (when) => {
+      for (const key of ["Enter", "Space"]) {
+        await page.keyboard.press(key);
+        for (let i = 0; i < 4; i++) await page.keyboard.down(key);
+        await page.keyboard.up(key);
+        await none(`${when}, ${key}`);
+      }
+    };
+    try {
+      // the question already has its answer chosen: Enter in one of its controls would send it
+      await page.focus("#scene");
+      await page.keyboard.press("Control+ArrowDown");
+      await page.clock.runFor(2000);
+      await page.locator(".voxel-dialog--wait label", { hasText: "La corta" }).click();
+      expect(await page.evaluate(() => document.querySelector(".voxel-dialog--wait [data-fid^='send:']").disabled === false), "la respuesta no quedó lista: el caso no prueba nada");
+      const lost = [];
+      for (const [when, wait] of [["enseguida", 0], ["pasado el protector", 2000]]) {
+        for (let i = 0; i < 3; i++) {
+          await page.keyboard.press("Control+ArrowDown");
+          await page.clock.runFor(wait);
+          const s = await waitsNow(page);
+          await hammer(`${when}, ${s.marked}`);
+          if (s.focus !== "pedido") lost.push(`${s.marked}: ${s.focus}`);
+        }
+      }
+      for (let i = 0; i < 12; i++) {
+        await page.keyboard.press("Control+ArrowDown");
+        await page.keyboard.press("Enter");
+        await page.keyboard.press("Space");
+      }
+      await none("ráfaga");
+      // Enter with Ctrl still down, and drawn again under the key
+      await page.keyboard.down("Control");
+      for (let i = 0; i < 6; i++) { await page.keyboard.press("ArrowDown"); await page.keyboard.press("Enter"); }
+      await page.keyboard.up("Control");
+      await none("sin soltar Ctrl");
+      expect(!lost.length, `el foco quedó en ${lost}`);
+      for (const id of [W1, W2]) {
+        await WAYS.tecla(page, id);
+        await page.clock.runFor(2000);
+        await patch(page, { [id]: { lastActivityAt: T0 + 1 } });
+        await page.evaluate(() => window.__aoHold("fx-flechas", `perm-${Math.random()}`, "npm test"));
+        await hammer(`redibujado, ${id}`);
+      }
+      // the same keys on a button do answer
+      await WAYS.tecla(page, W1);
+      await page.clock.runFor(2000);
+      await page.focus(".voxel-dialog--wait [data-fid^='send:']");
+      await page.keyboard.press("Enter");
+      await page.clock.runFor(50);
+      expect((await answered(page)).join() === `control_answer:${W1}`, `en el botón: ${await answered(page)}`);
+      expect(!errors.length, errors.join("; "));
+    } finally { await context.close(); }
+  },
+  async "espera.ways"(browser) {
+    // the notice, the list and the key are one way: the same request, focus and guard, and the line of «otro pedido». Only
+    // the notice loads first
+    for (const [way, go] of Object.entries(WAYS)) {
+      const { context, page, errors } = await waitPage(browser);
+      try {
+        const approve = page.locator(".voxel-dialog--wait button", { hasText: /^Aprobar/ });
+        const loads = await loadsOf(page);
+        await go(page, W2);
+        await waitsUntil(page, (s) => s.world === LLMS && s.text === ASKS_OF[W2] && s.marked === W2 && s.focus === "pedido", way);
+        expect((await loadsOf(page)) - loads === (way === "aviso" ? 1 : 0), `${way}: cargó ${(await loadsOf(page)) - loads} veces`);
+        await approve.click();
+        await page.clock.runFor(50);
+        expect((await answered(page)).length === 0, `${way}: un clic en viaje contestó`);
+        await page.clock.runFor(1500);
+        await approve.click();
+        await page.clock.runFor(50);
+        expect((await answered(page)).join() === `control_decide:${W2}`, `${way}: leído, mandó «${await answered(page)}»`);
+        await onlyRead(page);
+        await page.clock.runFor(16_000); // the one just answered says «Enviando…» for a while
+        // the key counts from the last one gone to
+        if (way === "tecla") { await page.focus("#scene"); await page.keyboard.press("Control+ArrowDown"); } else await go(page, W2);
+        const line = `Este es otro pedido de la misma tarea. ${way === "aviso" ? "El del aviso" : "El que buscabas"} se contesta en Claude.`;
+        await waitsUntil(page, (s) => s.notice === line && s.text === ASKS_OF[W1] && s.marked === W1, `${way}, otro pedido`);
+        expect(!errors.length, errors.join("; "));
+      } finally { await context.close(); }
+    }
+  },
+  async "espera.still"(browser) {
+    // AC12: new data never changes the task nor opens the list, and the focus and the scroll stay where they were
+    const { context, page, errors } = await waitPage(browser, { size: [900, 600] });
+    const more = (n) => page.evaluate(([list, over]) => {
+      const from = window.__aoSessions().find((s) => s.id === "fx-gemela");
+      window.__aoDelta({ sessionsUpserted: list.map((k) => ({ ...from, ...over, id: `fx-nueva-${k}`, placeId: `fx-nueva-${k}`, displayName: `Nueva ${k}`, agents: [] })), sessionsRemoved: [], agentsUpserted: [], agentsRemoved: [], spawned: [], handoffs: [] });
+    }, [n, asksNow]);
+    try {
+      await more([1, 2, 3]);
+      let s = await waitsNow(page);
+      expect(!s.open && s.world === HOME && s.button.aria === "Te esperan 6", `llegan tres más: ${JSON.stringify(s)}`);
+      await page.click("[data-fid='voxel-waits']");
+      await page.focus(`[data-fid='voxel-wait:${W3}']`);
+      await page.evaluate(() => { document.querySelector("#voxel-waits").scrollTop = 60; });
+      expect((await waitsNow(page)).scroll === 60, "la lista no se desplaza: el caso no prueba nada");
+      const same = async (when, rows) => {
+        s = await waitsNow(page);
+        expect(s.open && s.world === HOME && s.focus === `voxel-wait:${W3}` && s.scroll === 60 && s.rows.length === rows, `${when}: ${JSON.stringify(s)}`);
+      };
+      await more([4]);
+      await same("llega otra", 7);
+      const before = s.meta.join();
+      await page.clock.fastForward(60_000 - 1);
+      await page.clock.runFor(1000);
+      expect((await waitsNow(page)).meta.join() !== before, "el minuto no cambió nada: el caso no prueba nada");
+      s = await waitsNow(page);
+      await same("pasa un minuto", s.rows.length);
+      await page.evaluate(() => window.__aoHolds([]));
+      await same("se resuelve otra", s.rows.length - 1);
+      // the wheel left the one with the focus out of sight: the list does not go back to it
+      await page.focus(`[data-fid='voxel-wait:${W1}']`);
+      const far = await page.evaluate(() => {
+        const list = document.querySelector("#voxel-waits");
+        list.scrollTop = 9999;
+        return [list.scrollTop, document.activeElement.getBoundingClientRect().bottom < list.getBoundingClientRect().top];
+      });
+      expect(far[1], "la fila con foco sigue a la vista: el caso no prueba nada");
+      await patch(page, { [W3]: { wait: { reason: "question", since: T0 - 3 * 60_000 } } });
+      s = await waitsNow(page);
+      expect(s.scroll === far[0] && s.focus === `voxel-wait:${W1}`, `con el foco fuera de la vista: ${JSON.stringify(s)}, estaba en ${far[0]}`);
+      await page.focus(`[data-fid='voxel-wait:${W3}']`);
+      // the row with the focus goes away: to the bar
+      await patch(page, { [W3]: QUIET });
+      s = await waitsNow(page);
+      expect(s.open && s.focus === "voxel-waits" && s.world === HOME, `se fue la del foco: ${JSON.stringify(s)}`);
+      await page.keyboard.press("Escape");
+      expect(!(await waitsNow(page)).open, "Escape no la cerró");
+      await more([5]);
+      s = await waitsNow(page);
+      expect(!s.open && s.focus === "voxel-waits" && s.world === HOME, `cerrada, llega otra: ${JSON.stringify(s)}`);
+      // all of them are solved with the list open and the focus in it; the next wait does not open it again
+      await page.keyboard.press("Enter");
+      s = await waitsNow(page);
+      expect(s.open && s.focus.startsWith("voxel-wait:"), `abierta: ${JSON.stringify(s)}`);
+      await patch(page, Object.fromEntries(s.rows.map((id) => [id, QUIET])));
+      s = await waitsNow(page);
+      expect(s.button === null && !s.open && /^voxel-(tasks|task:|pause)/.test(s.focus), `sin esperas: ${JSON.stringify(s)}`);
+      await more([6]);
+      s = await waitsNow(page);
+      expect(s.button.aria === "Te espera 1" && !s.open && s.world === HOME, `otra después: ${JSON.stringify(s)}`);
+      expect(!errors.length, errors.join("; "));
+    } finally { await context.close(); }
+  },
+  async "espera.mark"(browser) {
+    // the row marked is the one of the dialog at once, also when the data change which one it shows; and with a single
+    // session, which had no bar, the button is there
+    const { context, page, errors } = await waitPage(browser);
+    try {
+      await page.click("[data-fid='voxel-waits']");
+      await page.click(`[data-fid='voxel-wait:${W1}']`);
+      await patch(page, { [W1]: QUIET });
+      let s = await waitsNow(page);
+      expect(s.text === ASKS_OF[W2] && s.marked === W2 && s.button.blink === "true", `resuelto el primero: ${JSON.stringify(s)}`);
+      await patch(page, { [W3]: QUIET });
+      s = await waitsNow(page);
+      expect(s.rows.join() === W2 && s.button.blink === "false", `queda el que se ve: ${JSON.stringify(s)}`);
+      // it is solved outside with the focus in its dialog: to the scene. With the focus somewhere else, it stays there
+      const held = "npm run release -- --dir C:/demo/llms";
+      const solved = async (from) => {
+        await page.focus(from);
+        await page.evaluate(() => window.__aoHolds([]));
+        const { text, focus } = await waitsNow(page);
+        expect(text === null, "sigue el diálogo");
+        await page.evaluate(([id, command]) => window.__aoHold(id, "perm-espera", command), [W2, held]);
+        return [focus, await page.evaluate(() => document.activeElement.id)];
+      };
+      expect((await solved(".voxel-dialog--wait"))[1] === "scene", "el foco del pedido resuelto no fue a la escena");
+      expect((await solved("[data-fid='voxel-options']"))[0] === "voxel-options", "el foco que no estaba en el pedido se movió");
+      await page.evaluate((only) => window.__aoDelta({ sessionsUpserted: [], sessionsRemoved: window.__aoSessions().map((x) => x.id).filter((id) => id !== only), agentsUpserted: [], agentsRemoved: [], spawned: [], handoffs: [] }), W2);
+      const bar = () => page.evaluate(() => [...document.querySelectorAll(".voxel-toolbar button")].map((b) => b.dataset.fid).join());
+      expect((await bar()) === "voxel-waits", `una sola sesión: ${await bar()}`);
+      await page.focus("[data-fid='voxel-waits']");
+      await page.evaluate(() => window.__aoHolds([]));
+      s = await waitsNow(page);
+      expect((await bar()) === "" && s.focus === "voxel-consumo", `resuelta la única: ${await bar()}, foco ${s.focus}`);
+      expect(!errors.length, errors.join("; "));
+    } finally { await context.close(); }
+  },
+  async "espera.same"(browser) {
+    // an answer sent stops counting after a while, and nothing tells the page. A redraw of the bar alone (the quota, the
+    // resources, the minute) says the same as the dialog, and the key goes on from what is seen
+    const { context, page, errors } = await waitPage(browser, { query: "&limites=ok" });
+    try {
+      // by its task and not by the key, which would go on from the last one it went to
+      if (await page.evaluate(() => document.querySelector("#voxel-tasks").hidden)) await page.click("[data-fid='voxel-tasks']");
+      await page.click(`[data-fid='voxel-task:${LLMS}']`);
+      // the script redraws all of it at 20.3 s and 30.1 s: sent at 15 s, the answer stops counting between the two
+      const since = async () => (await page.evaluate(() => Date.now())) - T0 - 1000;
+      const go = async (to) => { expect((await since()) < to, `ya pasaron ${await since()} ms`); await page.clock.runFor(to - (await since())); };
+      await go(15_000);
+      await page.locator(".voxel-dialog--wait label", { hasText: "La corta" }).click();
+      await page.locator(".voxel-dialog--wait button", { hasText: "Enviar respuesta" }).click();
+      await go(27_000);
+      expect((await answered(page)).join() === `control_answer:${W1}` && (await waitsNow(page)).text === ASKS_OF[W1], "el diálogo ya no está en el contestado: el caso no prueba nada");
+      const quota = () => page.evaluate(() => {
+        const now = Date.now();
+        window.__aoQuota({
+          revision: now, snapshot: { status: "estimated", start: now, resetsAt: now + 3_600_000, usage: { input: 1, cacheWrite: 0, cacheRead: 0, output: 0 }, countedTenths: 10, estimatedPercent: 1, calibrationSamples: 1 },
+          rankings: { sessions: [], agents: [], moreSessions: 0, moreAgents: 0 }, threshold: 90, costs: null,
+        });
+      });
+      const agree = async (when) => {
+        const s = await waitsNow(page);
+        expect(ASKS_OF[s.marked] === s.text, `${when}: la lista marca ${s.marked} y el diálogo dice «${s.text}»`);
+        return s;
+      };
+      await quota();
+      const last = await agree("al redibujar la barra");
+      await page.focus("#scene");
+      await page.keyboard.press("Control+ArrowDown");
+      const next = await agree("la tecla");
+      expect(last.marked === W1 && next.marked === W2, `desde ${last.marked} fue a ${next.marked}`);
+      expect(!errors.length, errors.join("; "));
+    } finally { await context.close(); }
+    // «Ver detalle» draws the dialog again, by then with another request
+    const detail = await waitPage(browser);
+    try {
+      const { page } = detail;
+      await WAYS.tecla(page, W2);
+      await patch(page, { [W2]: { ...asksNow, wait: { reason: "permission", since: T0 - 7 * 60_000 } } });
+      const go = async (to) => page.clock.runFor(to - (await page.evaluate(() => Date.now())) + T0 + 1000);
+      await go(15_000);
+      await page.locator(".voxel-dialog--wait button", { hasText: /^Aprobar/ }).click();
+      await go(27_000);
+      expect((await waitsNow(page)).marked === W2, "el diálogo ya no está en el contestado: el caso no prueba nada");
+      await page.click(".voxel-dialog--wait [data-fid^='detail:']");
+      const s = await waitsNow(page);
+      expect(s.text === ASKS_OF[W1] && s.marked === W1, `«Ver detalle»: ${JSON.stringify(s)}`);
+      expect(!detail.errors.length, detail.errors.join("; "));
+    } finally { await detail.context.close(); }
+  },
+  async "espera.layout"(browser) {
+    // AC10: the three buttons fit, «Esperan» is read whole, and the open list is over nothing, beside a dialog
+    const notes = [];
+    for (const size of [[900, 600], [1280, 800], [1670, 940]]) {
+      for (const query of ["", "&sessions=8&limites=ok"]) {
+        const { context, page, errors } = await waitPage(browser, { size, query });
+        try {
+          await page.click("[data-fid='voxel-waits']");
+          await page.click(`[data-fid='voxel-wait:${W2}']`);
+          for (const history of [false, true]) {
+            if (history) await page.click("#voxel-history-toggle");
+            await page.clock.runFor(3000);
+            const where = `${size.join("x")}${query && " llena"}${history ? " con Historial" : ""}`;
+            const o = await page.evaluate(() => {
+              const bar = document.querySelector(".voxel-toolbar"), word = document.querySelector(".voxel-slot--waits .voxel-slot__title");
+              const range = document.createRange();
+              range.selectNodeContents(word);
+              const rects = (sel) => [...document.querySelectorAll(sel)].filter((e) => e.getClientRects().length > 0).map((e) => {
+                const r = e.getBoundingClientRect();
+                return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, id: e.dataset.fid ?? e.id ?? e.className };
+              });
+              const one = (sel) => rects(sel)[0];
+              return {
+                buttons: bar.children.length, over: bar.scrollWidth - bar.clientWidth, word: [range.getBoundingClientRect().width, word.clientWidth],
+                mine: [one("#voxel-waits"), one(".voxel-toolbar")], dialog: one(".voxel-dialog--wait"),
+                rest: rects(".voxel-dialog--wait, button.voxel-edge, .voxel-corner, .voxel-tools, .voxel-history"), size: [innerWidth, innerHeight],
+              };
+            });
+            expect(o.buttons === 3 && o.over <= 0, `${where}: ${o.buttons} botones, la barra se pasa ${o.over} px`);
+            expect(o.word[0] <= o.word[1], `${where}: «Esperan» mide ${o.word[0]} y tiene ${o.word[1]}`);
+            expect(o.dialog && o.mine[0], `${where}: falta el diálogo o la lista`);
+            for (const m of o.mine) {
+              expect(m.left >= 0 && m.top >= 0 && m.right <= o.size[0] && m.bottom <= o.size[1], `${where}: ${m.id} sale de la ventana`);
+              const hit = o.rest.filter((r) => overlaps(m, r)).map((r) => r.id);
+              expect(!hit.length, `${where}: ${m.id} pisa ${hit}`);
+            }
+            notes.push(`${where}: ${o.rest.length} partes`);
+          }
+          expect(!errors.length, errors.join("; "));
+        } finally { await context.close(); }
+      }
+    }
+    return `0 superposiciones; ${notes.join(", ")}`;
+  },
+  async "espera.base"(browser) {
+    // AC11: without waits, the arrows, the bar, the lists and the corner are the ones of before, pixel by pixel
+    if (!process.env.TEST_EDGES_BASE) throw new Skip("no se comparó, falta TEST_EDGES_BASE");
+    const old = await serveCommit(process.env.TEST_EDGES_BASE);
+    const PARTS = [".voxel-corner", ".voxel-tools", ".voxel-toolbar", "#voxel-tasks", "#voxel-paused", ".voxel-edges--left", ".voxel-edges--right"];
+    let count = 0;
+    try {
+      for (const size of [[900, 600], [1280, 800], [1670, 940]]) for (const query of ["&qa-ambient=0&proyecto=lista", "&qa-ambient=0"]) {
+        const pages = [];
+        try {
+          for (const from of [old.url, base]) pages.push(await open(browser, { at: 1000, size, query, from }));
+          for (const step of [null, "voxel-pause", "voxel-tasks", "voxel-history-toggle"]) {
+            const shots = [];
+            for (const { page } of pages) {
+              if (step) await page.evaluate((f) => document.querySelector(`[data-fid='${f}']`)?.click(), step);
+              await page.clock.runFor(1000);
+              shots.push(await page.evaluate((all) => all.map((sel) => {
+                const e = document.querySelector(sel);
+                if (!e || e.getClientRects().length === 0) return null;
+                const r = e.getBoundingClientRect();
+                return { x: r.left, y: r.top, width: r.width, height: r.height };
+              }), PARTS));
+            }
+            const where = `${size.join("x")} ${query} ${step ?? "al abrir"}`;
+            expect(JSON.stringify(shots[0]) === JSON.stringify(shots[1]), `${where}: ${JSON.stringify(shots)}`);
+            // the scene behind is not of this comparison
+            for (const { page } of pages) await page.addStyleTag({ content: "#scene, #overlay { visibility: hidden !important; }" });
+            for (const [i, clip] of shots[0].entries()) {
+              if (!clip || !clip.width || !clip.height) continue;
+              const [a, b] = [await pages[0].page.screenshot({ clip, animations: "disabled" }), await pages[1].page.screenshot({ clip, animations: "disabled" })];
+              const differ = a.equals(b) ? 0 : await pages[1].page.evaluate(async (both) => {
+                const [x, y] = await Promise.all(both.map(async (data) => {
+                  const img = await createImageBitmap(await (await fetch(`data:image/png;base64,${data}`)).blob());
+                  const c = new OffscreenCanvas(img.width, img.height).getContext("2d");
+                  c.drawImage(img, 0, 0);
+                  return c.getImageData(0, 0, img.width, img.height).data;
+                }));
+                let n = 0;
+                for (let k = 0; k < x.length; k += 4) if (x[k] !== y[k] || x[k + 1] !== y[k + 1] || x[k + 2] !== y[k + 2]) n++;
+                return n;
+              }, [a.toString("base64"), b.toString("base64")]);
+              expect(differ === 0, `${where}: ${PARTS[i]} cambió ${differ} px`);
+              count++;
+            }
+          }
+        } finally { for (const { context } of pages) await context.close(); }
+      }
+    } finally { await old.close(); }
+    expect(count > 0, "no comparó ningún recorte");
+    return `${count} recortes iguales`;
+  },
+});
+
 let failed = 0;
 try {
   await ensureVite();
@@ -954,6 +1582,7 @@ try {
         expect(!frames.length, frames.join("; "));
         console.log(`CHECK ${name} ok${note ? ` (${note})` : ""}`);
       } catch (error) {
+        if (error instanceof Skip) { console.log(`SKIP ${name}: ${error.message}`); break; }
         if (attempt < 3 && /Target crashed|ERR_ABORTED/.test(String(error?.message ?? error))) { await browser.close().catch(() => {}); continue; }
         failed++;
         console.log(`FAIL ${name}: ${error instanceof Check ? error.message : error?.stack ?? error}`);

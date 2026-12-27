@@ -50,6 +50,7 @@ import { el } from "./ui-kit";
 import { usagePanel } from "./usage-panel";
 import { cornerModel, hhmm, type ChatLine, type CornerModel, type WorldModel } from "./view-models";
 import { isHidden, setMinimized as setWaitsMinimized, syncWaitClock } from "./waits";
+import { nextWait, waitList } from "./waiting-list";
 import type { HudHandlers, RelayEvent } from "./world-api";
 
 /** The element with this id, or a new one at the end of `<body>` (the page markup belongs to the scene lane). */
@@ -125,7 +126,10 @@ const panel = new Panel(
       if (r !== "focused") panel.showBanner(id, r);
     },
     onOptions: () => openLayer("opciones"),
-    onInvalidate: () => syncDialog(true),
+    onInvalidate: () => {
+      syncDialog(true);
+      renderHud();
+    },
   },
   control,
 );
@@ -197,6 +201,7 @@ function syncPreload(): void {
 let hudSig = "";
 const hudHandlers: HudHandlers = {
   onSelect: (id) => selectTask(id),
+  onWait: (id) => goToWait(id),
   onDismiss: (id) => void dismiss(id),
   onConsumo: () => openLayer("consumo"),
   onOptions: () => openLayer("opciones"),
@@ -215,8 +220,12 @@ function renderHud(): void {
   lastEdges = edgeModel(projectInputs(projects, waits), here);
   edges.render(lastEdges, (id) => selectProject(id));
   const tasks = taskList(projects.find((p) => p.id === here), store.selectedTaskId, waits, now);
-  const active = lastEdges.visible || tasks ? [] : all.active;
-  const bar = { visible: active.length > 1 || all.paused.length > 0 || tasks !== null, active, paused: all.paused, ...(tasks && { tasks }) };
+  // the row marked is the one of the dialog, as `syncDialog` left it: who changes the data calls that one first
+  const waiting = waitList(projects, waits, shownWait?.sessionId ?? null, now);
+  const active = lastEdges.visible || tasks || (waiting && all.active.length < 2) ? [] : all.active;
+  const bar = {
+    visible: active.length > 1 || all.paused.length > 0 || tasks !== null || waiting !== null, active, paused: all.paused, ...(tasks && { tasks }), ...(waiting && { waiting }),
+  };
   syncPreload();
   lastCorner = corner;
   const sig = JSON.stringify([corner, bar]);
@@ -279,13 +288,15 @@ let dialogSig = "";
 let shownWait: Asked | null = null;
 /** The same, with every name it had: held, and then only to be read, it is one request. */
 let toldWait: Asked | null = null;
-/** The request of the notice that was clicked, and the one that came on screen for it. */
-let clicked: { asked: Asked; shown: Asked | null } | null = null;
-/** ADR 0046: what the request on screen says when it is there instead of the one of the notice, which is not answered here. */
+/** The request gone to (`meant`: how to call it), and the one that came on screen for it. */
+let clicked: { asked: Asked; shown: Asked | null; meant: string } | null = null;
+/** The session gone to last, while what came on screen for it, of the session `shown`, is still there (`nextWait`). */
+let went: { id: string; shown: string } | null = null;
+/** ADR 0046: what the request on screen says when it is there instead of the one gone to, which is not answered here. */
 function clickedNotice(): string | undefined {
   const from = clicked && panel.cards().find((c) => sameAsked(panel.asked(c), clicked!.asked));
   if (clicked && from && shownWait && !sameAsked(shownWait, clicked.asked) && sameAsked(shownWait, (clicked.shown ??= shownWait)))
-    return `Este es otro pedido de la misma tarea. El del aviso se contesta en ${toolLabel(from)}.`;
+    return `Este es otro pedido de la misma tarea. ${clicked.meant} se contesta en ${toolLabel(from)}.`;
   clicked = null; // solved, on screen, or the one that was there for it is gone
   return undefined;
 }
@@ -297,6 +308,7 @@ function syncDialog(force = false): void {
   const task = store.selectedTask();
   const waiting = waitOf(task, panel.cards(), shownWait, (s) => panel.asked(s), (s) => panel.answers(s));
   shownWait = waiting ? panel.asked(waiting) : null;
+  if (went && went.shown !== waiting?.id) went = null;
   const notice = clickedNotice();
   const said = task && waiting ? taskDialog(task, waiting, control, Date.now()) : null;
   const dialog = said && notice ? { ...said, notice } : said;
@@ -309,8 +321,10 @@ function syncDialog(force = false): void {
   const news = !toldWait || !shownWait || !sameAsked(shownWait, toldWait);
   toldWait = dialog && shownWait && (news || !toldWait ? shownWait : alsoNamed(shownWait, toldWait));
   syncButtons();
+  const left = !dialog && document.activeElement?.closest(".voxel-dialog--wait");
   // a tool that does not answer from the app gets the question, without buttons
   chat.setWait(dialog, dialog && waiting && informs(waiting, "answers") ? (host) => panel.renderChoices(host, dialog.sessionId) : () => {}, request, news);
+  if (left) canvas.focus({ preventScroll: true }); // it was solved with the focus in it: not to <body>
   sizes.disconnect();
   for (const e of document.querySelectorAll(".voxel-dialog--wait, .voxel-dialog--wait > .voxel-dialog__body, .voxel-dialog--wait .wfoot, .voxel-dialog--wait .wfoot > button")) sizes.observe(e);
   syncButtons();
@@ -353,9 +367,9 @@ function refreshAll(): void {
   }
   syncWorld();
   syncCard();
-  renderHud();
   refreshWaits();
   syncDialog();
+  renderHud();
   updateEmpty();
   updateAmbient();
 }
@@ -509,6 +523,27 @@ function selectProject(id: string): void {
   if (task) selectTask(task);
 }
 
+/**
+ * The one way to a request, for a notice, a row of «Esperan» and Ctrl+↓: its task, with it ahead of an older one
+ * (`waitOf`), the guard over its buttons and the focus on the dialog, to read it. `meant` is how the request is called
+ * when another one of its task is shown.
+ */
+function goToWait(id: string, meant = "El que buscabas"): void {
+  const task = store.taskOf(id);
+  if (!task) return;
+  closeLayer();
+  const waiting = panel.cards().find((c) => c.id === id);
+  if (waiting) {
+    shownWait = panel.asked(waiting);
+    clicked = { asked: shownWait, shown: null, meant };
+  }
+  selectTask(task.id);
+  syncDialog();
+  went = waiting && shownWait ? { id, shown: shownWait.sessionId } : null;
+  renderHud();
+  panel.focusChoices();
+}
+
 // ---- the layers: Consumo and Opciones open over the world, with «Volver» and Escape ----
 
 type LayerKey = "consumo" | "opciones";
@@ -583,13 +618,26 @@ document.addEventListener("keydown", (e) => {
     card.close(); // N2: no layer and no dialog: Escape closes the island card
   }
 });
-// N7: Ctrl+left / Ctrl+right travels to the nearest session of that side (arrows turn, Shift+arrows pan)
+// N7: Ctrl+left / Ctrl+right travels to the nearest session of that side (arrows turn, Shift+arrows pan). ADR 0055:
+// Ctrl+down goes to the next request that waits
 document.addEventListener("keydown", (e) => {
   if (e.defaultPrevented || e.isComposing || !e.ctrlKey || e.shiftKey || e.altKey || e.metaKey) return;
-  if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+  if (e.key !== "ArrowLeft" && e.key !== "ArrowRight" && e.key !== "ArrowDown") return;
   if (layerKey !== null || document.querySelector("dialog[open]")) return;
   const target = e.target instanceof HTMLElement ? e.target : null;
-  if (target?.closest("input, textarea, select, [contenteditable]")) return;
+  // Ctrl+down leaves any field of a request: staying in it, the Enter that follows would send that answer (ADR 0055)
+  const leaves = e.key === "ArrowDown" && target?.closest(".voxel-dialog--wait");
+  if (!leaves && target?.closest("input, textarea, select, [contenteditable]")) return;
+  if (e.key === "ArrowDown") {
+    const next = nextWait(panel.cards(), went?.id ?? null, shownWait?.sessionId ?? null);
+    if (!next) return;
+    e.preventDefault();
+    // held down, it would run through all of them and stop anywhere; and with the arrow down before Ctrl every one is a
+    // repeat: it goes nowhere, but it leaves the control all the same
+    if (!e.repeat) goToWait(next);
+    else if (leaves) panel.focusChoices();
+    return;
+  }
   const id = adjacent(lastEdges, e.key === "ArrowLeft" ? "left" : "right");
   if (!id) return;
   e.preventDefault();
@@ -649,21 +697,10 @@ function takeSnapshot(snap: Snapshot): void {
   void loadHistory(true);
 }
 
-/** A notification was clicked: reload, then show that session's dialog in its task, ahead of an older one (`waitOf`). */
+/** A notification was clicked: reload, then show that session's dialog in its task. */
 async function handleNotifyClick(id: string | null): Promise<void> {
   await loader.load().catch(() => {});
-  const task = typeof id === "string" ? store.taskOf(id) : undefined;
-  if (task) {
-    closeLayer();
-    const waiting = panel.cards().find((c) => c.id === id);
-    if (waiting) {
-      shownWait = panel.asked(waiting);
-      clicked = { asked: shownWait, shown: null };
-    }
-    selectTask(task.id);
-    syncDialog();
-    panel.focusChoices();
-  }
+  if (typeof id === "string") goToWait(id, "El del aviso");
 }
 
 let minimized = false;
