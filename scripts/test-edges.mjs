@@ -1160,13 +1160,14 @@ Object.assign(cases, {
       await page.locator(".voxel-dialog--wait label", { hasText: "La corta" }).click();
       expect(await page.evaluate(() => document.querySelector(".voxel-dialog--wait [data-fid^='send:']").disabled === false), "la respuesta no quedó lista: el caso no prueba nada");
       await page.focus("#scene");
+      const lost = [];
       for (const [when, wait] of [["enseguida", 0], ["pasado el protector", 2000]]) {
         for (let i = 0; i < 3; i++) {
           await page.keyboard.press("Control+ArrowDown");
           await page.clock.runFor(wait);
           const s = await waitsNow(page);
           await hammer(`${when}, ${s.marked}`);
-          expect(s.focus === "pedido", `${when}, ${s.marked}: el foco quedó en ${s.focus}`);
+          if (s.focus !== "pedido") lost.push(`${s.marked}: ${s.focus}`);
         }
       }
       for (let i = 0; i < 12; i++) {
@@ -1180,6 +1181,7 @@ Object.assign(cases, {
       for (let i = 0; i < 6; i++) { await page.keyboard.press("ArrowDown"); await page.keyboard.press("Enter"); }
       await page.keyboard.up("Control");
       await none("sin soltar Ctrl");
+      expect(!lost.length, `el foco quedó en ${lost}`);
       for (const id of [W1, W2]) {
         await WAYS.tecla(page, id);
         await page.clock.runFor(2000);
@@ -1254,6 +1256,18 @@ Object.assign(cases, {
       await same("pasa un minuto", s.rows.length);
       await page.evaluate(() => window.__aoHolds([]));
       await same("se resuelve otra", s.rows.length - 1);
+      // the wheel left the one with the focus out of sight: the list does not go back to it
+      await page.focus(`[data-fid='voxel-wait:${W1}']`);
+      const far = await page.evaluate(() => {
+        const list = document.querySelector("#voxel-waits");
+        list.scrollTop = 9999;
+        return [list.scrollTop, document.activeElement.getBoundingClientRect().bottom < list.getBoundingClientRect().top];
+      });
+      expect(far[1], "la fila con foco sigue a la vista: el caso no prueba nada");
+      await patch(page, { [W3]: { wait: { reason: "question", since: T0 - 3 * 60_000 } } });
+      s = await waitsNow(page);
+      expect(s.scroll === far[0] && s.focus === `voxel-wait:${W1}`, `con el foco fuera de la vista: ${JSON.stringify(s)}, estaba en ${far[0]}`);
+      await page.focus(`[data-fid='voxel-wait:${W3}']`);
       // the row with the focus goes away: to the bar
       await patch(page, { [W3]: QUIET });
       s = await waitsNow(page);
