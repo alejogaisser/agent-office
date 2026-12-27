@@ -47,6 +47,7 @@ const entry = join(dir, "entry.ts");
 writeFileSync(entry, [
   `export * from ${src("task-place.ts")};`,
   `export { Store } from ${src("store.ts")};`,
+  `export * from ${src("snapshot-loader.ts")};`,
   `export { edgeModel, taskInputs } from ${src("session-edges.ts")};`,
   `export { taskNames } from ${src("session-name.ts")};`,
   `export { cornerModel, hhmm, islandCard, waitDialog, when, worldModel } from ${src("view-models.ts")};`,
@@ -1115,6 +1116,57 @@ await check("place.focus", () => {
   draw(perm, { news: false });
   eq(status.textContent, "", "the same one, that is only to be read now");
   chat.setWait(null, () => {}, null, true);
+});
+
+// ---- the first load, that may fail ----
+await check("place.load", async () => {
+  const real = [globalThis.setTimeout, globalThis.clearTimeout, console.warn];
+  let timers = [], ids = 0;
+  globalThis.setTimeout = (fn, ms) => { timers.push([++ids, fn, ms]); return ids; };
+  globalThis.clearTimeout = (id) => { timers = timers.filter(([x]) => x !== id); };
+  console.warn = () => {};
+  const settle = async () => { for (let i = 0; i < 20; i++) await 0; };
+  try {
+    let asked = [], shown = true;
+    const took = [], fails = [];
+    const loader = new p.SnapshotLoader(() => new Promise((ok, no) => asked.push({ ok, no })), (s) => took.push(s), () => fails.push([loader.loaded, loader.failed]), () => shown);
+    const answer = async (how, v) => { asked.shift()[how](v); await settle(); };
+    const waits = [];
+    void loader.load();
+    for (let i = 0; i < 7; i++) {
+      eq([asked.length, timers.length], [1, 0], "one load at a time, and nothing waiting meanwhile");
+      await answer("no", "timed out waiting on channel");
+      eq([asked.length, timers.length], [0, 1]);
+      waits.push(timers[0][2]);
+      timers.shift()[1]();
+    }
+    eq(waits, [2000, 4000, 8000, 16_000, 30_000, 30_000, 30_000]);
+    eq([took.length, fails.length, fails[6]], [0, 7, [false, true]]);
+    // it comes: nothing is left to try
+    await answer("ok", "una");
+    eq([took, loader.loaded, loader.failed, timers.length, asked.length], [["una"], true, false, 0, 0]);
+    // two who ask at once share it; after coming back to the window, one more goes after the one on its way, whoever asks
+    const done = [];
+    for (const [i, fresh] of [false, false, true, true, false].entries()) loader.load(fresh).then(() => done.push(i));
+    eq(asked.length, 1);
+    await answer("ok", "dos");
+    eq([done.sort(), asked.length], [[0, 1], 1], "the ones who asked for a new one wait for it");
+    await answer("ok", "tres");
+    eq([done.sort(), took, asked.length], [[0, 1, 2, 3, 4], ["una", "dos", "tres"], 0]);
+    // the retry that waits gives way to a load that comes first
+    void loader.load();
+    await answer("no");
+    eq([timers.length, timers[0][2], loader.loaded], [1, 2000, true], "it starts again from the shortest wait");
+    void loader.load(true);
+    eq([timers.length, asked.length], [0, 1]);
+    // hidden: the retry does nothing, coming back loads
+    await answer("no");
+    shown = false;
+    timers.shift()[1]();
+    eq(asked.length, 0);
+  } finally {
+    [globalThis.setTimeout, globalThis.clearTimeout, console.warn] = real;
+  }
 });
 
 // ---- the lines of the story that wait while a request is on screen ----

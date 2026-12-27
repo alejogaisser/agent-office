@@ -576,6 +576,51 @@ const cases = {
       expect(!errors.length, errors.join("; "));
     } finally { await context.close(); }
   },
+  // I4: the first load fails: the page says it, tries again by itself, spaced, and the notice leaves when it comes
+  async "load.retry"(browser) {
+    const notes = [];
+    for (const [vacia, size] of [[0, [1280, 800]], [1, [900, 600]]]) {
+      const context = await browser.newContext({ viewport: { width: size[0], height: size[1] }, deviceScaleFactor: 1, timezoneId: "UTC", locale: "es-AR" });
+      try {
+        const page = await context.newPage();
+        const errors = [];
+        page.on("pageerror", (e) => errors.push(String(e.message ?? e)));
+        await page.clock.install({ time: T0 });
+        await page.clock.pauseAt(T0 + 1000);
+        await page.goto(`${base}/?fixture=islas&pose=overview&qa-ambient=0&carga=3&vacia=${vacia}`);
+        for (let i = 0; i < 600 && !(await page.evaluate(() => window.__aoLoads?.().asked === 1 && window.__aoScene?.stats().meshReady).catch(() => false)); i++) await sleep(100);
+        const seen = () => page.evaluate(() => {
+          const e = document.getElementById("empty"), r = e.getBoundingClientRect();
+          return { text: e.textContent, shown: !e.hidden && r.width > 0 && e.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)), role: e.getAttribute("role"),
+            loads: window.__aoLoads(), world: window.__ao.world() !== null };
+        });
+        const FAILED = "No pude cargar las sesiones. Sigo intentando.";
+        await page.clock.runFor(100);
+        let s = await seen();
+        expect(s.shown && s.text === FAILED && s.role === "status" && s.loads.asked === 1, `tras fallar: ${JSON.stringify(s)}`);
+        const body = await page.evaluate(() => document.body.innerText);
+        for (const bad of ["timed out", "No hay sesiones"]) expect(!body.includes(bad), `se lee «${bad}»`);
+        fs.mkdirSync(OUT, { recursive: true });
+        await page.clock.runFor(1000);
+        await page.screenshot({ path: path.join(OUT, `carga-fallida-${size.join("x")}.png`), animations: "disabled" });
+        // 2 s and 4 s later it fails again, and the notice stays; 8 s later it comes
+        await page.clock.runFor(6000);
+        s = await seen();
+        expect(s.shown && s.text === FAILED && s.loads.asked === 3, `reintentando: ${JSON.stringify(s)}`);
+        await page.clock.runFor(9000);
+        s = await seen();
+        const gaps = s.loads.at.slice(1).map((t, i) => t - s.loads.at[i]);
+        expect(s.loads.asked === 4 && gaps.every((g, i) => Math.abs(g - [2000, 4000, 8000][i]) <= 50), `esperas ${gaps}`);
+        if (vacia) expect(s.shown && s.text.startsWith("No hay sesiones abiertas."), `sin sesiones: ${JSON.stringify(s)}`);
+        else expect(!s.shown && s.text === "" && s.world, `cargó: ${JSON.stringify(s)}`);
+        await page.clock.runFor(60000);
+        expect((await seen()).loads.asked === 4, "siguió pidiendo después de cargar");
+        expect(!errors.length, errors.join("; "));
+        notes.push(`${size.join("x")}: ${gaps.join(", ")} ms`);
+      } finally { await context.close(); }
+    }
+    return `${notes.join("; ")}; PNG en ${path.relative(repo, OUT)}`;
+  },
   async "n2.session-switch"(browser) {
     const { context, page } = await open(browser, { query: "&qa-ambient=0" });
     try {

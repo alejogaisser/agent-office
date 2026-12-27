@@ -39,12 +39,13 @@ import { Panel } from "./panel";
 import { journey, projectInputs, projectKey, taskList, type Shown } from "./project-view";
 import { adjacent, edgeModel, neighbors, type EdgeModel } from "./session-edges"; // N7
 import { sessionNames } from "./session-name"; // codex: use display names in the session rankings.
+import { SnapshotLoader } from "./snapshot-loader";
 import { Store } from "./store";
 import { StoryFeed } from "./story-feed";
 import {
   alsoNamed, arrivals, cornerTrail, isNews, isShared, messageRelays, RelayWatch, sameAsked, speakerIsland, speakerRef, taskBar, taskCard, taskDialog, taskRelay, taskWorld, waitOf, withHolds, type Asked, type Task,
 } from "./task-place";
-import type { CodexLimits, Delta, QuotaSnapshot, QuotaUpdate, ResourceUsage, SessionView, StoryEvent } from "./types";
+import type { CodexLimits, Delta, QuotaSnapshot, QuotaUpdate, ResourceUsage, SessionView, Snapshot, StoryEvent } from "./types";
 import { el } from "./ui-kit";
 import { usagePanel } from "./usage-panel";
 import { cornerModel, hhmm, type ChatLine, type CornerModel, type WorldModel } from "./view-models";
@@ -329,9 +330,11 @@ function updateAmbient(): void {
 function updateEmpty(): void {
   const empty = document.getElementById("empty");
   if (!empty) return;
-  const none = !store.error && store.sessions.size === 0;
-  empty.textContent = none ? "No hay sesiones abiertas. Abrí Claude Code, Codex, OpenCode o Antigravity en un proyecto y aparece acá." : (store.error ?? "");
-  empty.hidden = !none && !store.error;
+  // until the first load comes nobody knows whether there are sessions
+  const text = !loader.loaded ? (loader.failed ? "No pude cargar las sesiones. Sigo intentando." : "")
+    : store.error ?? (store.sessions.size === 0 ? "No hay sesiones abiertas. Abrí Claude Code, Codex, OpenCode o Antigravity en un proyecto y aparece acá." : "");
+  if (empty.textContent !== text) empty.textContent = text;
+  empty.hidden = text === "";
 }
 
 /** N2: the open card follows the data (it closes when its island or the session goes away). */
@@ -618,8 +621,10 @@ function onDeltaMsg(d: Delta): void {
   void loadHistory();
 }
 
-async function reloadSnapshot(): Promise<void> {
-  const snap = await getSnapshot();
+const loader = new SnapshotLoader(getSnapshot, takeSnapshot, () => updateEmpty(), () => !isHidden());
+document.getElementById("empty")?.setAttribute("role", "status");
+
+function takeSnapshot(snap: Snapshot): void {
   store.load(snap);
   feed.invalidate();
   feed.meet(store.sessions.values());
@@ -632,7 +637,7 @@ async function reloadSnapshot(): Promise<void> {
 
 /** A notification was clicked: reload, then show that session's dialog in its task, ahead of an older one (`waitOf`). */
 async function handleNotifyClick(id: string | null): Promise<void> {
-  await reloadSnapshot().catch(() => {});
+  await loader.load().catch(() => {});
   const task = typeof id === "string" ? store.taskOf(id) : undefined;
   if (task) {
     closeLayer();
@@ -670,7 +675,7 @@ document.addEventListener("visibilitychange", () => {
     syncWaitClock(false);
     updateAmbient();
   } else {
-    void reloadSnapshot();
+    void loader.load(true); // what happened with the window hidden was not heard
   }
 });
 
@@ -701,10 +706,10 @@ async function start(): Promise<void> {
     world.setMinimized(m);
     if (m) syncWaitClock(false);
     updateAmbient();
-    if (!m) void reloadSnapshot();
+    if (!m) void loader.load(true);
   });
   await onNotifyClick((id) => void handleNotifyClick(id));
-  await reloadSnapshot();
+  await loader.load();
 }
 
 void start();
