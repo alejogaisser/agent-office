@@ -1,5 +1,7 @@
 use crate::model::WaitReason;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
 
 pub const ENV_CLAUDE_DIR: &str = "AGENT_OFFICE_CLAUDE_DIR";
@@ -90,6 +92,17 @@ impl NotifyConfig {
             WaitReason::Finished => self.finished,
         }
     }
+}
+
+/// The fields of `object` that `T` can read, each one by itself. The names of the others go to `bad`, never their values.
+fn readable<T: DeserializeOwned>(object: Map<String, Value>, prefix: &str, bad: &mut Vec<String>) -> Map<String, Value> {
+    let reads = |name: &String, value: &Value| {
+        let alone = Map::from_iter([(name.clone(), value.clone())]);
+        serde_json::from_value::<T>(Value::Object(alone)).is_ok()
+    };
+    let (good, wrong): (Map<_, _>, Map<_, _>) = object.into_iter().partition(|(name, value)| reads(name, value));
+    bad.extend(wrong.into_iter().map(|(name, _)| format!("{prefix}{name}")));
+    good
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -191,21 +204,46 @@ impl Config {
         self.stale_after_minutes.clamp(1, 10_080) as i64 * 60_000
     }
 
-    /// Loads the config file. Missing or invalid -> defaults plus one warning.
+    /// The config in the bytes of its file, and the names of the fields that use their default because theirs is wrong.
+    fn read(bytes: &[u8]) -> Result<(Config, Vec<String>), String> {
+        // Windows PowerShell writes the UTF-8 mark
+        let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+        let Value::Object(mut fields) = serde_json::from_slice(bytes).map_err(|e| e.to_string())? else {
+            return Err("not an object".into());
+        };
+        let mut bad = Vec::new();
+        if let Some(Value::Object(notify)) = fields.get_mut("notify") {
+            *notify = readable::<NotifyConfig>(std::mem::take(notify), "notify.", &mut bad);
+        }
+        let good = readable::<Config>(fields, "", &mut bad);
+        let mut cfg: Config = serde_json::from_value(Value::Object(good)).map_err(|e| e.to_string())?;
+        // when in doubt, nothing is written down
+        cfg.usage_log &= !bad.iter().any(|name| name == "usageLog");
+        Ok((cfg, bad))
+    }
+
+    /// Loads the config file. Missing -> defaults. A field with a wrong value -> its default. There but impossible to read
+    /// or to understand -> defaults with the usage log off: it may say that the user does not want it. Each case but a
+    /// good file gives one warning.
     /// `claude_dir` precedence: env AGENT_OFFICE_CLAUDE_DIR > config > default.
     pub fn load(path: &Path) -> (Config, Option<String>) {
+        let unknown = |what: &str| {
+            let warning = format!("{what} config {}; using defaults, with the usage log off", path.display());
+            (Config { usage_log: false, ..Config::default() }, Some(warning))
+        };
         let (mut cfg, warning) = match std::fs::read(path) {
-            Ok(bytes) => match serde_json::from_slice::<Config>(&bytes) {
-                Ok(c) => (c, None),
-                Err(e) => (
-                    Config::default(),
-                    Some(format!("invalid config {}: {e}; using defaults", path.display())),
-                ),
+            Ok(bytes) => match Config::read(&bytes) {
+                Ok((cfg, bad)) if bad.is_empty() => (cfg, None),
+                Ok((cfg, bad)) => {
+                    let off = if cfg.usage_log { "" } else { " (the usage log is off)" };
+                    (cfg, Some(format!("invalid values in {}: {}; using their defaults{off}", path.display(), bad.join(", "))))
+                }
+                Err(e) => unknown(&format!("invalid ({e})")),
             },
-            Err(e) => (
-                Config::default(),
-                Some(format!("cannot read config {}: {e}; using defaults", path.display())),
-            ),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                (Config::default(), Some(format!("cannot read config {}: {e}; using defaults", path.display())))
+            }
+            Err(e) => unknown(&format!("cannot read ({e})")),
         };
         if let Some(dir) = std::env::var_os(ENV_CLAUDE_DIR) {
             if !dir.is_empty() {

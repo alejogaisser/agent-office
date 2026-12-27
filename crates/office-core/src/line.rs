@@ -9,6 +9,8 @@ use std::fmt;
 use std::marker::PhantomData;
 
 pub const MAX_STR: usize = 200;
+/// Model of the messages Claude Code writes by itself: nobody answered.
+pub const NO_MODEL: &str = "<synthetic>";
 pub const MAX_QUESTIONS: usize = 8;
 pub const MAX_OPTIONS: usize = 12;
 pub const MAX_QUESTION_CHARS: usize = 1000;
@@ -182,6 +184,10 @@ pub enum LineEvent {
     QuotaRejected {
         limit_type: String,
         resets_at: Option<i64>,
+        ts: i64,
+    },
+    /// Claude Code wrote, in place of an answer, that a usage limit rejected the call: the turn ends there.
+    LimitStop {
         ts: i64,
     },
     /// `system/compact_boundary`.
@@ -541,6 +547,9 @@ struct Raw {
     quota_limits: Option<Lenient<QuotaRaw>>,
     #[serde(rename = "toolUseResult")]
     tool_use_result: Option<Lenient<ToolUseResultRaw>>,
+    #[serde(rename = "isApiErrorMessage")]
+    is_api_error: Option<Value>,
+    error: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -841,6 +850,10 @@ pub fn parse_line(bytes: &[u8]) -> Result<Vec<LineEvent>, ParseError> {
                     attribution_agent: raw.attribution_agent.clone(),
                     ts,
                 });
+                let limit = raw.is_api_error == Some(Value::Bool(true)) && raw.error.as_ref().is_some_and(|e| e == "rate_limit");
+                if limit && msg.model.as_deref() == Some(NO_MODEL) {
+                    out.push(LineEvent::LimitStop { ts });
+                }
                 if let Some(Content::Blocks(blocks)) = msg.content {
                     for b in blocks.into_iter().filter_map(|b| b.0) {
                         if b.ty.as_deref() != Some("tool_use") {

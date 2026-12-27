@@ -310,6 +310,19 @@ pub fn connect(port: u16) -> std::io::Result<TcpStream> {
     TcpStream::connect_timeout(&addr, Duration::from_millis(CONNECT_MS))
 }
 
+/// The connection of a hook: only to a live Agent Office exe that owns the port. `None` when it
+/// is not, or when that cannot be checked.
+fn connect_to_app(port: u16, pid: u32) -> Option<TcpStream> {
+    if !crate::peer::same_exe_alive(pid) {
+        return None;
+    }
+    let stream = connect(port).ok()?;
+    let (SocketAddr::V4(app_end), SocketAddr::V4(own_end)) = (stream.peer_addr().ok()?, stream.local_addr().ok()?) else {
+        return None;
+    };
+    (crate::peer::tcp_owner_pid(app_end, own_end) == Some(pid)).then_some(stream)
+}
+
 fn arg_after<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
     let i = args.iter().position(|a| a == flag)?;
     args.get(i + 1).map(|s| s.as_str())
@@ -345,7 +358,7 @@ fn ask_hook(args: &[String], stdin: impl Read + Send + 'static, out: &mut impl W
     let tool_input = input.get("tool_input")?;
     let questions = questions_from_input(tool_input)?;
     let pf = read_port_file(Path::new(port_file))?;
-    let stream = connect(pf.port).ok()?;
+    let stream = connect_to_app(pf.port, pf.pid)?;
     let mut writer = stream.try_clone().ok()?;
     let mut reader = BufReader::new(stream);
     let req = Request::Ask { v: PROTOCOL_V, nonce: pf.nonce, session_id, tool_use_id, questions: questions.clone() };
@@ -384,16 +397,7 @@ fn perm_hook(args: &[String], stdin: impl Read + Send + 'static, out: &mut impl 
     let (agent_id, agent_type) = (text("agent_id"), text("agent_type"));
     let tool_input = input.get("tool_input").cloned().unwrap_or(Value::Null);
     let pf = read_port_file_ext(Path::new(port_file))?;
-    if !crate::peer::same_exe_alive(pf.pid) {
-        return None;
-    }
-    let stream = connect(pf.port).ok()?;
-    let (SocketAddr::V4(app_end), SocketAddr::V4(own_end)) = (stream.peer_addr().ok()?, stream.local_addr().ok()?) else {
-        return None;
-    };
-    if crate::peer::tcp_owner_pid(app_end, own_end) != Some(pf.pid) {
-        return None;
-    }
+    let stream = connect_to_app(pf.port, pf.pid)?;
     let mut req = Request::Perm {
         v: PROTOCOL_V,
         nonce: pf.nonce.clone(),

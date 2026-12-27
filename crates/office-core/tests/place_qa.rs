@@ -516,12 +516,14 @@ fn qa_a_cut_turn_comes_back_as_a_new_one() {
     let d = Disk::new();
     let mut limit = said(5, "stop_sequence", json!([]));
     limit["message"]["model"] = json!("<synthetic>");
+    limit["isApiErrorMessage"] = json!(true);
+    limit["error"] = json!("rate_limit");
     limit["quotaLimits"] = json!({"status": "rejected", "rateLimitType": "five_hour", "resetsAt": 1_796_130_000});
     let by_user = |text: &str| user(5, json!([{"type": "text", "text": text}]));
     for cut in [limit, by_user("[Request interrupted by user]"), by_user("[Request interrupted by user for tool use]")] {
         let mut rows = calls();
         rows.push(cut);
-        assert_eq!(with_codex(&d, &rows, now, "working").0, B, "{rows:?}");
+        assert_eq!(with_codex(&d, &rows, now, "idle").0, B, "{rows:?}");
         rows.push(user(20, json!("seguí")));
         assert_eq!(with_codex(&d, &rows, now, "working"), (B.to_string(), false), "{rows:?}");
         rows.push(said(22, "tool_use", json!([])));

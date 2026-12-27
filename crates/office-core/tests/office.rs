@@ -154,7 +154,8 @@ fn config_defaults_and_invalid() {
     let bad = tmp.path().join("bad.json");
     std::fs::write(&bad, "{not json").unwrap();
     let (c, w) = Config::load(&bad);
-    assert_eq!(c, expected);
+    // nobody knows whether the user had turned the log off
+    assert_eq!(c, Config { usage_log: false, ..expected.clone() });
     assert!(w.is_some());
 
     let ok = tmp.path().join("ok.json");

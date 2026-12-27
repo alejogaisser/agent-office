@@ -348,6 +348,39 @@ fn optin_no_previous_file_exact_deletes_it() {
     assert!(e.paths.backup.exists());
 }
 
+/// The last step fails (a folder sits where the state file goes): nothing is left behind.
+#[test]
+fn optin_failed_state_puts_the_file_back() {
+    for orig in [Some(f1()), None] {
+        let e = env(orig.as_deref());
+        std::fs::create_dir_all(&e.paths.state).unwrap();
+        enable(&e.paths, 1).unwrap_err();
+        assert_eq!(std::fs::read(&e.paths.settings).ok(), orig);
+        assert!(!e.paths.backup.exists(), "no backup of something that did not happen");
+        assert!(leftovers(&e.paths).is_empty());
+        // and trying again works
+        std::fs::remove_dir(&e.paths.state).unwrap();
+        let st = enable(&e.paths, 2).unwrap();
+        assert_eq!(st.original_absent, orig.is_none());
+        assert_eq!(undo(&e.paths).unwrap().variant, UndoVariant::Exact);
+        assert_eq!(std::fs::read(&e.paths.settings).ok(), orig);
+    }
+}
+
+/// A failed activation leaves the backup of another time as it was.
+#[test]
+fn optin_failed_state_keeps_a_previous_backup() {
+    let orig = f1();
+    let e = env(Some(&orig));
+    let last = b"{ \"of\": \"another time\" }\n";
+    std::fs::write(&e.paths.backup, last).unwrap();
+    std::fs::create_dir_all(&e.paths.state).unwrap();
+    enable(&e.paths, 2).unwrap_err();
+    assert_eq!(read(&e.paths.settings), orig);
+    assert_eq!(read(&e.paths.backup), last);
+    assert!(leftovers(&e.paths).is_empty());
+}
+
 #[test]
 fn optin_broken_file_is_not_written() {
     let e = env(Some(b"{\"a\": 1,}"));
