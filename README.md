@@ -47,7 +47,7 @@ The history behind the chat's button shows what happened in the selected session
 
 ### Usage log
 
-- The app writes a small usage log to `%LOCALAPPDATA%\agent-office\usage.log` (and `usage.1.log` once it rotates). It is on by default and is turned off with `"usageLog": false` in the config.
+- The app writes a small usage log to `%LOCALAPPDATA%\agent-office\usage.log` (and `usage.1.log` once it rotates). It is on by default and is turned off with `"usageLog": false` in the config. It is also off when the config is there but cannot be read (see "Config").
 - It stores only the time, the kind of event, session ids, the reason and the number of sessions: when the window gained or lost focus, was minimized or closed, when a notification was shown or clicked, and your intentional actions (opening a card or a marker, opening the «Opciones» view, "Ir a Claude", and, with the opt-in control on, answering a question or approving or rejecting a permission: `act answer|approve|reject` with the session id only), plus one `alert via=toast|panel` line when the limit alert fires (once per 5-hour block; no percentage and no text). It never stores titles, file paths, commands, prompts or any text, and it never leaves your machine.
 - It weighs 2 MB at most between the two files (two files of 1 MiB): when `usage.log` is full it becomes `usage.1.log` and the older one is deleted. That is 30 days of marks or more with normal use.
 - It lives in the app's own folder, never inside `~/.claude` or the configured `claudeDir`. The environment variable `AGENT_OFFICE_USAGE_DIR` moves it (meant for tests); a folder inside the Claude folder turns the log off.
@@ -164,7 +164,11 @@ Almost all of the memory belongs to the WebView2 GPU process that draws the 3D w
 
 ## Config
 
-Optional file `%APPDATA%\agent-office\config.json`. Missing or invalid files fall back to the defaults (one warning in the debug log). Keys are all optional:
+Optional file `%APPDATA%\agent-office\config.json`. Keys are all optional. A UTF-8 byte order mark is fine. Whatever is wrong leaves one warning in the debug log:
+
+- Without the file, every key uses its default.
+- A key with a wrong value uses its default, and the others stay as you wrote them (also inside `notify`). The warning names the key, never its value. A wrong `usageLog` turns the usage log off.
+- If the file is there but cannot be read or is not valid JSON, every key uses its default except the usage log, which stays off: the file may say that you do not want it.
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -182,7 +186,7 @@ Optional file `%APPDATA%\agent-office\config.json`. Missing or invalid files fal
 | `staleAfterMinutes` | `60` | A session with no activity for this long (1 to 10080 minutes) is «vieja» and hidden from the building list by default. Questions and permissions are never old |
 | `notify` | `{"permission": true, "question": false, "finished": false}` | Which waits raise a Windows notification while the window has no focus: `permission` (Permiso), `question` (Pregunta) and `finished` (Terminó). Every key is optional |
 | `controlTimeoutSeconds` | `120` | How long the opt-in control holds a question before it lets Claude ask (15 to 600 seconds; a value out of range is clamped and anything that is not a number gives 120, with a warning in the debug log) |
-| `usageLog` | `true` | Writes the usage log (times, kinds and session ids, no content; 2 MB at most). `false` turns it off: nothing is written and the timeline marks everything as "nuevo" |
+| `usageLog` | `true` | Writes the usage log (times, kinds and session ids, no content; 2 MB at most). `false` turns it off, and so does anything that is not `true` or `false`: nothing is written and the timeline marks everything as "nuevo" |
 
 ## Environment variables
 
