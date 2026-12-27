@@ -352,6 +352,8 @@ struct Session {
     closed_at: Option<i64>,
     /// What it had written when it closed: anything later is new activity.
     closed_mark: i64,
+    /// The last time its process was seen alive.
+    held_at: i64,
     /// The processes it was seen in: an agent can go on in one that has another session now.
     procs: Procs,
     spawns: HashMap<String, SpawnRec>,
@@ -2191,18 +2193,19 @@ impl Office {
         let source = match &reg {
             Some(e) if self.alive(e) => SessionSource::Registry,
             Some(e) => {
-                let owner = Proc::dead(e, now);
                 make_room(&mut self.left, &files.session_id, MAX_LEFT, Left::at);
                 let left = self.left.entry(files.session_id.clone()).or_default();
-                left.procs.meet(&owner);
+                left.procs.meet(&Proc::dead(e, now));
                 // the first time says it
-                left.closed.get_or_insert((newest(&files), Some(owner)));
+                left.closed.get_or_insert(newest(&files));
                 return false;
             }
             None => SessionSource::Mtime,
         };
         let left = self.left.get(&files.session_id).cloned().unwrap_or_default();
         let mut procs = left.procs;
+        // the registry can lose a process for a while
+        let same = self.holders.get(&files.session_id).is_some_and(|live| procs.knows(live));
         self.holders.get(&files.session_id).into_iter().flatten().for_each(|proc| procs.meet(proc));
         procs.meet_beside(&self.live_procs());
         procs.look(self.probe.as_ref(), now);
@@ -2230,6 +2233,7 @@ impl Office {
             newest_mtime: files.mtime_ms,
             closed_at: None,
             closed_mark: 0,
+            held_at: now,
             procs,
             spawns: HashMap::new(),
             notices: Notices::default(),
@@ -2277,10 +2281,8 @@ impl Office {
             let mode = if sf.mtime_ms >= cutoff { SubRead::Live } else { SubRead::Skip };
             s.add_sub(sf, mode, now, self.cfg.max_initial_read_bytes, true);
         }
-        if let Some((mark, owner)) = left.closed {
+        if let Some(mark) = left.closed {
             let quiet = s.main.last_activity_at <= mark;
-            // the registry can lose a process for a while
-            let same = s.reg.as_ref().is_some_and(|e| owner.is_some_and(|owner| owner.is(&Proc::of(e))));
             if quiet && !same {
                 s.rest();
             }
@@ -2312,7 +2314,7 @@ impl Office {
         let left = self.left.entry(s.id).or_default();
         left.procs = s.procs;
         if s.closed_at.is_some() {
-            left.closed = Some((s.closed_mark, s.reg.as_ref().map(Proc::of)));
+            left.closed = Some(s.closed_mark);
         }
     }
 
@@ -2481,11 +2483,15 @@ impl Office {
             s.procs.meet_beside(&live);
             match (entry, alive) {
                 (Some(e), Some(true)) => {
-                    // closed, and now with another process: what Main was doing ended with the one before
-                    let other = s.reg.as_ref().is_some_and(|old| !Proc::of(old).is(&Proc::of(&e)));
-                    if s.closed_at.take().is_some() && other && s.main.last_activity_at <= s.closed_mark {
+                    // closed, and now only with processes that did not have it: what Main was doing ended with the ones
+                    // before, unless it began in this one, which the registry says late
+                    let last = s.main.last_activity_at;
+                    let of_this_one = last > s.held_at && e.began_at <= last;
+                    let same = self.holders.get(&id).is_some_and(|live| s.procs.knows(live));
+                    if s.closed_at.take().is_some() && !same && !of_this_one && last <= s.closed_mark {
                         s.rest();
                     }
+                    s.held_at = now;
                     s.reg = Some(e);
                     s.source = SessionSource::Registry;
                     self.holders.get(&id).into_iter().flatten().for_each(|proc| s.procs.meet(proc));
@@ -2532,6 +2538,8 @@ impl Office {
                         };
                         if dead {
                             s.process_gone(now);
+                        } else {
+                            s.held_at = now;
                         }
                     }
                     if one_died {

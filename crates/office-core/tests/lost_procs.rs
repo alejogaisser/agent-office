@@ -92,3 +92,67 @@ fn an_agent_ends_when_no_process_of_its_folder_was_there() {
     env.main_live(&mut o, &[told(now + 1_000)], now + 1_000);
     assert_eq!(agent(&o, "a").activity, Activity::Done);
 }
+
+/// Two live processes have the session, and the newer one is killed: its file stays.
+#[test]
+fn main_goes_on_when_the_other_process_of_two_dies() {
+    let now = now_ms();
+    let env = Env::new();
+    env.main(&[prompt(now - 10 * MIN), bash(now - 9 * MIN, "long")]);
+    set_mtime(&env.main_path(), now - 9 * MIN);
+    registry(&env, 8, "s1", "busy", now - HOUR, now - 9 * MIN);
+    registry(&env, 9, "s1", "idle", now - 5 * MIN, now - 5 * MIN);
+    let pids = Pids::of(&[8, 9]);
+    let mut o = office(&env, &pids, now);
+    pids.end(9);
+    o.tick(now + 1_000);
+    o.poll(now + 16_000);
+    o.poll(now + 40_000);
+    assert_eq!(agent(&o, "main").activity, Activity::Running, "pid 8 is alive and at work");
+}
+
+/// Also when the session leaves and comes back before the registry is read. When the first one ends too, so does Main.
+#[test]
+fn main_ends_when_the_two_are_dead() {
+    let now = now_ms();
+    let env = Env::new();
+    env.main(&[prompt(now - 10 * MIN), bash(now - 9 * MIN, "long")]);
+    set_mtime(&env.main_path(), now - 9 * MIN);
+    registry(&env, 8, "s1", "busy", now - HOUR, now - 9 * MIN);
+    let second = registry(&env, 9, "s1", "idle", now - 5 * MIN, now - 5 * MIN);
+    let pids = Pids::of(&[8, 9]);
+    let mut o = office(&env, &pids, now);
+    pids.end(9);
+    // no look at the registry in all the grace: it leaves, and comes back with the first one
+    o.tick(now + 1_000);
+    o.tick(now + 40_000);
+    assert!(o.snapshot().sessions.is_empty());
+    o.poll(now + 41_000);
+    assert_eq!(agent(&o, "main").activity, Activity::Running);
+    pids.end(8);
+    o.tick(now + 42_000);
+    pids.0.lock().unwrap().insert(10);
+    let third = registry(&env, 10, "s1", "idle", now + 43_000, now + 43_000);
+    std::fs::remove_file(&second).unwrap();
+    o.on_paths_changed(&[second, third], now + 44_000);
+    assert_eq!(agent(&o, "main").activity, Activity::Sleeping);
+}
+
+/// The process died, the user went on in another one, and the registry says it later.
+#[test]
+fn a_request_in_the_new_process_is_not_put_to_rest() {
+    let now = now_ms();
+    let env = Env::new();
+    env.main(&[prompt(now - 2 * MIN), bash(now - MIN, "b")]);
+    let first = registry(&env, 8, "s1", "busy", now - HOUR, now - MIN);
+    let pids = Pids::of(&[8]);
+    let mut o = office(&env, &pids, now);
+    pids.end(8);
+    env.main_live(&mut o, &[prompt(now + 3_000), bash(now + 4_000, "b2")], now + 4_000);
+    std::fs::remove_file(&first).unwrap();
+    o.on_paths_changed(&[first], now + 5_000);
+    pids.0.lock().unwrap().insert(9);
+    let second = registry(&env, 9, "s1", "busy", now + 1_000, now + 5_500);
+    o.on_paths_changed(&[second], now + 6_000);
+    assert_eq!(agent(&o, "main").activity, Activity::Running);
+}

@@ -73,6 +73,11 @@ impl Procs {
         meet(&mut self.had, proc);
     }
 
+    /// Whether any of them had the session before.
+    pub(super) fn knows(&self, any: &[Proc]) -> bool {
+        any.iter().any(|proc| self.had.iter().any(|had| had.is(proc)))
+    }
+
     /// Takes the ones of `all` that work in the same folder. Only their death takes them out: their file can be in the
     /// middle of a write.
     pub(super) fn meet_beside(&mut self, all: &[Proc]) {
@@ -115,8 +120,8 @@ impl Procs {
 /// What is remembered of a session that left.
 #[derive(Clone, Default)]
 pub(super) struct Left {
-    /// What it had written when its process was seen gone, and which one was it. Until it shows new activity.
-    pub(super) closed: Option<(i64, Option<Proc>)>,
+    /// What it had written when its process was seen gone. Until it shows new activity.
+    pub(super) closed: Option<i64>,
     pub(super) procs: Procs,
 }
 
@@ -124,6 +129,6 @@ impl Left {
     /// The older goes first when there is no room.
     pub(super) fn at(&self) -> i64 {
         let procs = self.procs.had.iter().map(|proc| proc.gone.unwrap_or(proc.began_at)).max();
-        self.closed.as_ref().map(|(mark, _)| *mark).max(procs).unwrap_or(0)
+        self.closed.max(procs).unwrap_or(0)
     }
 }
