@@ -61,6 +61,14 @@ const MAX_DETAILS: usize = 16;
 const MAX_PENDING_REPORTS: usize = 256;
 /// S14: a registry «waiting» with no pending call is not a wait until this long after `updatedAt`.
 const PERM_GRACE_MS: i64 = 1_500;
+/// How far after the `now` of its read an hour of the registry is still good: `now` is taken before reading it.
+const REG_AHEAD_MS: i64 = 5_000;
+/// How long before the hour of its status the call that asked for a permission can have been ready.
+const ASK_LAG_MS: i64 = 2_000;
+/// Calls that were ready closer than this cannot be told apart.
+const ASK_TIE_MS: i64 = 200;
+/// Calls that are remembered by session.
+const MAX_CALLS: usize = 512;
 const MAX_REJECTED: usize = 1024;
 /// Sessions that left and are remembered.
 const MAX_LEFT: usize = 512;
@@ -327,6 +335,84 @@ impl People for BTreeMap<String, Sub> {
     }
 }
 
+/// A call of any agent of the session, as its lines say it.
+struct Call {
+    id: String,
+    /// "main" or the id of the agent.
+    agent: String,
+    start: i64,
+    /// The hour of its result.
+    end: Option<i64>,
+    /// The `now` of the read of its line: it is not shown as later than that.
+    read_at: i64,
+    /// The same for the line of its result.
+    end_read_at: i64,
+}
+
+impl Call {
+    fn open_at(&self, hour: i64) -> bool {
+        self.start <= hour && self.end.is_none_or(|end| end > hour)
+    }
+}
+
+/// The calls of the session, also the ones that ended: they say which one waits for a permission.
+#[derive(Default)]
+struct Calls(VecDeque<Call>);
+
+impl Calls {
+    /// `hour` is the one of the registry's status: what says who asked then is not forgotten first.
+    fn begin(&mut self, call: Call, hour: i64) {
+        self.0.push_back(call);
+        if self.0.len() <= MAX_CALLS {
+            return;
+        }
+        let around = hour.saturating_sub(ASK_LAG_MS + ASK_TIE_MS);
+        let needed = |call: &Call| call.end.is_none_or(|end| call.start <= hour && end > around);
+        let oldest = self.0.iter().enumerate().min_by_key(|(_, call)| (needed(call), call.start));
+        if let Some(at) = oldest.map(|(at, _)| at) {
+            self.0.remove(at);
+        }
+    }
+
+    /// A file that is written again leaves a call twice: its result ends every copy.
+    fn end(&mut self, id: &str, at: i64, read_at: i64) {
+        for call in self.0.iter_mut().filter(|call| call.end.is_none() && call.id == id) {
+            (call.end, call.end_read_at) = (Some(at), read_at);
+        }
+    }
+
+    /// When `call` was ready to ask, as far as `until`, and when that was read: when it starts, and again when another
+    /// of its agent that was open with it ends (the ones of a message can run one after the other). A result can be
+    /// dated a little after the status of the one it let through: up to `ASK_TIE_MS` after `hour`, it is as of `hour`.
+    fn ready(&self, call: &Call, until: i64, hour: i64) -> (i64, i64) {
+        let others = self.0.iter().filter(|other| other.agent == call.agent && other.id != call.id);
+        let ends = others.filter_map(|other| {
+            let end = other.end?;
+            let end = if end > hour && end - hour <= ASK_TIE_MS { hour } else { end };
+            (end > call.start && end <= until).then_some((end, other.end_read_at))
+        });
+        ends.fold((call.start, call.read_at), std::cmp::max)
+    }
+
+    /// The calls that can have asked at `hour`: of the ones that were open then, the last one to be ready and the ones
+    /// that cannot be told apart from it.
+    fn askers(&self, hour: i64, skip: impl Fn(&Call) -> bool) -> Vec<&Call> {
+        let open = self.0.iter().filter(|call| call.open_at(hour) && !skip(call));
+        let open: Vec<(i64, &Call)> = open.map(|call| (self.ready(call, hour, hour).0, call)).collect();
+        let last = open.iter().map(|(at, _)| *at).max().filter(|last| hour - last <= ASK_LAG_MS);
+        let Some(last) = last else { return Vec::new() };
+        open.into_iter().filter(|(at, _)| *at > last - ASK_TIE_MS).map(|(_, call)| call).collect()
+    }
+}
+
+/// The first read of the hour of a status.
+struct StatusRead {
+    proc_start: Option<u64>,
+    session_id: String,
+    hour: i64,
+    at: i64,
+}
+
 struct Emitted {
     header: SessionView,
     agents: HashMap<String, AgentView>,
@@ -367,6 +453,7 @@ struct Session {
     stats: ParseStats,
     /// Main's read-only tool details, keyed by pending tool id.
     details: HashMap<String, ToolDetail>,
+    calls: Calls,
     /// What happened, newest last (bounded, in memory only).
     timeline: Timeline,
     tl_truncated: bool,
@@ -571,6 +658,18 @@ impl Session {
                             s.tracker.started_at = s.tracker.started_at.min(ts.max(s.since));
                         }
                     }
+                }
+                match &ev {
+                    LineEvent::ToolUse { id, ts, .. } if *ts > 0 => {
+                        let hour = self.reg.as_ref().map_or(0, |reg| reg.status_updated_at);
+                        let (id, agent) = (truncate(id, MAX_STR), agent.to_string());
+                        let call = Call { id, agent, start: *ts, end: None, read_at: now, end_read_at: 0 };
+                        self.calls.begin(call, hour);
+                    }
+                    LineEvent::ToolResult { tool_use_id, ts, .. } if *ts > 0 => {
+                        self.calls.end(&truncate(tool_use_id, MAX_STR), *ts, now);
+                    }
+                    _ => {}
                 }
                 let before_tokens = self.counted_tokens(agent);
                 let before_end = self.main.turn_ended_at;
@@ -1400,17 +1499,81 @@ impl Session {
                     return None;
                 }
             }
-            let since = self
-                .main
-                .pending
-                .iter()
-                .map(|p| p.ts)
-                .min()
-                .or_else(|| self.reg.as_ref().map(|r| r.updated_at).filter(|u| *u > 0))
-                .unwrap_or(self.main.last_activity_at);
+            let since = self.permission_since().unwrap_or(self.main.last_activity_at);
             return Some(WaitInfo { reason: WaitReason::Permission, since });
         }
         None
+    }
+
+    /// Since when Main asks for a permission: the hour of the registry's status, since a call can be pending for long
+    /// before it asks (an agent in the foreground). Without a good one, the oldest pending call. A call of Main that
+    /// started after that hour wins over it, unless the calls say who waits.
+    fn permission_since(&self) -> Option<i64> {
+        let call = self.main.pending.iter().map(|p| p.ts).min();
+        let Some(reg) = self.reg.as_ref() else { return call };
+        let good = |at: i64, read: i64| at > 0 && at <= read + REG_AHEAD_MS;
+        // judged and capped by its first read: a later one must not give another `since` to the same wait
+        let asked = Some(reg.status_updated_at).filter(|at| good(*at, reg.status_read_at));
+        let capped = |at: i64| at.min(reg.status_read_at);
+        // an agent can ask while Main goes on with its calls, and the registry keeps the hour for the next one in line
+        if let Some(since) = asked.and_then(|at| self.waited_since(at, capped(at))) {
+            return Some(since);
+        }
+        let hour = match call {
+            Some(call) => asked.filter(|at| *at >= call).map(capped),
+            None => {
+                // nothing that the process says is older than it
+                let began = if reg.began_at > 0 { reg.began_at } else { self.started() };
+                let updated = || Some(reg.updated_at).filter(|at| good(*at, reg.read_at));
+                asked.filter(|at| *at >= began).map(capped).or_else(|| updated().map(|at| at.min(reg.read_at)))
+            }
+        };
+        hour.or(call)
+    }
+
+    /// Since when the permission under the status of `hour` is waited for, when the calls say it: `shown` while any
+    /// of the calls that can have asked then is pending. If the one that asked ended and the status did not move, the one that waits was
+    /// already open: the only one there was, since it was ready.
+    fn waited_since(&self, hour: i64, shown: i64) -> Option<i64> {
+        // a launch is not asking: its agent is
+        let launch = |call: &Call| self.subs.values().any(|sub| sub.tool_use_id.as_deref() == Some(call.id.as_str()));
+        let askers = self.calls.askers(hour, launch);
+        let first = *askers.first()?;
+        // all of them were ready at about that hour: the one that goes on has waited since then
+        if askers.iter().any(|call| self.goes_on(call)) {
+            return Some(shown);
+        }
+        if askers.iter().any(|call| call.id != first.id) {
+            return None;
+        }
+        let mut done = first;
+        loop {
+            let end = done.end?;
+            let mut open = self.calls.0.iter().filter(|call| {
+                call.open_at(end) && !launch(call) && (call.end.is_some() || self.goes_on(call))
+            });
+            let next = open.next()?;
+            if open.any(|other| other.id != next.id) {
+                return None;
+            }
+            if self.goes_on(next) {
+                // nobody who still waits under this status asked before it
+                let (ready, read_at) = self.calls.ready(next, end, hour);
+                return Some(if ready <= hour { shown } else { ready.min(read_at) });
+            }
+            done = next;
+        }
+    }
+
+    /// Whether that call still waits for its result.
+    fn goes_on(&self, call: &Call) -> bool {
+        if call.agent == "main" {
+            return self.main.pending.iter().any(|p| p.id == call.id);
+        }
+        // one that is Done only because its file is old can still be waiting
+        self.subs.get(&call.agent).is_some_and(|sub| {
+            (sub.tracker.activity != Activity::Done || sub.aged) && sub.open.contains(&call.id)
+        })
     }
 
     /// S14: when the grace of a registry «waiting» without a pending call ends
@@ -1420,7 +1583,7 @@ impl Session {
         if reg.status.as_deref() != Some("waiting") || !self.main.pending.is_empty() || reg.updated_at <= 0 {
             return None;
         }
-        Some(reg.updated_at + PERM_GRACE_MS)
+        Some(reg.updated_at.saturating_add(PERM_GRACE_MS))
     }
 
     /// S14: the instant the grace ends while it is still running (for `next_deadline_ms`).
@@ -1928,6 +2091,8 @@ pub struct Office {
     rejected: HashMap<String, i64>,
     /// The live processes of each session in the registry.
     holders: HashMap<String, Vec<Proc>>,
+    /// By pid of the live processes, the hour of status each one has and when it was first read.
+    status_reads: HashMap<u32, StatusRead>,
     /// What is remembered of the sessions that are not here, or that came back by their file.
     left: HashMap<String, Left>,
     /// The session registry is on and its folder exists (enables «sin proceso»).
@@ -1951,6 +2116,7 @@ impl Office {
             last_now: 0,
             rejected: HashMap::new(),
             holders: HashMap::new(),
+            status_reads: HashMap::new(),
             left: HashMap::new(),
             registry_ok: false,
             dismissals: Dismissals::default(),
@@ -2025,14 +2191,18 @@ impl Office {
         newest >= now - self.window_ms()
     }
 
-    fn reload_registry(&mut self) {
+    fn reload_registry(&mut self, now: i64) {
         self.registry.clear();
         self.holders.clear();
+        // not the ones missing from this read: a file can be read while it is being written
+        self.status_reads.retain(|pid, read| self.probe.is_alive(*pid, read.proc_start));
         self.registry_ok = self.cfg.use_session_registry && self.sessions_dir().is_dir();
         if !self.cfg.use_session_registry {
             return;
         }
         for mut e in read_registry(&self.sessions_dir()) {
+            e.read_at = now;
+            e.status_read_at = self.status_read_at(&e, now);
             let alive = self.alive(&e);
             if alive {
                 self.holders.entry(e.session_id.clone()).or_default().push(Proc::of(&e));
@@ -2051,6 +2221,24 @@ impl Office {
             }
             self.registry.insert(e.session_id.clone(), e);
         }
+    }
+
+    /// When the hour of status of `e` was first read, `now` if it is new.
+    fn status_read_at(&mut self, e: &RegistryEntry, now: i64) -> i64 {
+        let same = |read: &&StatusRead| {
+            read.hour == e.status_updated_at && read.proc_start == e.proc_start && read.session_id == e.session_id
+        };
+        if let Some(read) = self.status_reads.get(&e.pid).filter(same) {
+            return read.at;
+        }
+        let read = StatusRead {
+            proc_start: e.proc_start,
+            session_id: e.session_id.clone(),
+            hour: e.status_updated_at,
+            at: now,
+        };
+        self.status_reads.insert(e.pid, read);
+        now
     }
 
     /// Every live process of the registry.
@@ -2089,7 +2277,7 @@ impl Office {
 
     /// Registry sessions first, then recent transcripts. Adds only new sessions.
     fn scan(&mut self, now: i64) {
-        self.reload_registry();
+        self.reload_registry(now);
         self.add_registry_candidates(now);
         let fm = self.cfg.finished_max_ms();
         let cutoff = now - self.window_ms().max(fm);
@@ -2242,6 +2430,7 @@ impl Office {
             last_return: None,
             stats: ParseStats::default(),
             details: HashMap::new(),
+            calls: Calls::default(),
             timeline: Timeline::new(),
             tl_truncated,
             pending_reports: Vec::new(),
@@ -2473,7 +2662,7 @@ impl Office {
 
     /// Re-reads the registry, updates liveness and adds newly alive sessions.
     fn apply_registry(&mut self, now: i64) {
-        self.reload_registry();
+        self.reload_registry(now);
         let live = self.live_procs();
         let ids: Vec<String> = self.sessions.keys().cloned().collect();
         for id in ids {
@@ -3025,4 +3214,35 @@ fn newest(f: &SessionFiles) -> i64 {
 /// Registry says the session is doing something (not just parked).
 fn registry_busy(e: &RegistryEntry) -> bool {
     matches!(e.status.as_deref(), Some("busy") | Some("waiting"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn call(id: String, start: i64, end: Option<i64>) -> Call {
+        Call { id, agent: "main".to_string(), start, end, read_at: start, end_read_at: end.unwrap_or(0) }
+    }
+
+    #[test]
+    fn the_calls_of_a_long_session_are_bounded_and_forgotten_by_their_hour() {
+        let hour = 1_000_000;
+        let mut calls = Calls::default();
+        // open since long ago, and ended right before the status
+        calls.begin(call("open".into(), 5, None), hour);
+        calls.begin(call("just".into(), hour - 500, Some(hour - 100)), hour);
+        // read with the newest first
+        for n in 0..MAX_CALLS as i64 {
+            calls.begin(call(format!("late{n}"), hour + 10_000 - n, Some(hour + 20_000)), hour);
+        }
+        assert_eq!(calls.0.len(), MAX_CALLS);
+        let has = |id: &str| calls.0.iter().any(|call| call.id == id);
+        let oldest_late = format!("late{}", MAX_CALLS - 1);
+        assert!(has("open") && has("just") && has("late0") && !has(&oldest_late));
+        // also when all of them are needed
+        for n in 0..2 * MAX_CALLS {
+            calls.begin(call(format!("more{n}"), hour, None), hour);
+        }
+        assert_eq!(calls.0.len(), MAX_CALLS);
+    }
 }
