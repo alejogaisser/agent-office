@@ -609,7 +609,13 @@ const cases = {
         await page.clock.runFor(6000);
         s = await seen();
         expect(s.shown && s.text === FAILED && s.loads.asked === 3, `reintentando: ${JSON.stringify(s)}`);
-        await page.clock.runFor(9000);
+        // the news of 10 s bring a session before the load does: there is a world to see, and nothing over it
+        await page.clock.runFor(4000);
+        s = await seen();
+        expect(s.loads.asked === 3 && s.world === !vacia, `con novedades: ${JSON.stringify(s)}`);
+        if (vacia) expect(s.shown && s.text === FAILED, `sin novedades: ${JSON.stringify(s)}`);
+        else expect(!s.shown && s.text === "", `encima del mundo: ${JSON.stringify(s)}`);
+        await page.clock.runFor(5000);
         s = await seen();
         const gaps = s.loads.at.slice(1).map((t, i) => t - s.loads.at[i]);
         expect(s.loads.asked === 4 && gaps.every((g, i) => Math.abs(g - [2000, 4000, 8000][i]) <= 50), `esperas ${gaps}`);

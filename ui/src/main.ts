@@ -330,9 +330,10 @@ function updateAmbient(): void {
 function updateEmpty(): void {
   const empty = document.getElementById("empty");
   if (!empty) return;
-  // until the first load comes nobody knows whether there are sessions
-  const text = !loader.loaded ? (loader.failed ? "No pude cargar las sesiones. Sigo intentando." : "")
-    : store.error ?? (store.sessions.size === 0 ? "No hay sesiones abiertas. Abrí Claude Code, Codex, OpenCode o Antigravity en un proyecto y aparece acá." : "");
+  // until the first load comes nobody knows whether there are sessions; the news may bring some before, and then they are what is seen
+  const none = store.sessions.size === 0;
+  const text = !loader.loaded ? (loader.failed && none ? "No pude cargar las sesiones. Sigo intentando." : "")
+    : store.error ?? (none ? "No hay sesiones abiertas. Abrí Claude Code, Codex, OpenCode o Antigravity en un proyecto y aparece acá." : "");
   if (empty.textContent !== text) empty.textContent = text;
   empty.hidden = text === "";
 }
