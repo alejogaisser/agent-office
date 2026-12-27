@@ -428,6 +428,19 @@ body:has(.voxel-canvas) .layer-back {
   pointer-events: none;
 }
 
+/* The card has the same corner: the notices go beside it, and in a window without room for both, under its head. Its
+   title and «Cerrar» are always at hand. */
+#stage:has(.voxel-canvas):has(.voxel-card) #notices {
+  left: calc(16px + min(360px, 100vw - 32px) + var(--space-3));
+  width: min(380px, calc(100vw - 408px));
+}
+@media (max-width: 660px) {
+  #stage:has(.voxel-canvas):has(.voxel-card) #notices {
+    inset: 96px auto auto 16px;
+    width: min(360px, calc(100% - 32px));
+  }
+}
+
 #stage:has(.voxel-canvas) #notices :is(.pbanner, .wnote) {
   padding: 8px 12px;
   border: 1px solid var(--line-strong);

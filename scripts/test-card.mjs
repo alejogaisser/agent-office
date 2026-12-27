@@ -621,6 +621,62 @@ const cases = {
     }
     return `${notes.join("; ")}; PNG en ${path.relative(repo, OUT)}`;
   },
+  // I7: with the card open, neither the confirmation nor «Abrí Claude» is over its title or «Cerrar»
+  async "n2.notices"(browser) {
+    const sizes = [[1280, 800], [900, 600], [640, 700]];
+    for (const size of sizes) {
+      const { context, page, errors } = await projectPage(browser, "lista", { size });
+      try {
+        await page.evaluate(() => window.__aoCard.open("main"));
+        await page.evaluate(() => window.__aoHold("fx-islas", "p-aviso", "npm test"));
+        await page.clock.runFor(500);
+        const where = size.join("x");
+        /** What is over the notice, over the title and over «Cerrar», and whether it is whole inside of the window. */
+        const look = (sel) => page.evaluate((s) => {
+          const n = document.querySelector(`#notices ${s}`), c = document.querySelector(".voxel-card");
+          if (!n) return `sin ${s}`;
+          const box = (e) => e.getBoundingClientRect(), r = box(n);
+          const over = (e) => { const b = box(e); return r.left < b.right && b.left < r.right && r.top < b.bottom && b.top < r.bottom; };
+          const bad = [".voxel-card__title", ".voxel-card__close", ".voxel-corner", ".voxel-dialog--wait"].filter((x) => { const e = document.querySelector(x); return e && over(e); });
+          if (innerWidth > 660 && over(c)) bad.push(".voxel-card");
+          for (const e of document.querySelectorAll("button.voxel-edge")) if (over(e)) bad.push(e.dataset.fid);
+          if (r.left < 0 || r.right > innerWidth || r.bottom > innerHeight) bad.push("fuera de la ventana");
+          const close = box(c.querySelector(".voxel-card__close"));
+          if (!c.contains(document.elementFromPoint(close.left + close.width / 2, close.top + close.height / 2))) bad.push("«Cerrar» no recibe el clic");
+          return bad.join();
+        }, sel);
+        const shot = async (name) => {
+          fs.mkdirSync(OUT, { recursive: true });
+          await page.screenshot({ path: path.join(OUT, `${name}-${where}.png`), animations: "disabled" });
+        };
+        // the buttons ignore a click that was on its way when the request came
+        await page.clock.runFor(2000);
+        await page.click("[data-fid^='perm-approve:']");
+        await page.clock.runFor(300);
+        const note = await look(".wnote");
+        await shot("aviso-confirmacion");
+        expect(note === "", `${where}: la confirmación tapa ${note}`);
+        // «Decidir en Claude» cannot bring its window forward (the fixture refuses it): the notice that stays
+        await page.clock.runFor(11000);
+        await coreAsks(page, "fx-flechas");
+        await page.clock.runFor(500);
+        await openStill(page);
+        await page.evaluate(() => window.__aoCard.open("main"));
+        await page.clock.runFor(1500);
+        await page.locator(".voxel-dialog--wait button", { hasText: /Ir a Claude/ }).click();
+        await page.clock.runFor(500);
+        const banner = await look(".pbanner");
+        await shot("aviso-abri-claude");
+        expect(banner === "", `${where}: «Abrí Claude» tapa ${banner}`);
+        await page.click(".voxel-card__close");
+        await page.clock.runFor(300);
+        const left = await page.evaluate(() => document.querySelector("#notices .pbanner").getBoundingClientRect().left);
+        expect(left <= 40, `${where}: sin la ficha el aviso no volvió a su esquina (${left})`);
+        expect(!errors.length, errors.join("; "));
+      } finally { await context.close(); }
+    }
+    return `${sizes.map((s) => s.join("x")).join(", ")}; PNG en ${path.relative(repo, OUT)}`;
+  },
   async "n2.session-switch"(browser) {
     const { context, page } = await open(browser, { query: "&qa-ambient=0" });
     try {
