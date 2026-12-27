@@ -96,6 +96,14 @@ async function ensureVite() {
 class Check extends Error {}
 const expect = (cond, why) => { if (!cond) throw new Check(why); };
 
+/** Changes the size of the window and waits until the page hears of it: with GPU, a long task can hold that event for 400 ms. */
+async function resizeHeard(page, width, height) {
+  await page.evaluate(() => { window.__heard = new Promise((r) => addEventListener("resize", () => r(true), { once: true })); });
+  await page.setViewportSize({ width, height });
+  const heard = await Promise.race([page.evaluate(() => window.__heard), sleep(10000)]);
+  expect(heard, `la página no se enteró del cambio a ${width}x${height}`);
+}
+
 /**
  * Every `description` and `target` of the fixture script (4+ chars) and its project paths: none may reach a card, but
  * for one thing: the `description` of an agent is its title, and it may be in the title of its own row.
@@ -2746,7 +2754,7 @@ Object.assign(cases, {
         // the size of the window changes: what fits now is in sight, and what does not is still to be read
         await ask("medio", { toolInput: { command: lines(12, (i) => `echo ${i}`) } });
         for (const [w, h, on] of [[1280, 900, true], [900, 600, false], [1280, 900, true]]) {
-          await page.setViewportSize({ width: w, height: h });
+          await resizeHeard(page, w, h);
           await sleep(200);
           await page.clock.runFor(1000);
           await is("medio", on, `en ${w}x${h}`);
@@ -3082,7 +3090,7 @@ Object.assign(cases, {
       document.getElementById("letters")?.remove();
       document.head.append(Object.assign(document.createElement("style"), { id: "letters", textContent: c }));
     }, css);
-    const size = (w, h) => (page, [width, height]) => page.setViewportSize({ width: width + w, height: height + h });
+    const size = (w, h) => (page, [width, height]) => resizeHeard(page, width + w, height + h);
     const STEPS = {
       "llega otro": (page) => page.evaluate(() => window.__aoHold("fx-flechas", "p2", "echo dos")), "se va": (page) => page.evaluate(() => window.__aoHolds(["p1"])),
       "ver detalle": detail, "ocultar detalle": detail,
