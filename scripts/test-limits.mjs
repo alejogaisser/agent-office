@@ -16,6 +16,7 @@ import http from "node:http";
 import { createRequire } from "node:module";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { watchFrames } from "./frame-errors.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
@@ -419,11 +420,14 @@ if (unknown.length) {
 
 await ensureVite();
 const browser = await playwright.chromium.launch();
+const frames = watchFrames(browser);
 let failed = false;
 try {
   for (const name of wanted) {
     try {
+      frames.length = 0;
       await cases[name](browser);
+      expect(!frames.length, frames.join("; "));
       console.log(`CHECK ${name} ok`);
     } catch (e) {
       failed = true;
