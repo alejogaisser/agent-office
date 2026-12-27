@@ -294,6 +294,19 @@ fn a_call_of_main_right_before_the_one_that_asked_does_not_move_the_hour() {
     assert_eq!(since(&office), start + 39_423);
 }
 
+/// Main was the last one before the status and it ended: the agent tied with it is still one that can have asked.
+#[test]
+fn the_one_tied_with_the_last_call_keeps_the_hour_with_another_open() {
+    let start = now_ms() - 5 * MIN;
+    let env = launched(start, &["a", "c"], &[bash(start + 9_950, "m0")]);
+    agent_file(&env, start, "a", &[(9_900, "s0")]);
+    agent_file(&env, start, "c", &[(1_000, "c0")]);
+    waiting(&env, start + 10_000);
+    let mut office = env.office(start + 10_500);
+    env.main_live(&mut office, &[result(start + 11_000, "m0", "x"), bash(start + 12_000, "m1")], start + 12_000);
+    assert_eq!(since(&office), start + 10_000);
+}
+
 /// Both were ready at about the hour of the status: while one goes on, it has waited since then.
 #[test]
 fn two_agents_that_asked_together_keep_the_hour_while_one_is_pending() {
