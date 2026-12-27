@@ -2191,6 +2191,67 @@ const cases = {
     }
     return notes.join("; ");
   },
+  // I1: to another session and back before the swap (1 → 2 → 1). What stays does not move, what is drawn is where the scene
+  // believes it is, and it looks as the same change without the trip. A role may be archived or appear meanwhile.
+  async "n7.trip-back"(browser) {
+    const notes = [];
+    const drawn = (s) => Object.fromEntries(s.details.map(({ id, x, z }) => [id, [x, z]]));
+    const placed = (s) => Object.fromEntries(s.recipes.map(({ agentId, x, z }) => [agentId, [x, z]]));
+    const sorted = (o) => JSON.stringify(Object.entries(o).sort(([a], [b]) => a.localeCompare(b)));
+    const picture = async (page) => {
+      await settle(page);
+      await alignTo(page, T0 + 100000);
+      await page.evaluate(() => window.__aoScene.redraw());
+      await page.clock.runFor(200);
+      return crypto.createHash("sha256").update(await page.screenshot({ animations: "disabled" })).digest("hex");
+    };
+    const changes = [
+      ["sin cambios", () => {}, 12],
+      ["rol archivado", () => window.__ao.archive(1, "role:software-debugger"), 11],
+      ["rol nuevo", () => window.__ao.grow(1), 13],
+    ];
+    for (const [name, change, islands] of changes) {
+      const { context, page, errors } = await viaje(browser);
+      const still = await viaje(browser);
+      try {
+        const before = placed(await stats(page));
+        await page.evaluate(() => window.__ao.travel(2, 1));
+        await stepUntil(page, (x) => x.travel.phase === "out" && x.travel.cover > 0.1, "no pasó por out");
+        await page.evaluate(change);
+        await page.evaluate(() => window.__ao.travel(1, -1));
+        expect((await stats(page)).travel.swaps === 0, `${name}: el mundo ya había cambiado (sin esto, no prueba nada)`);
+        const { last } = await fly(page);
+        expect(last.travel.swaps === 1 && last.travel.session === "viaje-lod" && last.islands === islands,
+          `${name}: swaps=${last.travel.swaps} ${last.travel.session} islas=${last.islands} (esperado ${islands})`);
+        const s = await settle(page), now = placed(s);
+        expect(sorted(drawn(s)) === sorted(now), `${name}: islas dibujadas en otro lugar que el de la escena: ${
+          Object.keys(now).filter((id) => String(drawn(s)[id]) !== String(now[id])).join()}`);
+        for (const [id, at] of Object.entries(now)) expect(!before[id] || String(before[id]) === String(at), `${name}: ${id} se movió de ${before[id]} a ${at}`);
+        await still.page.evaluate(change);
+        const [back, direct] = [await picture(page), await picture(still.page)];
+        expect(back === direct, `${name}: se ve distinto que sin el viaje (${back.slice(0, 12)} y ${direct.slice(0, 12)})`);
+        // the frames go on, and a click still reaches the island under it
+        const point = await mainCenter(page);
+        await page.mouse.click(point.x, point.y);
+        await page.clock.runFor(100);
+        expect((await page.evaluate(() => window.__ao.picks())).join() === "main", `${name}: el clic en Main no la eligió`);
+        expect(!errors.length, `${name}: ${errors.join("; ")}`);
+        if (name === "rol archivado") {
+          // the case is worth something only if working out this world again gives other places
+          for (const [to, dir] of [[2, 1], [1, -1]]) {
+            await page.evaluate(([k, d]) => window.__ao.travel(k, d), [to, dir]);
+            await fly(page);
+          }
+          expect(sorted(placed(await settle(page))) !== sorted(now), "recalculada, la disposición es la misma: el caso no distingue nada");
+        }
+        notes.push(name);
+      } finally {
+        await context.close();
+        await still.context.close();
+      }
+    }
+    return notes.join(", ");
+  },
   // N7-AC14: 60 fps only while it lasts, nothing at rest, the normal cadence after, and the preload never asks for a frame.
   async "n7.cadence"(browser) {
     let note = "";

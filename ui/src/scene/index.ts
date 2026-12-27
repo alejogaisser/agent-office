@@ -1633,7 +1633,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   /** Ends the trip. `swap`: finish it first (a hidden window, reduced motion), so the destination is what is shown. */
   function stopTrip(swap: boolean): void {
     if (!trip) return;
-    if (swap && !tripSwapped && tripWorld) swapWorld(layoutFor(tripWorld, Infinity)!, performance.now());
+    if (swap && !tripSwapped && tripWorld) swapWorld(turnedBack() ? null : layoutFor(tripWorld, Infinity)!, performance.now());
     trip = tripWorld = tripLayout = null;
     tripSwapped = tripSkipDraw = false;
     tripStats.phase = "idle";
@@ -1661,14 +1661,20 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   }
   const pendingWalks = (): Island[] => [...islands.values()].filter(walkPending);
 
-  /** The frame of the swap (H0): adopts the layout; the next one builds the instances, and compiles, walks and signs follow under the clouds. */
-  function swapWorld(layout: PreparedWorld, now: number): void {
+  /** The person went back before the swap: the trip ends on the world that is still under the clouds. */
+  const turnedBack = (): boolean => tripWorld !== null && tripWorld.sessionId === model?.sessionId;
+
+  /**
+   * The frame of the swap (H0): adopts the layout; the next one builds the instances, and compiles, walks and signs follow under
+   * the clouds. Without a layout (`turnedBack`) the world takes what changed as any delta, and what stays does not move.
+   */
+  function swapWorld(layout: PreparedWorld | null, now: number): void {
     const next = tripWorld!, began = performance.now();
     tripSwapped = tripJustSwapped = tripSkipDraw = true;
     trip!.swapAt = now;
     tripStats.swaps++;
     tripStats.swapCover = 1;
-    preloader.take(next.sessionId);
+    if (layout) preloader.take(next.sessionId);
     tripLayout = null;
     applyWorld(next, layout);
     if (tripFocus) api.focus(tripFocus.id);
@@ -1680,7 +1686,9 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   function tripFrame(now: number): boolean {
     const t = trip!, holdStart = tripHoldStart(t), prep = performance.now();
     tripSwapMs = 0;
-    if (!tripSwapped) {
+    if (!tripSwapped && turnedBack()) {
+      if (now >= holdStart) swapWorld(null, now);
+    } else if (!tripSwapped) {
       // Cold: the layout is worked out in slices of 4 ms during out and hold; late in the hold it is finished at once.
       const layout = layoutFor(tripWorld!, now - holdStart > TRAVEL_HOLD_MAX_MS - 300 ? Infinity : TRAVEL_PREP_SLICE_MS);
       if (layout && now >= holdStart) swapWorld(layout, now);
