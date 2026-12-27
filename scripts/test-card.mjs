@@ -2950,8 +2950,18 @@ Object.assign(cases, {
       const top = (e) => { const b = e.getBoundingClientRect(); return e.contains(document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2)); };
       return { on: !a.disabled, others: !r.disabled && !c.disabled && top(r) && top(c), why: hint.hidden || box.top < 0 || box.bottom > innerHeight ? null : hint.textContent, room: d.clientHeight };
     });
-    const resize = async (width, height) => { await page.setViewportSize({ width, height }); await sleep(200); await page.clock.runFor(1000); };
-    const end = async () => { await page.evaluate(() => { document.querySelector(".voxel-dialog--wait").scrollTop = 99999; }); await sleep(150); await page.clock.runFor(50); };
+    const resize = async (width, height) => { await resizeHeard(page, width, height); await sleep(200); await page.clock.runFor(1000); };
+    // the page hears of a scroll later, too
+    const end = async () => {
+      const heard = await Promise.race([sleep(10000), page.evaluate(() => new Promise((r) => {
+        const d = document.querySelector(".voxel-dialog--wait");
+        d.addEventListener("scroll", () => r(true), { once: true });
+        d.scrollTop = 99999;
+      }))]);
+      expect(heard, "el texto no bajó");
+      await sleep(150);
+      await page.clock.runFor(50);
+    };
     const TINY = "Agrandá la ventana para leerlo y aprobar", READ = "Bajá hasta el final para aprobar";
     try {
       await page.evaluate((c) => { window.__aoHolds([]); window.__aoHold("fx-islas", "tiny", "", { toolInput: { command: c } }); }, Array.from({ length: 30 }, (_, i) => `echo paso-${i + 1}`).join("\n"));
