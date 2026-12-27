@@ -1032,7 +1032,8 @@ await check("place.card-focus", () => {
   eq(had, [false, true, true], "it was in the card");
 });
 
-// ---- the open card a minute later, with no delta (I10): the time moves and what the person has in hand does not ----
+// ---- the open card drawn a minute later: the focus, the scroll and the marked person stay. Who draws it each minute is
+// main.ts (I10), and that is `n2.minute` in test-card.mjs ----
 await check("place.card-minute", () => {
   const store = opened([codex, claude], [place([codex, claude], CL)]);
   const host = new Node0("div");
@@ -1218,8 +1219,10 @@ await check("place.queue", () => {
     eq(told(forty), { said: ["a36", "a37", "a38", "a39", "a40"], history: 40 });
     eq(told(forty.slice(0, 5)).said, ["a1", "a2", "a3", "a4", "a5"], "five are not too many");
     const asked = forty.map((l, i) => (i === 2 || i === 9 ? { ...l, asks: true } : l));
-    eq(told(asked), { said: ["a3", "a10", "a38", "a39", "a40"], history: 40 }, "what asks for something stays, in its place");
+    eq(told(asked), { said: ["a3", "a10", "a36", "a37", "a38", "a39", "a40"], history: 40 }, "what asks for something stays, in its place, besides the last five");
     eq(told(asked.map((l) => ({ ...l, asks: true }))).said.length, 40, "never dropped, however many");
+    const requests = forty.slice(0, 5).map((l) => ({ ...l, asks: true }));
+    eq(told([...requests, ...forty.slice(5, 7)]).said, ["a1", "a2", "a3", "a4", "a5", "a6", "a7"], "five that ask do not take the place of the others");
     // the real lines: a question of the story, and a permission of this window
     const s = opened([asks(claude, 1, "Bash")]).selected();
     const feed = new p.StoryFeed(async () => null);

@@ -110,13 +110,10 @@ export const createChat: CreateChat = (root) => {
     current = null;
   }
 
-  /** Leaves the last lines of the queue; what asks for something and what answers the user are never dropped. */
+  /** Leaves the last lines of the queue. What asks for something and what answers the user are never dropped, nor counted. */
   function dropOld(): void {
-    while (queue.length > MAX_WAITING) {
-      const oldest = queue.findIndex((line) => !line.asks && !line.urgent);
-      if (oldest < 0) return;
-      queue.splice(oldest, 1);
-    }
+    const passing = queue.filter((line) => !line.asks && !line.urgent);
+    for (const line of passing.slice(0, -MAX_WAITING)) queue.splice(queue.indexOf(line), 1);
   }
 
   function nextSpeech(): void {
