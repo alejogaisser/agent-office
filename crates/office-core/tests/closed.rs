@@ -172,6 +172,19 @@ fn what_main_was_doing_in_the_process_of_before_is_over() {
     }
 }
 
+/// An error passes to «Pensando» by itself: it does not when its process ended.
+#[test]
+fn an_error_of_a_closed_session_does_not_go_on() {
+    let now = now_ms();
+    let env = Env::new();
+    let failed = json!({"type": "system", "subtype": "api_error", "timestamp": iso(now - MIN)}).to_string();
+    let (mut office, at) = closed(&env, &[failed], now);
+    for later in [0, 10_000, MIN] {
+        office.tick(at + later);
+        nobody_works(&office, at + later);
+    }
+}
+
 /// `/resume` in a Claude that was opened before the other one closed.
 #[test]
 fn an_older_process_that_takes_it_is_another_one() {

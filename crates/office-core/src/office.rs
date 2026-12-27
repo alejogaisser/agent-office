@@ -1438,9 +1438,10 @@ impl Session {
         }
     }
 
-    /// Main is in the middle of a turn.
+    /// Main is in the middle of a turn. An error passes, and then it goes on.
     fn main_at_work(&self) -> bool {
-        self.main.activity.is_working() || !self.main.pending.is_empty()
+        let error = self.main.activity == Activity::Error && self.main.turn_ended_at.is_none();
+        self.main.activity.is_working() || error || !self.main.pending.is_empty()
     }
 
     /// What Main was doing ended with its process.
