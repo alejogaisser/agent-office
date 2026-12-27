@@ -677,6 +677,29 @@ const cases = {
     }
     return `${sizes.map((s) => s.join("x")).join(", ")}; PNG en ${path.relative(repo, OUT)}`;
   },
+  // I8: a change in Cielo or Animación draws Opciones again, and the keys stay on that option
+  async "options.focus"(browser) {
+    const { context, page, errors } = await open(browser, { query: "&qa-ambient=0" });
+    try {
+      await page.click('button[aria-label="Opciones"]');
+      await page.clock.runFor(1000);
+      const seen = () => page.evaluate(() => { const a = document.activeElement; return { on: a?.dataset?.sky ?? a?.dataset?.motion ?? a?.tagName, pressed: a?.getAttribute("aria-pressed") }; });
+      for (const option of ["[data-sky='atardecer']", "[data-sky='dia']", "[data-motion='world']", "[data-motion='agents']", "[data-motion='autoOrbit']"]) {
+        await page.focus(option);
+        const before = await seen();
+        for (const key of ["Enter", "Space"]) {
+          await page.keyboard.press(key);
+          await page.clock.runFor(500);
+          expect((await seen()).on === before.on, `${option} con ${key}: el foco quedó en ${(await seen()).on}`);
+        }
+        await page.keyboard.press("Enter");
+        await page.clock.runFor(500);
+        if (option.includes("motion")) expect((await seen()).pressed !== before.pressed, `${option}: no cambió`);
+        else expect((await seen()).pressed === "true", `${option}: no quedó elegida`);
+      }
+      expect(!errors.length, errors.join("; "));
+    } finally { await context.close(); }
+  },
   async "n2.session-switch"(browser) {
     const { context, page } = await open(browser, { query: "&qa-ambient=0" });
     try {

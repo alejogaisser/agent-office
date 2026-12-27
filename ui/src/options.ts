@@ -376,6 +376,7 @@ export class OptionsTab {
       const b = el("button", "obtn btn", names[id]);
       b.type = "button";
       b.dataset.sky = id;
+      b.dataset.fid = `sky:${id}`; // main.ts gives the focus back by it when the page is drawn again
       b.setAttribute("aria-pressed", String(id === current));
       b.addEventListener("click", () => {
         setAtmosphere(id);
@@ -393,6 +394,7 @@ export class OptionsTab {
       const b = el("button", "obtn btn", name);
       b.type = "button";
       b.dataset.motion = key;
+      b.dataset.fid = `motion:${key}`;
       b.setAttribute("aria-pressed", String(prefs[key]));
       if (reduced) b.setAttribute("aria-disabled", "true");
       b.addEventListener("click", () => {
