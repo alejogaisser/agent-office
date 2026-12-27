@@ -367,17 +367,18 @@ fn optin_failed_state_puts_the_file_back() {
     }
 }
 
-/// A backup that was already there is not deleted by a failed activation.
+/// A failed activation leaves the backup of another time as it was.
 #[test]
 fn optin_failed_state_keeps_a_previous_backup() {
     let orig = f1();
     let e = env(Some(&orig));
-    enable(&e.paths, 1).unwrap();
-    undo(&e.paths).unwrap();
+    let last = b"{ \"of\": \"another time\" }\n";
+    std::fs::write(&e.paths.backup, last).unwrap();
     std::fs::create_dir_all(&e.paths.state).unwrap();
     enable(&e.paths, 2).unwrap_err();
     assert_eq!(read(&e.paths.settings), orig);
-    assert_eq!(read(&e.paths.backup), orig);
+    assert_eq!(read(&e.paths.backup), last);
+    assert!(leftovers(&e.paths).is_empty());
 }
 
 #[test]

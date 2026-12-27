@@ -903,11 +903,11 @@ fn enable_once(paths: &OptinPaths, now: i64, before: &mut dyn FnMut()) -> Result
             return other.map(|_| None);
         }
     }
-    let had_backup = paths.backup.exists();
+    let (had_backup, last_backup) = (paths.backup.exists(), std::fs::read(&paths.backup).ok());
     if let Err(e) = rename_retry(&backup_tmp, &paths.backup) {
-        // No backup, no change.
+        // No backup, no change. The copy goes away only once the file is back.
+        put_back(paths, &new, original, exists, before)?;
         let _ = std::fs::remove_file(&backup_tmp);
-        put_back(paths, &new, original, exists)?;
         return Err(e);
     }
     let st = ControlState {
@@ -923,8 +923,10 @@ fn enable_once(paths: &OptinPaths, now: i64, before: &mut dyn FnMut()) -> Result
         .and_then(|json| write_replace(&paths.state, &tmp_of(&paths.state, ".tmp"), &json));
     if let Err(e) = saved {
         // No state, no change. The backup stays if the file could not be put back.
-        put_back(paths, &new, original, exists)?;
-        if !had_backup {
+        put_back(paths, &new, original, exists, before)?;
+        if let Some(last) = last_backup {
+            let _ = write_replace(&paths.backup, &backup_tmp, &last);
+        } else if !had_backup {
             let _ = std::fs::remove_file(&paths.backup);
         }
         return Err(e);
@@ -934,7 +936,13 @@ fn enable_once(paths: &OptinPaths, now: i64, before: &mut dyn FnMut()) -> Result
 
 /// Undoes a half activation: `settings.json` gets its bytes back (or goes away if it was not
 /// there). If someone changed it since we wrote `written`, only our groups are removed.
-fn put_back(paths: &OptinPaths, written: &[u8], original: &[u8], existed: bool) -> Result<(), OptinError> {
+fn put_back(
+    paths: &OptinPaths,
+    written: &[u8],
+    original: &[u8],
+    existed: bool,
+    before: &mut dyn FnMut(),
+) -> Result<(), OptinError> {
     while_it_changes(|| {
         let Some(now) = read_settings(&paths.settings)? else { return Ok(Some(())) };
         let back = if now == written {
@@ -945,7 +953,7 @@ fn put_back(paths: &OptinPaths, written: &[u8], original: &[u8], existed: bool) 
                 None => return Ok(Some(())),
             }
         };
-        let done = swap(&paths.settings, Some(&now), back.as_deref(), &mut || {})?;
+        let done = swap(&paths.settings, Some(&now), back.as_deref(), before)?;
         Ok(done.then_some(()))
     })
     .map_err(|_| OptinError::Io { what: NOT_PUT_BACK.into() })
@@ -1159,12 +1167,35 @@ mod tests {
         assert!(!p.backup.exists() && !p.state.exists() && no_tmp(&p));
     }
 
+    /// The backup fails, and the file cannot be put back: the copy of what was there stays.
+    #[test]
+    fn the_copy_stays_until_the_file_is_back() {
+        let (_d, p) = env(Some(USER));
+        let copy = tmp_of(&p.backup, ".tmp");
+        std::fs::create_dir(&p.backup).unwrap();
+        let mut n = 0;
+        let e = enable_with(&p, 1, &mut || {
+            n += 1;
+            if n > 1 {
+                let other = install(format!("{{ \"n\": {n} }}").as_bytes(), &p.exe, &p.port_file).unwrap();
+                std::fs::write(&p.settings, other).unwrap();
+            }
+        });
+        assert_eq!(e.unwrap_err(), OptinError::Io { what: NOT_PUT_BACK.into() });
+        assert_eq!(std::fs::read(&copy).unwrap(), USER);
+        // and it goes away when the file does come back
+        std::fs::write(&p.settings, USER).unwrap();
+        enable(&p, 1).unwrap_err();
+        assert_eq!(std::fs::read(&p.settings).unwrap(), USER);
+        assert!(!copy.exists());
+    }
+
     #[test]
     fn a_half_activation_does_not_take_the_changes_of_others() {
         let (_d, p) = env(Some(USER));
         let ours = install(USER, &p.exe, &p.port_file).unwrap();
         std::fs::write(&p.settings, install(LATER, &p.exe, &p.port_file).unwrap()).unwrap();
-        put_back(&p, &ours, USER, true).unwrap();
+        put_back(&p, &ours, USER, true, &mut || {}).unwrap();
         assert_eq!(std::fs::read(&p.settings).unwrap(), LATER);
     }
 }
