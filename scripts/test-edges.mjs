@@ -1010,19 +1010,23 @@ const WAYS = {
 /** The app of another commit: its files go to target/, with the dependencies and the vite of this one. */
 async function serveCommit(commit) {
   const dir = path.join(repo, "target", `base-${commit}`), deps = fs.realpathSync(path.join(repo, "ui", "node_modules"));
-  if (!fs.existsSync(path.join(dir, "ui", "node_modules"))) {
+  const link = path.join(dir, "ui", "node_modules");
+  if (!fs.existsSync(path.join(dir, "ui", "src"))) {
     fs.mkdirSync(dir, { recursive: true });
     execFileSync("git", ["-C", repo, "archive", "-o", path.join(dir, "base.tar"), commit, "ui", "crates/office-core/tests/fixtures/opencode"]);
     execFileSync("tar", ["-xf", "base.tar"], { cwd: dir });
-    fs.symlinkSync(deps, path.join(dir, "ui", "node_modules"), "junction");
   }
+  if (!fs.existsSync(link)) fs.symlinkSync(deps, link, "junction");
   const { createServer } = await import(pathToFileURL(path.join(deps, "vite", "dist", "node", "index.js")).href);
   const root = path.join(dir, "ui"), port = PORT + 1;
   const server = await createServer({
     root, configFile: path.join(root, "vite.config.ts"), cacheDir: path.join(dir, "vite-cache"), logLevel: "error", server: { port, strictPort: true, fs: { allow: [dir, deps] } },
   });
   await server.listen();
-  return { url: `http://localhost:${port}`, close: () => server.close() };
+  return { url: `http://localhost:${port}`, close: async () => {
+    await server.close();
+    fs.unlinkSync(link); // left there, clearing target/ could go through it and delete the dependencies
+  } };
 }
 
 Object.assign(cases, {
