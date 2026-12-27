@@ -1531,18 +1531,17 @@ impl Session {
         hour.or(call)
     }
 
-    /// Since when the permission under the status of `hour` is waited for, when the calls say it: `shown` while the
-    /// agent that asked then goes on waiting. If that call ended and the status did not move, the one that waits was
+    /// Since when the permission under the status of `hour` is waited for, when the calls say it: `shown` while any
+    /// of the calls that can have asked then is pending. If the one that asked ended and the status did not move, the one that waits was
     /// already open: the only one there was, since it was ready.
     fn waited_since(&self, hour: i64, shown: i64) -> Option<i64> {
         // a launch is not asking: its agent is
         let launch = |call: &Call| self.subs.values().any(|sub| sub.tool_use_id.as_deref() == Some(call.id.as_str()));
         let askers = self.calls.askers(hour, launch);
         let first = *askers.first()?;
-        // of the calls of one message, approving one does not say that another was not the one that asked
-        if askers.iter().all(|call| call.agent == first.agent) && askers.iter().any(|call| self.goes_on(call)) {
-            // for one of Main, what there is without this holds
-            return (first.agent != "main").then_some(shown);
+        // all of them were ready at about that hour: the one that goes on has waited since then
+        if askers.iter().any(|call| self.goes_on(call)) {
+            return Some(shown);
         }
         if askers.iter().any(|call| call.id != first.id) {
             return None;

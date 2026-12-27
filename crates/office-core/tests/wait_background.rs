@@ -257,19 +257,46 @@ fn shown(main_before: &[(i64, &str)], agent: i64) -> i64 {
 }
 
 #[test]
-fn only_a_call_right_before_the_status_and_alone_says_who_asked() {
+fn only_a_call_ready_right_before_the_status_can_have_asked() {
     assert_eq!(shown(&[], 8_000), 10_000);
     assert_eq!(shown(&[], 10_000), 10_000);
     assert_eq!(shown(&[], 7_999), 12_000, "too long before");
     assert_eq!(shown(&[], 10_001), 12_000, "after it");
     assert_eq!(shown(&[(9_700, "m0")], 9_900), 10_000, "apart");
-    assert_eq!(shown(&[(9_701, "m0")], 9_900), 12_000, "tied");
-    assert_eq!(shown(&[(9_900, "m0")], 9_900), 12_000, "at the same time");
-    assert_eq!(shown(&[(9_950, "m0")], 9_900), 12_000, "Main was the last one");
+    assert_eq!(shown(&[(9_701, "m0")], 9_900), 10_000, "tied");
+    assert_eq!(shown(&[(9_900, "m0")], 9_900), 10_000, "at the same time");
+    assert_eq!(shown(&[(9_950, "m0")], 9_900), 10_000, "Main was the last one");
 }
 
+/// Seen in the running app: Main called 166 ms before the agent that asked, and went on with its calls.
 #[test]
-fn two_agents_that_cannot_be_told_apart_leave_it_as_before() {
+fn a_call_of_main_right_before_the_one_that_asked_does_not_move_the_hour() {
+    let start = now_ms() - 5 * MIN;
+    let env = launched(start, &["a"], &[bash(start + 9_750, "m0")]);
+    agent_file(&env, start, "a", &[(9_916, "s0")]);
+    let hour = start + 10_000;
+    waiting(&env, hour);
+    let mut office = env.office(start + 10_500);
+    assert_eq!(since(&office), hour);
+    let steps = [
+        (35_016, result(start + 35_016, "m0", "x")),
+        (37_314, bash(start + 37_314, "m1")),
+        (37_472, result(start + 37_472, "m1", "x")),
+        (39_423, bash(start + 39_423, "m2")),
+    ];
+    for (at, line) in steps {
+        env.main_live(&mut office, &[line], start + at);
+        assert_eq!(since(&office), hour, "Main at +{at}");
+        assert_eq!(reopened(&env, start, start + at), 10_000, "opened at +{at}");
+    }
+    // approved, with only that call of Main open: a request left behind it is of that call
+    env.sub_live(&mut office, "a", &[result(start + 50_000, "s0", "x")], start + 50_000);
+    assert_eq!(since(&office), start + 39_423);
+}
+
+/// Both were ready at about the hour of the status: while one goes on, it has waited since then.
+#[test]
+fn two_agents_that_asked_together_keep_the_hour_while_one_is_pending() {
     let start = now_ms() - 5 * MIN;
     let env = launched(start, &["a", "b"], &[]);
     agent_file(&env, start, "a", &[(6_000, "a0")]);
@@ -277,7 +304,12 @@ fn two_agents_that_cannot_be_told_apart_leave_it_as_before() {
     waiting(&env, start + 6_100);
     let mut office = env.office(start + 7_000);
     env.main_live(&mut office, &[bash(start + 8_000, "m0")], start + 8_000);
-    assert_eq!(since(&office), start + 8_000);
+    assert_eq!(since(&office), start + 6_100);
+    env.sub_live(&mut office, "a", &[result(start + 9_000, "a0", "x")], start + 9_000);
+    assert_eq!(since(&office), start + 6_100, "b goes on");
+    env.sub_live(&mut office, "b", &[result(start + 10_000, "b0", "x")], start + 10_000);
+    assert_eq!(since(&office), start + 8_000, "none of them goes on");
+    assert_eq!(reopened(&env, start, start + 11_000), 8_000);
 }
 
 #[test]
