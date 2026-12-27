@@ -539,7 +539,7 @@ fn trace(now: i64, with_field: bool) -> Vec<String> {
     }
     // a call, approved, and another permission
     append(&env.main, &[agent_call(now + 21_000, "ag1")]);
-    o.on_paths_changed(&[env.main.clone()], now + 21_000);
+    o.on_paths_changed(std::slice::from_ref(&env.main), now + 21_000);
     look(&o, now + 21_000);
     let entry = says("busy", now + 22_000);
     o.on_paths_changed(&[entry], now + 22_000);
@@ -553,7 +553,7 @@ fn trace(now: i64, with_field: bool) -> Vec<String> {
     }
     // a question, and the end of the turn
     append(&env.main, &[tool_result(now + 61_000, "ag1"), ask(now + 62_000, "q1")]);
-    o.on_paths_changed(&[env.main.clone()], now + 62_000);
+    o.on_paths_changed(std::slice::from_ref(&env.main), now + 62_000);
     look(&o, now + 62_000);
     o.tick(now + 80_000);
     look(&o, now + 80_000);

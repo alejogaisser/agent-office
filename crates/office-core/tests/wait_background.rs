@@ -1,0 +1,293 @@
+//! An agent asks for a permission while Main goes on: the wait counts from when it asked (ADR 0056). The times of
+//! (a), (b) and (c) are the ones of real runs, in ms from their start. Invented content.
+mod kit;
+
+use kit::*;
+use office_core::config::NotifyConfig;
+use office_core::notify::{Flush, Notifier};
+use office_core::{Office, WaitReason};
+use serde_json::json;
+use std::path::PathBuf;
+
+fn bash(at: i64, id: &str) -> String {
+    call(at, id, "Bash", json!({"command": "x"}))
+}
+
+fn says(env: &Env, status: &str, hour: Option<i64>, updated: i64) -> PathBuf {
+    let sessions = env.root.join("sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    let mut entry = json!({"pid": 8, "sessionId": "s1", "cwd": "C:\\q", "status": status, "updatedAt": updated});
+    if let Some(hour) = hour {
+        entry["statusUpdatedAt"] = json!(hour);
+    }
+    let path = sessions.join("8.json");
+    std::fs::write(&path, entry.to_string()).unwrap();
+    path
+}
+
+fn waiting(env: &Env, hour: i64) -> PathBuf {
+    says(env, "waiting", Some(hour), hour)
+}
+
+/// Main launched these agents in the background and went on with `main`.
+fn launched(start: i64, agents: &[&str], main: &[String]) -> Env {
+    let env = Env::new();
+    env.main(&[prompt(start)]);
+    for (n, id) in agents.iter().enumerate() {
+        let tu = format!("tu_{id}");
+        let at = start + 100 + n as i64 * 100;
+        env.main(&[launch(at, &tu, CODER, true), result(at + 50, &tu, "Async agent launched successfully.")]);
+    }
+    env.main(main);
+    env
+}
+
+fn agent_file(env: &Env, start: i64, id: &str, calls: &[(i64, &str)]) {
+    let mut lines = vec![prompt(start + 1_000)];
+    lines.extend(calls.iter().map(|(at, call)| bash(start + at, call)));
+    let last = calls.iter().map(|(at, _)| *at).max().unwrap_or(1_000);
+    env.sub(id, CODER, 1, &lines, start + last);
+}
+
+fn since(office: &Office) -> i64 {
+    let wait = session(office).wait.expect("a wait");
+    assert_eq!(wait.reason, WaitReason::Permission);
+    wait.since
+}
+
+/// What another app, opened now over the same files, says: in ms from `start`.
+fn reopened(env: &Env, start: i64, at: i64) -> i64 {
+    since(&env.office(at)) - start
+}
+
+/// (a): one agent asks and Main goes on with its calls, for a short and a long wait.
+#[test]
+fn the_calls_of_main_do_not_move_the_permission_of_an_agent() {
+    for age in [5 * MIN, 90 * MIN] {
+        let start = now_ms() - age;
+        let env = launched(start, &["a"], &[bash(start + 5_308, "m0")]);
+        agent_file(&env, start, "a", &[(6_209, "s0")]);
+        let hour = start + 6_310;
+        waiting(&env, hour);
+        let mut office = env.office(start + 7_000);
+        assert_eq!(since(&office), hour);
+
+        let steps: [(i64, String); 5] = [
+            (11_824, result(start + 11_824, "m0", "x")),
+            (13_478, bash(start + 13_478, "m1")),
+            (13_755, result(start + 13_755, "m1", "x")),
+            (15_302, bash(start + 15_302, "m2")),
+            (20_710, result(start + 20_710, "m2", "x")),
+        ];
+        for (at, line) in steps {
+            env.main_live(&mut office, &[line], start + at);
+            assert_eq!(since(&office), hour, "Main at +{at}");
+            office.tick(start + at + 50);
+            assert_eq!(since(&office), hour, "tick at +{at}");
+        }
+        env.main_live(&mut office, &[bash(start + 31_500, "m3")], start + 31_500);
+        assert_eq!(since(&office), hour, "with a call of Main pending");
+        let entry = waiting(&env, hour);
+        office.on_paths_changed(&[entry], start + 33_000);
+        office.poll(start + 50_000);
+        assert_eq!(since(&office), hour, "read again");
+        assert_eq!(office.current_waits()[0].since, hour);
+        assert_eq!(reopened(&env, start, now_ms()), 6_310, "age {age}");
+    }
+}
+
+/// (b): the agent is approved, and the registry goes on with its hour for the permission of Main.
+#[test]
+fn the_permission_of_main_after_the_one_of_an_agent_does_not_take_its_hour() {
+    let start = now_ms() - 5 * MIN;
+    let env = launched(start, &["a"], &[bash(start + 5_525, "m0")]);
+    agent_file(&env, start, "a", &[(6_189, "s0")]);
+    let hour = start + 6_288;
+    waiting(&env, hour);
+    let mut office = env.office(start + 7_000);
+    env.main_live(&mut office, &[result(start + 13_992, "m0", "x"), bash(start + 15_400, "m1")], start + 15_400);
+    assert_eq!(since(&office), hour, "the agent still asks");
+    env.sub_live(&mut office, "a", &[result(start + 22_732, "s0", "x")], start + 22_732);
+    assert_eq!(since(&office), start + 15_400);
+    assert_eq!(reopened(&env, start, start + 30_000), 15_400);
+}
+
+/// (c): two agents, one after the other, with Main at work and with Main idle.
+#[test]
+fn the_permission_of_a_second_agent_is_left_as_before() {
+    for main_at_work in [true, false] {
+        let start = now_ms() - 5 * MIN;
+        let main = if main_at_work { vec![bash(start + 6_459, "m0")] } else { Vec::new() };
+        let env = launched(start, &["a", "b"], &main);
+        agent_file(&env, start, "a", &[(6_114, "a0")]);
+        agent_file(&env, start, "b", &[(7_872, "b0")]);
+        let hour = start + 6_211;
+        waiting(&env, hour);
+        let mut office = env.office(start + 9_000);
+        assert_eq!(since(&office), hour);
+        env.sub_live(&mut office, "a", &[result(start + 18_768, "a0", "x")], start + 18_768);
+        // nothing says when the second one asked: the call of Main, or the hour there is
+        let before = if main_at_work { start + 6_459 } else { hour };
+        assert_eq!(since(&office), before, "main at work: {main_at_work}");
+    }
+}
+
+#[test]
+fn a_new_permission_of_the_same_agent_takes_its_own_hour() {
+    let start = now_ms() - 5 * MIN;
+    let env = launched(start, &["a"], &[]);
+    agent_file(&env, start, "a", &[(6_000, "s0")]);
+    waiting(&env, start + 6_100);
+    let mut office = env.office(start + 7_000);
+    env.main_live(&mut office, &[bash(start + 8_000, "m0")], start + 8_000);
+    assert_eq!(since(&office), start + 6_100);
+    // approved, and another one right after
+    let entry = says(&env, "busy", Some(start + 9_000), start + 9_000);
+    office.on_paths_changed(&[entry], start + 9_000);
+    env.sub_live(&mut office, "a", &[result(start + 9_100, "s0", "x"), bash(start + 9_500, "s1")], start + 9_500);
+    let entry = waiting(&env, start + 9_600);
+    office.on_paths_changed(&[entry], start + 9_600);
+    assert_eq!(since(&office), start + 9_600);
+}
+
+#[test]
+fn another_call_under_the_same_hour_does_not_take_it() {
+    let start = now_ms() - 5 * MIN;
+    let env = launched(start, &["a"], &[]);
+    agent_file(&env, start, "a", &[(6_000, "s0")]);
+    waiting(&env, start + 6_100);
+    let mut office = env.office(start + 7_000);
+    env.sub_live(&mut office, "a", &[result(start + 8_000, "s0", "x"), bash(start + 8_100, "s1")], start + 8_100);
+    env.main_live(&mut office, &[bash(start + 8_500, "m0")], start + 8_500);
+    assert_eq!(since(&office), start + 8_500);
+}
+
+/// The call of `b` is open and near, and the one that asked has ended: nothing says that `b` asked.
+#[test]
+fn an_open_call_that_did_not_ask_does_not_keep_the_hour() {
+    // long before, and right before the one that asked
+    for long in [1_000, 5_200] {
+        let start = now_ms() - 5 * MIN;
+        let env = launched(start, &["a", "b"], &[]);
+        agent_file(&env, start, "a", &[(6_000, "a0")]);
+        agent_file(&env, start, "b", &[(long, "b0")]);
+        waiting(&env, start + 6_100);
+        let mut office = env.office(start + 7_000);
+        env.sub_live(&mut office, "a", &[result(start + 8_000, "a0", "x")], start + 8_000);
+        env.main_live(&mut office, &[bash(start + 9_000, "m0")], start + 9_000);
+        assert_eq!(since(&office), start + 9_000, "b began at +{long}");
+        assert_eq!(reopened(&env, start, start + 10_000), 9_000, "b began at +{long}");
+    }
+}
+
+/// The hour that is shown when the last call before the status is of `b` and Main has a call after it.
+fn shown(main_before: &[(i64, &str)], agent: i64) -> i64 {
+    let start = now_ms() - 5 * MIN;
+    let main: Vec<String> = main_before.iter().map(|(at, id)| bash(start + at, id)).collect();
+    let env = launched(start, &["b"], &main);
+    agent_file(&env, start, "b", &[(agent, "b0")]);
+    waiting(&env, start + 10_000);
+    let mut office = env.office(start + 10_500);
+    env.main_live(&mut office, &[result(start + 11_000, "m0", "x"), bash(start + 12_000, "m9")], start + 12_000);
+    since(&office) - start
+}
+
+#[test]
+fn only_a_call_right_before_the_status_and_alone_says_who_asked() {
+    assert_eq!(shown(&[], 8_000), 10_000);
+    assert_eq!(shown(&[], 10_000), 10_000);
+    assert_eq!(shown(&[], 7_999), 12_000, "too long before");
+    assert_eq!(shown(&[], 10_001), 12_000, "after it");
+    assert_eq!(shown(&[(9_700, "m0")], 9_900), 10_000, "apart");
+    assert_eq!(shown(&[(9_701, "m0")], 9_900), 12_000, "tied");
+    assert_eq!(shown(&[(9_900, "m0")], 9_900), 12_000, "at the same time");
+    assert_eq!(shown(&[(9_950, "m0")], 9_900), 12_000, "Main was the last one");
+}
+
+#[test]
+fn two_agents_that_cannot_be_told_apart_leave_it_as_before() {
+    let start = now_ms() - 5 * MIN;
+    let env = launched(start, &["a", "b"], &[]);
+    agent_file(&env, start, "a", &[(6_000, "a0")]);
+    agent_file(&env, start, "b", &[(6_050, "b0")]);
+    waiting(&env, start + 6_100);
+    let mut office = env.office(start + 7_000);
+    env.main_live(&mut office, &[bash(start + 8_000, "m0")], start + 8_000);
+    assert_eq!(since(&office), start + 8_000);
+}
+
+#[test]
+fn an_agent_that_ended_is_not_the_one_that_asks() {
+    let start = now_ms() - 5 * MIN;
+    let env = launched(start, &["a"], &[]);
+    agent_file(&env, start, "a", &[(6_000, "s0")]);
+    waiting(&env, start + 6_100);
+    let mut office = env.office(start + 7_000);
+    env.sub_live(&mut office, "a", &[handback(start + 7_500, "h", "x")], start + 7_500);
+    env.main_live(&mut office, &[bash(start + 8_000, "m0")], start + 8_000);
+    assert_eq!(since(&office), start + 8_000);
+}
+
+#[test]
+fn a_long_transcript_after_the_permission_does_not_lose_who_asked() {
+    let start = now_ms() - 5 * MIN;
+    let env = launched(start, &["a"], &[]);
+    agent_file(&env, start, "a", &[(6_000, "s0")]);
+    let hour = start + 6_100;
+    waiting(&env, hour);
+    let mut office = env.office(start + 7_000);
+    let lines: Vec<String> = (0..1_500)
+        .flat_map(|n| {
+            let (at, id) = (start + 8_000 + n * 10, format!("m{n}"));
+            [bash(at, &id), result(at + 5, &id, "x")]
+        })
+        .collect();
+    env.main_live(&mut office, &lines, start + 30_000);
+    assert_eq!(since(&office), hour);
+    assert_eq!(reopened(&env, start, start + 31_000), 6_100);
+}
+
+/// What a wait does but its `since`, and the notices, along (b) and a second permission.
+fn trace(start: i64, with_hour: bool) -> Vec<String> {
+    let env = launched(start, &["a"], &[bash(start + 5_525, "m0")]);
+    agent_file(&env, start, "a", &[(6_189, "s0")]);
+    let tells = |status: &str, at: i64| says(&env, status, with_hour.then_some(start + at), start + at);
+    tells("waiting", 6_288);
+    let mut office = env.office(start + 7_000);
+    let mut notifier = Notifier::new(NotifyConfig::default());
+    let mut seen = Vec::new();
+    let mut look = |office: &Office, at: i64| {
+        let waits = office.current_waits();
+        notifier.observe(&waits, start + at);
+        let told = matches!(notifier.flush(&waits, start + at, false), Flush::Toast(_));
+        let waits: Vec<_> = waits.iter().map(|w| (w.reason, w.calls.clone(), w.of_agents.clone())).collect();
+        let deadline = office.next_deadline_ms().map(|d| d - start);
+        seen.push(format!("+{at} {waits:?} {deadline:?} {told}"));
+    };
+    look(&office, 7_000);
+    look(&office, 11_000);
+    env.main_live(&mut office, &[result(start + 13_992, "m0", "x"), bash(start + 15_400, "m1")], start + 15_400);
+    look(&office, 15_400);
+    env.sub_live(&mut office, "a", &[result(start + 22_732, "s0", "x")], start + 22_732);
+    look(&office, 22_732);
+    look(&office, 40_000);
+    let entry = tells("busy", 41_000);
+    office.on_paths_changed(&[entry], start + 41_000);
+    look(&office, 41_000);
+    env.sub_live(&mut office, "a", &[bash(start + 50_000, "s1")], start + 50_000);
+    let entry = tells("waiting", 50_100);
+    office.on_paths_changed(&[entry], start + 50_100);
+    for at in [50_100, 55_000, 70_000] {
+        office.tick(start + at);
+        look(&office, at);
+    }
+    seen
+}
+
+#[test]
+fn the_hour_changes_no_wait_no_deadline_and_no_notice() {
+    let start = now_ms() - 5 * MIN;
+    let (with, without) = (trace(start, true), trace(start, false));
+    assert_eq!(with, without);
+    assert!(with.iter().any(|step| step.ends_with("true")), "something is told: {with:#?}");
+}

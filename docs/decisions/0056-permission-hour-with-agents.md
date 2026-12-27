@@ -1,0 +1,11 @@
+# 0056. The hour of a permission that an agent in the background asked for
+- Date: 2026-12-27
+- Status: accepted (Alejo, 2026-12-27)
+- Decision: a permission counts from `statusUpdatedAt` (H) also when Main has a pending call that began after H, if the one that asked at H is known to be an agent's call that is still pending. The one that asked is the last call that began at or before H, of Main or of any agent, ended or not: at most 2 s before H, and with no other one within 200 ms before it. An agent that is Done only because its file is old counts. In any other case nothing changes: the hour is H unless it is older than the oldest pending call of Main.
+- Decision: the session remembers the start and the id of its last 512 calls. The ones around H are the last to be forgotten.
+- Reason: checked with real permissions. While an agent waits, Main goes on with its calls and the registry does not change, so the hour jumped to each of them and back, and the list and the notices of the window took it for another request. The registry keeps H also when the permission that is waited for is another one (Main's, or a second agent's), so H alone cannot be trusted: the call that asked has to be still pending. The line of that call was written 20 to 101 ms before H.
+- Consequences: what cannot be told apart:
+  - The permission of an agent was approved, its command is still running, and meanwhile Main asks for another: the registry and the transcripts look as before the approval, so the wait shows the hour of the first one.
+  - With hooks, more than 200 ms can pass between the call that asks and H, and a call of another agent that begins in between is taken for the one that asked. The hour is right while the first one waits, and can stay for the next one.
+  - A second agent that waits under the same H, after the first is approved, gets the hour of Main's pending call, or H when there is none.
+  - When the app opens, a call that is not read (an old file beyond the ones that are read, or lines before the part of a big transcript that is read) is missing from the choice.

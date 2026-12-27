@@ -212,7 +212,7 @@ fn a_call_read_after_the_registry_does_not_move_since() {
     let (env, mut o) = open(now, &[user_prompt(asked - MIN, "go")], &hours(asked, asked));
     assert_eq!(since(&o), asked);
     append(&env.main, &[call(asked - 200, "ag1")]);
-    o.on_paths_changed(&[env.main.clone()], now + 100);
+    o.on_paths_changed(std::slice::from_ref(&env.main), now + 100);
     assert_eq!(since(&o), asked);
 }
 
@@ -224,7 +224,7 @@ fn the_end_of_parallel_calls_while_it_waits() {
     let (env, mut o) = open(now, &lines, &hours(t + 30 * MIN, t + 30 * MIN));
     for (at, done) in [(100, "a"), (200, "b")] {
         append(&env.main, &[tool_result(now + at, done)]);
-        o.on_paths_changed(&[env.main.clone()], now + at);
+        o.on_paths_changed(std::slice::from_ref(&env.main), now + at);
         assert_eq!(since(&o), t + 30 * MIN, "after the end of {done}");
     }
 }

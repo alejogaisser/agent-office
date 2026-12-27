@@ -63,6 +63,12 @@ const MAX_PENDING_REPORTS: usize = 256;
 const PERM_GRACE_MS: i64 = 1_500;
 /// How far after the `now` of its read an hour of the registry is still good: `now` is taken before reading it.
 const REG_AHEAD_MS: i64 = 5_000;
+/// How long before the hour of its status the call that asked for a permission can have started.
+const ASK_LAG_MS: i64 = 2_000;
+/// Calls that started closer than this cannot be told apart.
+const ASK_TIE_MS: i64 = 200;
+/// Starts of calls that are remembered by session.
+const MAX_CALLS: usize = 512;
 const MAX_REJECTED: usize = 1024;
 /// Sessions that left and are remembered.
 const MAX_LEFT: usize = 512;
@@ -329,6 +335,36 @@ impl People for BTreeMap<String, Sub> {
     }
 }
 
+/// When each call of the session started, of every agent, also the ones that ended: it says which one asked.
+#[derive(Default)]
+struct Calls(VecDeque<(i64, String)>);
+
+impl Calls {
+    /// `hour` is the one of the registry's status: the calls around it are the last to be forgotten.
+    fn note(&mut self, id: &str, at: i64, hour: i64) {
+        let id = truncate(id, MAX_STR);
+        // a file that is read again
+        if self.0.iter().any(|(_, known)| *known == id) {
+            return;
+        }
+        self.0.push_back((at, id));
+        if self.0.len() > MAX_CALLS {
+            let near = |at: i64| at <= hour && at > hour.saturating_sub(ASK_LAG_MS + ASK_TIE_MS);
+            let old = self.0.iter().position(|(at, _)| !near(*at)).unwrap_or(0);
+            self.0.remove(old);
+        }
+    }
+
+    /// The call that asked at `hour`: the last one started by then, if it was right before and no other one started
+    /// at about the same time.
+    fn asker(&self, hour: i64) -> Option<&str> {
+        let by_then = || self.0.iter().filter(|(at, _)| *at <= hour);
+        let (last, id) = by_then().max_by_key(|(at, _)| *at)?;
+        let alone = by_then().all(|(at, other)| other == id || *at <= last - ASK_TIE_MS);
+        (alone && hour - last <= ASK_LAG_MS).then_some(id.as_str())
+    }
+}
+
 /// The first read of the hour of a status.
 struct StatusRead {
     proc_start: Option<u64>,
@@ -377,6 +413,7 @@ struct Session {
     stats: ParseStats,
     /// Main's read-only tool details, keyed by pending tool id.
     details: HashMap<String, ToolDetail>,
+    calls: Calls,
     /// What happened, newest last (bounded, in memory only).
     timeline: Timeline,
     tl_truncated: bool,
@@ -580,6 +617,12 @@ impl Session {
                         if s.tracker.round_started_at.is_none() && !s.skipped {
                             s.tracker.started_at = s.tracker.started_at.min(ts.max(s.since));
                         }
+                    }
+                }
+                if let LineEvent::ToolUse { id, ts, .. } = &ev {
+                    if *ts > 0 {
+                        let hour = self.reg.as_ref().map_or(0, |reg| reg.status_updated_at);
+                        self.calls.note(id, (*ts).min(now), hour);
                     }
                 }
                 let before_tokens = self.counted_tokens(agent);
@@ -1417,7 +1460,8 @@ impl Session {
     }
 
     /// Since when Main asks for a permission: the hour of the registry's status, since a call can be pending for long
-    /// before it asks (an agent in the foreground). Without a good one, the oldest pending call.
+    /// before it asks (an agent in the foreground). Without a good one, the oldest pending call. A call of Main that
+    /// started after that hour wins over it, unless it was an agent that asked.
     fn permission_since(&self) -> Option<i64> {
         let call = self.main.pending.iter().map(|p| p.ts).min();
         let Some(reg) = self.reg.as_ref() else { return call };
@@ -1425,6 +1469,10 @@ impl Session {
         // judged and capped by its first read: a later one must not give another `since` to the same wait
         let asked = Some(reg.status_updated_at).filter(|at| good(*at, reg.status_read_at));
         let capped = |at: i64| at.min(reg.status_read_at);
+        // an agent can ask while Main goes on with its calls: what is waited for is still from that hour
+        if let Some(at) = asked.filter(|at| self.agent_asked(*at)) {
+            return Some(capped(at));
+        }
         let hour = match call {
             Some(call) => asked.filter(|at| *at >= call).map(capped),
             None => {
@@ -1435,6 +1483,15 @@ impl Session {
             }
         };
         hour.or(call)
+    }
+
+    /// Whether the one that asked at `hour` is a call of an agent, and it is still pending.
+    fn agent_asked(&self, hour: i64) -> bool {
+        let Some(id) = self.calls.asker(hour) else { return false };
+        // one that is Done only because its file is old can still be waiting
+        self.subs.values().any(|sub| {
+            (sub.tracker.activity != Activity::Done || sub.aged) && sub.open.iter().any(|open| open == id)
+        })
     }
 
     /// S14: when the grace of a registry «waiting» without a pending call ends
@@ -2291,6 +2348,7 @@ impl Office {
             last_return: None,
             stats: ParseStats::default(),
             details: HashMap::new(),
+            calls: Calls::default(),
             timeline: Timeline::new(),
             tl_truncated,
             pending_reports: Vec::new(),
@@ -3074,4 +3132,27 @@ fn newest(f: &SessionFiles) -> i64 {
 /// Registry says the session is doing something (not just parked).
 fn registry_busy(e: &RegistryEntry) -> bool {
     matches!(e.status.as_deref(), Some("busy") | Some("waiting"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_calls_of_a_long_session_are_bounded_and_the_ones_near_the_status_stay() {
+        let hour = 1_000_000;
+        let mut calls = Calls::default();
+        calls.note("asker", hour - 100, hour);
+        for n in 0..10 * MAX_CALLS as i64 {
+            calls.note(&format!("later{n}"), hour + 1 + n, hour);
+            calls.note(&format!("older{n}"), hour - ASK_LAG_MS - ASK_TIE_MS - n, hour);
+        }
+        assert_eq!(calls.0.len(), MAX_CALLS);
+        assert_eq!(calls.asker(hour), Some("asker"));
+        // also when all of them are near it
+        for n in 0..2 * MAX_CALLS {
+            calls.note(&format!("near{n}"), hour - 500, hour);
+        }
+        assert_eq!(calls.0.len(), MAX_CALLS);
+    }
 }
