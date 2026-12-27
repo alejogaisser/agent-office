@@ -156,8 +156,11 @@ fn two_calls_of_one_message_are_one_agent_asking() {
     let mut office = env.office(start + 7_000);
     env.main_live(&mut office, &[bash(start + 8_000, "m0")], start + 8_000);
     assert_eq!(since(&office), start + 6_100);
-    // one ended under the same hour: nothing says which of the two had asked
+    // one of them is approved under the same hour: the agent goes on asking
     env.sub_live(&mut office, "a", &[result(start + 9_000, "a0", "x")], start + 9_000);
+    assert_eq!(since(&office), start + 6_100);
+    assert_eq!(reopened(&env, start, start + 9_500), 6_100);
+    env.sub_live(&mut office, "a", &[result(start + 10_000, "a1", "x")], start + 10_000);
     assert_eq!(since(&office), start + 8_000);
 }
 
@@ -214,9 +217,10 @@ fn another_call_under_the_same_hour_does_not_take_it() {
     assert_eq!(since(&office), start + 8_500);
 }
 
-/// The call of `b` is open and the one that asked has ended: `b` is the one that waits only if it was alone then.
+/// The call of `b` is open and the one that asked has ended: `b` waits under that hour only if it was alone then, and
+/// it did not ask before it.
 #[test]
-fn an_open_call_that_did_not_ask_does_not_take_the_hour() {
+fn an_older_call_left_in_line_is_not_waited_from_before_the_status() {
     // long before, and right before the one that asked
     for (long, main_open) in [(1_000, false), (5_200, false), (1_000, true), (5_200, true)] {
         let start = now_ms() - 5 * MIN;
@@ -234,7 +238,7 @@ fn an_open_call_that_did_not_ask_does_not_take_the_hour() {
             env.main_live(&mut office, &[result(start + 8_500, "m0", "x")], start + 8_500);
         }
         env.main_live(&mut office, &[bash(start + 9_000, "m1")], start + 9_000);
-        let expected = if main_open { 9_000 } else { long };
+        let expected = if main_open { 9_000 } else { 6_100 };
         assert_eq!(since(&office), start + expected, "b began at +{long}, {main_open}");
         assert_eq!(reopened(&env, start, start + 10_000), expected, "b began at +{long}, {main_open}");
     }
@@ -350,4 +354,74 @@ fn the_hour_changes_no_wait_no_deadline_and_no_notice() {
     let (with, without) = (trace(start, true), trace(start, false));
     assert_eq!(with, without);
     assert!(with.iter().any(|step| step.ends_with("true")), "something is told: {with:#?}");
+}
+
+/// `b2` waits for its turn behind `b1`, which runs, while `a` asks: it could only ask when `b1` ended.
+#[test]
+fn the_next_in_line_is_waited_from_when_it_was_ready() {
+    let start = now_ms() - 5 * MIN;
+    let env = launched(start, &["a", "b"], &[]);
+    agent_file(&env, start, "a", &[]);
+    agent_file(&env, start, "b", &[(5_000, "b1"), (5_010, "b2")]);
+    says(&env, "busy", Some(start + 50), start + 50);
+    let mut office = env.office(start + 6_000);
+    env.sub_live(&mut office, "a", &[bash(start + 60_000, "a0")], start + 60_000);
+    let entry = waiting(&env, start + 60_100);
+    office.on_paths_changed(&[entry], start + 60_150);
+    env.sub_live(&mut office, "b", &[result(start + 70_000, "b1", "x")], start + 70_000);
+    assert_eq!(since(&office), start + 60_100);
+    env.sub_live(&mut office, "a", &[result(start + 80_000, "a0", "x")], start + 80_000);
+    assert_eq!(since(&office), start + 70_000);
+    assert_eq!(reopened(&env, start, start + 90_000), 70_000);
+}
+
+/// A call that did not ask is taken for the one that did, and it ends: what is left was not ready before the status.
+#[test]
+fn the_next_in_line_is_never_waited_from_before_the_status() {
+    let start = now_ms() - 10 * MIN;
+    let env = launched(start, &["a"], &[bash(start + 6_000, "m1"), bash(start + 6_010, "m2")]);
+    agent_file(&env, start, "a", &[]);
+    says(&env, "busy", Some(start + 50), start + 50);
+    let mut office = env.office(start + 7_000);
+    env.main_live(&mut office, &[result(start + 300_000, "m1", "x")], start + 300_000);
+    let read = call(start + 300_400, "r0", "Read", json!({"file_path": "a.ts"}));
+    env.sub_live(&mut office, "a", &[read], start + 300_400);
+    let hour = start + 300_500;
+    let entry = waiting(&env, hour);
+    office.on_paths_changed(&[entry], start + 300_520);
+    assert_eq!(since(&office), hour);
+    env.sub_live(&mut office, "a", &[result(start + 300_600, "r0", "x")], start + 300_600);
+    assert_eq!(since(&office), hour);
+    assert_eq!(reopened(&env, start, start + 310_000), 300_500);
+}
+
+#[test]
+fn a_result_dated_right_after_the_status_leaves_the_next_one_ready() {
+    let start = now_ms() - 5 * MIN;
+    let env = launched(start, &["b"], &[]);
+    agent_file(&env, start, "b", &[(5_000, "b1"), (5_010, "b2")]);
+    says(&env, "busy", Some(start + 50), start + 50);
+    let mut office = env.office(start + 6_000);
+    let entry = waiting(&env, start + 15_060);
+    office.on_paths_changed(&[entry], start + 15_080);
+    env.sub_live(&mut office, "b", &[result(start + 15_095, "b1", "x")], start + 15_100);
+    env.main_live(&mut office, &[bash(start + 17_000, "m0")], start + 17_000);
+    assert_eq!(since(&office), start + 15_060);
+    assert_eq!(reopened(&env, start, start + 20_000), 15_060);
+}
+
+#[test]
+fn a_file_that_is_written_again_does_not_leave_a_call_open() {
+    let start = now_ms() - 5 * MIN;
+    let env = launched(start, &["a", "b"], &[]);
+    agent_file(&env, start, "a", &[(6_000, "a0")]);
+    agent_file(&env, start, "b", &[(7_872, "b0")]);
+    waiting(&env, start + 6_100);
+    let mut office = env.office(start + 9_000);
+    std::fs::write(env.sub_path("a"), "").unwrap();
+    office.on_paths_changed(&[env.sub_path("a")], start + 9_100);
+    env.sub_live(&mut office, "a", &[prompt(start + 1_000), bash(start + 6_000, "a0")], start + 9_200);
+    assert_eq!(since(&office), start + 6_100);
+    env.sub_live(&mut office, "a", &[result(start + 10_000, "a0", "x")], start + 10_000);
+    assert_eq!(since(&office), start + 7_872);
 }

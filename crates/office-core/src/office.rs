@@ -345,6 +345,8 @@ struct Call {
     end: Option<i64>,
     /// The `now` of the read of its line: it is not shown as later than that.
     read_at: i64,
+    /// The same for the line of its result.
+    end_read_at: i64,
 }
 
 impl Call {
@@ -372,22 +374,31 @@ impl Calls {
         }
     }
 
-    fn end(&mut self, id: &str, at: i64) {
-        if let Some(call) = self.0.iter_mut().rev().find(|call| call.id == id) {
-            call.end = Some(at);
+    /// A file that is written again leaves a call twice: its result ends every copy.
+    fn end(&mut self, id: &str, at: i64, read_at: i64) {
+        for call in self.0.iter_mut().filter(|call| call.end.is_none() && call.id == id) {
+            (call.end, call.end_read_at) = (Some(at), read_at);
         }
     }
 
+    /// When `call` was ready to ask, as far as `until`, and when that was read: when it starts, and again when another
+    /// of its agent that was open with it ends (the ones of a message can run one after the other). A result can be
+    /// dated a little after the status of the one it let through: up to `ASK_TIE_MS` after `hour`, it is as of `hour`.
+    fn ready(&self, call: &Call, until: i64, hour: i64) -> (i64, i64) {
+        let others = self.0.iter().filter(|other| other.agent == call.agent && other.id != call.id);
+        let ends = others.filter_map(|other| {
+            let end = other.end?;
+            let end = if end > hour && end - hour <= ASK_TIE_MS { hour } else { end };
+            (end > call.start && end <= until).then_some((end, other.end_read_at))
+        });
+        ends.fold((call.start, call.read_at), std::cmp::max)
+    }
+
     /// The calls that can have asked at `hour`: of the ones that were open then, the last one to be ready and the ones
-    /// that cannot be told apart from it. A call is ready when it starts, and again when another of its agent that was
-    /// open with it ends: the ones of a message can run one after the other.
+    /// that cannot be told apart from it.
     fn askers(&self, hour: i64, skip: impl Fn(&Call) -> bool) -> Vec<&Call> {
-        let ready = |call: &Call| {
-            let ends = self.0.iter().filter(|other| other.agent == call.agent).filter_map(|other| other.end);
-            ends.filter(|end| *end > call.start && *end <= hour).fold(call.start, i64::max)
-        };
         let open = self.0.iter().filter(|call| call.open_at(hour) && !skip(call));
-        let open: Vec<(i64, &Call)> = open.map(|call| (ready(call), call)).collect();
+        let open: Vec<(i64, &Call)> = open.map(|call| (self.ready(call, hour, hour).0, call)).collect();
         let last = open.iter().map(|(at, _)| *at).max().filter(|last| hour - last <= ASK_LAG_MS);
         let Some(last) = last else { return Vec::new() };
         open.into_iter().filter(|(at, _)| *at > last - ASK_TIE_MS).map(|(_, call)| call).collect()
@@ -652,10 +663,11 @@ impl Session {
                     LineEvent::ToolUse { id, ts, .. } if *ts > 0 => {
                         let hour = self.reg.as_ref().map_or(0, |reg| reg.status_updated_at);
                         let (id, agent) = (truncate(id, MAX_STR), agent.to_string());
-                        self.calls.begin(Call { id, agent, start: *ts, end: None, read_at: now }, hour);
+                        let call = Call { id, agent, start: *ts, end: None, read_at: now, end_read_at: 0 };
+                        self.calls.begin(call, hour);
                     }
                     LineEvent::ToolResult { tool_use_id, ts, .. } if *ts > 0 => {
-                        self.calls.end(&truncate(tool_use_id, MAX_STR), *ts);
+                        self.calls.end(&truncate(tool_use_id, MAX_STR), *ts, now);
                     }
                     _ => {}
                 }
@@ -1521,13 +1533,14 @@ impl Session {
 
     /// Since when the permission under the status of `hour` is waited for, when the calls say it: `shown` while the
     /// agent that asked then goes on waiting. If that call ended and the status did not move, the one that waits was
-    /// already open: the only one there was, since it began.
+    /// already open: the only one there was, since it was ready.
     fn waited_since(&self, hour: i64, shown: i64) -> Option<i64> {
         // a launch is not asking: its agent is
         let launch = |call: &Call| self.subs.values().any(|sub| sub.tool_use_id.as_deref() == Some(call.id.as_str()));
         let askers = self.calls.askers(hour, launch);
         let first = *askers.first()?;
-        if askers.iter().all(|call| call.agent == first.agent && self.goes_on(call)) {
+        // of the calls of one message, approving one does not say that another was not the one that asked
+        if askers.iter().all(|call| call.agent == first.agent) && askers.iter().any(|call| self.goes_on(call)) {
             // for one of Main, what there is without this holds
             return (first.agent != "main").then_some(shown);
         }
@@ -1545,7 +1558,9 @@ impl Session {
                 return None;
             }
             if self.goes_on(next) {
-                return Some(next.start.min(next.read_at));
+                // nobody who still waits under this status asked before it
+                let (ready, read_at) = self.calls.ready(next, end, hour);
+                return Some(if ready <= hour { shown } else { ready.min(read_at) });
             }
             done = next;
         }
@@ -3207,7 +3222,7 @@ mod tests {
     use super::*;
 
     fn call(id: String, start: i64, end: Option<i64>) -> Call {
-        Call { id, agent: "main".to_string(), start, end, read_at: start }
+        Call { id, agent: "main".to_string(), start, end, read_at: start, end_read_at: end.unwrap_or(0) }
     }
 
     #[test]

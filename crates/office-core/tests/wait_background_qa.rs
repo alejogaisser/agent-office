@@ -156,3 +156,84 @@ fn with_a_call_of_main_open_when_the_first_is_approved_it_is_left_as_before() {
     env.main_live(&mut office, &[result(start + 22_000, "m0", "x")], start + 22_000);
     assert_eq!(since(&office), hour, "without one");
 }
+
+fn cut(at: i64) -> String {
+    let content = json!([{"type": "text", "text": "[Request interrupted by user]"}]);
+    json!({"type": "user", "timestamp": iso(at), "message": {"role": "user", "content": content}}).to_string()
+}
+
+fn sub_with(env: &Env, start: i64, id: &str, depth: u32, calls: &[(i64, &str)]) {
+    let mut lines = vec![prompt(start + 1_000)];
+    lines.extend(calls.iter().map(|(at, call)| bash(start + at, call)));
+    env.sub(id, CODER, depth, &lines, start + calls.last().map_or(1_000, |(at, _)| *at));
+}
+
+/// `a` launches `c` in the foreground and `c` asks right away: the launch is not another one that asks.
+#[test]
+fn the_launch_of_a_nested_agent_does_not_tie_with_its_permission() {
+    let start = now_ms() - 5 * MIN;
+    let env = two(start);
+    env.sub("a", CODER, 1, &[prompt(start + 1_000), launch(start + 5_950, "tu_c", CODER, false)], start + 5_950);
+    sub_with(&env, start, "c", 2, &[(6_100, "c0")]);
+    let hour = start + 6_150;
+    registry(&env, "waiting", hour);
+    let mut office = env.office(start + 7_000);
+    env.main_live(&mut office, &[bash(start + 8_000, "m0")], start + 8_000);
+    assert_eq!(since(&office), hour);
+    assert_eq!(since(&env.office(start + 9_000)), hour, "opened again");
+}
+
+/// The same launch, with its agent next in line.
+#[test]
+fn the_launch_of_a_nested_agent_is_not_one_more_in_line() {
+    let start = now_ms() - 5 * MIN;
+    let env = two(start);
+    sub_with(&env, start, "b", 1, &[(6_000, "b0")]);
+    env.sub("a", CODER, 1, &[prompt(start + 1_000), launch(start + 7_000, "tu_c", CODER, false)], start + 7_000);
+    sub_with(&env, start, "c", 2, &[(7_500, "c0")]);
+    registry(&env, "waiting", start + 6_100);
+    let mut office = env.office(start + 8_000);
+    env.sub_live(&mut office, "b", &[result(start + 9_000, "b0", "x")], start + 9_000);
+    env.main_live(&mut office, &[bash(start + 10_000, "m0")], start + 10_000);
+    assert_eq!(since(&office), start + 7_500);
+    assert_eq!(since(&env.office(start + 11_000)), start + 7_500, "opened again");
+}
+
+/// Calls that were cut have no result, and nobody waits for them: one of an agent and one of Main.
+#[test]
+fn a_call_that_was_cut_is_not_in_line() {
+    for of_main in [false, true] {
+        let start = now_ms() - 5 * MIN;
+        let env = two(start);
+        sub_with(&env, start, "a", 1, &[(6_000, "a0")]);
+        sub_with(&env, start, "b", 1, &[(7_000, "b0")]);
+        registry(&env, "waiting", start + 6_100);
+        let mut office = env.office(start + 7_100);
+        if of_main {
+            env.main_live(&mut office, &[bash(start + 7_200, "m0")], start + 7_200);
+            env.main_live(&mut office, &[cut(start + 7_500), prompt(start + 7_600)], start + 7_600);
+        } else {
+            sub_with(&env, start, "c", 1, &[(7_200, "c0")]);
+            office.on_paths_changed(&[env.sub_path("c")], start + 7_200);
+            env.sub_live(&mut office, "c", &[cut(start + 7_500)], start + 7_500);
+        }
+        env.sub_live(&mut office, "a", &[result(start + 9_000, "a0", "x")], start + 9_000);
+        env.main_live(&mut office, &[bash(start + 10_000, "m1")], start + 10_000);
+        assert_eq!(since(&office), start + 7_000, "of Main: {of_main}");
+        assert_eq!(since(&env.office(start + 11_000)), start + 7_000, "opened again, of Main: {of_main}");
+    }
+}
+
+/// The clock of the lines is a little ahead of the one of the read.
+#[test]
+fn the_next_in_line_is_never_after_the_read_of_its_call() {
+    let start = now_ms() - 5 * MIN;
+    let env = two(start);
+    sub_with(&env, start, "a", 1, &[(6_000, "a0")]);
+    sub_with(&env, start, "b", 1, &[]);
+    registry(&env, "waiting", start + 6_100);
+    let mut office = env.office(start + 6_200);
+    env.sub_live(&mut office, "b", &[bash(start + 7_500, "b0")], start + 7_000);
+    env.sub_live(&mut office, "a", &[result(start + 9_000, "a0", "x")], start + 9_000);
+    assert_eq!(since(&office), start + 7_000);
+}
