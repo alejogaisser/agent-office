@@ -2051,6 +2051,11 @@ impl Office {
         }
     }
 
+    /// Every live process of the registry.
+    fn live_procs(&self) -> Vec<Proc> {
+        self.holders.values().flatten().cloned().collect()
+    }
+
     pub fn initial_scan(&mut self, now_ms: i64) -> Snapshot {
         self.last_now = now_ms;
         self.sessions.clear();
@@ -2199,6 +2204,7 @@ impl Office {
         let left = self.left.get(&files.session_id).cloned().unwrap_or_default();
         let mut procs = left.procs;
         self.holders.get(&files.session_id).into_iter().flatten().for_each(|proc| procs.meet(proc));
+        procs.meet_beside(&self.live_procs());
         procs.look(self.probe.as_ref(), now);
         let cutoff = now - self.window_ms();
         let main_tail = TailReader::new(&files.main_path, StartAt::LastBytes(initial_bytes));
@@ -2466,11 +2472,13 @@ impl Office {
     /// Re-reads the registry, updates liveness and adds newly alive sessions.
     fn apply_registry(&mut self, now: i64) {
         self.reload_registry();
+        let live = self.live_procs();
         let ids: Vec<String> = self.sessions.keys().cloned().collect();
         for id in ids {
             let entry = self.registry.get(&id).cloned();
             let alive = entry.as_ref().map(|e| self.alive(e));
             let Some(s) = self.sessions.get_mut(&id) else { continue };
+            s.procs.meet_beside(&live);
             match (entry, alive) {
                 (Some(e), Some(true)) => {
                     // closed, and now with another process: what Main was doing ended with the one before
@@ -2481,6 +2489,7 @@ impl Office {
                     s.reg = Some(e);
                     s.source = SessionSource::Registry;
                     self.holders.get(&id).into_iter().flatten().for_each(|proc| s.procs.meet(proc));
+                    s.procs.meet_beside(&live);
                     s.procs.look(self.probe.as_ref(), now);
                     s.resolve(now);
                     self.left.remove(&id);
