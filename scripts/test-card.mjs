@@ -7,7 +7,8 @@
 //
 // Cases: n2.open-label, n2.open-island, n2.drag-no-open, n2.shift-no-open, n2.right-no-open, n2.hub-no-open, n2.dblclick,
 // n2.escape, n2.close-button, n2.session-switch, n2.prompt-lazy, n2.builtin, n2.main, n2.live, n2.privacy, n2.calls,
-// n2.frames-rest, n2.frames-ambient, n2.cost, r5.retired, e2.persons, e2.person, e2.codex, e2.messages, e2.pick, e2.notice
+// n2.frames-rest, n2.frames-ambient, n2.cost, r5.retired, e2.persons, e2.person, e2.codex, e2.messages, e2.pick, e2.notice,
+// n2.focus-on-close, n2.layer-opener, n2.notices, n2.minute, load.retry, options.focus, history.instant
 // (ADR 0041, 0043, 0046), t4.agents, t4.warn, t4.foreign, t4.titles, t4.signs, t4.long (ADR 0040,
 // `&flujo=`), p6.relay, p6.parallel, p6.launched, p6.card, p6.room, p6.perms, p6.keep, p6.asker, p6.history,
 // p6.dismiss, p6.back (ADR 0038, `&tarea=`), project.list, project.perms, project.more, project.history, project.guard,
@@ -698,6 +699,40 @@ const cases = {
         else expect((await seen()).pressed === "true", `${option}: no quedó elegida`);
       }
       expect(!errors.length, errors.join("; "));
+    } finally { await context.close(); }
+  },
+  // I10: with no delta, the time of the open card moves with the one of its sign, and nothing of the card does
+  async "n2.minute"(browser) {
+    const { context, page, errors } = await open(browser, { query: "&qa-ambient=0&personas=30", finishScript: true, size: [900, 600] });
+    try {
+      await flowCard(page, "software-engineer");
+      await page.click(".voxel-card__persons .voxel-card__agent:nth-child(3)");
+      await page.focus(".voxel-card__persons");
+      await page.evaluate(() => {
+        const list = document.querySelector(".voxel-card__persons");
+        list.scrollTop = 60;
+        window.__row = list.children[2];
+        getSelection().selectAllChildren(window.__row.querySelector(".voxel-card__agent-title") ?? window.__row);
+      });
+      const seen = () => page.evaluate(() => {
+        const list = document.querySelector(".voxel-card__persons");
+        return {
+          meta: document.querySelector(".voxel-card__meta").textContent, sign: window.__ao.world().islands.find((a) => a.agentId === "role:software-engineer").timeText,
+          kept: [document.activeElement === list, list.scrollTop, list.children[2] === window.__row, window.__row.getAttribute("aria-selected"), String(getSelection())].join("|"),
+        };
+      });
+      const was = await seen();
+      expect(was.kept.startsWith("true|60|true|true|") && !was.kept.endsWith("|"), `antes: ${JSON.stringify(was)}`);
+      for (let minute = 1; minute <= 2; minute++) {
+        const before = await seen();
+        await page.clock.fastForward(60_000);
+        const now = await seen();
+        expect(now.sign !== before.sign, `el cartel no avanzó: ${now.sign}`);
+        expect(now.meta.includes(` · ${now.sign} · `), `cartel ${now.sign}, ficha «${now.meta}»`);
+        expect(now.kept === was.kept, `la ficha perdió algo: ${was.kept} → ${now.kept}`);
+      }
+      expect(!errors.length, errors.join("; "));
+      return (await seen()).meta;
     } finally { await context.close(); }
   },
   // I9: Historial opens at once and loads later; closed before the answer it stays closed, and a second click closes it

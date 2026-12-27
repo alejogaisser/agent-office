@@ -692,10 +692,11 @@ document.addEventListener("visibilitychange", () => {
   }
 });
 
-// The timers of the corner block and the islands move by the minute: no delta needed, and no scene frame forced.
+// The timers of the corner block, the islands and the open card move by the minute: no delta needed, and no scene frame forced.
 window.setInterval(() => {
   if (isHidden()) return;
   syncWorld();
+  syncCard();
   renderHud();
   if (layerKey === "consumo") usagePanel.refreshCodex(); // N4: a window may have reset since it was drawn
 }, 60_000);

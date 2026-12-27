@@ -1032,6 +1032,27 @@ await check("place.card-focus", () => {
   eq(had, [false, true, true], "it was in the card");
 });
 
+// ---- the open card a minute later, with no delta (I10): the time moves and what the person has in hand does not ----
+await check("place.card-minute", () => {
+  const store = opened([codex, claude], [place([codex, claude], CL)]);
+  const host = new Node0("div");
+  page.append(host);
+  Node0.prototype.scrollIntoView = () => {};
+  const card = new p.IslandCard(host, async () => ({ status: "missing", description: null, model: null, prompt: null, promptBytes: 0, promptTruncated: false, plugin: null, version: null }));
+  const at = (now) => p.taskCard(store.selectedTask(), `@${CL}/role:software-engineer`, now);
+  card.open(at(NOW), at(NOW).agents[0].id);
+  const list = host.querySelector(".voxel-card__persons"), body = host.querySelector(".voxel-card__body");
+  const meta = () => host.querySelector(".voxel-card__meta").textContent;
+  const rows = () => host.querySelectorAll(".voxel-card__agent");
+  const was = { meta: meta(), rows: rows() };
+  list.focus();
+  body.scrollTop = 40;
+  card.update(at(NOW + MIN));
+  ok(meta() !== was.meta && meta().includes(at(NOW + MIN).timeText), `${was.meta} → ${meta()}`);
+  eq([document.activeElement === list, body.scrollTop, rows().length === was.rows.length && rows().every((r, i) => r === was.rows[i]), rows()[0].attrs["aria-selected"]], [true, 40, true, "true"]);
+  card.close();
+});
+
 // ---- a request never takes the focus nor the scroll of the one before ----
 await check("place.focus", () => {
   const questions = [{ question: "¿Sigo?", header: null, multiSelect: false, options: [{ label: "Sí", description: null }, { label: "No", description: null }] }];
