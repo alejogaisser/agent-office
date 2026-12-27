@@ -970,6 +970,11 @@ body:has(.voxel-history:not([hidden])) .voxel-edges--right { right: calc(16px + 
 .voxel-slot--tasks[data-blink="true"] .voxel-slot__time,
 .voxel-tasks [data-blink="true"] .voxel-tasks__mark,
 .voxel-tasks .voxel-tasks__more[data-blink="true"] span { animation: voxel-edge-blink-mark 1s steps(1, end) 999999999; }
+/* ADR 0055: «Esperan» is a list like «Tareas». Its word is the longest of the bar: with 5 px a side it is cut. */
+.voxel-slot.voxel-slot--waits { padding-inline: 2px; }
+.voxel-slot--waits[data-blink="true"] { animation: voxel-edge-blink 1s steps(1, end) 999999999; }
+.voxel-slot--waits[data-blink="true"] .voxel-slot__time { animation: voxel-edge-blink-mark 1s steps(1, end) 999999999; }
+.voxel-waits__silent { margin: 0; padding: var(--space-1) var(--space-2); color: var(--text-2); font-size: 11px; }
 /* The lists never reach the dialog in the middle (at most 520 px wide above 1100). */
 @media (min-width: 1101px) {
   .voxel-hud .voxel-sessions { max-width: min(380px, calc(50vw - 284px)); }

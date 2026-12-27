@@ -67,6 +67,8 @@ export type CreateWorld = (canvas: HTMLCanvasElement, overlay: HTMLElement) => W
 
 export interface HudHandlers {
   onSelect(id: string): void;
+  /** ADR 0055: a row of «Esperan»: the task of that session, with what it asks. */
+  onWait(sessionId: string): void;
   onDismiss(id: string): void;
   onConsumo(): void;
   onOptions(): void;

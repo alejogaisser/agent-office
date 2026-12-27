@@ -154,10 +154,14 @@ export class Panel {
     return withHeldPerms(this.store.waitingForUser(), this.store.sessions.values(), this.control.status);
   }
 
-  /** A notification was clicked: the focus goes to the permission, to read it, or to the first control of a question. */
+  /**
+   * The app took the user to a request: the focus goes to the dialog, to read it. Never to one of its controls: an Enter
+   * out of habit would send the answers already chosen (ADR 0055).
+   */
   focusChoices(): void {
-    const first = this.dialog?.dataset.kind === "permission" ? this.dialog : this.choicesHost?.querySelector<HTMLElement>("button, [data-fid], input, select, textarea");
-    first?.focus({ preventScroll: true }); // going to a control further down is not reading what comes before it
+    // a request that is not answered here draws no options: `dialog` is not that one
+    const dialog = this.dialog?.isConnected ? this.dialog : document.querySelector<HTMLElement>(".voxel-dialog--wait");
+    dialog?.focus({ preventScroll: true });
   }
 
   render(): void {

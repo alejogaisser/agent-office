@@ -34,11 +34,10 @@ function slotButton(slot: HotbarSlot): HTMLButtonElement {
   return button;
 }
 
-/** ADR 0038: one task of the project on screen, with the classes of an entry of «Pausa». */
-function taskRow(row: TaskRowModel): HTMLButtonElement {
-  const button = control("voxel-paused__select", `voxel-task:${row.taskId}`);
+/** A row of «Tareas» or «Esperan», with the classes of an entry of «Pausa». */
+function listRow(fid: string, row: Omit<TaskRowModel, "taskId" | "blink">): HTMLButtonElement {
+  const button = control("voxel-paused__select", fid);
   button.dataset.state = row.state;
-  button.dataset.blink = String(row.blink);
   if (row.selected) button.setAttribute("aria-current", "true");
   button.setAttribute("aria-label", row.aria);
   button.title = row.hint;
@@ -48,6 +47,13 @@ function taskRow(row: TaskRowModel): HTMLButtonElement {
   head.append(mark, el("span", "voxel-tasks__name", row.name));
   if (row.suffix) head.append(el("span", "voxel-tasks__suffix", `\u00B7 ${row.suffix}`));
   button.append(head, el("small", undefined, row.meta));
+  return button;
+}
+
+/** ADR 0038: one task of the project on screen. */
+function taskRow(row: TaskRowModel): HTMLButtonElement {
+  const button = listRow(`voxel-task:${row.taskId}`, row);
+  button.dataset.blink = String(row.blink);
   return button;
 }
 
@@ -114,7 +120,8 @@ export const createHud: CreateHud = (root) => {
   root.classList.add("voxel-hud");
   document.addEventListener("keydown", keepLayerTabFocus);
   let handlers: HudHandlers;
-  let pauseOpen = false;
+  /** The list open over the tasks. Only the person opens it. */
+  let over: "waits" | "pause" | null = null;
   /** Whether the user left the list of tasks open or closed; null: open, unless the window is low. */
   let tasksChoice: boolean | null = null;
   /** The project whose list shows every task, after «+N»; closing the list ends it. */
@@ -170,7 +177,12 @@ export const createHud: CreateHud = (root) => {
   tasks.setAttribute("role", "group");
   tasks.setAttribute("aria-label", "Tareas del proyecto");
   tasks.hidden = true;
-  sessions.append(tasks, paused, rail);
+  const waits = el("div", "voxel-paused voxel-tasks");
+  waits.id = "voxel-waits";
+  waits.setAttribute("role", "group");
+  waits.setAttribute("aria-label", "Sesiones que te esperan");
+  waits.hidden = true;
+  sessions.append(tasks, paused, waits, rail);
   root.append(corner, tools);
 
   const slots = (): HTMLButtonElement[] => Array.from(rail.querySelectorAll("button"));
@@ -198,9 +210,9 @@ export const createHud: CreateHud = (root) => {
     event.preventDefault();
     buttons[next].focus();
   });
-  tasks.addEventListener("keydown", (event) => {
-    if (event.ctrlKey || event.altKey || event.metaKey) return; // Ctrl+arrows change of project
-    const buttons = Array.from(tasks.querySelectorAll("button"));
+  for (const list of [tasks, waits]) list.addEventListener("keydown", (event) => {
+    if (event.ctrlKey || event.altKey || event.metaKey) return; // Ctrl+arrows change of project, or of wait
+    const buttons = Array.from(list.querySelectorAll("button"));
     const index = buttons.findIndex((button) => button === event.target);
     if (index < 0) return;
     let next: number;
@@ -224,7 +236,7 @@ export const createHud: CreateHud = (root) => {
     if (event.key !== "Escape") return;
     const target = event.target as HTMLElement;
     const own = !tasks.hidden && (tasks.contains(target) || target.dataset.fid === "voxel-tasks");
-    const open = pauseOpen ? "voxel-pause" : own ? "voxel-tasks" : null;
+    const open = over ? `voxel-${over}` : own ? "voxel-tasks" : null;
     if (open === null) return;
     event.stopPropagation();
     rail.querySelector<HTMLButtonElement>(`[data-fid="${open}"]`)?.click();
@@ -280,23 +292,28 @@ export const createHud: CreateHud = (root) => {
       const fid = hadFocus ? focused.dataset.fid : null;
       const scrolled = rail.scrollLeft;
       const scrolledTasks = tasks.scrollTop;
+      const scrolledWaits = waits.scrollTop;
       if (!bar.visible) {
-        pauseOpen = false;
+        over = null;
         sessions.remove();
         if (hadFocus) corner.focus();
         return;
       }
       const toggleable = bar.paused.length > 0;
-      pauseOpen = toggleable && pauseOpen;
-      for (const child of [rail, paused]) child.replaceChildren();
+      const waiting = bar.waiting ?? null;
+      if (!(over === "waits" ? waiting : toggleable)) over = null;
+      for (const child of [rail, paused, waits]) child.replaceChildren();
       const list = bar.tasks ?? null;
       let pause: HTMLButtonElement | null = null;
+      let waitsButton: HTMLButtonElement | null = null;
       let tasksButton: HTMLButtonElement | null = null;
-      // the two lists are never open at once: «Pausa» covers the tasks, which come back when it closes
+      // no two lists are open at once: «Esperan» and «Pausa» cover the tasks, which come back when they close
       reveal = (): void => {
-        paused.hidden = !pauseOpen;
-        pause?.setAttribute("aria-expanded", String(pauseOpen));
-        tasks.hidden = !list || pauseOpen || !(tasksChoice ?? startsOpen);
+        waits.hidden = over !== "waits";
+        waitsButton?.setAttribute("aria-expanded", String(over === "waits"));
+        paused.hidden = over !== "pause";
+        pause?.setAttribute("aria-expanded", String(over === "pause"));
+        tasks.hidden = !list || over !== null || !(tasksChoice ?? startsOpen);
         tasksButton?.setAttribute("aria-expanded", String(!tasks.hidden));
       };
       const fillTasks = (): void => {
@@ -325,6 +342,33 @@ export const createHud: CreateHud = (root) => {
         expanded = null;
         fillTasks();
       };
+      /** `button` opens and closes `own` over the tasks. */
+      const covers = (button: HTMLButtonElement, name: "waits" | "pause", own: HTMLElement): void => {
+        button.setAttribute("aria-controls", own.id);
+        button.addEventListener("click", () => {
+          over = over === name ? null : name;
+          if (over) collapse();
+          reveal();
+          if (over) (own.querySelector<HTMLButtonElement>('[aria-current="true"]') ?? own.querySelector("button"))?.focus();
+          else button.focus();
+        });
+      };
+      if (waiting) {
+        const count = waiting.rows.length;
+        const button = control("voxel-slot voxel-slot--waits", "voxel-waits");
+        button.dataset.blink = String(waiting.blink);
+        button.setAttribute("aria-label", `${count === 1 ? "Te espera" : "Te esperan"} ${count}`);
+        button.append(el("span", "voxel-slot__title", "Esperan"), el("span", "voxel-slot__time", String(count)));
+        covers(button, "waits", waits);
+        waitsButton = button;
+        rail.append(button);
+        for (const row of waiting.rows) {
+          const select = listRow(`voxel-wait:${row.sessionId}`, row);
+          select.addEventListener("click", () => handlers.onWait(row.sessionId));
+          waits.append(entryOf(select));
+        }
+        if (waiting.silent) waits.append(el("p", "voxel-waits__silent", waiting.silent));
+      }
       let selected: HTMLButtonElement | undefined;
       for (const slot of bar.active) {
         const button = slotButton(slot);
@@ -342,7 +386,7 @@ export const createHud: CreateHud = (root) => {
         button.append(el("span", "voxel-slot__title", "Tareas"), el("span", "voxel-slot__time", String(list.count)));
         button.addEventListener("click", () => {
           tasksChoice = tasks.hidden;
-          if (tasksChoice) pauseOpen = false;
+          if (tasksChoice) over = null;
           else collapse();
           reveal();
           if (tasksChoice) (tasks.querySelector<HTMLButtonElement>('[aria-current="true"]') ?? tasks.querySelector("button"))?.focus();
@@ -356,15 +400,8 @@ export const createHud: CreateHud = (root) => {
       if (toggleable) {
         const button = control("voxel-slot voxel-slot--pause", "voxel-pause");
         button.setAttribute("aria-label", `Sesiones en pausa (${bar.paused.length})`);
-        button.setAttribute("aria-controls", paused.id);
         button.append(el("span", "voxel-slot__title", "Pausa"), el("span", "voxel-slot__time", String(bar.paused.length)));
-        button.addEventListener("click", () => {
-          pauseOpen = !pauseOpen;
-          if (pauseOpen) collapse();
-          reveal();
-          if (pauseOpen) paused.querySelector<HTMLButtonElement>("button")?.focus();
-          else button.focus();
-        });
+        covers(button, "pause", paused);
         pause = button;
         rail.append(button);
         for (const item of bar.paused) {
@@ -386,13 +423,15 @@ export const createHud: CreateHud = (root) => {
       if (hadFocus) {
         const match = fid ? sessions.querySelector<HTMLElement>(`[data-fid="${CSS.escape(fid)}"]`) : null;
         // a row that left the list: the focus stays in it, on the task on screen
-        const row = fid?.startsWith("voxel-task") ? tasks.querySelector<HTMLElement>('[aria-current="true"]') : null;
+        const row = fid?.startsWith("voxel-task") ? tasks.querySelector<HTMLElement>('[aria-current="true"]')
+          : fid?.startsWith("voxel-wait:") ? waitsButton : null;
         // one that is hidden does not take it: the next one, so that it never ends on <body>
         for (const next of [match, row, fallback, corner]) {
           next?.focus();
           if (next && document.activeElement === next) break;
         }
       }
+      waits.scrollTop = scrolledWaits; // after the focus, which may have moved it
     },
   };
 };

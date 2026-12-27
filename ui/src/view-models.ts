@@ -150,6 +150,20 @@ export interface HotbarModel {
   paused: { sessionId: string; title: string; meta: string }[];
   /** ADR 0038: the tasks of the project on screen; absent with one, or without a project. */
   tasks?: TaskListModel;
+  /** ADR 0055: the sessions of every project that wait for the user; absent when none does. */
+  waiting?: WaitListModel;
+}
+
+/** One session that waits, as a row of «Esperan»: `selected` is the one whose request is on screen. */
+export type WaitRowModel = Omit<TaskRowModel, "taskId" | "blink"> & { sessionId: string };
+
+export interface WaitListModel {
+  /** Oldest first. */
+  rows: WaitRowModel[];
+  /** One of them is not the one on screen. */
+  blink: boolean;
+  /** «Codex no avisa si espera.»: the foot of the list. */
+  silent: string | null;
 }
 
 /** One task of the project on screen, as a row of «Tareas». */

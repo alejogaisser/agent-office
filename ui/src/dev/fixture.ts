@@ -14,7 +14,8 @@
 // on the Engineer island), `mensajes=1` (ADR 0042/0043: Main writes again to two agents, one of them with a relay),
 // `opencode=recorrido|abierta|sin-padre|proveedores|estados|cortados|sola|solo-tokens|sin-declarar` (docs/plan/etapa-3-ia-en-islas.md:
 // only a session of OpenCode, with the deltas of the tests of Rust at their hours; `paso=N` opens at that delta and stays),
-// `proyecto=lista|llena` (ADR 0038: fx-islas is one task of a repository with others), `roles=1` (Fase 1.1: after the first run, each role
+// `proyecto=lista|llena` (ADR 0038: fx-islas is one task of a repository with others; `esperan=1` with `lista`: three more
+// sessions that wait, ADR 0055), `roles=1` (Fase 1.1: after the first run, each role
 // is called a second time: `islas-roles.ndjson`, offsets from the same script start; 6 relays). The script is the one
 // `simulate.mjs --scenario islas` plays (phases 1-6; `--repeat` plays the roles tail), plus `fixtureOnly` sibling legs
 // the real data never has.
@@ -24,7 +25,7 @@ import rolesRaw from "./islas-roles.ndjson?raw";
 import { informs } from "../session-presentation";
 import { Store } from "../store";
 import type {
-  AgentCard, AgentView, CodexLimits, ControlHold, ControlPermHold, ControlStatus, Delta, LegView, PlaceView, ProjectView, QuotaUpdate, SessionView, Snapshot, StoryEvent, StoryView, ToolInfo,
+  AgentCard, AgentView, CodexLimits, ControlHold, ControlPermHold, ControlStatus, Delta, LegView, PlaceView, ProjectView, QuestionView, QuotaUpdate, SessionView, Snapshot, StoryEvent, StoryView, ToolInfo,
 } from "../types";
 
 interface Msg {
@@ -45,6 +46,7 @@ const CLAUDE_TOOL: ToolInfo = {
   informs: ["status", "model", "subagents", "tokens", "contextLimit", "steps", "waits", "story", "skills", "agentDefs", "answers"],
 };
 const CODEX_TOOL: ToolInfo = { id: "codex", label: "Codex", informs: ["status", "subagents", "tokens", "model"] };
+const ANTIGRAVITY_TOOL: ToolInfo = { id: "antigravity", label: "Antigravity", informs: ["status", "subagents", "tokens", "model", "waits"] };
 /** N2: the skill that Architect calls at this offset (ms from the script start); the card shows it live. */
 const LIVE_SKILL_AT = 50_000;
 const LIVE_SKILL = "fixture-agents:n2-live";
@@ -55,6 +57,8 @@ const taskCase = query.get("tarea");
 const projectCase = query.get("proyecto");
 // `&esperas=ya`: the waits are there when the app opens; in `&proyecto=lista`, fx-flechas asks for a permission
 const openWaiting = query.get("esperas") === "ya";
+// ADR 0055: with `&proyecto=lista`, `&esperan=1` adds three sessions that wait, in two more tasks (see `projectScene`)
+const manyWait = query.get("esperan") === "1";
 /** Whether the sessions come with their places, as the core sends them. */
 const placed = taskCase !== null || projectCase !== null;
 
@@ -586,6 +590,9 @@ function shareTask(snap: Snapshot): void {
 // one that asks for a permission) and a permission held on fx-islas. The others (fx-pausa, `&sessions=`) have no project.
 const REPO: ProjectView = { id: "proj:00000000000000cc", name: "agent-office", hint: "dev" };
 const REPO_TWIN: ProjectView = { id: "proj:00000000000000dd", name: "agent-office", hint: "orca-prueba" };
+const REPO_OTHER: ProjectView = { id: "proj:00000000000000ee", name: "contenido", hint: "dev" };
+/** What the hook holds once the added sessions wait. */
+let holdAdded = (): void => {};
 const projectPlaces = new Map<string, string>();
 
 function projectScene(snap: Snapshot): void {
@@ -647,6 +654,29 @@ function projectScene(snap: Snapshot): void {
     });
     permHolds = [permHold(TASK_CLAUDE, "perm-p", null, "git push origin alejo/quota", 20_000)];
   }
+  // `&esperan=1`: in «llms», a question held (the oldest) and a permission that only the hook knows of; in «guion», of
+  // another repository, a question of Antigravity, which is read here and answered there. fx-orca (Codex) goes on working.
+  if (manyWait) {
+    const since = (from: number): Partial<SessionView> => ({ title: "SECRET-WAIT-TITLE", startedAt: base - from * MIN });
+    const asks = (question: string): QuestionView[] =>
+      [{ question, header: null, multiSelect: false, options: [{ label: "La corta", description: null }, { label: "La larga", description: null }] }];
+    const which = asks("¿Qué versión dejo?");
+    const first = session("fx-espera-1", CLAUDE_TOOL, "llms", 1, {
+      ...since(40), status: "waiting", wait: { reason: "question", since: base - 12 * MIN }, waitToolUseId: "ask-espera", waitDetail: { kind: "questions", questions: which },
+    });
+    put(first, "task:00000000000000f0", "llms", "alejogaisser/llms", REPO, [leg(first, opus)]);
+    const second = session("fx-espera-2", CLAUDE_TOOL, "llms", 0, since(25));
+    put(second, "task:00000000000000f0", "llms", "alejogaisser/llms", REPO, [leg(first, opus), leg(second, opus)]);
+    Object.assign(places.get("task:00000000000000f0")!, { startedAt: first.startedAt, holderId: first.id, sessionIds: [first.id, second.id] });
+    const third = session("fx-espera-3", ANTIGRAVITY_TOOL, "guion", 0, {
+      ...since(15), status: "waiting", wait: { reason: "question", since: base - 4 * MIN }, waitDetail: { kind: "questions", questions: asks("¿Sumo el segundo ejemplo?") },
+    });
+    put(third, "task:00000000000000f1", "guion", "alejo/guion", REPO_OTHER, [leg(third, "gemini-3-pro")]);
+    holdAdded = () => {
+      askHolds = [{ sessionId: first.id, toolUseId: "ask-espera", questions: which, deadline: base + 10 * MIN, sending: false }];
+      setHolds([...permHolds, permHold(second.id, "perm-espera", null, "npm run release -- --dir C:/demo/llms", 7 * MIN)]);
+    };
+  }
   for (const s of snap.sessions) {
     if (projectPlaces.has(s.id)) continue;
     s.placeId = s.id;
@@ -662,6 +692,7 @@ function laterWaits(snap: Snapshot): () => void {
   for (const s of added) Object.assign(s, { status: "working", wait: null, waitDetail: null });
   return () => {
     if (asked.length > 0) emit(snapshotAsDelta({ generatedAt: Date.now(), sessions: asked, error: null }));
+    holdAdded();
   };
 }
 
@@ -716,7 +747,7 @@ function play(first: boolean): void {
     snap.sessions.push(...extraSessions(snap.sessions), ...codexSessions(snap.sessions));
     if (taskCase !== null) shareTask(snap);
     if (projectCase !== null) projectScene(snap);
-    const waits = openWaiting ? () => {} : laterWaits(snap);
+    const waits = openWaiting ? holdAdded : laterWaits(snap);
     state.load(snap);
     timers.push(window.setTimeout(waits, 0));
   } else emit(snapshotAsDelta(snap));
