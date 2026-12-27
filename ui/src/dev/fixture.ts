@@ -743,10 +743,11 @@ function play(first: boolean): void {
   }
 }
 
+const empty = query.get("vacia") === "1";
 function ensureStarted(): void {
   if (started) return;
   started = true;
-  play(true);
+  if (!empty) play(true);
 }
 
 function snapshotNow(): Snapshot {
@@ -761,7 +762,7 @@ function loadNow(): Snapshot {
   loads.asked++;
   loads.at.push(Date.now());
   if (loads.asked <= failLoads) throw new Error("timed out waiting on channel");
-  return query.get("vacia") === "1" ? { generatedAt: Date.now(), sessions: [], error: null } : snapshotNow();
+  return snapshotNow();
 }
 const slowStory = Number(query.get("lento")) || 0;
 
