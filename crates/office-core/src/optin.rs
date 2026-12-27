@@ -33,6 +33,8 @@ pub const EVENT_ASK: &str = "PreToolUse";
 pub const EVENT_PERM: &str = "PermissionRequest";
 const MATCHER_ASK: &str = "AskUserQuestion";
 const MATCHER_PERM: &str = "*";
+/// `what` of the error when a half activation could not be undone: the hooks are still there.
+pub const NOT_PUT_BACK: &str = "not put back";
 const BOM: &[u8] = &[0xEF, 0xBB, 0xBF];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -809,7 +811,7 @@ pub fn preview(paths: &OptinPaths, timeout_s: u32) -> Result<Preview, OptinError
 }
 
 /// Turns the control on: backup, text insertion, state. Nothing is written unless the
-/// result validated. `now` is epoch ms.
+/// result validated, and a step that fails leaves the file as it was. `now` is epoch ms.
 pub fn enable(paths: &OptinPaths, now: i64) -> Result<ControlState, OptinError> {
     let read = read_settings(&paths.settings)?;
     if read.is_some() {
@@ -826,10 +828,11 @@ pub fn enable(paths: &OptinPaths, now: i64) -> Result<ControlState, OptinError> 
         let _ = std::fs::remove_file(&backup_tmp);
         return Err(e);
     }
+    let had_backup = paths.backup.exists();
     if let Err(e) = rename_retry(&backup_tmp, &paths.backup) {
-        // Put the file back as it was: no backup, no change.
-        let _ = if exists { write_replace(&paths.settings, &settings_tmp, &base) } else { std::fs::remove_file(&paths.settings).map_err(|e| io_err(&e)) };
+        // No backup, no change.
         let _ = std::fs::remove_file(&backup_tmp);
+        put_back(paths, &new, original, exists)?;
         return Err(e);
     }
     let st = ControlState {
@@ -840,9 +843,36 @@ pub fn enable(paths: &OptinPaths, now: i64) -> Result<ControlState, OptinError> 
         written_len: new.len() as u64,
         written_fnv64: fnv_hex(&new),
     };
-    let json = serde_json::to_vec_pretty(&st).map_err(|_| OptinError::Io { what: "state".into() })?;
-    write_replace(&paths.state, &tmp_of(&paths.state, ".tmp"), &json)?;
+    let saved = serde_json::to_vec_pretty(&st)
+        .map_err(|_| OptinError::Io { what: "state".into() })
+        .and_then(|json| write_replace(&paths.state, &tmp_of(&paths.state, ".tmp"), &json));
+    if let Err(e) = saved {
+        // No state, no change. The backup stays if the file could not be put back.
+        put_back(paths, &new, original, exists)?;
+        if !had_backup {
+            let _ = std::fs::remove_file(&paths.backup);
+        }
+        return Err(e);
+    }
     Ok(st)
+}
+
+/// Undoes a half activation: `settings.json` gets its bytes back (or goes away if it was not
+/// there). If someone changed it since we wrote `written`, only our groups are removed.
+fn put_back(paths: &OptinPaths, written: &[u8], original: &[u8], existed: bool) -> Result<(), OptinError> {
+    let back = || -> Result<(), OptinError> {
+        let Some(now) = read_settings(&paths.settings)? else { return Ok(()) };
+        let tmp = tmp_of(&paths.settings, TMP_SUFFIX);
+        if now != written {
+            return remove_ours(&now)?.map_or(Ok(()), |b| write_replace(&paths.settings, &tmp, &b));
+        }
+        if existed {
+            write_replace(&paths.settings, &tmp, original)
+        } else {
+            std::fs::remove_file(&paths.settings).map_err(|e| io_err(&e))
+        }
+    };
+    back().map_err(|_| OptinError::Io { what: NOT_PUT_BACK.into() })
 }
 
 // ---------------------------------------------------------------------------------------
