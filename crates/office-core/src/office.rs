@@ -1,7 +1,9 @@
 //! The office: owns every tracked session, turns file changes into deltas.
 mod launchers;
+mod notices;
 
 use self::launchers::{Denied, Launch, Launchers};
+use self::notices::Notices;
 use crate::config::{Config, PEOPLE_MAX};
 use crate::dismiss::{DismissResult, Dismissals};
 use crate::discovery::{
@@ -349,6 +351,8 @@ struct Session {
     /// What it had written when it closed: anything later is new activity.
     closed_mark: i64,
     spawns: HashMap<String, SpawnRec>,
+    /// What Claude Code says of the tasks that stopped without finishing.
+    notices: Notices,
     /// The launches in the foreground that gave their result, and when.
     results: HashMap<String, i64>,
     emitted: Option<Emitted>,
@@ -416,6 +420,16 @@ enum Prompt {
     Tool,
     /// Nobody: it says that the user cut the turn.
     Cut,
+}
+
+/// Leaves a place for `id`: when there are `max`, the oldest one goes.
+fn make_room(hours: &mut HashMap<String, i64>, id: &str, max: usize) {
+    if hours.len() < max || hours.contains_key(id) {
+        return;
+    }
+    if let Some(oldest) = hours.iter().min_by_key(|(_, at)| **at).map(|(id, _)| id.clone()) {
+        hours.remove(&oldest);
+    }
 }
 
 fn has(line: &[u8], mark: &str) -> bool {
@@ -529,6 +543,7 @@ impl Session {
         for l in lines {
             let mut timed = false;
             let mut said = Said::new(&l);
+            self.notices.read(&l, now);
             for ev in parse_into(&l, &mut self.stats) {
                 if event_ts(&ev).map_or(false, |t| t > 0) {
                     timed = true;
@@ -1048,11 +1063,21 @@ impl Session {
     /// Parents, descriptions and foreground completion from the spawn table.
     fn resolve(&mut self, now: i64) {
         self.recall_parents();
-        let Session { subs, spawns, results, story, launch_news, .. } = self;
+        let Session { subs, spawns, results, story, launch_news, notices, reg, .. } = self;
+        let process_began = reg.as_ref().map_or(0, |reg| reg.began_at);
         for (id, sub) in subs.iter_mut() {
             // a mark of before does not stop what it did afterwards
             if sub.stopped_at.is_some_and(|at| sub.quiet_since(at)) {
                 sub.close();
+            }
+            // one that is alive and quiet has neither: silence says nothing by itself
+            let signed = sub.sign > 0;
+            let ended = notices.ended_at(id).is_some_and(|at| signed && sub.sign <= at);
+            if ended && (sub.tracker.activity == Activity::Done || !sub.tail.has_new_data()) {
+                sub.close();
+            }
+            if signed && process_began > sub.sign + BG_EPS_MS {
+                sub.lose();
             }
             let Some(t) = sub.tool_use_id.as_ref() else { continue };
             story.resolve_target(t, id);
@@ -2153,6 +2178,7 @@ impl Office {
             closed_at: None,
             closed_mark: 0,
             spawns: HashMap::new(),
+            notices: Notices::default(),
             results: HashMap::new(),
             emitted: None,
             last_return: None,
@@ -2227,11 +2253,7 @@ impl Office {
 
     /// Remembers what a session had written when its process was seen gone. The first time says it.
     fn note_closed(&mut self, id: &str, mark: i64) {
-        if self.closed.len() >= MAX_CLOSED && !self.closed.contains_key(id) {
-            if let Some(oldest) = self.closed.iter().min_by_key(|(_, mark)| **mark).map(|(id, _)| id.clone()) {
-                self.closed.remove(&oldest);
-            }
-        }
+        make_room(&mut self.closed, id, MAX_CLOSED);
         self.closed.entry(id.to_string()).or_insert(mark);
     }
 
@@ -2404,6 +2426,7 @@ impl Office {
                     }
                     s.reg = Some(e);
                     s.source = SessionSource::Registry;
+                    s.resolve(now);
                     self.closed.remove(&id);
                 }
                 (Some(e), Some(false)) => {
