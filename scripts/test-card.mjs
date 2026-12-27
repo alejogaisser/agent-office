@@ -665,6 +665,10 @@ const cases = {
         };
         // the buttons ignore a click that was on its way when the request came
         await page.clock.runFor(2000);
+        // in a low window the request does not fit, and it is approved only after its end was in sight (ADR 0046)
+        await page.evaluate(() => { const d = document.querySelector(".voxel-dialog--wait"); d.scrollTop = d.scrollHeight; });
+        await sleep(150);
+        await page.clock.runFor(50);
         await page.click("[data-fid^='perm-approve:']");
         await page.clock.runFor(300);
         const note = await look(".wnote");
