@@ -183,7 +183,9 @@ function shapeText(what: string): string {
 
 /** F9 E2 and E3: why nothing was written. `Cerrar` or `Reintentar`. */
 export async function showWriteError(e: OptinError, op: "enable" | "undo" = "enable"): Promise<"retry" | "close"> {
-  const { dialog, actions } = build("No escribí nada");
+  // The activation stopped half way and the file could not be put back (`NOT_PUT_BACK` in optin.rs).
+  const half = e.kind === "io" && e.what === "not put back";
+  const { dialog, actions } = build(half ? "Quedó a medias" : "No escribí nada");
   const cause = el("p");
   cause.setAttribute("role", "alert");
   let fix = "";
@@ -204,6 +206,17 @@ export async function showWriteError(e: OptinError, op: "enable" | "undo" = "ena
       fix = "Si hace falta, quitá a mano los grupos de hooks que usan --ao-control-hook y volvé a intentar.";
       break;
     default:
+      if (half) {
+        cause.append(el("b", undefined, "No pude terminar de activar ni volver settings.json a como estaba."));
+        fix = "Quitá a mano los grupos de hooks que usan --ao-control-hook y volvé a intentar.";
+        break;
+      }
+      // `KEEPS_CHANGING` in optin.rs.
+      if (e.what === "keeps changing") {
+        cause.append(el("b", undefined, "Otro programa está cambiando settings.json"), " y no quise pisar lo que escribe.");
+        fix = "Esperá a que termine y volvé a intentar.";
+        break;
+      }
       cause.append(el("b", undefined, "No pude escribir en settings.json"), ` (${e.what}).`);
       fix = "Revisá que el archivo y su carpeta se puedan escribir y volvé a intentar.";
   }
@@ -212,7 +225,11 @@ export async function showWriteError(e: OptinError, op: "enable" | "undo" = "ena
     el(
       "p",
       undefined,
-      op === "enable"
+      half
+        ? "El archivo todavía tiene los hooks de Agent Office."
+        : e.kind === "io" && e.what === "keeps changing"
+        ? "Tu archivo quedó como lo dejó el otro programa."
+        : op === "enable"
         ? "Tu archivo quedó exactamente igual que antes y no se creó ningún backup."
         : "Tu archivo quedó exactamente igual que antes.",
     ),

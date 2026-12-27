@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Cursor, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 fn q(question: &str, multi: bool, labels: &[&str]) -> AskQuestion {
@@ -78,11 +79,16 @@ struct Fake {
 }
 
 fn fake_app(mode: Mode, reply: Option<Reply>) -> Fake {
+    fake_app_of(std::process::id(), mode, reply)
+}
+
+/// `pid`: the process that the port file names.
+fn fake_app_of(pid: u32, mode: Mode, reply: Option<Reply>) -> Fake {
     let dir = tempfile::tempdir().unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let pf = dir.path().join("control.port");
-    std::fs::write(&pf, serde_json::to_vec(&PortFile { v: 1, port, pid: 1, nonce: "abcd".into() }).unwrap()).unwrap();
+    std::fs::write(&pf, serde_json::to_vec(&PortFile { v: 1, port, pid, nonce: "abcd".into() }).unwrap()).unwrap();
     let (tx, seen) = std::sync::mpsc::channel();
     let handle = std::thread::spawn(move || {
         listener.set_nonblocking(false).unwrap();
@@ -244,6 +250,59 @@ fn control_hook_prints_the_answer_and_sends_the_request() {
     app.handle.join().unwrap();
 }
 
+struct Kill(Child);
+impl Drop for Kill {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn right_answers() -> Option<Reply> {
+    Some(Reply::Answer { answers: answers(&[("¿Qué color?", "Verde"), ("¿Qué frutas?", "Pera, Uva")]) })
+}
+
+/// The port file names a live program that is not Agent Office: the hook does not connect.
+#[cfg(windows)]
+#[test]
+fn control_hook_other_live_exe_does_not_decide() {
+    let other = Kill(Command::new("cmd").stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap());
+    let app = fake_app_of(other.0.id(), Mode::Reply, right_answers());
+    let (code, out, _) = hook("ask", &app.pf, &stdin_json(json!({})));
+    assert_eq!((code, out.as_str()), (0, ""));
+    assert!(app.seen.try_recv().is_err(), "it never sent the question");
+}
+
+/// Helper child of this very test binary: it only waits when asked to by the environment.
+#[test]
+fn zz_control_helper_wait() {
+    if std::env::var("AO_CONTROL_HELPER_WAIT").is_ok() {
+        std::thread::sleep(Duration::from_secs(20));
+    }
+}
+
+/// The pid is alive and runs this exe, but another process owns the port.
+#[cfg(windows)]
+#[test]
+fn control_hook_port_of_another_process_does_not_decide() {
+    let sibling = Kill(
+        Command::new(std::env::current_exe().unwrap())
+            .args(["zz_control_helper_wait", "--exact", "--test-threads=1"])
+            .env("AO_CONTROL_HELPER_WAIT", "1")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    assert!(office_core::peer::same_exe_alive(sibling.0.id()));
+    let app = fake_app_of(sibling.0.id(), Mode::Reply, right_answers());
+    let (code, out, _) = hook("ask", &app.pf, &stdin_json(json!({})));
+    assert_eq!((code, out.as_str()), (0, ""));
+    // the connection is closed without a line: the fake app ends and nothing was sent
+    app.handle.join().unwrap();
+    assert!(app.seen.try_recv().is_err(), "it never sent the question");
+}
+
 #[test]
 fn control_hook_release_exits_without_a_decision() {
     let app = fake_app(Mode::Reply, Some(Reply::Release));
@@ -287,7 +346,7 @@ fn control_hook_closed_port_is_fast() {
         l.local_addr().unwrap().port()
     };
     let pf = dir.path().join("control.port");
-    std::fs::write(&pf, serde_json::to_vec(&PortFile { v: 1, port, pid: 1, nonce: "n".into() }).unwrap()).unwrap();
+    std::fs::write(&pf, serde_json::to_vec(&PortFile { v: 1, port, pid: std::process::id(), nonce: "n".into() }).unwrap()).unwrap();
     let (code, out, ms) = hook("ask", &pf, &stdin_json(json!({})));
     assert_eq!((code, out.as_str()), (0, ""));
     assert!(ms <= 800, "{ms} ms");
@@ -322,7 +381,7 @@ fn control_hook_subagent_and_other_tools_do_not_connect() {
     let dir = tempfile::tempdir().unwrap();
     let pf = dir.path().join("control.port");
     let port = listener.local_addr().unwrap().port();
-    std::fs::write(&pf, serde_json::to_vec(&PortFile { v: 1, port, pid: 1, nonce: "n".into() }).unwrap()).unwrap();
+    std::fs::write(&pf, serde_json::to_vec(&PortFile { v: 1, port, pid: std::process::id(), nonce: "n".into() }).unwrap()).unwrap();
     assert_eq!(hook("ask", &pf, &stdin_json(json!({ "agent_id": "a1", "agent_type": "x" }))).1, "");
     assert_eq!(hook("ask", &pf, &stdin_json(json!({ "tool_name": "Bash" }))).1, "");
     // AC162: the permission hook only lets it pass, without connecting

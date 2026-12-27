@@ -100,6 +100,9 @@ export const RO_PERM_TEXT: Record<PermRoReason, string> = {
   pending: "Conectando con Claude…",
 };
 
+/** Shown while the host waits to read `settings.json`, which it could not do when the app opened. */
+export const UNREADABLE_NOTE = "No pude leer settings.json: el control queda en pausa y vuelvo a intentar solo.";
+
 /** Reasons that need attention, so the text carries `role="alert"`. */
 export const ALERT_REASONS: ReadonlySet<RoReason | PermRoReason> = new Set<RoReason | PermRoReason>([
   "down",
@@ -223,8 +226,8 @@ function asError(e: unknown): OptinError {
 /** State of the control, the interactive card and the enable/undo flows. */
 export class ControlUi {
   status: ControlStatus | null = null;
-  /** What the last enable or undo did, shown inside the options card until the next one. */
-  opNote: string | null = null;
+  /** What the last enable or undo did. */
+  private done: string | null = null;
   /** The panel's note («Contestaste…»): set by main once the panel exists. */
   onNote: (text: string) => void = () => {};
   private firstSeen = new Map<string, number>();
@@ -256,6 +259,11 @@ export class ControlUi {
     } catch {
       // stays «apagado»: every card is read-only with its usual reason
     }
+  }
+
+  /** Shown inside the options card: what the last enable or undo did, until the next one, or why the control waits. */
+  get opNote(): string | null {
+    return this.done ?? (this.status?.note === "unreadable" ? UNREADABLE_NOTE : null);
   }
 
   isOn(): boolean {
@@ -683,7 +691,7 @@ export class ControlUi {
       if (!(await confirmEnable(preview))) return;
       try {
         const st = await controlEnable();
-        this.opNote = `Listo: control activado. Backup propio en ${st.backupPath}. Desde la próxima pregunta o permiso podés contestar acá.`;
+        this.done = `Listo: control activado. Backup propio en ${st.backupPath}. Desde la próxima pregunta o permiso podés contestar acá.`;
         this.apply(st);
         return;
       } catch (e) {
@@ -705,7 +713,7 @@ export class ControlUi {
       if (!(await confirmUndo(variant))) return;
       try {
         const out = await controlUndo();
-        this.opNote = undoNote(out);
+        this.done = undoNote(out);
         this.onChange();
         // the host sends the new status too; read it in case that event was missed
         this.apply(await getControlStatus());

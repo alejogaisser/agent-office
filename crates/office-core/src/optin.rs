@@ -33,6 +33,13 @@ pub const EVENT_ASK: &str = "PreToolUse";
 pub const EVENT_PERM: &str = "PermissionRequest";
 const MATCHER_ASK: &str = "AskUserQuestion";
 const MATCHER_PERM: &str = "*";
+/// `what` of the error when a half activation could not be undone: the hooks are still there.
+pub const NOT_PUT_BACK: &str = "not put back";
+/// `what` of the error when `settings.json` changed under every try.
+pub const KEEPS_CHANGING: &str = "keeps changing";
+/// Tries to write `settings.json` when another program writes it at the same time.
+const TRIES: u32 = 5;
+const RETRY: Duration = Duration::from_millis(100);
 const BOM: &[u8] = &[0xEF, 0xBB, 0xBF];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -718,14 +725,18 @@ fn rename_retry(from: &Path, to: &Path) -> Result<(), OptinError> {
             Err(e) => last = Some(e),
         }
         if i < 2 {
-            std::thread::sleep(Duration::from_millis(100));
+            std::thread::sleep(RETRY);
         }
     }
-    let e = last.expect("an attempt was made");
-    Err(match e.raw_os_error() {
-        Some(5) | Some(32) | Some(33) => OptinError::Locked,
-        _ => io_err(&e),
-    })
+    Err(replace_err(&last.expect("an attempt was made")))
+}
+
+/// Windows answers «access denied» when the target is open in another program.
+fn replace_err(e: &std::io::Error) -> OptinError {
+    match e.raw_os_error() {
+        Some(5) => OptinError::Locked,
+        _ => io_err(e),
+    }
 }
 
 /// `.tmp` + rename. A failure removes the `.tmp` and leaves the target as it was.
@@ -735,6 +746,61 @@ fn write_replace(path: &Path, tmp: &Path, bytes: &[u8]) -> Result<(), OptinError
         let _ = std::fs::remove_file(tmp);
     }
     r
+}
+
+/// Leaves `new` in `settings.json` (`None`: deletes it) only if it still has the bytes `seen`,
+/// read again right before. `Ok(false)`: another program wrote it, and it was not touched.
+/// `before` runs just before that check (tests).
+fn swap(path: &Path, seen: Option<&[u8]>, new: Option<&[u8]>, before: &mut dyn FnMut()) -> Result<bool, OptinError> {
+    let tmp = tmp_of(path, TMP_SUFFIX);
+    let mut out = match new {
+        Some(b) => write_tmp(&tmp, b),
+        None => Ok(()),
+    }
+    .map(|_| false);
+    let ready = out.is_ok();
+    for i in 0..3 {
+        if !ready {
+            break;
+        }
+        if i > 0 {
+            std::thread::sleep(RETRY);
+        }
+        before();
+        match read_settings(path) {
+            Ok(now) if now.as_deref() != seen => {
+                out = Ok(false);
+                break;
+            }
+            Ok(_) => {}
+            Err(e) => {
+                out = Err(e);
+                continue;
+            }
+        }
+        let done = if new.is_some() { std::fs::rename(&tmp, path) } else { std::fs::remove_file(path) };
+        match done {
+            Ok(()) => return Ok(true),
+            Err(e) => out = Err(replace_err(&e)),
+        }
+    }
+    if new.is_some() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    out
+}
+
+/// Runs `step` again from the start while it says that the file changed (`Ok(None)`).
+fn while_it_changes<T>(mut step: impl FnMut() -> Result<Option<T>, OptinError>) -> Result<T, OptinError> {
+    for i in 0..TRIES {
+        if i > 0 {
+            std::thread::sleep(RETRY);
+        }
+        if let Some(t) = step()? {
+            return Ok(t);
+        }
+    }
+    Err(OptinError::Io { what: KEEPS_CHANGING.into() })
 }
 
 // ---------------------------------------------------------------------------------------
@@ -809,8 +875,17 @@ pub fn preview(paths: &OptinPaths, timeout_s: u32) -> Result<Preview, OptinError
 }
 
 /// Turns the control on: backup, text insertion, state. Nothing is written unless the
-/// result validated. `now` is epoch ms.
+/// result validated, and a step that fails leaves the file as it was. `now` is epoch ms.
 pub fn enable(paths: &OptinPaths, now: i64) -> Result<ControlState, OptinError> {
+    enable_with(paths, now, &mut || {})
+}
+
+fn enable_with(paths: &OptinPaths, now: i64, before: &mut dyn FnMut()) -> Result<ControlState, OptinError> {
+    while_it_changes(|| enable_once(paths, now, before))
+}
+
+/// One try. `None`: `settings.json` changed after it was read, and nothing was written.
+fn enable_once(paths: &OptinPaths, now: i64, before: &mut dyn FnMut()) -> Result<Option<ControlState>, OptinError> {
     let read = read_settings(&paths.settings)?;
     if read.is_some() {
         probe_writable(&paths.settings)?;
@@ -821,14 +896,17 @@ pub fn enable(paths: &OptinPaths, now: i64) -> Result<ControlState, OptinError> 
     let original: &[u8] = if exists { &base } else { &[] };
     let backup_tmp = tmp_of(&paths.backup, ".tmp");
     write_tmp(&backup_tmp, original)?;
-    let settings_tmp = tmp_of(&paths.settings, TMP_SUFFIX);
-    if let Err(e) = write_replace(&paths.settings, &settings_tmp, &new) {
-        let _ = std::fs::remove_file(&backup_tmp);
-        return Err(e);
+    match swap(&paths.settings, exists.then_some(original), Some(&new), before) {
+        Ok(true) => {}
+        other => {
+            let _ = std::fs::remove_file(&backup_tmp);
+            return other.map(|_| None);
+        }
     }
+    let (had_backup, last_backup) = (paths.backup.exists(), std::fs::read(&paths.backup).ok());
     if let Err(e) = rename_retry(&backup_tmp, &paths.backup) {
-        // Put the file back as it was: no backup, no change.
-        let _ = if exists { write_replace(&paths.settings, &settings_tmp, &base) } else { std::fs::remove_file(&paths.settings).map_err(|e| io_err(&e)) };
+        // No backup, no change. The copy goes away only once the file is back.
+        put_back(paths, &new, original, exists, before)?;
         let _ = std::fs::remove_file(&backup_tmp);
         return Err(e);
     }
@@ -840,9 +918,45 @@ pub fn enable(paths: &OptinPaths, now: i64) -> Result<ControlState, OptinError> 
         written_len: new.len() as u64,
         written_fnv64: fnv_hex(&new),
     };
-    let json = serde_json::to_vec_pretty(&st).map_err(|_| OptinError::Io { what: "state".into() })?;
-    write_replace(&paths.state, &tmp_of(&paths.state, ".tmp"), &json)?;
-    Ok(st)
+    let saved = serde_json::to_vec_pretty(&st)
+        .map_err(|_| OptinError::Io { what: "state".into() })
+        .and_then(|json| write_replace(&paths.state, &tmp_of(&paths.state, ".tmp"), &json));
+    if let Err(e) = saved {
+        // No state, no change. The backup stays if the file could not be put back.
+        put_back(paths, &new, original, exists, before)?;
+        if let Some(last) = last_backup {
+            let _ = write_replace(&paths.backup, &backup_tmp, &last);
+        } else if !had_backup {
+            let _ = std::fs::remove_file(&paths.backup);
+        }
+        return Err(e);
+    }
+    Ok(Some(st))
+}
+
+/// Undoes a half activation: `settings.json` gets its bytes back (or goes away if it was not
+/// there). If someone changed it since we wrote `written`, only our groups are removed.
+fn put_back(
+    paths: &OptinPaths,
+    written: &[u8],
+    original: &[u8],
+    existed: bool,
+    before: &mut dyn FnMut(),
+) -> Result<(), OptinError> {
+    while_it_changes(|| {
+        let Some(now) = read_settings(&paths.settings)? else { return Ok(Some(())) };
+        let back = if now == written {
+            existed.then(|| original.to_vec())
+        } else {
+            match remove_ours(&now)? {
+                Some(b) => Some(b),
+                None => return Ok(Some(())),
+            }
+        };
+        let done = swap(&paths.settings, Some(&now), back.as_deref(), before)?;
+        Ok(done.then_some(()))
+    })
+    .map_err(|_| OptinError::Io { what: NOT_PUT_BACK.into() })
 }
 
 // ---------------------------------------------------------------------------------------
@@ -910,16 +1024,22 @@ enum Action {
     Write(Vec<u8>),
 }
 
-fn plan_undo(paths: &OptinPaths) -> Result<(UndoVariant, Action), OptinError> {
+/// The bytes read come too, to check that they are still there when writing.
+fn plan_undo(paths: &OptinPaths) -> Result<(UndoVariant, Action, Vec<u8>), OptinError> {
     let paths = &paths.effective();
-    let state = ControlState::read(&paths.state);
     let Some(bytes) = read_settings(&paths.settings)? else {
-        return Ok((UndoVariant::Missing, Action::Nothing));
+        return Ok((UndoVariant::Missing, Action::Nothing, Vec::new()));
     };
     probe_writable(&paths.settings)?;
+    let (variant, action) = plan_for(paths, &bytes)?;
+    Ok((variant, action, bytes))
+}
+
+fn plan_for(paths: &OptinPaths, bytes: &[u8]) -> Result<(UndoVariant, Action), OptinError> {
+    let state = ControlState::read(&paths.state);
     let backup = std::fs::read(&paths.backup).ok();
     if let Some(st) = &state {
-        if bytes.len() as u64 == st.written_len && fnv_hex(&bytes) == st.written_fnv64 {
+        if bytes.len() as u64 == st.written_len && fnv_hex(bytes) == st.written_fnv64 {
             if st.original_absent {
                 return Ok((UndoVariant::Exact, Action::Delete));
             }
@@ -928,7 +1048,7 @@ fn plan_undo(paths: &OptinPaths) -> Result<(UndoVariant, Action), OptinError> {
             }
         }
     }
-    let Some(removed) = remove_ours(&bytes)? else {
+    let Some(removed) = remove_ours(bytes)? else {
         return Ok((UndoVariant::Missing, Action::Nothing));
     };
     let absent = state.as_ref().map_or(false, |s| s.original_absent);
@@ -948,25 +1068,134 @@ fn plan_undo(paths: &OptinPaths) -> Result<(UndoVariant, Action), OptinError> {
 
 /// What undo would do, without writing. Errors are the same as `undo` gives.
 pub fn undo_preview(paths: &OptinPaths) -> Result<UndoVariant, OptinError> {
-    plan_undo(paths).map(|(v, _)| v)
+    plan_undo(paths).map(|(v, _, _)| v)
 }
 
 /// Takes the control out. The backup stays; the state goes away (also when there was nothing
 /// to remove).
 pub fn undo(paths: &OptinPaths) -> Result<UndoOutcome, OptinError> {
-    let (variant, action) = plan_undo(paths)?;
-    let paths = &paths.effective();
-    let wrote = match action {
-        Action::Nothing => false,
-        Action::Delete => {
-            std::fs::remove_file(&paths.settings).map_err(|e| io_err(&e))?;
-            true
-        }
-        Action::Write(bytes) => {
-            write_replace(&paths.settings, &tmp_of(&paths.settings, TMP_SUFFIX), &bytes)?;
-            true
-        }
-    };
+    undo_with(paths, &mut || {})
+}
+
+fn undo_with(paths: &OptinPaths, before: &mut dyn FnMut()) -> Result<UndoOutcome, OptinError> {
+    let settings = paths.effective().settings;
+    let out = while_it_changes(|| {
+        let (variant, action, seen) = plan_undo(paths)?;
+        let new = match &action {
+            Action::Nothing => return Ok(Some(UndoOutcome { variant, wrote: false })),
+            Action::Delete => None,
+            Action::Write(bytes) => Some(bytes.as_slice()),
+        };
+        let done = swap(&settings, Some(&seen), new, before)?;
+        Ok(done.then_some(UndoOutcome { variant, wrote: true }))
+    })?;
     let _ = std::fs::remove_file(&paths.state);
-    Ok(UndoOutcome { variant, wrote })
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const USER: &[u8] = b"{\n  \"model\": \"opus\"\n}\n";
+    const LATER: &[u8] = b"{\n  \"model\": \"opus\",\n  \"theme\": \"dark\"\n}\n";
+
+    fn env(content: Option<&[u8]>) -> (tempfile::TempDir, OptinPaths) {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = OptinPaths::resolve(dir.path(), None, Some(&dir.path().join("local")), Path::new("C:\\ao.exe"));
+        if let Some(c) = content {
+            std::fs::write(&paths.settings, c).unwrap();
+        }
+        (dir, paths)
+    }
+
+    /// Another program writes `bytes` once, between our read and our write.
+    fn once<'a>(paths: &'a OptinPaths, bytes: &'a [u8]) -> impl FnMut() + 'a {
+        let mut done = false;
+        move || {
+            if !std::mem::replace(&mut done, true) {
+                std::fs::write(&paths.settings, bytes).unwrap();
+            }
+        }
+    }
+
+    fn no_tmp(paths: &OptinPaths) -> bool {
+        !tmp_of(&paths.settings, TMP_SUFFIX).exists() && !tmp_of(&paths.backup, ".tmp").exists()
+    }
+
+    #[test]
+    fn enable_keeps_what_another_program_wrote_meanwhile() {
+        for before in [Some(USER), None] {
+            let (_d, p) = env(before);
+            let st = enable_with(&p, 1, &mut once(&p, LATER)).unwrap();
+            assert!(!st.original_absent);
+            let now = std::fs::read(&p.settings).unwrap();
+            assert_eq!(remove_ours(&now).unwrap().as_deref(), Some(LATER));
+            assert_eq!(std::fs::read(&p.backup).unwrap(), LATER, "the backup is of what was replaced");
+            assert_eq!(undo(&p).unwrap().variant, UndoVariant::Exact);
+            assert_eq!(std::fs::read(&p.settings).unwrap(), LATER);
+            assert!(no_tmp(&p));
+        }
+    }
+
+    #[test]
+    fn undo_keeps_what_another_program_wrote_meanwhile() {
+        for before in [Some(USER), None] {
+            let (_d, p) = env(before);
+            enable(&p, 1).unwrap();
+            let edited = install(LATER, &p.exe, &p.port_file).unwrap();
+            let out = undo_with(&p, &mut once(&p, &edited)).unwrap();
+            assert_eq!((out.variant, out.wrote), (UndoVariant::Edited, true));
+            assert_eq!(std::fs::read(&p.settings).unwrap(), LATER);
+            assert!(!p.state.exists() && no_tmp(&p));
+        }
+    }
+
+    #[test]
+    fn a_file_that_never_stays_still_is_not_written() {
+        let (_d, p) = env(Some(USER));
+        let changes = |last: &mut String, n: &mut u32| {
+            *n += 1;
+            *last = format!("{{ \"n\": {n} }}");
+            std::fs::write(&p.settings, last.as_bytes()).unwrap();
+        };
+        let (mut last, mut n) = (String::new(), 0);
+        let e = enable_with(&p, 1, &mut || changes(&mut last, &mut n)).unwrap_err();
+        assert_eq!(e, OptinError::Io { what: KEEPS_CHANGING.into() });
+        assert_eq!(n, TRIES);
+        assert_eq!(std::fs::read(&p.settings).unwrap(), last.as_bytes());
+        assert!(!p.backup.exists() && !p.state.exists() && no_tmp(&p));
+    }
+
+    /// The backup fails, and the file cannot be put back: the copy of what was there stays.
+    #[test]
+    fn the_copy_stays_until_the_file_is_back() {
+        let (_d, p) = env(Some(USER));
+        let copy = tmp_of(&p.backup, ".tmp");
+        std::fs::create_dir(&p.backup).unwrap();
+        let mut n = 0;
+        let e = enable_with(&p, 1, &mut || {
+            n += 1;
+            if n > 1 {
+                let other = install(format!("{{ \"n\": {n} }}").as_bytes(), &p.exe, &p.port_file).unwrap();
+                std::fs::write(&p.settings, other).unwrap();
+            }
+        });
+        assert_eq!(e.unwrap_err(), OptinError::Io { what: NOT_PUT_BACK.into() });
+        assert_eq!(std::fs::read(&copy).unwrap(), USER);
+        // and it goes away when the file does come back
+        std::fs::write(&p.settings, USER).unwrap();
+        enable(&p, 1).unwrap_err();
+        assert_eq!(std::fs::read(&p.settings).unwrap(), USER);
+        assert!(!copy.exists());
+    }
+
+    #[test]
+    fn a_half_activation_does_not_take_the_changes_of_others() {
+        let (_d, p) = env(Some(USER));
+        let ours = install(USER, &p.exe, &p.port_file).unwrap();
+        std::fs::write(&p.settings, install(LATER, &p.exe, &p.port_file).unwrap()).unwrap();
+        put_back(&p, &ours, USER, true, &mut || {}).unwrap();
+        assert_eq!(std::fs::read(&p.settings).unwrap(), LATER);
+    }
 }

@@ -1,8 +1,8 @@
 //! S14: who is listening on the control channel (ADR 0017).
 //!
-//! Before the permission hook prints an `allow` it checks, in layers, that the one that answers
-//! is the Agent Office process named in the port file: (a) that pid is alive and runs this very
-//! exe, (b) the `snonce` proof (see `control.rs`) and (c) that pid owns the connection. The Win32
+//! Before a hook prints a decision it checks, in layers, that the one that answers is the Agent
+//! Office process named in the port file: (a) that pid is alive and runs this very exe, (b) the
+//! `snonce` proof (permissions only, see `control.rs`) and (c) that pid owns the connection. The Win32
 //! calls sit behind small pure functions with tests. Anything that cannot be checked is «false»:
 //! the hook then exits without a decision and Claude shows its own dialog.
 use std::net::{Ipv4Addr, SocketAddrV4};

@@ -15,6 +15,8 @@ pub struct RegistryEntry {
     pub started_at: i64,
     pub updated_at: i64,
     pub proc_start: Option<u64>,
+    /// When the process began, or 0 if it is not known.
+    pub began_at: i64,
 }
 
 #[derive(Debug, Clone)]
@@ -129,19 +131,30 @@ struct RawReg {
     proc_start: Option<Value>,
 }
 
+/// The start of the process as Windows says it, or what Claude wrote right after it. The earlier one: nothing that a
+/// process does is older than it.
+fn began_at(proc_start: Option<u64>, started_at: i64) -> i64 {
+    // a FILETIME counts 100 ns from 1601
+    let created = proc_start.map_or(0, |at| (at / 10_000) as i64 - 11_644_473_600_000);
+    [created, started_at].into_iter().filter(|at| *at > 0).min().unwrap_or(0)
+}
+
 pub fn parse_registry_file(path: &Path) -> Option<RegistryEntry> {
     let bytes = std::fs::read(path).ok()?;
     let r: RawReg = serde_json::from_slice(&bytes).ok()?;
     let pid = num(&r.pid)? as u32;
+    let started_at = num(&r.started_at).unwrap_or(0);
+    let proc_start = num(&r.proc_start).map(|v| v as u64);
     Some(RegistryEntry {
         pid,
         session_id: r.session_id?,
         cwd: r.cwd.unwrap_or_default(),
         name: r.name.filter(|n| !n.trim().is_empty()),
         status: r.status,
-        started_at: num(&r.started_at).unwrap_or(0),
+        started_at,
         updated_at: num(&r.updated_at).unwrap_or(0),
-        proc_start: num(&r.proc_start).map(|v| v as u64),
+        proc_start,
+        began_at: began_at(proc_start, started_at),
     })
 }
 

@@ -19,7 +19,7 @@ use office_core::Config;
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::io::{BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -28,9 +28,13 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager, State};
 
-const CONN_STACK: usize = 64 * 1024;
+/// `serde_json` accepts 128 levels, and reading, cloning, serializing and dropping them recurses: with 64 KB a deep `perm`
+/// ended the whole app. It is only reserved: each connection commits what it uses.
+const CONN_STACK: usize = 2 * 1024 * 1024;
+/// The threads that watch for the end of a hook interpret nothing.
+const WATCH_STACK: usize = 64 * 1024;
 const MAX_CONNS: usize = 16;
-/// How long a client has to send its first line.
+/// How long a client has to send its whole first line, however it sends it.
 const FIRST_LINE_MS: u64 = 2000;
 /// `control_check` does real work at most this often.
 const CHECK_EVERY_MS: u128 = 2000;
@@ -38,6 +42,10 @@ const CHECK_EVERY_MS: u128 = 2000;
 const RO_KEEP_MS: i64 = 60_000;
 const RO_MAX: usize = 64;
 const SHUTDOWN_WAIT_MS: u64 = 400;
+/// The note of a control that waits because `settings.json` could not be read when the app opened.
+const UNREADABLE: &str = "unreadable";
+/// How often that file is looked at again.
+const SETTINGS_RETRY_MS: u128 = 2000;
 /// S14: permission holds per host; the ones over the cap are released at once.
 const MAX_PERM_HOLDS: usize = 8;
 /// S14: the session stopped waiting for this long (against registry flicker): release the hold.
@@ -157,6 +165,8 @@ struct St {
     note: Option<String>,
     rev: u64,
     last_check: Option<Instant>,
+    /// When `settings.json` was looked at for the last time, while it could not be read.
+    last_look: Option<Instant>,
 }
 
 struct Inner {
@@ -176,6 +186,8 @@ struct Inner {
     notify: Box<dyn Fn(&ControlStatus) + Send + Sync>,
     conns: AtomicUsize,
     bad_requests: AtomicUsize,
+    /// Held by whoever turns the control on or off. Taken before `st`.
+    turning: Mutex<()>,
     st: Mutex<St>,
 }
 
@@ -455,15 +467,46 @@ fn accept_loop(inner: Arc<Inner>, listener: TcpListener, stop: Arc<AtomicBool>) 
     }
 }
 
+/// Reads a connection until an hour: every read waits only for what is left.
+struct Until<'a> {
+    reader: &'a mut BufReader<TcpStream>,
+    until: Instant,
+}
+
+impl Read for Until<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let got = self.fill_buf()?.read(buf)?;
+        self.consume(got);
+        Ok(got)
+    }
+}
+
+impl BufRead for Until<'_> {
+    fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+        if self.reader.buffer().is_empty() {
+            let left = self.until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(std::io::ErrorKind::TimedOut.into());
+            }
+            self.reader.get_ref().set_read_timeout(Some(left))?;
+        }
+        self.reader.fill_buf()
+    }
+
+    fn consume(&mut self, amount: usize) {
+        self.reader.consume(amount);
+    }
+}
+
 fn reply(w: &mut impl Write, r: &Reply) -> bool {
     control::write_line(w, r).is_ok()
 }
 
 fn handle(inner: &Arc<Inner>, stream: TcpStream) {
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(FIRST_LINE_MS)));
     let Ok(mut writer) = stream.try_clone() else { return };
     let mut reader = BufReader::new(stream);
-    let line = match control::read_line_bounded(&mut reader, MAX_LINE) {
+    let until = Instant::now() + Duration::from_millis(FIRST_LINE_MS);
+    let line = match control::read_line_bounded(&mut Until { reader: &mut reader, until }, MAX_LINE) {
         Ok(Some(l)) => l,
         _ => return inner.bad_request(),
     };
@@ -613,7 +656,7 @@ fn hold_perm(inner: &Arc<Inner>, reader: BufReader<TcpStream>, mut writer: TcpSt
     let _ = reader.get_ref().set_read_timeout(None);
     let eof_tx = tx.clone();
     let mut r = reader;
-    let spawned = std::thread::Builder::new().name("control-eof".into()).stack_size(CONN_STACK).spawn(move || {
+    let spawned = std::thread::Builder::new().name("control-eof".into()).stack_size(WATCH_STACK).spawn(move || {
         let _ = control::read_line_bounded(&mut r, MAX_LINE);
         let _ = eof_tx.send(Ctl::Eof);
     });
@@ -711,7 +754,7 @@ fn hold(
     let _ = reader.get_ref().set_read_timeout(None);
     let eof_tx = tx.clone();
     let mut r = reader;
-    let spawned = std::thread::Builder::new().name("control-eof".into()).stack_size(CONN_STACK).spawn(move || {
+    let spawned = std::thread::Builder::new().name("control-eof".into()).stack_size(WATCH_STACK).spawn(move || {
         let _ = control::read_line_bounded(&mut r, MAX_LINE);
         let _ = eof_tx.send(Ctl::Eof);
     });
@@ -754,6 +797,46 @@ fn hold(
 // Host
 // ---------------------------------------------------------------------------------------
 
+/// What `settings.json` says of the control when the app opens.
+struct Found {
+    run: RunState,
+    activated_at: i64,
+    hook_exe: Option<String>,
+    note: Option<String>,
+}
+
+/// Whether the control may be in a `settings.json` that cannot be read: its state says so, or the text has its mark.
+fn may_be_on(paths: &OptinPaths, of_another: bool) -> bool {
+    let marked = |text: Vec<u8>| text.windows(control::HOOK_FLAG.len()).any(|part| part == control::HOOK_FLAG.as_bytes());
+    (paths.state.exists() && !of_another) || std::fs::read(&paths.settings).is_ok_and(marked)
+}
+
+/// Never writes in `settings.json`. While it cannot be read nothing else is touched: the hooks may be there.
+fn look(paths: &OptinPaths, started_at: i64) -> Found {
+    let inst = optin::installed(paths);
+    // the state can be of the control in another `settings.json`: this one says nothing of it
+    let of_another = inst.state.as_ref().is_some_and(|s| !s.settings_path.is_empty() && Path::new(&s.settings_path) != paths.settings);
+    let mut found = Found { run: RunState::Off, activated_at: 0, hook_exe: inst.hook_exe, note: None };
+    if inst.note.as_deref() == Some(UNREADABLE) && may_be_on(paths, of_another) {
+        found.note = inst.note;
+    } else if inst.active {
+        found.run = RunState::Active;
+        found.activated_at = inst.state.as_ref().map_or(started_at, |s| s.activated_at);
+        found.note = inst.note.filter(|note| note == "hooks-without-state");
+    } else if of_another {
+        log("control: the state is of another settings file, kept");
+    } else {
+        if inst.state.is_some() {
+            // The hooks are gone (removed by hand): the control is off and we say so.
+            let _ = std::fs::remove_file(&paths.state);
+            found.note = Some("state-without-hooks".into());
+            log("control: state without hooks cleared");
+        }
+        let _ = std::fs::remove_file(&paths.port_file);
+    }
+    found
+}
+
 impl ControlHost {
     /// Reads the settings and, if the control is on, opens the channel. With it off nothing
     /// is created: no listener, no port file.
@@ -793,25 +876,8 @@ impl ControlHost {
         notify: Box<dyn Fn(&ControlStatus) + Send + Sync>,
     ) -> ControlHost {
         let started_at = now_ms();
-        let inst = optin::installed(&paths);
-        let mut note = None;
-        let mut run = RunState::Off;
-        let mut activated_at = 0;
-        if inst.active {
-            run = RunState::Active;
-            activated_at = inst.state.as_ref().map_or(started_at, |s| s.activated_at);
-            if inst.note.as_deref() == Some("hooks-without-state") {
-                note = Some("hooks-without-state".into());
-            }
-        } else {
-            if inst.state.is_some() {
-                // The hooks are gone (removed by hand): the control is off and we say so.
-                let _ = std::fs::remove_file(&paths.state);
-                note = Some("state-without-hooks".into());
-                log("control: state without hooks cleared");
-            }
-            let _ = std::fs::remove_file(&paths.port_file);
-        }
+        let found = look(&paths, started_at);
+        let on = found.run == RunState::Active;
         let inner = Arc::new(Inner {
             paths,
             timeout_s,
@@ -825,10 +891,11 @@ impl ControlHost {
             notify,
             conns: AtomicUsize::new(0),
             bad_requests: AtomicUsize::new(0),
+            turning: Mutex::new(()),
             st: Mutex::new(St {
-                run,
-                activated_at,
-                hook_exe: inst.hook_exe,
+                run: found.run,
+                activated_at: found.activated_at,
+                hook_exe: found.hook_exe,
                 port: None,
                 stop: None,
                 holds: Vec::new(),
@@ -838,22 +905,79 @@ impl ControlHost {
                 perm_ro: Vec::new(),
                 asking: Vec::new(),
                 perm_seq: 0,
-                note,
+                note: found.note,
                 rev: 0,
                 last_check: None,
+                last_look: None,
             }),
         });
-        if run == RunState::Active {
-            if let Err(e) = start_listener(&inner) {
-                log(&format!("control: channel not started ({:?})", e.kind()));
-                inner.lock().run = RunState::Down;
-            }
+        let host = ControlHost { inner };
+        if on {
+            host.listen();
         }
-        ControlHost { inner }
+        host
     }
 
     pub fn status(&self) -> ControlStatus {
         self.inner.status()
+    }
+
+    /// Called by the worker on every turn: while `settings.json` could not be read, looks at it again now and then.
+    pub fn retry_settings(&self) {
+        self.retry_settings_at(Instant::now());
+    }
+
+    fn retry_settings_at(&self, now: Instant) {
+        {
+            let mut g = self.inner.lock();
+            let early = g.last_look.is_some_and(|at| now.saturating_duration_since(at).as_millis() < SETTINGS_RETRY_MS);
+            if g.note.as_deref() != Some(UNREADABLE) || early {
+                return;
+            }
+            g.last_look = Some(now);
+        }
+        // the user is turning it on or off: that looks at the file too
+        if let Ok(_turning) = self.inner.turning.try_lock() {
+            self.resume();
+        }
+    }
+
+    /// Leaves the control as if `settings.json` had been read when the app opened. False if there was nothing to do, or
+    /// if it still cannot be read. Call it with `turning` held.
+    fn resume(&self) -> bool {
+        if self.inner.lock().note.as_deref() != Some(UNREADABLE) {
+            return false;
+        }
+        let found = look(&self.inner.paths, self.inner.started_at);
+        if found.note.as_deref() == Some(UNREADABLE) {
+            return false;
+        }
+        let on = found.run == RunState::Active;
+        {
+            let mut g = self.inner.lock();
+            g.run = found.run;
+            g.activated_at = found.activated_at;
+            g.hook_exe = found.hook_exe;
+            g.note = found.note;
+        }
+        if on {
+            self.listen();
+        }
+        log(&format!("control: settings read again, {}", if on { "on" } else { "off" }));
+        self.inner.changed();
+        true
+    }
+
+    /// Opens the channel, or says that it is down.
+    fn listen(&self) {
+        if let Err(e) = start_listener(&self.inner) {
+            log(&format!("control: channel not started ({:?})", e.kind()));
+            self.inner.lock().run = RunState::Down;
+        }
+    }
+
+    fn turning(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.inner.turning.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Called by the worker on every turn with the questions the core shows as pending.
@@ -908,10 +1032,17 @@ impl ControlHost {
     }
 
     pub fn preview(&self) -> Result<Preview, OptinError> {
+        let _turning = self.turning();
+        self.resume();
         optin::preview(&self.inner.paths, self.inner.timeout_s)
     }
 
     pub fn enable(&self) -> Result<ControlStatus, OptinError> {
+        let _turning = self.turning();
+        // it was on, and only its file could not be read
+        if self.resume() && self.inner.lock().run != RunState::Off {
+            return Ok(self.inner.status());
+        }
         let st: ControlState = optin::enable(&self.inner.paths, now_ms())?;
         let hook_exe = optin::installed(&self.inner.paths).hook_exe;
         {
@@ -921,10 +1052,7 @@ impl ControlHost {
             g.run = RunState::Active;
             g.note = None;
         }
-        if let Err(e) = start_listener(&self.inner) {
-            log(&format!("control: channel not started ({:?})", e.kind()));
-            self.inner.lock().run = RunState::Down;
-        }
+        self.listen();
         log("control: enabled");
         self.inner.changed();
         Ok(self.inner.status())
@@ -935,6 +1063,7 @@ impl ControlHost {
     }
 
     pub fn undo(&self) -> Result<UndoOutcome, OptinError> {
+        let _turning = self.turning();
         let out = optin::undo(&self.inner.paths)?;
         {
             let mut g = self.inner.lock();
@@ -1255,7 +1384,6 @@ pub fn cleanup_cli(claude_dir: &Path) -> i32 {
 mod tests {
     use super::*;
     use office_core::control::{read_line_bounded, write_line, AskOption};
-    use std::io::BufRead;
 
     fn q(question: &str, multi: bool, labels: &[&str]) -> AskQuestion {
         AskQuestion {
@@ -1296,6 +1424,11 @@ mod tests {
 
     /// An active host with the real listener on an ephemeral loopback port.
     fn host(hold_ms: u64, unseen_ms: u64) -> T {
+        host_told(hold_ms, unseen_ms, |_| {})
+    }
+
+    /// The same, with what the window does with each change.
+    fn host_told(hold_ms: u64, unseen_ms: u64, tell: fn(&ControlStatus)) -> T {
         let dir = Tmp::new();
         let claude = dir.path().join("claude");
         std::fs::create_dir_all(&claude).unwrap();
@@ -1304,7 +1437,8 @@ mod tests {
         optin::enable(&paths, 1).unwrap();
         let events = Arc::new(AtomicUsize::new(0));
         let ev = events.clone();
-        let host = ControlHost::with(paths, 120, false, hold_ms, unseen_ms, Box::new(move |_| {
+        let host = ControlHost::with(paths, 120, false, hold_ms, unseen_ms, Box::new(move |s| {
+            tell(s);
             ev.fetch_add(1, Ordering::SeqCst);
         }));
         T { host, _dir: dir, events }
@@ -1370,6 +1504,143 @@ mod tests {
         assert!(h.inner.lock().port.is_none());
     }
 
+    /// The control was on, and `settings.json` cannot be read when the app opens.
+    fn unreadable(broken: &[u8]) -> (Tmp, OptinPaths, Vec<u8>, ControlHost) {
+        let dir = Tmp::new();
+        let claude = dir.path().join("claude");
+        std::fs::create_dir_all(&claude).unwrap();
+        let paths = OptinPaths::resolve(&claude, None, Some(&dir.path().join("local")), Path::new("C:\\fake\\agent-office.exe"));
+        std::fs::write(&paths.settings, b"{}\n").unwrap();
+        optin::enable(&paths, 7).unwrap();
+        let good = std::fs::read(&paths.settings).unwrap();
+        std::fs::write(&paths.settings, broken).unwrap();
+        let host = ControlHost::with(paths.clone(), 120, false, 10_000, 5000, Box::new(|_| {}));
+        (dir, paths, good, host)
+    }
+
+    #[test]
+    fn control_unreadable_settings_wait_and_come_back() {
+        let half = br#"{"hooks": {"#;
+        let (_dir, paths, good, h) = unreadable(half);
+        let st = h.status();
+        assert_eq!((st.state, st.note.as_deref()), (RunState::Off, Some("unreadable")));
+        assert!(paths.state.exists(), "the state is kept");
+        assert!(!h.resume(), "still broken");
+        assert_eq!(h.status().note.as_deref(), Some("unreadable"));
+        assert_eq!(std::fs::read(&paths.settings).unwrap(), half, "nothing is written");
+        std::fs::write(&paths.settings, &good).unwrap();
+        assert!(h.resume());
+        let st = h.status();
+        assert_eq!((st.state, st.note, st.activated_at), (RunState::Active, None, 7));
+        assert_eq!(st.hook_exe.as_deref(), Some("C:\\fake\\agent-office.exe"));
+        assert!(h.channel_ok(), "it listens");
+        assert!(!h.resume(), "only once");
+        assert_eq!(std::fs::read(&paths.settings).unwrap(), good, "nothing is written");
+        h.shutdown();
+    }
+
+    #[test]
+    fn control_unreadable_settings_without_hooks_in_the_end() {
+        let (_dir, paths, _, h) = unreadable(b"");
+        assert_eq!(h.status().note.as_deref(), Some("unreadable"));
+        std::fs::write(&paths.settings, b"{}\n").unwrap();
+        assert!(h.resume());
+        assert_eq!((h.status().state, h.status().note.as_deref()), (RunState::Off, Some("state-without-hooks")));
+        assert!(!paths.state.exists() && !paths.port_file.exists());
+    }
+
+    /// The worker calls it on every turn.
+    #[test]
+    fn control_retry_reads_a_good_file_again() {
+        let (_dir, paths, good, h) = unreadable(b"{");
+        std::fs::write(&paths.settings, &good).unwrap();
+        h.retry_settings();
+        assert_eq!((h.status().state, h.status().note), (RunState::Active, None));
+        h.shutdown();
+    }
+
+    #[test]
+    fn control_retry_waits_for_its_time() {
+        let (_dir, paths, good, h) = unreadable(b"{");
+        let first = Instant::now();
+        let at = |ms: u128| first + Duration::from_millis(ms as u64);
+        h.retry_settings_at(first);
+        std::fs::write(&paths.settings, &good).unwrap();
+        h.retry_settings_at(at(SETTINGS_RETRY_MS - 1));
+        assert_eq!(h.status().note.as_deref(), Some("unreadable"), "too early to read it again");
+        h.retry_settings_at(at(SETTINGS_RETRY_MS));
+        assert_eq!((h.status().state, h.status().note), (RunState::Active, None));
+        h.shutdown();
+    }
+
+    /// Who never turned the control on is not told of a pause.
+    #[test]
+    fn control_unreadable_settings_without_a_trace_of_ours_say_nothing() {
+        let (_dir, paths, good, first) = unreadable(b"{");
+        drop(first);
+        let open = || ControlHost::with(paths.clone(), 120, false, 10_000, 5000, Box::new(|_| {}));
+        std::fs::remove_file(&paths.state).unwrap();
+        let h = open();
+        assert_eq!((h.status().state, h.status().note), (RunState::Off, None));
+        std::fs::write(&paths.settings, &good).unwrap();
+        h.retry_settings();
+        assert_eq!(h.status().state, RunState::Off, "it does not look again");
+        // half of the file, with the mark of our hooks
+        std::fs::write(&paths.settings, &good[..good.len() - 4]).unwrap();
+        assert_eq!(open().status().note.as_deref(), Some("unreadable"));
+    }
+
+    /// The state names the `settings.json` of another folder: nothing of that control is deleted.
+    #[test]
+    fn control_state_of_another_file_is_kept() {
+        for here in [&b"{}\n"[..], b"{"] {
+            let (dir, paths, good, first) = unreadable(b"{");
+            drop(first);
+            std::fs::write(&paths.settings, &good).unwrap();
+            std::fs::write(&paths.port_file, b"{}").unwrap();
+            let state = std::fs::read(&paths.state).unwrap();
+            let other = dir.path().join("other");
+            std::fs::create_dir_all(&other).unwrap();
+            let looked = OptinPaths::resolve(&other, None, Some(&dir.path().join("local")), Path::new("C:\\fake\\agent-office.exe"));
+            assert_eq!(looked.state, paths.state);
+            std::fs::write(&looked.settings, here).unwrap();
+            let h = ControlHost::with(looked, 120, false, 10_000, 5000, Box::new(|_| {}));
+            assert_eq!((h.status().state, h.status().note), (RunState::Off, None));
+            assert_eq!(std::fs::read(&paths.state).unwrap(), state);
+            assert!(paths.port_file.exists());
+            assert_eq!(optin::undo(&paths).unwrap().variant, UndoVariant::Exact, "it can still be undone");
+        }
+    }
+
+    /// «Activar» while it waits does not fail with «ya tiene hooks».
+    #[test]
+    fn control_enable_while_it_waits() {
+        let (_dir, paths, good, h) = unreadable(b"{");
+        assert!(matches!(h.enable(), Err(OptinError::Broken { .. })));
+        assert!(paths.state.exists());
+        std::fs::write(&paths.settings, &good).unwrap();
+        assert_eq!(h.enable().unwrap().state, RunState::Active);
+        assert_eq!(std::fs::read(&paths.settings).unwrap(), good);
+        h.shutdown();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn control_locked_settings_are_unreadable() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let (_dir, paths, good, first) = unreadable(b"{");
+        drop(first);
+        std::fs::write(&paths.settings, &good).unwrap();
+        let lock = std::fs::OpenOptions::new().read(true).write(true).share_mode(0).open(&paths.settings).unwrap();
+        let h = ControlHost::with(paths.clone(), 120, false, 10_000, 5000, Box::new(|_| {}));
+        assert_eq!((h.status().state, h.status().note.as_deref()), (RunState::Off, Some("unreadable")));
+        assert!(paths.state.exists());
+        drop(lock);
+        assert!(h.resume());
+        assert_eq!(h.status().state, RunState::Active);
+        h.shutdown();
+    }
+
     #[test]
     fn control_hold_answer_and_release() {
         let t = host(10_000, 5000);
@@ -1404,6 +1675,78 @@ mod tests {
         assert!(wait_for(|| t.host.status().holds.is_empty()));
         assert_eq!(t.host.status().read_only, vec![RoView { session_id: "s-1".into(), tool_use_id: "toolu_2".into(), reason: "released".into() }]);
         assert!(t.events.load(Ordering::SeqCst) > 0);
+    }
+
+    /// A `perm` line whose input has `levels` levels of `open`…`close` around a null.
+    fn deep_perm(nonce: &str, levels: usize, open: &str, close: &str) -> String {
+        let input = format!("{}null{}", open.repeat(levels), close.repeat(levels));
+        format!(r#"{{"kind":"perm","v":1,"nonce":"{nonce}","sessionId":"s-1","toolName":"mcp__x__y","toolInput":{input}}}"#)
+    }
+
+    /// The part of the next test that runs in its own process: a stack overflow ends the whole process.
+    #[test]
+    fn control_deep_perm_child() {
+        if std::env::var_os("AO_DEEP_PERM").is_none() {
+            return;
+        }
+        // what the window gets is serialized in the same thread
+        let t = host_told(60_000, 60_000, |s| assert!(serde_json::to_string(s).is_ok()));
+        let pf = port(&t);
+        for (open, close) in [("[", "]"), (r#"{"a":"#, "}")] {
+            let parses = |levels: &usize| serde_json::from_str::<Request>(&deep_perm(&pf.nonce, *levels, open, close)).is_ok();
+            let most = (1..200).take_while(parses).last().unwrap();
+            assert!(most > 100, "{most}");
+            // not ours: it is read before the nonce is looked at
+            let mut s = control::connect(pf.port).unwrap();
+            s.write_all(format!("{}\n", deep_perm("nope", most, open, close)).as_bytes()).unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+            assert_eq!(next(&mut BufReader::new(s)), None);
+            // ours: held, shown, decided and dropped
+            let mut s = control::connect(pf.port).unwrap();
+            s.write_all(format!("{}\n", deep_perm(&pf.nonce, most, open, close)).as_bytes()).unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+            let mut r = BufReader::new(s);
+            assert!(matches!(next(&mut r), Some(Reply::Held { .. })));
+            assert!(wait_for(|| t.host.status().perm_holds.len() == 1));
+            let id = t.host.status().perm_holds[0].hold_id.clone();
+            t.host.decide("s-1", &id, Behavior::Allow).unwrap();
+            assert_eq!(next(&mut r), Some(Reply::Decide { behavior: Behavior::Allow }));
+            assert!(wait_for(|| t.host.status().perm_holds.is_empty()));
+        }
+        println!("deep perm survived");
+    }
+
+    #[test]
+    fn control_deepest_perm_does_not_end_the_app() {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "control::tests::control_deep_perm_child", "--nocapture"])
+            .env("AO_DEEP_PERM", "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && said.contains("deep perm survived"), "{:?}\n{said}\n{}", out.status, String::from_utf8_lossy(&out.stderr));
+    }
+
+    /// One byte now and then does not keep a connection: the limit is for the whole first line.
+    #[test]
+    fn control_first_line_has_one_limit() {
+        let t = host(10_000, 5000);
+        let mut s = control::connect(port(&t).port).unwrap();
+        s.set_read_timeout(Some(Duration::from_millis(FIRST_LINE_MS / 10))).unwrap();
+        let started = Instant::now();
+        let closed = loop {
+            let sent = s.write_all(b" ");
+            let got = s.read(&mut [0u8; 1]);
+            let waits = |e: &std::io::Error| matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut);
+            if sent.is_err() || !got.as_ref().is_err_and(waits) {
+                break true;
+            }
+            if started.elapsed() > Duration::from_millis(FIRST_LINE_MS * 5) {
+                break false;
+            }
+        };
+        assert!(closed, "still open after {:?}", started.elapsed());
+        assert!(wait_for(|| t.host.inner.conns.load(Ordering::SeqCst) == 0));
     }
 
     #[test]
