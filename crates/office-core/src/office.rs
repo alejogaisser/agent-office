@@ -58,6 +58,8 @@ const MAX_PENDING_REPORTS: usize = 256;
 /// S14: a registry «waiting» with no pending call is not a wait until this long after `updatedAt`.
 const PERM_GRACE_MS: i64 = 1_500;
 const MAX_REJECTED: usize = 1024;
+/// Closed sessions that are remembered.
+const MAX_CLOSED: usize = 512;
 /// Start of the result Claude Code gives a launch that went to the background.
 const ASYNC_ACK: &str = "Async agent launched";
 
@@ -293,6 +295,14 @@ impl Sub {
         }
     }
 
+    /// Its process ended: it cannot go on, and nobody saw its end. If it does something later, it was not over.
+    fn lose(&mut self) {
+        if self.tracker.activity != Activity::Done {
+            self.aged = true;
+            self.finish();
+        }
+    }
+
     /// Whether it did nothing after `at`.
     fn quiet_since(&self, at: i64) -> bool {
         self.sign <= at + BG_EPS_MS
@@ -336,6 +346,8 @@ struct Session {
     first_ts: Option<i64>,
     newest_mtime: i64,
     closed_at: Option<i64>,
+    /// What it had written when it closed: anything later is new activity.
+    closed_mark: i64,
     spawns: HashMap<String, SpawnRec>,
     /// The launches in the foreground that gave their result, and when.
     results: HashMap<String, i64>,
@@ -1387,6 +1399,22 @@ impl Session {
         self.perm_grace_end().filter(|end| now < *end && now >= *end - PERM_GRACE_MS)
     }
 
+    /// The registry says that its process is gone.
+    fn process_gone(&mut self, now: i64) {
+        if self.closed_at.is_none() {
+            self.refresh_mtime();
+            self.closed_mark = self.last_seen().max(self.newest_mtime);
+            self.closed_at = Some(now);
+        }
+    }
+
+    /// What Main was doing ended with its process.
+    fn rest(&mut self) {
+        if self.main.activity.is_working() || !self.main.pending.is_empty() {
+            self.main.rest(self.main.last_activity_at);
+        }
+    }
+
     /// When a finished wait expires (None when not applicable).
     fn finished_deadline(&self, now: i64, fm: i64) -> Option<i64> {
         match self.wait(now, i64::MAX) {
@@ -1844,6 +1872,8 @@ pub struct Office {
     last_now: i64,
     /// Stale candidates read and dropped: id -> newest mtime seen.
     rejected: HashMap<String, i64>,
+    /// Sessions whose process is gone, as the registry said: id -> what they had written until then.
+    closed: HashMap<String, i64>,
     /// The session registry is on and its folder exists (enables «sin proceso»).
     registry_ok: bool,
     /// Sessions the user dismissed by hand (Fase 1).
@@ -1864,6 +1894,7 @@ impl Office {
             last_scan_ms: 0,
             last_now: 0,
             rejected: HashMap::new(),
+            closed: HashMap::new(),
             registry_ok: false,
             dismissals: Dismissals::default(),
             launchers: Launchers::default(),
@@ -1943,17 +1974,21 @@ impl Office {
         if !self.cfg.use_session_registry {
             return;
         }
-        for e in read_registry(&self.sessions_dir()) {
-            let better = match self.registry.get(&e.session_id) {
-                None => true,
-                Some(old) => {
-                    let (a_new, a_old) = (self.alive(&e), self.alive(old));
-                    (a_new && !a_old) || (a_new == a_old && e.updated_at > old.updated_at)
+        for mut e in read_registry(&self.sessions_dir()) {
+            let alive = self.alive(&e);
+            if let Some(old) = self.registry.get(&e.session_id) {
+                let old_alive = self.alive(old);
+                // two processes have it: what it does may be of the older one
+                let began_at = if alive && old_alive { e.began_at.min(old.began_at) } else { e.began_at };
+                if !((alive && !old_alive) || (alive == old_alive && e.updated_at > old.updated_at)) {
+                    if alive && old_alive {
+                        self.registry.entry(e.session_id).and_modify(|old| old.began_at = began_at);
+                    }
+                    continue;
                 }
-            };
-            if better {
-                self.registry.insert(e.session_id.clone(), e);
+                e.began_at = began_at;
             }
+            self.registry.insert(e.session_id.clone(), e);
         }
     }
 
@@ -1961,6 +1996,7 @@ impl Office {
         self.last_now = now_ms;
         self.sessions.clear();
         self.rejected.clear();
+        self.closed.clear();
         self.removed.clear();
         self.last_scan_ms = now_ms;
         self.error = None;
@@ -2086,7 +2122,10 @@ impl Office {
         let reg = self.registry.get(&files.session_id).cloned();
         let source = match &reg {
             Some(e) if self.alive(e) => SessionSource::Registry,
-            Some(_) => return false,
+            Some(_) => {
+                self.note_closed(&files.session_id, newest(&files));
+                return false;
+            }
             None => SessionSource::Mtime,
         };
         let cutoff = now - self.window_ms();
@@ -2112,6 +2151,7 @@ impl Office {
             first_ts: None,
             newest_mtime: files.mtime_ms,
             closed_at: None,
+            closed_mark: 0,
             spawns: HashMap::new(),
             results: HashMap::new(),
             emitted: None,
@@ -2157,6 +2197,18 @@ impl Office {
             let mode = if sf.mtime_ms >= cutoff { SubRead::Live } else { SubRead::Skip };
             s.add_sub(sf, mode, now, self.cfg.max_initial_read_bytes, true);
         }
+        if let Some(mark) = self.closed.get(&files.session_id).copied() {
+            let quiet = s.last_seen() <= mark;
+            // the registry can lose a process for a while
+            let same = s.reg.as_ref().is_some_and(|e| e.began_at <= mark);
+            if quiet && !same {
+                s.rest();
+                s.subs.values_mut().for_each(Sub::lose);
+            }
+            if !quiet || s.reg.is_some() {
+                self.closed.remove(&files.session_id);
+            }
+        }
         self.sessions.insert(files.session_id, s);
         true
     }
@@ -2166,7 +2218,21 @@ impl Office {
             if s.emitted.is_some() {
                 self.removed.push(id.to_string());
             }
+            if s.closed_at.is_some() {
+                self.closed.remove(id);
+                self.note_closed(id, s.closed_mark);
+            }
         }
+    }
+
+    /// Remembers what a session had written when its process was seen gone. The first time says it.
+    fn note_closed(&mut self, id: &str, mark: i64) {
+        if self.closed.len() >= MAX_CLOSED && !self.closed.contains_key(id) {
+            if let Some(oldest) = self.closed.iter().min_by_key(|(_, mark)| **mark).map(|(id, _)| id.clone()) {
+                self.closed.remove(&oldest);
+            }
+        }
+        self.closed.entry(id.to_string()).or_insert(mark);
     }
 
     fn classify(&self, p: &Path) -> Option<Class> {
@@ -2332,21 +2398,25 @@ impl Office {
             let Some(s) = self.sessions.get_mut(&id) else { continue };
             match (entry, alive) {
                 (Some(e), Some(true)) => {
+                    // closed, and now with another process: what Main was doing ended with the one before
+                    if s.closed_at.take().is_some() && e.began_at > s.closed_mark && s.last_seen() <= s.closed_mark {
+                        s.rest();
+                    }
                     s.reg = Some(e);
                     s.source = SessionSource::Registry;
-                    s.closed_at = None;
+                    self.closed.remove(&id);
                 }
                 (Some(e), Some(false)) => {
                     s.reg = Some(e);
                     if s.source == SessionSource::Registry {
-                        s.closed_at.get_or_insert(now);
+                        s.process_gone(now);
                     } else {
                         self.remove_session(&id);
                     }
                 }
                 _ => {
                     if s.source == SessionSource::Registry {
-                        s.closed_at.get_or_insert(now);
+                        s.process_gone(now);
                     }
                 }
             }
@@ -2370,7 +2440,7 @@ impl Office {
                             None => true,
                         };
                         if dead {
-                            s.closed_at = Some(now);
+                            s.process_gone(now);
                         }
                     }
                     if let Some(c) = s.closed_at {
