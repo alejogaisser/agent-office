@@ -19,7 +19,7 @@ use office_core::Config;
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::io::{BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -28,9 +28,13 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager, State};
 
-const CONN_STACK: usize = 64 * 1024;
+/// `serde_json` accepts 128 levels, and reading, cloning, serializing and dropping them recurses: with 64 KB a deep `perm`
+/// ended the whole app. It is only reserved: each connection commits what it uses.
+const CONN_STACK: usize = 2 * 1024 * 1024;
+/// The threads that watch for the end of a hook interpret nothing.
+const WATCH_STACK: usize = 64 * 1024;
 const MAX_CONNS: usize = 16;
-/// How long a client has to send its first line.
+/// How long a client has to send its whole first line, however it sends it.
 const FIRST_LINE_MS: u64 = 2000;
 /// `control_check` does real work at most this often.
 const CHECK_EVERY_MS: u128 = 2000;
@@ -455,15 +459,46 @@ fn accept_loop(inner: Arc<Inner>, listener: TcpListener, stop: Arc<AtomicBool>) 
     }
 }
 
+/// Reads a connection until an hour: every read waits only for what is left.
+struct Until<'a> {
+    reader: &'a mut BufReader<TcpStream>,
+    until: Instant,
+}
+
+impl Read for Until<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let got = self.fill_buf()?.read(buf)?;
+        self.consume(got);
+        Ok(got)
+    }
+}
+
+impl BufRead for Until<'_> {
+    fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+        if self.reader.buffer().is_empty() {
+            let left = self.until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(std::io::ErrorKind::TimedOut.into());
+            }
+            self.reader.get_ref().set_read_timeout(Some(left))?;
+        }
+        self.reader.fill_buf()
+    }
+
+    fn consume(&mut self, amount: usize) {
+        self.reader.consume(amount);
+    }
+}
+
 fn reply(w: &mut impl Write, r: &Reply) -> bool {
     control::write_line(w, r).is_ok()
 }
 
 fn handle(inner: &Arc<Inner>, stream: TcpStream) {
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(FIRST_LINE_MS)));
     let Ok(mut writer) = stream.try_clone() else { return };
     let mut reader = BufReader::new(stream);
-    let line = match control::read_line_bounded(&mut reader, MAX_LINE) {
+    let until = Instant::now() + Duration::from_millis(FIRST_LINE_MS);
+    let line = match control::read_line_bounded(&mut Until { reader: &mut reader, until }, MAX_LINE) {
         Ok(Some(l)) => l,
         _ => return inner.bad_request(),
     };
@@ -613,7 +648,7 @@ fn hold_perm(inner: &Arc<Inner>, reader: BufReader<TcpStream>, mut writer: TcpSt
     let _ = reader.get_ref().set_read_timeout(None);
     let eof_tx = tx.clone();
     let mut r = reader;
-    let spawned = std::thread::Builder::new().name("control-eof".into()).stack_size(CONN_STACK).spawn(move || {
+    let spawned = std::thread::Builder::new().name("control-eof".into()).stack_size(WATCH_STACK).spawn(move || {
         let _ = control::read_line_bounded(&mut r, MAX_LINE);
         let _ = eof_tx.send(Ctl::Eof);
     });
@@ -711,7 +746,7 @@ fn hold(
     let _ = reader.get_ref().set_read_timeout(None);
     let eof_tx = tx.clone();
     let mut r = reader;
-    let spawned = std::thread::Builder::new().name("control-eof".into()).stack_size(CONN_STACK).spawn(move || {
+    let spawned = std::thread::Builder::new().name("control-eof".into()).stack_size(WATCH_STACK).spawn(move || {
         let _ = control::read_line_bounded(&mut r, MAX_LINE);
         let _ = eof_tx.send(Ctl::Eof);
     });
@@ -1255,7 +1290,6 @@ pub fn cleanup_cli(claude_dir: &Path) -> i32 {
 mod tests {
     use super::*;
     use office_core::control::{read_line_bounded, write_line, AskOption};
-    use std::io::BufRead;
 
     fn q(question: &str, multi: bool, labels: &[&str]) -> AskQuestion {
         AskQuestion {
@@ -1296,6 +1330,11 @@ mod tests {
 
     /// An active host with the real listener on an ephemeral loopback port.
     fn host(hold_ms: u64, unseen_ms: u64) -> T {
+        host_told(hold_ms, unseen_ms, |_| {})
+    }
+
+    /// The same, with what the window does with each change.
+    fn host_told(hold_ms: u64, unseen_ms: u64, tell: fn(&ControlStatus)) -> T {
         let dir = Tmp::new();
         let claude = dir.path().join("claude");
         std::fs::create_dir_all(&claude).unwrap();
@@ -1304,7 +1343,8 @@ mod tests {
         optin::enable(&paths, 1).unwrap();
         let events = Arc::new(AtomicUsize::new(0));
         let ev = events.clone();
-        let host = ControlHost::with(paths, 120, false, hold_ms, unseen_ms, Box::new(move |_| {
+        let host = ControlHost::with(paths, 120, false, hold_ms, unseen_ms, Box::new(move |s| {
+            tell(s);
             ev.fetch_add(1, Ordering::SeqCst);
         }));
         T { host, _dir: dir, events }
@@ -1404,6 +1444,78 @@ mod tests {
         assert!(wait_for(|| t.host.status().holds.is_empty()));
         assert_eq!(t.host.status().read_only, vec![RoView { session_id: "s-1".into(), tool_use_id: "toolu_2".into(), reason: "released".into() }]);
         assert!(t.events.load(Ordering::SeqCst) > 0);
+    }
+
+    /// A `perm` line whose input has `levels` levels of `open`…`close` around a null.
+    fn deep_perm(nonce: &str, levels: usize, open: &str, close: &str) -> String {
+        let input = format!("{}null{}", open.repeat(levels), close.repeat(levels));
+        format!(r#"{{"kind":"perm","v":1,"nonce":"{nonce}","sessionId":"s-1","toolName":"mcp__x__y","toolInput":{input}}}"#)
+    }
+
+    /// The part of the next test that runs in its own process: a stack overflow ends the whole process.
+    #[test]
+    fn control_deep_perm_child() {
+        if std::env::var_os("AO_DEEP_PERM").is_none() {
+            return;
+        }
+        // what the window gets is serialized in the same thread
+        let t = host_told(60_000, 60_000, |s| assert!(serde_json::to_string(s).is_ok()));
+        let pf = port(&t);
+        for (open, close) in [("[", "]"), (r#"{"a":"#, "}")] {
+            let parses = |levels: &usize| serde_json::from_str::<Request>(&deep_perm(&pf.nonce, *levels, open, close)).is_ok();
+            let most = (1..200).take_while(parses).last().unwrap();
+            assert!(most > 100, "{most}");
+            // not ours: it is read before the nonce is looked at
+            let mut s = control::connect(pf.port).unwrap();
+            s.write_all(format!("{}\n", deep_perm("nope", most, open, close)).as_bytes()).unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+            assert_eq!(next(&mut BufReader::new(s)), None);
+            // ours: held, shown, decided and dropped
+            let mut s = control::connect(pf.port).unwrap();
+            s.write_all(format!("{}\n", deep_perm(&pf.nonce, most, open, close)).as_bytes()).unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+            let mut r = BufReader::new(s);
+            assert!(matches!(next(&mut r), Some(Reply::Held { .. })));
+            assert!(wait_for(|| t.host.status().perm_holds.len() == 1));
+            let id = t.host.status().perm_holds[0].hold_id.clone();
+            t.host.decide("s-1", &id, Behavior::Allow).unwrap();
+            assert_eq!(next(&mut r), Some(Reply::Decide { behavior: Behavior::Allow }));
+            assert!(wait_for(|| t.host.status().perm_holds.is_empty()));
+        }
+        println!("deep perm survived");
+    }
+
+    #[test]
+    fn control_deepest_perm_does_not_end_the_app() {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "control::tests::control_deep_perm_child", "--nocapture"])
+            .env("AO_DEEP_PERM", "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && said.contains("deep perm survived"), "{:?}\n{said}\n{}", out.status, String::from_utf8_lossy(&out.stderr));
+    }
+
+    /// One byte now and then does not keep a connection: the limit is for the whole first line.
+    #[test]
+    fn control_first_line_has_one_limit() {
+        let t = host(10_000, 5000);
+        let mut s = control::connect(port(&t).port).unwrap();
+        s.set_read_timeout(Some(Duration::from_millis(FIRST_LINE_MS / 10))).unwrap();
+        let started = Instant::now();
+        let closed = loop {
+            let sent = s.write_all(b" ");
+            let got = s.read(&mut [0u8; 1]);
+            let waits = |e: &std::io::Error| matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut);
+            if sent.is_err() || !got.as_ref().is_err_and(waits) {
+                break true;
+            }
+            if started.elapsed() > Duration::from_millis(FIRST_LINE_MS * 5) {
+                break false;
+            }
+        };
+        assert!(closed, "still open after {:?}", started.elapsed());
+        assert!(wait_for(|| t.host.inner.conns.load(Ordering::SeqCst) == 0));
     }
 
     #[test]
