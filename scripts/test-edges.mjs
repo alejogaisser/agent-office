@@ -9,7 +9,7 @@
 // n7.drag, n7.layout, n7.rest, n7.ambient, n7.sheets.
 // QA (union A+B, edge cases): n7.qa-repeat, n7.qa-gone, n7.qa-counts, n7.qa-codex-privacy, n7.qa-card, n7.qa-pan,
 // n7.qa-hidden, n7.qa-notify, n7.qa-dblclick.
-// ADR 0055 («Esperan»): espera.list, espera.keys, espera.loop, espera.option, espera.enter, espera.ways, espera.still, espera.mark,
+// ADR 0055 («Esperan»): espera.list, espera.keys, espera.loop, espera.option, espera.held, espera.enter, espera.ways, espera.still, espera.mark, espera.same,
 // espera.layout, espera.base. The last one compares pixels with another commit, served from target/base-<commit> in the
 // next port: TEST_EDGES_BASE=571f92f (the one before «Esperan»); without that variable it is skipped (`SKIP <name>`).
 // Output: `CHECK <name> ok` or `FAIL <name>: <why>`; exit 1 if any fails.
@@ -1207,6 +1207,29 @@ Object.assign(cases, {
       } finally { await context.close(); }
     }
   },
+  async "espera.held"(browser) {
+    // the arrow goes down before Ctrl, so that every Ctrl+down is a repeat: it goes to no other, but it leaves the control
+    const { context, page, errors } = await waitPage(browser);
+    try {
+      for (const [id, control] of [[W1, "input:checked"], [W2, "[data-fid^='perm-approve']"]]) {
+        await WAYS.tecla(page, id);
+        await page.clock.runFor(2000);
+        if (id === W1) await page.locator(".voxel-dialog--wait label", { hasText: "La corta" }).click();
+        await page.focus(`.voxel-dialog--wait ${control}`);
+        await page.keyboard.down("ArrowDown");
+        await page.keyboard.down("Control");
+        for (let i = 0; i < 3; i++) await page.keyboard.down("ArrowDown");
+        await page.keyboard.up("ArrowDown");
+        await page.keyboard.up("Control");
+        const s = await waitsNow(page);
+        await page.keyboard.press("Enter");
+        await page.clock.runFor(50);
+        expect((await answered(page)).length === 0, `${id}: Enter mandó ${await answered(page)}`);
+        expect(s.marked === id && s.focus === "pedido", `${id}: ${JSON.stringify(s)}`);
+      }
+      expect(!errors.length, errors.join("; "));
+    } finally { await context.close(); }
+  },
   async "espera.enter"(browser) {
     // Ctrl+down and then Enter or Space never answers: at once, again and again, held down, and with the guard over
     const { context, page, errors } = await waitPage(browser);
@@ -1399,8 +1422,9 @@ Object.assign(cases, {
     // resources, the minute) says the same as the dialog, and the key goes on from what is seen
     const { context, page, errors } = await waitPage(browser, { query: "&limites=ok" });
     try {
-      await page.focus("#scene");
-      await page.keyboard.press("Control+ArrowDown");
+      // by its task and not by the key, which would go on from the last one it went to
+      if (await page.evaluate(() => document.querySelector("#voxel-tasks").hidden)) await page.click("[data-fid='voxel-tasks']");
+      await page.click(`[data-fid='voxel-task:${LLMS}']`);
       // the script redraws all of it at 20.3 s and 30.1 s: sent at 15 s, the answer stops counting between the two
       const since = async () => (await page.evaluate(() => Date.now())) - T0 - 1000;
       const go = async (to) => { expect((await since()) < to, `ya pasaron ${await since()} ms`); await page.clock.runFor(to - (await since())); };
@@ -1429,6 +1453,22 @@ Object.assign(cases, {
       expect(last.marked === W1 && next.marked === W2, `desde ${last.marked} fue a ${next.marked}`);
       expect(!errors.length, errors.join("; "));
     } finally { await context.close(); }
+    // «Ver detalle» draws the dialog again, by then with another request
+    const detail = await waitPage(browser);
+    try {
+      const { page } = detail;
+      await WAYS.tecla(page, W2);
+      await patch(page, { [W2]: { ...asksNow, wait: { reason: "permission", since: T0 - 7 * 60_000 } } });
+      const go = async (to) => page.clock.runFor(to - (await page.evaluate(() => Date.now())) + T0 + 1000);
+      await go(15_000);
+      await page.locator(".voxel-dialog--wait button", { hasText: /^Aprobar/ }).click();
+      await go(27_000);
+      expect((await waitsNow(page)).marked === W2, "el diálogo ya no está en el contestado: el caso no prueba nada");
+      await page.click(".voxel-dialog--wait [data-fid^='detail:']");
+      const s = await waitsNow(page);
+      expect(s.text === ASKS_OF[W1] && s.marked === W1, `«Ver detalle»: ${JSON.stringify(s)}`);
+      expect(!detail.errors.length, detail.errors.join("; "));
+    } finally { await detail.context.close(); }
   },
   async "espera.layout"(browser) {
     // AC10: the three buttons fit, «Esperan» is read whole, and the open list is over nothing, beside a dialog

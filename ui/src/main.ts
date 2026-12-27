@@ -126,7 +126,10 @@ const panel = new Panel(
       if (r !== "focused") panel.showBanner(id, r);
     },
     onOptions: () => openLayer("opciones"),
-    onInvalidate: () => syncDialog(true),
+    onInvalidate: () => {
+      syncDialog(true);
+      renderHud();
+    },
   },
   control,
 );
@@ -629,7 +632,10 @@ document.addEventListener("keydown", (e) => {
     const next = nextWait(panel.cards(), went?.id ?? null, shownWait?.sessionId ?? null);
     if (!next) return;
     e.preventDefault();
-    if (!e.repeat) goToWait(next); // held down, it would run through all of them and stop anywhere
+    // held down, it would run through all of them and stop anywhere; and with the arrow down before Ctrl every one is a
+    // repeat: it goes nowhere, but it leaves the control all the same
+    if (!e.repeat) goToWait(next);
+    else if (leaves) panel.focusChoices();
     return;
   }
   const id = adjacent(lastEdges, e.key === "ArrowLeft" ? "left" : "right");
