@@ -1,6 +1,6 @@
 //! Per-agent state machine fed by parsed transcript events.
 use crate::config::Config;
-use crate::line::{truncate, LineEvent, MAX_STR};
+use crate::line::{truncate, LineEvent, MAX_STR, NO_MODEL};
 use crate::model::{Activity, AgentView, RoleInfo, Tokens};
 use crate::roles::role_for;
 use std::collections::VecDeque;
@@ -56,6 +56,8 @@ pub struct AgentTracker {
     pub recent: VecDeque<Recent>,
     /// Main only: when the current turn closed. Survives the Waiting -> Sleeping tick.
     pub turn_ended_at: Option<i64>,
+    /// Main only: the turn was cut and nothing began after it.
+    cut: bool,
     /// Names of the skills this agent used (validated, deduplicated, capped).
     pub skills: Vec<String>,
     seen_msg_ids: VecDeque<String>,
@@ -110,6 +112,7 @@ impl AgentTracker {
             pending: VecDeque::new(),
             recent: VecDeque::new(),
             turn_ended_at: None,
+            cut: false,
             skills: Vec::new(),
             seen_msg_ids: VecDeque::new(),
             prev: None,
@@ -185,6 +188,14 @@ impl AgentTracker {
         self.activity_since = t;
     }
 
+    /// Main stopped at `t` without finishing its turn, so nothing says «Terminó».
+    pub fn rest(&mut self, t: i64) {
+        self.pending.clear();
+        self.turn_ended_at = None;
+        self.cut = true;
+        self.set(Activity::Sleeping, None, None, t);
+    }
+
     /// It never stopped: only its file was old.
     pub fn go_on(&mut self, t: i64) {
         self.set(Activity::Thinking, None, None, t);
@@ -220,6 +231,7 @@ impl AgentTracker {
             LineEvent::ToolUse { id, name, target, ts, .. } => {
                 let t = clamp_ts(*ts, now_ms);
                 self.last_activity_at = t;
+                self.cut = false;
                 if self.is_main {
                     self.turn_ended_at = None;
                 }
@@ -251,6 +263,11 @@ impl AgentTracker {
                 self.last_activity_at = t;
                 self.count_tokens(msg_id, usage, model.as_deref());
                 self.note_model(model.as_deref());
+                // nobody answered: it does not bring back a turn that was cut
+                if self.cut && model.as_deref() == Some(NO_MODEL) {
+                    return true;
+                }
+                self.cut = false;
                 if !self.is_main && !self.role_final {
                     if let Some(a) = attribution_agent {
                         self.role = role_for(Some(a), false);
@@ -286,6 +303,7 @@ impl AgentTracker {
             LineEvent::UserPrompt { ts } => {
                 let t = clamp_ts(*ts, now_ms);
                 self.last_activity_at = t;
+                self.cut = false;
                 if self.is_main {
                     self.turn_ended_at = None;
                 }
@@ -293,6 +311,8 @@ impl AgentTracker {
                 self.set(Activity::Thinking, None, None, t);
                 true
             }
+            // the hooks of a turn that was cut
+            LineEvent::TurnEnd { .. } if self.cut => false,
             LineEvent::TurnEnd { ts } => {
                 let t = clamp_ts(*ts, now_ms);
                 self.last_activity_at = t;
@@ -333,7 +353,7 @@ impl AgentTracker {
 
     /// The model that answered last. True when it changed.
     fn note_model(&mut self, model: Option<&str>) -> bool {
-        match model.filter(|m| *m != "<synthetic>") {
+        match model.filter(|m| *m != NO_MODEL) {
             Some(m) if self.model.as_deref() != Some(m) => {
                 self.model = Some(truncate(m, MAX_STR));
                 true
@@ -365,7 +385,7 @@ impl AgentTracker {
             self.tokens.cache_write += u.cache_write;
         }
         let prompt = u.input + u.cache_read + u.cache_write;
-        if prompt > 0 && model != Some("<synthetic>") {
+        if prompt > 0 && model != Some(NO_MODEL) {
             self.tokens.context = prompt;
         }
         true

@@ -9,7 +9,7 @@ use crate::discovery::{
     scan_recent, RegistryEntry, SessionFiles, SubFiles,
 };
 use crate::launch::Launches;
-use crate::line::{parse_into, truncate, LineEvent, ParseStats, SpawnInfo, ToolDetail, MAX_STR};
+use crate::line::{parse_into, truncate, LineEvent, ParseStats, SpawnInfo, ToolDetail, MAX_STR, NO_MODEL};
 use crate::metrics::{auto_kind, AutoKind};
 use crate::model::*;
 use crate::place::{clean_branch, elsewhere, Folder, Listing, Past, Readers, Shelf, Trace, Turns};
@@ -51,8 +51,6 @@ const HEAD_TS_BYTES: usize = 16 * 1024;
 const GLANCE_BYTES: u64 = 64 * 1024;
 /// Head of a big transcript read once, to find the folder where the session started.
 const HEAD_CWD_BYTES: u64 = 1 << 20;
-/// Model of the messages Claude Code writes by itself: nobody answered.
-const NO_MODEL: &str = "<synthetic>";
 /// How the line that Claude Code writes when the user cuts a turn begins.
 const INTERRUPTED: &str = "[Request interrupted by user";
 const MAX_DETAILS: usize = 16;
@@ -490,6 +488,15 @@ fn apply_meta(sub: &mut Sub, path: &Path) {
     sub.meta_path = Some(path.to_path_buf());
 }
 
+/// The user interrupted the turn, or a usage limit rejected its call: nothing goes on until the next request.
+fn cuts_turn(ev: &LineEvent, line: &[u8]) -> bool {
+    match ev {
+        LineEvent::LimitStop { .. } => true,
+        LineEvent::UserPrompt { .. } => prompt_kind(line) == Prompt::Cut,
+        _ => false,
+    }
+}
+
 fn event_ts(ev: &LineEvent) -> Option<i64> {
     match ev {
         LineEvent::ToolUse { ts, .. }
@@ -536,6 +543,9 @@ impl Session {
                 let before_end = self.main.turn_ended_at;
                 if agent == "main" {
                     self.main.apply(&ev, now);
+                    if cuts_turn(&ev, &l) {
+                        self.main.rest(self.main.last_activity_at);
+                    }
                 } else if let Some(s) = self.subs.get_mut(agent) {
                     s.tracker.apply(&ev, now);
                 }
