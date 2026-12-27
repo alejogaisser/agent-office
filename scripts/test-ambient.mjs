@@ -22,6 +22,7 @@ import http from "node:http";
 import { createRequire } from "node:module";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { watchFrames } from "./frame-errors.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
@@ -401,10 +402,18 @@ const cases = {
       return `frames +${d} en 30 s`;
     } finally { await context.close(); }
   },
-  // A frame that throws: it is told once, tried again with longer waits, never with the window hidden, and the world goes on.
+  // A frame that throws: it is told once, tried again with longer waits, never with the window hidden, and the world goes on, on
+  // screen: what breaks is the pass of the shadows, which draws somewhere else. `whole`: the same scene, that never failed.
   async "ambient.draw-error"(browser) {
     const { context, page } = await open(browser);
+    const whole = await open(browser);
     try {
+      const shot = async (p, at) => {
+        await alignTo(p, T0 + at);
+        await p.evaluate(() => window.__aoScene.redraw());
+        await p.clock.runFor(200);
+        return crypto.createHash("sha256").update(await p.screenshot({ animations: "disabled" })).digest("hex").slice(0, 12);
+      };
       const told = [];
       page.on("console", (msg) => { if (msg.type() === "error") told.push(msg.text()); });
       const thrown = [];
@@ -420,7 +429,8 @@ const cases = {
       });
       const tries = () => page.evaluate(() => window.__tries);
       const at = (await stats(page)).frames;
-      await page.clock.runFor(60000);
+      // one second at a time: an error that nobody catches also cuts what the clock was running
+      for (let i = 0; i < 60; i++) await page.clock.runFor(1000).catch((e) => thrown.push(e.message));
       const failed = await tries();
       expect(failed >= 3 && failed <= 14, `${failed} intentos en 60 s`);
       expect((await stats(page)).frames === at, "contó un cuadro que no se dibujó");
@@ -439,10 +449,21 @@ const cases = {
       await page.clock.runFor(9000);
       const rate = await delta(page, 10000);
       expect(rate >= 119 && rate <= 121, `al arreglarse: ${rate} cuadros en 10 s (esperado 120 ± 1)`);
-      return `${failed} intentos en 60 s, 1 aviso, y después ${rate / 10} cuadros/s`;
-    } finally { await context.close(); }
+      // frames that are counted may still be drawn where nobody sees them
+      const later = (await page.evaluate(() => Date.now())) - T0 + 60000;
+      const [one, two] = [await shot(whole.page, later), await shot(whole.page, later + 5000)];
+      expect(one !== two, "la escena sana no cambia en 5 s: no hay qué comparar");
+      const seen = [await shot(page, later), await shot(page, later + 5000)];
+      expect(seen.join() === `${one},${two}`, `en pantalla no volvió el mundo: ${seen} (la escena sana, ${one},${two})`);
+      return `${failed} intentos en 60 s, 1 aviso, y después ${rate / 10} cuadros/s, iguales en pantalla a los de una escena sana`;
+    } finally {
+      await context.close();
+      await whole.context.close();
+    }
   },
-  // I5: another scale of Windows with the same size in CSS pixels: the canvas gets its pixels, and the camera does not move.
+  // I5: another scale of Windows with the same size in CSS pixels: the canvas gets its pixels, and the camera does not move. The
+  // window says no `resize`, so what is seen is what the scene listens to. Back to exactly 100 % is left out: there the emulation
+  // does not tell any media query.
   async "ambient.scale"(browser) {
     const { context, page, errors } = await open(browser, { query: "&qa-ambient=0" });
     try {
@@ -453,21 +474,22 @@ const cases = {
       await page.evaluate(() => window.addEventListener("resize", () => window.__resized()));
       const camera = JSON.stringify((await stats(page)).camera.position);
       const notes = [];
-      // there and back, twice: what listens has to go on listening. Over 125 % it stays in 1.25
-      for (const [ratio, size] of [[1.25, "800x500"], [1, "640x400"], [1.5, "800x500"], [1, "640x400"]]) {
+      // up and down, twice: what listens has to go on listening. Over 125 % it stays in 1.25
+      for (const [ratio, size] of [[1.25, "800x500"], [1.1, "704x440"], [1.5, "800x500"], [1.1, "704x440"]]) {
         const frames = (await stats(page)).frames;
         await cdp.send("Emulation.setDeviceMetricsOverride", { width: 640, height: 400, deviceScaleFactor: ratio, mobile: false });
-        await sleep(300);
+        await cdp.send("Page.captureScreenshot"); // the media queries are looked at with a real frame, and the page is at rest
         await page.clock.runFor(500);
         const s = await seen();
-        expect(s.ratio === ratio && s.css === "640x400", `la escala no cambió: ${JSON.stringify(s)}`);
+        expect(Math.abs(s.ratio - ratio) < 1e-3 && s.css === "640x400", `la escala no cambió: ${JSON.stringify(s)}`);
         expect(s.size === size, `al ${ratio * 100} %: ${s.size} (esperado ${size})`);
         expect((await stats(page)).frames > frames, `al ${ratio * 100} % no volvió a dibujar`);
-        notes.push(`${ratio * 100} % ${s.size}`);
+        notes.push(`${Math.round(ratio * 100)} % ${s.size}`);
       }
       expect(JSON.stringify((await stats(page)).camera.position) === camera, "la cámara se movió");
+      expect(resized === 0, `la ventana avisó «resize» ${resized} veces: no se sabe quién ajustó el mundo`);
       expect(!errors.length, errors.join("; "));
-      return `${notes.join(", ")}; «resize» de la ventana: ${resized}`;
+      return `${notes.join(", ")}, sin «resize» de la ventana`;
     } finally { await context.close(); }
   },
   async "ambient.adaptive"(browser) {
@@ -2261,7 +2283,8 @@ const cases = {
     return notes.join("; ");
   },
   // I1: to another session and back before the swap (1 → 2 → 1). What stays does not move, what is drawn is where the scene
-  // believes it is, and it looks as the same change without the trip. A role may be archived or appear meanwhile.
+  // believes it is, and it looks as the same change without the trip. A role may be archived or appear meanwhile. The signs are
+  // apart: they are placed again under the clouds, and each has to be by its island, not where it was.
   async "n7.trip-back"(browser) {
     const notes = [];
     const drawn = (s) => Object.fromEntries(s.details.map(({ id, x, z }) => [id, [x, z]]));
@@ -2272,8 +2295,30 @@ const cases = {
       await alignTo(page, T0 + 100000);
       await page.evaluate(() => window.__aoScene.redraw());
       await page.clock.runFor(200);
-      return crypto.createHash("sha256").update(await page.screenshot({ animations: "disabled" })).digest("hex");
+      await page.evaluate(() => { document.getElementById("overlay").style.visibility = "hidden"; });
+      const png = await page.screenshot({ animations: "disabled" });
+      await page.evaluate(() => { document.getElementById("overlay").style.visibility = ""; });
+      return png.toString("base64");
     };
+    /** Pixels that are another colour: the shadows, worked out again, leave some of them up to 15 levels away. */
+    const apart = (page, pictures) => page.evaluate(async (all) => {
+      const [a, b] = await Promise.all(all.map(async (b64) => {
+        const bitmap = await createImageBitmap(await (await fetch(`data:image/png;base64,${b64}`)).blob());
+        const ctx = new OffscreenCanvas(bitmap.width, bitmap.height).getContext("2d");
+        ctx.drawImage(bitmap, 0, 0);
+        return ctx.getImageData(0, 0, bitmap.width, bitmap.height).data;
+      }));
+      let n = 0;
+      for (let i = 0; i < a.length; i += 4) if (Math.max(Math.abs(a[i] - b[i]), Math.abs(a[i + 1] - b[i + 1]), Math.abs(a[i + 2] - b[i + 2])) > 40) n++;
+      return n;
+    }, pictures);
+    const levels = (s) => JSON.stringify(s.details.map(({ id, level }) => [id, level]).sort());
+    /** How far each sign, or the end of its line, is from the island it names, in pixels. */
+    const away = (s) => s.signs.map(({ id, box, line }) => {
+      const [x0, y0, x1, y1] = s.screens.find((i) => i.id === id).box.map((v, i) => v * (i % 2 ? 400 : 640));
+      const at = line ? { left: line.x2, right: line.x2, top: line.y2, bottom: line.y2 } : box;
+      return [id, Math.round(Math.hypot(Math.max(0, x0 - at.right, at.left - x1), Math.max(0, y0 - at.bottom, at.top - y1)))];
+    });
     const changes = [
       ["sin cambios", () => {}, 12],
       ["rol archivado", () => window.__ao.archive(1, "role:software-debugger"), 11],
@@ -2297,8 +2342,14 @@ const cases = {
           Object.keys(now).filter((id) => String(drawn(s)[id]) !== String(now[id])).join()}`);
         for (const [id, at] of Object.entries(now)) expect(!before[id] || String(before[id]) === String(at), `${name}: ${id} se movió de ${before[id]} a ${at}`);
         await still.page.evaluate(change);
-        const [back, direct] = [await picture(page), await picture(still.page)];
-        expect(back === direct, `${name}: se ve distinto que sin el viaje (${back.slice(0, 12)} y ${direct.slice(0, 12)})`);
+        const pictures = [await picture(page), await picture(still.page)], [here, direct] = [await stats(page), await stats(still.page)];
+        expect(sorted(drawn(here)) === sorted(drawn(direct)), `${name}: islas en otro lugar que sin el viaje`);
+        // an island at the edge between two levels of detail keeps the one it had, which depends on the way: another picture
+        const alike = levels(here) === levels(direct);
+        if (alike) expect((await apart(page, pictures)) === 0, `${name}: se ve distinto que sin el viaje (${await apart(page, pictures)} px)`);
+        expect(alike || name === "rol nuevo", `${name}: otro nivel de detalle que sin el viaje`);
+        const signs = away(here), far = signs.filter(([, px]) => px > 24);
+        expect(signs.length > 3 && !far.length, `${name}: carteles lejos de su isla: ${JSON.stringify(far)} de ${signs.length}`);
         // the frames go on, and a click still reaches the island under it
         const point = await mainCenter(page);
         await page.mouse.click(point.x, point.y);
@@ -2313,7 +2364,7 @@ const cases = {
           }
           expect(sorted(placed(await settle(page))) !== sorted(now), "recalculada, la disposición es la misma: el caso no distingue nada");
         }
-        notes.push(name);
+        notes.push(alike ? name : `${name} (sin comparar la imagen: otro nivel de detalle)`);
       } finally {
         await context.close();
         await still.context.close();
@@ -2414,11 +2465,14 @@ try {
   await ensureVite();
   const browser = await playwright.chromium.launch({ args: process.env.TEST_AMBIENT_GPU === "1" ? ["--use-angle=d3d11", "--enable-gpu", "--ignore-gpu-blocklist"] : ["--use-angle=swiftshader"] });
   try {
+    const frames = watchFrames(browser);
     const only = process.argv[2];
     for (const [name, run] of Object.entries(cases)) {
       if (only && !only.split(",").includes(name)) continue;
       try {
+        frames.length = 0;
         const note = await run(browser);
+        expect(!frames.length || name === "ambient.draw-error", frames.join("; ")); // that one breaks them on purpose
         console.log(`CHECK ${name} ok${note ? ` (${note})` : ""}`);
       } catch (error) {
         failed++;

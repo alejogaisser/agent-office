@@ -1318,6 +1318,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       cancelFrame();
       worldDirty = treeDirty = labelsDirty = true; // what the frame took as done may not be on screen
       schedule();
+      renderer.setRenderTarget(null); // the pass of the shadows draws in its map, and does not come back from it if it breaks
     }
   }
 
