@@ -3,8 +3,10 @@
 mod kit;
 
 use kit::*;
-use office_core::{Activity, Office, SessionStatus};
+use office_core::{Activity, Config, Office, ProcessProbe, SessionStatus};
 use serde_json::{json, Value};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 const START: &str = "Async agent launched successfully.";
 
@@ -139,16 +141,30 @@ fn registry(env: &Env, pid: u32, started_at: i64, more: Value) -> std::path::Pat
     path
 }
 
+/// The first process has the pid 8.
+struct First(Arc<AtomicBool>);
+impl ProcessProbe for First {
+    fn is_alive(&self, pid: u32, _: Option<u64>) -> bool {
+        pid != 8 || self.0.load(Ordering::SeqCst)
+    }
+}
+
 #[test]
 fn an_agent_of_another_process_is_not_alive() {
     let now = now_ms();
     let env = quiet(now, &["a"]);
     let old = registry(&env, 8, now - HOUR, Value::Null);
-    let mut office = env.office(now);
+    let alive = Arc::new(AtomicBool::new(true));
+    let cfg = Config { claude_dir: env.root.clone(), ..Default::default() };
+    let mut office = Office::new(cfg, Box::new(First(alive.clone())));
+    office.initial_scan(now);
     assert_eq!(activity(&office, "a"), Activity::Running);
     std::fs::remove_file(&old).unwrap();
     let new = registry(&env, 9, now + 1_000, Value::Null);
     office.on_paths_changed(&[old, new], now + 2_000);
+    assert_eq!(activity(&office, "a"), Activity::Running, "its process is still there, with another session");
+    alive.store(false, Ordering::SeqCst);
+    office.tick(now + 2_500);
     assert_eq!(activity(&office, "a"), Activity::Done);
     assert_eq!(session(&office).status, SessionStatus::Waiting, "Main had finished");
     assert_eq!(activity(&env.office(now + 2_000), "a"), Activity::Done, "when the app opens");

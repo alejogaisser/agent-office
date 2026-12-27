@@ -29,13 +29,13 @@ impl Notices {
         let Some((text, queued)) = text_of(&line).filter(|_| at > 0) else { return };
         for id in ended_ids(text).unwrap_or_default() {
             if queued {
-                make_room(&mut self.queued, id, MAX_NOTICES);
+                make_room(&mut self.queued, id, MAX_NOTICES, |at| *at);
                 self.queued.insert(id.to_string(), at);
                 continue;
             }
             // what the agent did after the notice was queued is of another round
             let at = self.queued.remove(id).map_or(at, |queued| queued.min(at));
-            make_room(&mut self.ended, id, MAX_NOTICES);
+            make_room(&mut self.ended, id, MAX_NOTICES, |at| *at);
             self.ended.entry(id.to_string()).and_modify(|last| *last = at.max(*last)).or_insert(at);
         }
     }

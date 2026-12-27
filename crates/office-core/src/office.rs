@@ -1,9 +1,11 @@
 //! The office: owns every tracked session, turns file changes into deltas.
 mod launchers;
 mod notices;
+mod procs;
 
 use self::launchers::{Denied, Launch, Launchers};
 use self::notices::Notices;
+use self::procs::{Left, Proc, Procs};
 use crate::config::{Config, PEOPLE_MAX};
 use crate::dismiss::{DismissResult, Dismissals};
 use crate::discovery::{
@@ -60,8 +62,8 @@ const MAX_PENDING_REPORTS: usize = 256;
 /// S14: a registry «waiting» with no pending call is not a wait until this long after `updatedAt`.
 const PERM_GRACE_MS: i64 = 1_500;
 const MAX_REJECTED: usize = 1024;
-/// Closed sessions that are remembered.
-const MAX_CLOSED: usize = 512;
+/// Sessions that left and are remembered.
+const MAX_LEFT: usize = 512;
 /// Start of the result Claude Code gives a launch that went to the background.
 const ASYNC_ACK: &str = "Async agent launched";
 
@@ -350,6 +352,8 @@ struct Session {
     closed_at: Option<i64>,
     /// What it had written when it closed: anything later is new activity.
     closed_mark: i64,
+    /// The processes it was seen in: an agent can go on in one that has another session now.
+    procs: Procs,
     spawns: HashMap<String, SpawnRec>,
     /// What Claude Code says of the tasks that stopped without finishing.
     notices: Notices,
@@ -423,12 +427,12 @@ enum Prompt {
 }
 
 /// Leaves a place for `id`: when there are `max`, the oldest one goes.
-fn make_room(hours: &mut HashMap<String, i64>, id: &str, max: usize) {
-    if hours.len() < max || hours.contains_key(id) {
+fn make_room<T>(kept: &mut HashMap<String, T>, id: &str, max: usize, at: impl Fn(&T) -> i64) {
+    if kept.len() < max || kept.contains_key(id) {
         return;
     }
-    if let Some(oldest) = hours.iter().min_by_key(|(_, at)| **at).map(|(id, _)| id.clone()) {
-        hours.remove(&oldest);
+    if let Some(oldest) = kept.iter().min_by_key(|(_, one)| at(one)).map(|(id, _)| id.clone()) {
+        kept.remove(&oldest);
     }
 }
 
@@ -1063,20 +1067,21 @@ impl Session {
     /// Parents, descriptions and foreground completion from the spawn table.
     fn resolve(&mut self, now: i64) {
         self.recall_parents();
-        let Session { subs, spawns, results, story, launch_news, notices, reg, .. } = self;
-        let process_began = reg.as_ref().map_or(0, |reg| reg.began_at);
+        self.rest_of_another_process();
+        let closed = self.closed_at.is_some();
+        let Session { subs, spawns, results, story, launch_news, notices, procs, .. } = self;
         for (id, sub) in subs.iter_mut() {
             // a mark of before does not stop what it did afterwards
             if sub.stopped_at.is_some_and(|at| sub.quiet_since(at)) {
                 sub.close();
             }
             // one that is alive and quiet has neither: silence says nothing by itself
-            let signed = sub.sign > 0;
-            let ended = notices.ended_at(id).is_some_and(|at| signed && sub.sign <= at);
+            let ended = notices.ended_at(id).is_some_and(|at| sub.sign > 0 && sub.sign <= at);
             if ended && (sub.tracker.activity == Activity::Done || !sub.tail.has_new_data()) {
                 sub.close();
             }
-            if signed && process_began > sub.sign + BG_EPS_MS {
+            let last = if sub.sign > 0 { sub.sign } else { sub.mtime };
+            if !closed && sub.tracker.activity != Activity::Done && procs.lost(last) && !sub.tail.has_new_data() {
                 sub.lose();
             }
             let Some(t) = sub.tool_use_id.as_ref() else { continue };
@@ -1433,10 +1438,25 @@ impl Session {
         }
     }
 
+    /// Main is in the middle of a turn.
+    fn main_at_work(&self) -> bool {
+        self.main.activity.is_working() || !self.main.pending.is_empty()
+    }
+
     /// What Main was doing ended with its process.
     fn rest(&mut self) {
-        if self.main.activity.is_working() || !self.main.pending.is_empty() {
+        if self.main_at_work() {
             self.main.rest(self.main.last_activity_at);
+        }
+    }
+
+    /// The process that has the session began after the last thing Main did: it did it in another one, which left it.
+    /// With two live processes in the registry, `began_at` is the one of the older.
+    fn rest_of_another_process(&mut self) {
+        let began_at = self.reg.as_ref().map_or(0, |reg| reg.began_at);
+        let of_another = self.closed_at.is_none() && began_at > self.main.last_activity_at + BG_EPS_MS;
+        if of_another && self.main_at_work() && !self.main_tail.has_new_data() {
+            self.rest();
         }
     }
 
@@ -1898,8 +1918,10 @@ pub struct Office {
     last_now: i64,
     /// Stale candidates read and dropped: id -> newest mtime seen.
     rejected: HashMap<String, i64>,
-    /// Sessions whose process is gone, as the registry said: id -> what they had written until then.
-    closed: HashMap<String, i64>,
+    /// The live processes of each session in the registry.
+    holders: HashMap<String, Vec<Proc>>,
+    /// What is remembered of the sessions that are not here, or that came back by their file.
+    left: HashMap<String, Left>,
     /// The session registry is on and its folder exists (enables «sin proceso»).
     registry_ok: bool,
     /// Sessions the user dismissed by hand (Fase 1).
@@ -1920,7 +1942,8 @@ impl Office {
             last_scan_ms: 0,
             last_now: 0,
             rejected: HashMap::new(),
-            closed: HashMap::new(),
+            holders: HashMap::new(),
+            left: HashMap::new(),
             registry_ok: false,
             dismissals: Dismissals::default(),
             launchers: Launchers::default(),
@@ -1996,12 +2019,16 @@ impl Office {
 
     fn reload_registry(&mut self) {
         self.registry.clear();
+        self.holders.clear();
         self.registry_ok = self.cfg.use_session_registry && self.sessions_dir().is_dir();
         if !self.cfg.use_session_registry {
             return;
         }
         for mut e in read_registry(&self.sessions_dir()) {
             let alive = self.alive(&e);
+            if alive {
+                self.holders.entry(e.session_id.clone()).or_default().push(Proc::of(&e));
+            }
             if let Some(old) = self.registry.get(&e.session_id) {
                 let old_alive = self.alive(old);
                 // two processes have it: what it does may be of the older one
@@ -2022,7 +2049,7 @@ impl Office {
         self.last_now = now_ms;
         self.sessions.clear();
         self.rejected.clear();
-        self.closed.clear();
+        self.left.clear();
         self.removed.clear();
         self.last_scan_ms = now_ms;
         self.error = None;
@@ -2100,7 +2127,9 @@ impl Office {
         if keep {
             self.hydrate(&id, now);
         } else {
-            self.sessions.remove(&id);
+            if let Some(s) = self.sessions.remove(&id) {
+                self.remember(s);
+            }
             if self.rejected.len() >= MAX_REJECTED {
                 self.rejected.clear();
             }
@@ -2135,7 +2164,9 @@ impl Office {
         if keep {
             self.hydrate(&id, now);
         } else {
-            self.sessions.remove(&id);
+            if let Some(s) = self.sessions.remove(&id) {
+                self.remember(s);
+            }
             if self.rejected.len() >= MAX_REJECTED {
                 self.rejected.clear();
             }
@@ -2148,12 +2179,21 @@ impl Office {
         let reg = self.registry.get(&files.session_id).cloned();
         let source = match &reg {
             Some(e) if self.alive(e) => SessionSource::Registry,
-            Some(_) => {
-                self.note_closed(&files.session_id, newest(&files));
+            Some(e) => {
+                let owner = Proc::dead(e, now);
+                make_room(&mut self.left, &files.session_id, MAX_LEFT, Left::at);
+                let left = self.left.entry(files.session_id.clone()).or_default();
+                left.procs.meet(&owner);
+                // the first time says it
+                left.closed.get_or_insert((newest(&files), Some(owner)));
                 return false;
             }
             None => SessionSource::Mtime,
         };
+        let left = self.left.get(&files.session_id).cloned().unwrap_or_default();
+        let mut procs = left.procs;
+        self.holders.get(&files.session_id).into_iter().flatten().for_each(|proc| procs.meet(proc));
+        procs.look(self.probe.as_ref(), now);
         let cutoff = now - self.window_ms();
         let main_tail = TailReader::new(&files.main_path, StartAt::LastBytes(initial_bytes));
         let mut main = AgentTracker::new("main", true, now);
@@ -2178,6 +2218,7 @@ impl Office {
             newest_mtime: files.mtime_ms,
             closed_at: None,
             closed_mark: 0,
+            procs,
             spawns: HashMap::new(),
             notices: Notices::default(),
             results: HashMap::new(),
@@ -2224,16 +2265,17 @@ impl Office {
             let mode = if sf.mtime_ms >= cutoff { SubRead::Live } else { SubRead::Skip };
             s.add_sub(sf, mode, now, self.cfg.max_initial_read_bytes, true);
         }
-        if let Some(mark) = self.closed.get(&files.session_id).copied() {
-            let quiet = s.last_seen() <= mark;
+        if let Some((mark, owner)) = left.closed {
+            let quiet = s.main.last_activity_at <= mark;
             // the registry can lose a process for a while
-            let same = s.reg.as_ref().is_some_and(|e| e.began_at <= mark);
+            let same = s.reg.as_ref().is_some_and(|e| owner.is_some_and(|owner| owner.is(&Proc::of(e))));
             if quiet && !same {
                 s.rest();
-                s.subs.values_mut().for_each(Sub::lose);
             }
             if !quiet || s.reg.is_some() {
-                self.closed.remove(&files.session_id);
+                if let Some(left) = self.left.get_mut(&files.session_id) {
+                    left.closed = None;
+                }
             }
         }
         self.sessions.insert(files.session_id, s);
@@ -2245,17 +2287,21 @@ impl Office {
             if s.emitted.is_some() {
                 self.removed.push(id.to_string());
             }
-            if s.closed_at.is_some() {
-                self.closed.remove(id);
-                self.note_closed(id, s.closed_mark);
-            }
+            self.remember(s);
         }
     }
 
-    /// Remembers what a session had written when its process was seen gone. The first time says it.
-    fn note_closed(&mut self, id: &str, mark: i64) {
-        make_room(&mut self.closed, id, MAX_CLOSED);
-        self.closed.entry(id.to_string()).or_insert(mark);
+    /// What a session that leaves knows of its processes, and what it had written if they closed it.
+    fn remember(&mut self, s: Session) {
+        if s.procs.is_empty() {
+            return;
+        }
+        make_room(&mut self.left, &s.id, MAX_LEFT, Left::at);
+        let left = self.left.entry(s.id).or_default();
+        left.procs = s.procs;
+        if s.closed_at.is_some() {
+            left.closed = Some((s.closed_mark, s.reg.as_ref().map(Proc::of)));
+        }
     }
 
     fn classify(&self, p: &Path) -> Option<Class> {
@@ -2422,18 +2468,21 @@ impl Office {
             match (entry, alive) {
                 (Some(e), Some(true)) => {
                     // closed, and now with another process: what Main was doing ended with the one before
-                    if s.closed_at.take().is_some() && e.began_at > s.closed_mark && s.last_seen() <= s.closed_mark {
+                    let other = s.reg.as_ref().is_some_and(|old| !Proc::of(old).is(&Proc::of(&e)));
+                    if s.closed_at.take().is_some() && other && s.main.last_activity_at <= s.closed_mark {
                         s.rest();
                     }
                     s.reg = Some(e);
                     s.source = SessionSource::Registry;
+                    self.holders.get(&id).into_iter().flatten().for_each(|proc| s.procs.meet(proc));
+                    s.procs.look(self.probe.as_ref(), now);
                     s.resolve(now);
-                    self.closed.remove(&id);
+                    self.left.remove(&id);
                 }
                 (Some(e), Some(false)) => {
-                    s.reg = Some(e);
                     if s.source == SessionSource::Registry {
                         s.process_gone(now);
+                        s.reg = Some(e);
                     } else {
                         self.remove_session(&id);
                     }
@@ -2456,6 +2505,9 @@ impl Office {
         let ids: Vec<String> = self.sessions.keys().cloned().collect();
         for id in ids {
             let Some(s) = self.sessions.get_mut(&id) else { continue };
+            // an agent that goes on may be in a process that has another session now
+            let at_work = s.subs.values().any(|sub| sub.tracker.activity != Activity::Done);
+            let one_died = at_work && s.procs.look(self.probe.as_ref(), now);
             match s.source {
                 SessionSource::Registry => {
                     if s.closed_at.is_none() {
@@ -2466,6 +2518,9 @@ impl Office {
                         if dead {
                             s.process_gone(now);
                         }
+                    }
+                    if one_died {
+                        s.resolve(now);
                     }
                     if let Some(c) = s.closed_at {
                         if now - c >= grace {
@@ -2483,6 +2538,9 @@ impl Office {
                     }
                 }
                 SessionSource::Mtime => {
+                    if one_died {
+                        s.resolve(now);
+                    }
                     s.refresh_mtime();
                     if now - s.last_seen() > window && s.wait(now, fm).is_none() {
                         self.remove_session(&id);
