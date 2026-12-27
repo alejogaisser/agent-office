@@ -26,6 +26,7 @@ import http from "node:http";
 import { createRequire } from "node:module";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { watchFrames } from "./frame-errors.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
@@ -624,7 +625,7 @@ const cases = {
   },
   // I7: with the card open, neither the confirmation nor «Abrí Claude» is over its title or «Cerrar»
   async "n2.notices"(browser) {
-    const sizes = [[1280, 800], [900, 600], [640, 700]];
+    const sizes = [[1280, 800], [900, 600], [640, 700]], over = [];
     for (const size of sizes) {
       const { context, page, errors } = await projectPage(browser, "lista", { size });
       try {
@@ -656,7 +657,7 @@ const cases = {
         await page.clock.runFor(300);
         const note = await look(".wnote");
         await shot("aviso-confirmacion");
-        expect(note === "", `${where}: la confirmación tapa ${note}`);
+        if (note !== "") over.push(`${where}: la confirmación tapa ${note}`);
         // «Decidir en Claude» cannot bring its window forward (the fixture refuses it): the notice that stays
         await page.clock.runFor(11000);
         await coreAsks(page, "fx-flechas");
@@ -668,14 +669,15 @@ const cases = {
         await page.clock.runFor(500);
         const banner = await look(".pbanner");
         await shot("aviso-abri-claude");
-        expect(banner === "", `${where}: «Abrí Claude» tapa ${banner}`);
-        await page.click(".voxel-card__close");
+        if (banner !== "") over.push(`${where}: «Abrí Claude» tapa ${banner}`);
+        await page.evaluate(() => document.querySelector(".voxel-card__close").click()); // it may be under the notice
         await page.clock.runFor(300);
         const left = await page.evaluate(() => document.querySelector("#notices .pbanner").getBoundingClientRect().left);
         expect(left <= 40, `${where}: sin la ficha el aviso no volvió a su esquina (${left})`);
         expect(!errors.length, errors.join("; "));
       } finally { await context.close(); }
     }
+    expect(!over.length, over.join("; "));
     return `${sizes.map((s) => s.join("x")).join(", ")}; PNG en ${path.relative(repo, OUT)}`;
   },
   // I8: a change in Cielo or Animación draws Opciones again, and the keys stay on that option
@@ -735,8 +737,22 @@ const cases = {
       return (await seen()).meta;
     } finally { await context.close(); }
   },
-  // I9: Historial opens at once and loads later; closed before the answer it stays closed, and a second click closes it
+  // I9: Historial opens at once and loads later; closed before the answer it stays closed, and a second click closes it. Without
+  // any line yet, it says that it is loading until the answer comes
   async "history.instant"(browser) {
+    {
+      const { context, page } = await open(browser, { query: "&qa-ambient=0&lento=3000", still: true });
+      try {
+        const list = () => page.evaluate(() => [document.getElementById("voxel-history").hidden, document.querySelector(".voxel-history__list").textContent]);
+        await page.click("#voxel-history-toggle");
+        const [hidden, text] = await list();
+        expect(!hidden && text === "Cargando…", `vacío, al clic: ${JSON.stringify([hidden, text])}`);
+        await page.clock.runFor(2000);
+        expect((await list())[1] === "Cargando…", `antes de la respuesta: ${(await list())[1]}`);
+        await page.clock.runFor(4000);
+        expect(!/Cargando/.test((await list())[1]) && (await list())[1] !== "", `con la respuesta: ${(await list())[1]}`);
+      } finally { await context.close(); }
+    }
     const { context, page, errors } = await open(browser, { query: "&qa-ambient=0&lento=3000" });
     try {
       const seen = () => page.evaluate(() => {
@@ -3308,7 +3324,9 @@ try {
         ...(name === "perm.pages" && { ignoreDefaultArgs: ["--hide-scrollbars"] }), // the bar takes room, as in the app
       });
       try {
+        const frames = watchFrames(browser);
         const note = await run(browser);
+        expect(!frames.length, frames.join("; "));
         console.log(`CHECK ${name} ok${note ? ` (${note})` : ""}`);
       } catch (error) {
         // the renderer of a shared machine can die on its own ("Target crashed"): a case gets 3 tries for that and nothing else
