@@ -419,7 +419,7 @@ export function islandMeshes(scene: Scene, surfaces: ReturnType<typeof islandSur
         const level = steps[instance.current ?? 0];
         lod[level]++;
         details.push({ id, level, from: instance.outgoing === null ? null : steps[instance.outgoing],
-          blend: instance.blend, pixels: instance.pixels });
+          blend: instance.blend, pixels: instance.pixels, x: instance.group.position.x, z: instance.group.position.z });
       }
       return { lod, details };
     },

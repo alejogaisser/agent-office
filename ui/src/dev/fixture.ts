@@ -6,6 +6,8 @@
 // resetsAt, generatedAt) is an offset in ms from the script start (the same basis as `t`); it becomes epoch ms here.
 // Durations (workedMs, elapsedMs, sessionElapsedMs) are not shifted.
 //
+// `carga=N` makes the first N `get_snapshot` fail, and `vacia=1` answers a core without sessions (`__aoLoads()` counts them);
+// `lento=ms` makes the core take that long to give a history.
 // Query: `fixture=islas`, `flujo=1|largo` (ADR 0040: models, asked models and agents of other plugins), `loop=1` (repeat), `speed=2` (play faster), `sessions=N` (N7: 2-8, extra static sessions), `codex=1` (N8B-B2: two Codex sessions),
 // `tarea=relevo|paralelo|lanzado|lanzados|largo|permisos` (ADR 0038: fx-islas shares its task with other sessions),
 // `lectura=1` (with `tarea=permisos`: the other session's permission can only be read), `personas=N` (ADR 0041: N agents
@@ -741,16 +743,28 @@ function play(first: boolean): void {
   }
 }
 
+const empty = query.get("vacia") === "1";
 function ensureStarted(): void {
   if (started) return;
   started = true;
-  play(true);
+  if (!empty) play(true);
 }
 
 function snapshotNow(): Snapshot {
   ensureStarted();
   return { generatedAt: Date.now(), sessions: structuredClone([...state.sessions.values()]), ...(placed && { places: structuredClone([...places.values()]) }), error: null };
 }
+
+const failLoads = Number(query.get("carga")) || 0;
+const loads = { asked: 0, at: [] as number[] };
+if (query.has("carga")) (window as unknown as { __aoLoads: unknown }).__aoLoads = () => structuredClone(loads);
+function loadNow(): Snapshot {
+  loads.asked++;
+  loads.at.push(Date.now());
+  if (loads.asked <= failLoads) throw new Error("timed out waiting on channel");
+  return snapshotNow();
+}
+const slowStory = Number(query.get("lento")) || 0;
 
 // N4: `&limites=ok|parcial|vencido|sin|over` adds invented Codex limits; without it, the update is the one of before.
 const limitsCase = query.get("limites");
@@ -801,11 +815,12 @@ export async function fixtureInvoke(cmd: string, args?: Record<string, unknown>)
   if (withCodex || placed) calls[cmd] = (calls[cmd] ?? 0) + 1;
   if (placed) sent.push([cmd, structuredClone(args ?? null)]);
   switch (cmd) {
-    case "get_snapshot": return snapshotNow();
+    case "get_snapshot": return loadNow();
     case "get_ambient_fps": return 12;
     case "get_agent_card": return agentCard(args?.plugin, args?.name);
     case "get_quota": return quota();
     case "get_story": {
+      if (slowStory > 0) await new Promise((resolve) => window.setTimeout(resolve, slowStory));
       ensureStarted();
       const id = String(args?.sessionId ?? "");
       if (state.sessions.get(id)?.status === "closed") return null; // the core keeps no story of one that left

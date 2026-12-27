@@ -218,6 +218,8 @@ export interface ChatLine {
   live: boolean;
   /** A reply to something the user just did (e.g. a refused «Dar por terminada»): `say` shows it now, ahead of the queue, cutting the box on screen. Absent on story lines. */
   urgent?: boolean;
+  /** It tells of a permission or of a question: the queue of the chat never drops it. */
+  asks?: true;
 }
 
 export interface WaitDialog {
@@ -1260,6 +1262,7 @@ export function chatLine(ev: StoryEvent, s: SessionView, others: readonly string
     text: whole ? body : `${name(speakerAgentId)}: ${body}`,
     time: hhmm(ev.atMs),
     live: true,
+    ...(ev.kind === "question" && { asks: true as const }),
   };
 }
 

@@ -10,6 +10,7 @@ import path from "node:path";
 import { createRequire } from "node:module";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { watchFrames } from "./frame-errors.mjs";
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const PORT = Number(process.env.TEST_PEOPLE_PORT) || 5173;
@@ -393,6 +394,9 @@ const cases = {
       const pair = (i, activity) => [0, 1].map((k) => ({ id: `r${i}-${k}`, key: `rol-${i}`, label: `Rol de prueba con un nombre largo ${i}`, team: ["general", "software", "content", "product"][i % 4], activity: k ? activity : "writing", activitySince: 1000 + i })); // the active one stays the same
       await change(page, "fx-islas", Array.from({ length: 30 }, (_, i) => pair(i, "done")).flat().concat(helpers(1, () => ({}))));
       await page.clock.runFor(6000);
+      // the camera goes to each one that speaks, and their box takes room from the signs: once everybody is quiet
+      for (let i = 0; i < 60 && await page.evaluate(() => document.querySelector(".voxel-dialog--live") !== null); i++) await page.clock.runFor(2000);
+      await page.clock.runFor(2000);
       const level = (s, id) => s.signs.find((x) => x.id === id)?.level ?? "oculto";
       let s = await stats(page);
       const ids = s.screens.filter(({ id }) => id.startsWith("role:rol-")).map(({ id }) => id), box = (id) => s.screens.find((x) => x.id === id).box;
@@ -948,7 +952,9 @@ try {
     for (let attempt = 1; ; attempt++) {
       const browser = await playwright.chromium.launch(GPU);
       try {
+        const frames = watchFrames(browser);
         const note = await run(browser);
+        expect(!frames.length, frames.join("; "));
         console.log(`CHECK ${name} ok${note ? ` (${note})` : ""}`);
       } catch (error) {
         // the renderer of a shared machine can die on its own: a case gets 3 tries for that and nothing else

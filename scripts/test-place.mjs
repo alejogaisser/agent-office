@@ -47,6 +47,7 @@ const entry = join(dir, "entry.ts");
 writeFileSync(entry, [
   `export * from ${src("task-place.ts")};`,
   `export { Store } from ${src("store.ts")};`,
+  `export * from ${src("snapshot-loader.ts")};`,
   `export { edgeModel, taskInputs } from ${src("session-edges.ts")};`,
   `export { taskNames } from ${src("session-name.ts")};`,
   `export { cornerModel, hhmm, islandCard, waitDialog, when, worldModel } from ${src("view-models.ts")};`,
@@ -1008,6 +1009,51 @@ await check("place.subagent", () => {
   }
 });
 
+// ---- the card that closes gives the focus back only if it had it ----
+await check("place.card-focus", () => {
+  const store = opened([codex, claude], [place([codex, claude], CL)]);
+  const host = new Node0("div"), scene = Object.assign(new Node0("canvas"), { tabIndex: 0 }), answer = new Node0("button");
+  page.append(host, scene, answer);
+  const card = new p.IslandCard(host, async () => ({ status: "missing", description: null, model: null, prompt: null, promptBytes: 0, promptTruncated: false, plugin: null, version: null }));
+  const had = [];
+  card.onClose((hadFocus) => had.push(hadFocus)); // main.ts sends it to the scene when it is true
+  const open = () => card.open(p.taskCard(store.selectedTask(), "role:software-architect", NOW));
+  // the role is archived while the person answers a request
+  open();
+  answer.focus();
+  card.update(null);
+  eq([had, document.activeElement === answer], [[false], true], "the focus was somewhere else");
+  open();
+  host.querySelector(".voxel-card__close").focus();
+  card.update(null);
+  open();
+  host.querySelector(".voxel-card__persons").focus();
+  card.close();
+  eq(had, [false, true, true], "it was in the card");
+});
+
+// ---- the open card drawn a minute later: the focus, the scroll and the marked person stay. Who draws it each minute is
+// main.ts (I10), and that is `n2.minute` in test-card.mjs ----
+await check("place.card-minute", () => {
+  const store = opened([codex, claude], [place([codex, claude], CL)]);
+  const host = new Node0("div");
+  page.append(host);
+  Node0.prototype.scrollIntoView = () => {};
+  const card = new p.IslandCard(host, async () => ({ status: "missing", description: null, model: null, prompt: null, promptBytes: 0, promptTruncated: false, plugin: null, version: null }));
+  const at = (now) => p.taskCard(store.selectedTask(), `@${CL}/role:software-engineer`, now);
+  card.open(at(NOW), at(NOW).agents[0].id);
+  const list = host.querySelector(".voxel-card__persons"), body = host.querySelector(".voxel-card__body");
+  const meta = () => host.querySelector(".voxel-card__meta").textContent;
+  const rows = () => host.querySelectorAll(".voxel-card__agent");
+  const was = { meta: meta(), rows: rows() };
+  list.focus();
+  body.scrollTop = 40;
+  card.update(at(NOW + MIN));
+  ok(meta() !== was.meta && meta().includes(at(NOW + MIN).timeText), `${was.meta} → ${meta()}`);
+  eq([document.activeElement === list, body.scrollTop, rows().length === was.rows.length && rows().every((r, i) => r === was.rows[i]), rows()[0].attrs["aria-selected"]], [true, 40, true, "true"]);
+  card.close();
+});
+
 // ---- a request never takes the focus nor the scroll of the one before ----
 await check("place.focus", () => {
   const questions = [{ question: "¿Sigo?", header: null, multiSelect: false, options: [{ label: "Sí", description: null }, { label: "No", description: null }] }];
@@ -1092,6 +1138,99 @@ await check("place.focus", () => {
   draw(perm, { news: false });
   eq(status.textContent, "", "the same one, that is only to be read now");
   chat.setWait(null, () => {}, null, true);
+});
+
+// ---- the first load, that may fail ----
+await check("place.load", async () => {
+  const real = [globalThis.setTimeout, globalThis.clearTimeout, console.warn];
+  let timers = [], ids = 0;
+  globalThis.setTimeout = (fn, ms) => { timers.push([++ids, fn, ms]); return ids; };
+  globalThis.clearTimeout = (id) => { timers = timers.filter(([x]) => x !== id); };
+  console.warn = () => {};
+  const settle = async () => { for (let i = 0; i < 20; i++) await 0; };
+  try {
+    let asked = [], shown = true;
+    const took = [], fails = [];
+    const loader = new p.SnapshotLoader(() => new Promise((ok, no) => asked.push({ ok, no })), (s) => took.push(s), () => fails.push([loader.loaded, loader.failed]), () => shown);
+    const answer = async (how, v) => { asked.shift()[how](v); await settle(); };
+    const waits = [];
+    void loader.load();
+    for (let i = 0; i < 7; i++) {
+      eq([asked.length, timers.length], [1, 0], "one load at a time, and nothing waiting meanwhile");
+      await answer("no", "timed out waiting on channel");
+      eq([asked.length, timers.length], [0, 1]);
+      waits.push(timers[0][2]);
+      timers.shift()[1]();
+    }
+    eq(waits, [2000, 4000, 8000, 16_000, 30_000, 30_000, 30_000]);
+    eq([took.length, fails.length, fails[6]], [0, 7, [false, true]]);
+    // it comes: nothing is left to try
+    await answer("ok", "una");
+    eq([took, loader.loaded, loader.failed, timers.length, asked.length], [["una"], true, false, 0, 0]);
+    // two who ask at once share it; after coming back to the window, one more goes after the one on its way, whoever asks
+    const done = [];
+    for (const [i, fresh] of [false, false, true, true, false].entries()) loader.load(fresh).then(() => done.push(i));
+    eq(asked.length, 1);
+    await answer("ok", "dos");
+    eq([done.sort(), asked.length], [[0, 1], 1], "the ones who asked for a new one wait for it");
+    await answer("ok", "tres");
+    eq([done.sort(), took, asked.length], [[0, 1, 2, 3, 4], ["una", "dos", "tres"], 0]);
+    // the retry that waits gives way to a load that comes first
+    void loader.load();
+    await answer("no");
+    eq([timers.length, timers[0][2], loader.loaded], [1, 2000, true], "it starts again from the shortest wait");
+    void loader.load(true);
+    eq([timers.length, asked.length], [0, 1]);
+    // hidden: the retry does nothing, coming back loads
+    await answer("no");
+    shown = false;
+    timers.shift()[1]();
+    eq(asked.length, 0);
+  } finally {
+    [globalThis.setTimeout, globalThis.clearTimeout, console.warn] = real;
+  }
+});
+
+// ---- the lines of the story that wait while a request is on screen ----
+await check("place.queue", () => {
+  // the clock of the chat, by hand
+  const real = [globalThis.setTimeout, globalThis.clearTimeout];
+  let timers = [], ids = 0;
+  globalThis.setTimeout = (fn) => { timers.push([++ids, fn]); return ids; };
+  globalThis.clearTimeout = (id) => { timers = timers.filter(([x]) => x !== id); };
+  try {
+    const line = (n, o = {}) => ({ key: `k${n}`, sessionId: CL, speakerAgentId: `a${n}`, roleKey: "main", speaker: "Claude", text: `Claude: ${n}`, time: "10:00", live: true, ...o });
+    /** Says `lines` with a request on screen and answers it: who speaks from then on, in order, and what the history has. */
+    const told = (lines) => {
+      const root = new Node0("div");
+      page.append(root);
+      const chat = p.createChat(root);
+      const said = [];
+      chat.setWait({ sessionId: CL, speakerAgentId: "main", roleKey: "main", speaker: "Claude", kind: "question", text: "¿Sigo?" }, () => {}, "r1", true);
+      chat.onSpeaker((id) => said.push(id));
+      for (const l of lines) chat.say(l);
+      eq(said, [], "nobody speaks over a request");
+      chat.setWait(null, () => {}, null, true);
+      for (let i = 0; i < 50 && timers.length; i++) timers.shift()[1]();
+      chat.toggleHistory(true);
+      return { said, history: root.querySelectorAll("li").length };
+    };
+    const forty = Array.from({ length: 40 }, (_, i) => line(i + 1));
+    eq(told(forty), { said: ["a36", "a37", "a38", "a39", "a40"], history: 40 });
+    eq(told(forty.slice(0, 5)).said, ["a1", "a2", "a3", "a4", "a5"], "five are not too many");
+    const asked = forty.map((l, i) => (i === 2 || i === 9 ? { ...l, asks: true } : l));
+    eq(told(asked), { said: ["a3", "a10", "a36", "a37", "a38", "a39", "a40"], history: 40 }, "what asks for something stays, in its place, besides the last five");
+    eq(told(asked.map((l) => ({ ...l, asks: true }))).said.length, 40, "never dropped, however many");
+    const requests = forty.slice(0, 5).map((l) => ({ ...l, asks: true }));
+    eq(told([...requests, ...forty.slice(5, 7)]).said, ["a1", "a2", "a3", "a4", "a5", "a6", "a7"], "five that ask do not take the place of the others");
+    // the real lines: a question of the story, and a permission of this window
+    const s = opened([asks(claude, 1, "Bash")]).selected();
+    const feed = new p.StoryFeed(async () => null);
+    const ev = (kind) => ({ sessionId: CL, seq: 1, atMs: NOW, agentId: "main", kind });
+    eq([feed.say(ev("question"), s).asks, feed.say(ev("compact"), s).asks, feed.permissionLine(s, { speakerAgentId: "main", roleKey: "main", speaker: "Claude", text: "¿Puedo?" }, "h1").asks], [true, undefined, true]);
+  } finally {
+    [globalThis.setTimeout, globalThis.clearTimeout] = real;
+  }
 });
 
 await check("place.same-buttons", () => {

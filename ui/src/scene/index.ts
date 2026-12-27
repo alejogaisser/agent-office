@@ -11,6 +11,7 @@ import {
 import "./labels.css";
 import type { IslandModel, PersonModel, WorldModel } from "../view-models";
 import type { CreateWorld, RelayEvent, TravelDir, WorldApi } from "../world-api";
+import { createDrawGuard } from "./draw-guard";
 import { createVoxelBeam, type VoxelBeamStrip } from "./voxel-beam";
 import { initVoxelDebug } from "./voxel-debug";
 import { HUB_COARSEST, islandMeshes, STAGE_BYTES, TINTS, type StageStats } from "./voxel-islands";
@@ -337,6 +338,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   let cadence = 0, nextFrameAt = 0;
   let presentedPhase = 0;
   let scheduledSlot: number | "idle" | undefined;
+  const guard = createDrawGuard((error) => console.error("Falló un cuadro del mundo; lo vuelvo a intentar", error));
   let labelsVisible = !(import.meta.env.DEV && captureParams?.get("labels") === "0");
   let worldDirty = true, treeDirty = true, labelsDirty = true;
   let packets = 0, pulses = 0, expansions = 0, calls = 0, voxels = 0, frames = 0, buildMs = 0;
@@ -1286,6 +1288,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
 
   function schedule(delay = 0, slot?: number | "idle"): void {
     if (minimized || document.hidden) return;
+    const held = guard.wait(performance.now());
+    if (held > delay) [delay, slot] = [held, undefined];
     if (raf) {
       // An immediate request can use an already queued refresh even before the idle phase changes.
       if (!delay && slot === undefined && scheduledSlot === "idle") scheduledSlot = undefined;
@@ -1304,7 +1308,21 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     }
   }
 
+  /** An error in a frame would leave the world still for good: nobody else asks for the next one. */
   function draw(now: number): void {
+    try {
+      drawFrame(now);
+      guard.drawn();
+    } catch (error) {
+      guard.failed(error, performance.now());
+      cancelFrame();
+      worldDirty = treeDirty = labelsDirty = true; // what the frame took as done may not be on screen
+      schedule();
+      renderer.setRenderTarget(null); // the pass of the shadows draws in its map, and does not come back from it if it breaks
+    }
+  }
+
+  function drawFrame(now: number): void {
     const slot = scheduledSlot;
     scheduledSlot = undefined;
     raf = 0;
@@ -1633,7 +1651,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   /** Ends the trip. `swap`: finish it first (a hidden window, reduced motion), so the destination is what is shown. */
   function stopTrip(swap: boolean): void {
     if (!trip) return;
-    if (swap && !tripSwapped && tripWorld) swapWorld(layoutFor(tripWorld, Infinity)!, performance.now());
+    if (swap && !tripSwapped && tripWorld) swapWorld(turnedBack() ? null : layoutFor(tripWorld, Infinity)!, performance.now());
     trip = tripWorld = tripLayout = null;
     tripSwapped = tripSkipDraw = false;
     tripStats.phase = "idle";
@@ -1661,14 +1679,20 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   }
   const pendingWalks = (): Island[] => [...islands.values()].filter(walkPending);
 
-  /** The frame of the swap (H0): adopts the layout; the next one builds the instances, and compiles, walks and signs follow under the clouds. */
-  function swapWorld(layout: PreparedWorld, now: number): void {
+  /** The person went back before the swap: the trip ends on the world that is still under the clouds. */
+  const turnedBack = (): boolean => tripWorld !== null && tripWorld.sessionId === model?.sessionId;
+
+  /**
+   * The frame of the swap (H0): adopts the layout; the next one builds the instances, and compiles, walks and signs follow under
+   * the clouds. Without a layout (`turnedBack`) the world takes what changed as any delta, and what stays does not move.
+   */
+  function swapWorld(layout: PreparedWorld | null, now: number): void {
     const next = tripWorld!, began = performance.now();
     tripSwapped = tripJustSwapped = tripSkipDraw = true;
     trip!.swapAt = now;
     tripStats.swaps++;
     tripStats.swapCover = 1;
-    preloader.take(next.sessionId);
+    if (layout) preloader.take(next.sessionId);
     tripLayout = null;
     applyWorld(next, layout);
     if (tripFocus) api.focus(tripFocus.id);
@@ -1680,7 +1704,9 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   function tripFrame(now: number): boolean {
     const t = trip!, holdStart = tripHoldStart(t), prep = performance.now();
     tripSwapMs = 0;
-    if (!tripSwapped) {
+    if (!tripSwapped && turnedBack()) {
+      if (now >= holdStart) swapWorld(null, now);
+    } else if (!tripSwapped) {
       // Cold: the layout is worked out in slices of 4 ms during out and hold; late in the hold it is finished at once.
       const layout = layoutFor(tripWorld!, now - holdStart > TRAVEL_HOLD_MAX_MS - 300 ? Infinity : TRAVEL_PREP_SLICE_MS);
       if (layout && now >= holdStart) swapWorld(layout, now);
@@ -1896,14 +1922,19 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     const metrics = canvas.getBoundingClientRect();
     const w = Math.max(1, Math.round(metrics.width || window.innerWidth));
     const h = Math.max(1, Math.round(metrics.height || window.innerHeight));
-    if (w === width && h === height) return;
+    const ratio = Math.min(window.devicePixelRatio || 1, 1.25), sized = w !== width || h !== height;
+    if (!sized && ratio === renderer.getPixelRatio()) return;
     width = w;
     height = h;
     signs.forgetSizes();
     tags.forgetSizes();
     signsSettle = true;
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.25));
+    renderer.setPixelRatio(ratio);
     renderer.setSize(width, height, false);
+    if (!sized) { // only sharper or less sharp: the camera stays
+      schedule();
+      return;
+    }
     camera.aspect = width / height;
     if (import.meta.env.DEV && pose === "overview" && captureParams?.get("qa-shift") === "1") {
       camera.setViewOffset(width, height, 1, 0, width, height);
@@ -2071,6 +2102,12 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   });
   const resizeObserver = new ResizeObserver(resize);
   resizeObserver.observe(canvas);
+  /** Another scale of Windows, or a monitor with another one: with the same size in CSS pixels, nothing else tells it. */
+  const watchScale = (): void => window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`).addEventListener("change", () => {
+    resize();
+    watchScale();
+  }, { once: true });
+  watchScale();
   // N1: labels are born hidden (display:none), which does not request the web font, so ask for Monocraft
   // explicitly; widths measured with the fallback font are reset once it has loaded
   void Promise.all([document.fonts.ready, document.fonts.load('1em "Monocraft"').catch(() => [])]).then(() => {

@@ -7,7 +7,8 @@
 //
 // Cases: n2.open-label, n2.open-island, n2.drag-no-open, n2.shift-no-open, n2.right-no-open, n2.hub-no-open, n2.dblclick,
 // n2.escape, n2.close-button, n2.session-switch, n2.prompt-lazy, n2.builtin, n2.main, n2.live, n2.privacy, n2.calls,
-// n2.frames-rest, n2.frames-ambient, n2.cost, r5.retired, e2.persons, e2.person, e2.codex, e2.messages, e2.pick, e2.notice
+// n2.frames-rest, n2.frames-ambient, n2.cost, r5.retired, e2.persons, e2.person, e2.codex, e2.messages, e2.pick, e2.notice,
+// n2.focus-on-close, n2.layer-opener, n2.notices, n2.minute, load.retry, options.focus, history.instant
 // (ADR 0041, 0043, 0046), t4.agents, t4.warn, t4.foreign, t4.titles, t4.signs, t4.long (ADR 0040,
 // `&flujo=`), p6.relay, p6.parallel, p6.launched, p6.card, p6.room, p6.perms, p6.keep, p6.asker, p6.history,
 // p6.dismiss, p6.back (ADR 0038, `&tarea=`), project.list, project.perms, project.more, project.history, project.guard,
@@ -25,6 +26,7 @@ import http from "node:http";
 import { createRequire } from "node:module";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { watchFrames } from "./frame-errors.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
@@ -93,6 +95,14 @@ async function ensureVite() {
 // --- helpers ---
 class Check extends Error {}
 const expect = (cond, why) => { if (!cond) throw new Check(why); };
+
+/** Changes the size of the window and waits until the page hears of it: with GPU, a long task can hold that event for 400 ms. */
+async function resizeHeard(page, width, height) {
+  await page.evaluate(() => { window.__heard = new Promise((r) => addEventListener("resize", () => r(true), { once: true })); });
+  await page.setViewportSize({ width, height });
+  const heard = await Promise.race([page.evaluate(() => window.__heard), sleep(10000)]);
+  expect(heard, `la página no se enteró del cambio a ${width}x${height}`);
+}
 
 /**
  * Every `description` and `target` of the fixture script (4+ chars) and its project paths: none may reach a card, but
@@ -514,6 +524,291 @@ const cases = {
       await page.click(".voxel-card__close");
       await settleCard(page);
       expect(!(await card(page)), "«Cerrar» no cerró la ficha");
+    } finally { await context.close(); }
+  },
+  // I3: the card that closes by itself leaves the focus where the person has it, and only takes it to the scene if it was inside
+  async "n2.focus-on-close"(browser) {
+    const { context, page, errors } = await projectPage(browser, "lista");
+    try {
+      const focus = () => page.evaluate(() => { const a = document.activeElement; return a?.dataset?.fid ?? a?.className ?? a?.id; });
+      const scene = () => page.evaluate(() => document.activeElement?.id === "scene");
+      const openArchitect = async () => {
+        await page.evaluate(() => window.__aoCard.open("role:software-architect"));
+        await page.clock.runFor(300);
+        expect(await card(page), "no abrió la ficha");
+      };
+      /** The core archives that role. */
+      const archive = () => page.evaluate(() => {
+        const s = window.__aoSessions().find((x) => x.id === "fx-islas");
+        window.__aoGone = s.agents.filter((a) => a.role.key === "software-architect");
+        window.__aoDelta({ sessionsUpserted: [], sessionsRemoved: [], agentsUpserted: [], agentsRemoved: window.__aoGone.map((a) => ["fx-islas", a.id]), spawned: [], handoffs: [] });
+      });
+      const comeBack = () => page.evaluate(() => window.__aoDelta({ sessionsUpserted: [], sessionsRemoved: [], agentsUpserted: window.__aoGone.map((a) => ["fx-islas", a]), agentsRemoved: [], spawned: [], handoffs: [] }));
+      await page.clock.runFor(AT); // the Architect is there
+      // a permission with the keys on one of its buttons
+      await page.evaluate(() => window.__aoHold("fx-islas", "p-foco", "npm test"));
+      await page.clock.runFor(500);
+      await openArchitect();
+      await page.evaluate(() => document.querySelector("[data-fid^='perm-reject:']").focus());
+      const before = await focus();
+      expect(before.startsWith("perm-reject:"), `el foco no está en el permiso: ${before}`);
+      await archive();
+      await page.clock.runFor(300);
+      expect(!(await card(page)), "la ficha no se cerró sola");
+      expect((await focus()) === before, `al cerrarse sola llevó el foco a ${await focus()}`);
+      // inside of the card, it goes to the scene
+      await comeBack();
+      await page.clock.runFor(500);
+      await openArchitect();
+      await page.focus(".voxel-card__close");
+      await archive();
+      await page.clock.runFor(300);
+      expect(!(await card(page)) && (await scene()), `con el foco en la ficha, quedó en ${await focus()}`);
+      expect(!errors.length, errors.join("; "));
+    } finally { await context.close(); }
+  },
+  // I3: leaving Opciones or Consumo gives the focus back to the button that opened them, also with a card open
+  async "n2.layer-opener"(browser) {
+    const { context, page, errors } = await open(browser, { query: "&qa-ambient=0" });
+    try {
+      for (const button of [".voxel-corner", 'button[aria-label="Opciones"]']) for (const withCard of [false, true]) {
+        if (withCard) await page.evaluate(() => window.__aoCard.open("main"));
+        await page.clock.runFor(300);
+        await page.focus(button);
+        await page.keyboard.press("Enter");
+        await page.clock.runFor(500);
+        expect(await page.evaluate(() => !document.getElementById("view").hidden), `${button}: no abrió`);
+        await page.keyboard.press("Escape");
+        await page.clock.runFor(300);
+        const back = await page.evaluate((b) => document.activeElement === document.querySelector(b), button);
+        expect(back, `${button}${withCard ? " con ficha" : ""}: el foco volvió a ${await page.evaluate(() => document.activeElement?.className || document.activeElement?.id)}`);
+      }
+      expect(!errors.length, errors.join("; "));
+    } finally { await context.close(); }
+  },
+  // I4: the first load fails: the page says it, tries again by itself, spaced, and the notice leaves when it comes
+  async "load.retry"(browser) {
+    const notes = [];
+    for (const [vacia, size] of [[0, [1280, 800]], [1, [900, 600]]]) {
+      const context = await browser.newContext({ viewport: { width: size[0], height: size[1] }, deviceScaleFactor: 1, timezoneId: "UTC", locale: "es-AR" });
+      try {
+        const page = await context.newPage();
+        const errors = [];
+        page.on("pageerror", (e) => errors.push(String(e.message ?? e)));
+        await page.clock.install({ time: T0 });
+        await page.clock.pauseAt(T0 + 1000);
+        await page.goto(`${base}/?fixture=islas&pose=overview&qa-ambient=0&carga=3&vacia=${vacia}`);
+        for (let i = 0; i < 600 && !(await page.evaluate(() => window.__aoLoads?.().asked === 1 && window.__aoScene?.stats().meshReady).catch(() => false)); i++) await sleep(100);
+        const seen = () => page.evaluate(() => {
+          const e = document.getElementById("empty"), r = e.getBoundingClientRect();
+          return { text: e.textContent, shown: !e.hidden && r.width > 0 && e.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)), role: e.getAttribute("role"),
+            loads: window.__aoLoads(), world: window.__ao.world() !== null };
+        });
+        const FAILED = "No pude cargar las sesiones. Sigo intentando.";
+        await page.clock.runFor(100);
+        let s = await seen();
+        expect(s.shown && s.text === FAILED && s.role === "status" && s.loads.asked === 1, `tras fallar: ${JSON.stringify(s)}`);
+        const body = await page.evaluate(() => document.body.innerText);
+        for (const bad of ["timed out", "No hay sesiones"]) expect(!body.includes(bad), `se lee «${bad}»`);
+        fs.mkdirSync(OUT, { recursive: true });
+        await page.clock.runFor(1000);
+        await page.screenshot({ path: path.join(OUT, `carga-fallida-${size.join("x")}.png`), animations: "disabled" });
+        // 2 s and 4 s later it fails again, and the notice stays; 8 s later it comes
+        await page.clock.runFor(6000);
+        s = await seen();
+        expect(s.shown && s.text === FAILED && s.loads.asked === 3, `reintentando: ${JSON.stringify(s)}`);
+        // the news of 10 s bring a session before the load does: there is a world to see, and nothing over it
+        await page.clock.runFor(4000);
+        s = await seen();
+        expect(s.loads.asked === 3 && s.world === !vacia, `con novedades: ${JSON.stringify(s)}`);
+        if (vacia) expect(s.shown && s.text === FAILED, `sin novedades: ${JSON.stringify(s)}`);
+        else expect(!s.shown && s.text === "", `encima del mundo: ${JSON.stringify(s)}`);
+        await page.clock.runFor(5000);
+        s = await seen();
+        const gaps = s.loads.at.slice(1).map((t, i) => t - s.loads.at[i]);
+        expect(s.loads.asked === 4 && gaps.every((g, i) => Math.abs(g - [2000, 4000, 8000][i]) <= 50), `esperas ${gaps}`);
+        if (vacia) expect(s.shown && s.text.startsWith("No hay sesiones abiertas."), `sin sesiones: ${JSON.stringify(s)}`);
+        else expect(!s.shown && s.text === "" && s.world, `cargó: ${JSON.stringify(s)}`);
+        await page.clock.runFor(60000);
+        expect((await seen()).loads.asked === 4, "siguió pidiendo después de cargar");
+        expect(!errors.length, errors.join("; "));
+        notes.push(`${size.join("x")}: ${gaps.join(", ")} ms`);
+      } finally { await context.close(); }
+    }
+    return `${notes.join("; ")}; PNG en ${path.relative(repo, OUT)}`;
+  },
+  // I7: with the card open, neither the confirmation nor «Abrí Claude» is over its title or «Cerrar», nor over the arrows, the
+  // tasks or a button, with the Historial closed and open. 863 and 864 px are the two sides of where they stop going beside it
+  async "n2.notices"(browser) {
+    const sizes = [[1280, 800], [1101, 600], [1100, 600], [900, 600], [864, 600], [863, 600], [851, 600], [700, 600], [640, 700]], over = [];
+    for (const size of sizes) {
+      const { context, page, errors } = await projectPage(browser, "lista", { size });
+      try {
+        await page.evaluate(() => window.__aoCard.open("main"));
+        await page.evaluate(() => window.__aoHold("fx-islas", "p-aviso", "npm test"));
+        await page.clock.runFor(500);
+        const where = size.join("x");
+        /** What the notice is over, and whether it is whole inside of the window. */
+        const look = (sel) => page.evaluate((s) => {
+          const n = document.querySelector(`#notices ${s}`), c = document.querySelector(".voxel-card");
+          if (!n) return `sin ${s}`;
+          const box = (e) => e.getBoundingClientRect(), r = box(n);
+          const over = (e) => { const b = box(e); return r.left < b.right && b.left < r.right && r.top < b.bottom && b.top < r.bottom; };
+          const bad = [".voxel-card__title", ".voxel-card__close", ".voxel-corner", ".voxel-dialog--wait", "#voxel-tasks:not([hidden])", "#voxel-history:not([hidden]) button"].filter((x) => { const e = document.querySelector(x); return e && over(e); });
+          if (innerWidth > 863 && over(c)) bad.push(".voxel-card");
+          for (const e of document.querySelectorAll("button.voxel-edge, .voxel-slot, .voxel-tool")) if (over(e)) bad.push(e.dataset.fid ?? e.id ?? e.className);
+          if (r.left < 0 || r.right > innerWidth || r.bottom > innerHeight) bad.push("fuera de la ventana");
+          const close = box(c.querySelector(".voxel-card__close"));
+          if (!c.contains(document.elementFromPoint(close.left + close.width / 2, close.top + close.height / 2))) bad.push("«Cerrar» no recibe el clic");
+          return bad.join();
+        }, sel);
+        const shot = async (name) => {
+          fs.mkdirSync(OUT, { recursive: true });
+          await page.screenshot({ path: path.join(OUT, `${name}-${where}.png`), animations: "disabled" });
+        };
+        const history = async (open) => {
+          await page.evaluate(() => document.getElementById("voxel-history-toggle").click());
+          await page.clock.runFor(500);
+          expect(await page.evaluate((o) => document.getElementById("voxel-history").hidden !== o, open), `${where}: el Historial no quedó ${open ? "abierto" : "cerrado"}`);
+        };
+        // the buttons ignore a click that was on its way when the request came
+        await page.clock.runFor(2000);
+        // in a low window the request does not fit, and it is approved only after its end was in sight (ADR 0046)
+        await page.evaluate(() => { const d = document.querySelector(".voxel-dialog--wait"); d.scrollTop = d.scrollHeight; });
+        await sleep(150);
+        await page.clock.runFor(50);
+        await page.click("[data-fid^='perm-approve:']");
+        await page.clock.runFor(300);
+        const note = await look(".wnote");
+        await shot("aviso-confirmacion");
+        if (note !== "") over.push(`${where}: la confirmación tapa ${note}`);
+        // «Decidir en Claude» cannot bring its window forward (the fixture refuses it): the notice that stays
+        await page.clock.runFor(11000);
+        await coreAsks(page, "fx-flechas");
+        await page.clock.runFor(500);
+        await openStill(page);
+        await page.evaluate(() => window.__aoCard.open("main"));
+        await page.clock.runFor(1500);
+        await page.locator(".voxel-dialog--wait button", { hasText: /Ir a Claude/ }).click();
+        await page.clock.runFor(500);
+        const banner = await look(".pbanner");
+        await shot("aviso-abri-claude");
+        if (banner !== "") over.push(`${where}: «Abrí Claude» tapa ${banner}`);
+        expect((await taskRows(page)).open, `${where}: la lista de tareas no está abierta`);
+        await history(true);
+        const beside = await look(".pbanner");
+        await shot("aviso-abri-claude-historial");
+        if (beside !== "") over.push(`${where} con Historial: «Abrí Claude» tapa ${beside}`);
+        await history(false);
+        await page.evaluate(() => document.querySelector(".voxel-card__close").click()); // it may be under the notice
+        await page.clock.runFor(300);
+        const left = await page.evaluate(() => document.querySelector("#notices .pbanner").getBoundingClientRect().left);
+        expect(left <= 40, `${where}: sin la ficha el aviso no volvió a su esquina (${left})`);
+        expect(!errors.length, errors.join("; "));
+      } finally { await context.close(); }
+    }
+    expect(!over.length, over.join("; "));
+    return `${sizes.map((s) => s.join("x")).join(", ")}; PNG en ${path.relative(repo, OUT)}`;
+  },
+  // I8: a change in Cielo or Animación draws Opciones again, and the keys stay on that option
+  async "options.focus"(browser) {
+    const { context, page, errors } = await open(browser, { query: "&qa-ambient=0" });
+    try {
+      await page.click('button[aria-label="Opciones"]');
+      await page.clock.runFor(1000);
+      const seen = () => page.evaluate(() => { const a = document.activeElement; return { on: a?.dataset?.sky ?? a?.dataset?.motion ?? a?.tagName, pressed: a?.getAttribute("aria-pressed") }; });
+      for (const option of ["[data-sky='atardecer']", "[data-sky='dia']", "[data-motion='world']", "[data-motion='agents']", "[data-motion='autoOrbit']"]) {
+        await page.focus(option);
+        const before = await seen();
+        for (const key of ["Enter", "Space"]) {
+          await page.keyboard.press(key);
+          await page.clock.runFor(500);
+          expect((await seen()).on === before.on, `${option} con ${key}: el foco quedó en ${(await seen()).on}`);
+        }
+        await page.keyboard.press("Enter");
+        await page.clock.runFor(500);
+        if (option.includes("motion")) expect((await seen()).pressed !== before.pressed, `${option}: no cambió`);
+        else expect((await seen()).pressed === "true", `${option}: no quedó elegida`);
+      }
+      expect(!errors.length, errors.join("; "));
+    } finally { await context.close(); }
+  },
+  // I10: with no delta, the time of the open card moves with the one of its sign, and nothing of the card does
+  async "n2.minute"(browser) {
+    const { context, page, errors } = await open(browser, { query: "&qa-ambient=0&personas=30", finishScript: true, size: [900, 600] });
+    try {
+      await flowCard(page, "software-engineer");
+      await page.click(".voxel-card__persons .voxel-card__agent:nth-child(3)");
+      await page.focus(".voxel-card__persons");
+      await page.evaluate(() => {
+        const list = document.querySelector(".voxel-card__persons");
+        list.scrollTop = 60;
+        window.__row = list.children[2];
+        getSelection().selectAllChildren(window.__row.querySelector(".voxel-card__agent-title") ?? window.__row);
+      });
+      const seen = () => page.evaluate(() => {
+        const list = document.querySelector(".voxel-card__persons");
+        return {
+          meta: document.querySelector(".voxel-card__meta").textContent, sign: window.__ao.world().islands.find((a) => a.agentId === "role:software-engineer").timeText,
+          kept: [document.activeElement === list, list.scrollTop, list.children[2] === window.__row, window.__row.getAttribute("aria-selected"), String(getSelection())].join("|"),
+        };
+      });
+      const was = await seen();
+      expect(was.kept.startsWith("true|60|true|true|") && !was.kept.endsWith("|"), `antes: ${JSON.stringify(was)}`);
+      for (let minute = 1; minute <= 2; minute++) {
+        const before = await seen();
+        await page.clock.fastForward(60_000);
+        const now = await seen();
+        expect(now.sign !== before.sign, `el cartel no avanzó: ${now.sign}`);
+        expect(now.meta.includes(` · ${now.sign} · `), `cartel ${now.sign}, ficha «${now.meta}»`);
+        expect(now.kept === was.kept, `la ficha perdió algo: ${was.kept} → ${now.kept}`);
+      }
+      expect(!errors.length, errors.join("; "));
+      return (await seen()).meta;
+    } finally { await context.close(); }
+  },
+  // I9: Historial opens at once and loads later; closed before the answer it stays closed, and a second click closes it. Without
+  // any line yet, it says that it is loading until the answer comes
+  async "history.instant"(browser) {
+    {
+      const { context, page } = await open(browser, { query: "&qa-ambient=0&lento=3000", still: true });
+      try {
+        const list = () => page.evaluate(() => [document.getElementById("voxel-history").hidden, document.querySelector(".voxel-history__list").textContent]);
+        await page.click("#voxel-history-toggle");
+        const [hidden, text] = await list();
+        expect(!hidden && text === "Cargando…", `vacío, al clic: ${JSON.stringify([hidden, text])}`);
+        await page.clock.runFor(2000);
+        expect((await list())[1] === "Cargando…", `antes de la respuesta: ${(await list())[1]}`);
+        await page.clock.runFor(4000);
+        expect(!/Cargando/.test((await list())[1]) && (await list())[1] !== "", `con la respuesta: ${(await list())[1]}`);
+      } finally { await context.close(); }
+    }
+    const { context, page, errors } = await open(browser, { query: "&qa-ambient=0&lento=3000" });
+    try {
+      const seen = () => page.evaluate(() => {
+        const h = document.getElementById("voxel-history");
+        return { open: !h.hidden, text: h.querySelector(".voxel-history__list").textContent, lines: h.querySelectorAll(".voxel-history__line").length,
+          said: document.getElementById("voxel-history-toggle").getAttribute("aria-expanded"), focus: document.activeElement?.getAttribute("aria-label") };
+      });
+      await page.click("#voxel-history-toggle");
+      let s = await seen(); // the clock did not move: the core did not answer yet
+      expect(s.open && s.said === "true" && s.focus === "Cerrar historial", `al clic: ${JSON.stringify(s)}`);
+      expect(!s.text.includes("Todavía no hay mensajes"), "dice que no hay mensajes antes de saberlo");
+      // the second click closes it, and the answer does not open it again
+      await page.click("#voxel-history-toggle");
+      s = await seen();
+      expect(!s.open && s.said === "false", `segundo clic: ${JSON.stringify(s)}`);
+      await page.clock.runFor(8000);
+      expect(!(await seen()).open, "la respuesta lo volvió a abrir");
+      // open until the answer comes: the lines are there, and what is read does not move
+      await page.click("#voxel-history-toggle");
+      await page.clock.runFor(4000);
+      s = await seen();
+      expect(s.open && s.lines > 0, `cargado: ${JSON.stringify(s)}`);
+      await page.keyboard.press("Escape");
+      expect(!(await seen()).open, "Escape no lo cerró");
+      expect(!errors.length, errors.join("; "));
+      return `${s.lines} líneas`;
     } finally { await context.close(); }
   },
   async "n2.session-switch"(browser) {
@@ -2459,7 +2754,7 @@ Object.assign(cases, {
         // the size of the window changes: what fits now is in sight, and what does not is still to be read
         await ask("medio", { toolInput: { command: lines(12, (i) => `echo ${i}`) } });
         for (const [w, h, on] of [[1280, 900, true], [900, 600, false], [1280, 900, true]]) {
-          await page.setViewportSize({ width: w, height: h });
+          await resizeHeard(page, w, h);
           await sleep(200);
           await page.clock.runFor(1000);
           await is("medio", on, `en ${w}x${h}`);
@@ -2655,8 +2950,18 @@ Object.assign(cases, {
       const top = (e) => { const b = e.getBoundingClientRect(); return e.contains(document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2)); };
       return { on: !a.disabled, others: !r.disabled && !c.disabled && top(r) && top(c), why: hint.hidden || box.top < 0 || box.bottom > innerHeight ? null : hint.textContent, room: d.clientHeight };
     });
-    const resize = async (width, height) => { await page.setViewportSize({ width, height }); await sleep(200); await page.clock.runFor(1000); };
-    const end = async () => { await page.evaluate(() => { document.querySelector(".voxel-dialog--wait").scrollTop = 99999; }); await sleep(150); await page.clock.runFor(50); };
+    const resize = async (width, height) => { await resizeHeard(page, width, height); await sleep(200); await page.clock.runFor(1000); };
+    // the page hears of a scroll later, too
+    const end = async () => {
+      const heard = await Promise.race([sleep(10000), page.evaluate(() => new Promise((r) => {
+        const d = document.querySelector(".voxel-dialog--wait");
+        d.addEventListener("scroll", () => r(true), { once: true });
+        d.scrollTop = 99999;
+      }))]);
+      expect(heard, "el texto no bajó");
+      await sleep(150);
+      await page.clock.runFor(50);
+    };
     const TINY = "Agrandá la ventana para leerlo y aprobar", READ = "Bajá hasta el final para aprobar";
     try {
       await page.evaluate((c) => { window.__aoHolds([]); window.__aoHold("fx-islas", "tiny", "", { toolInput: { command: c } }); }, Array.from({ length: 30 }, (_, i) => `echo paso-${i + 1}`).join("\n"));
@@ -2795,7 +3100,7 @@ Object.assign(cases, {
       document.getElementById("letters")?.remove();
       document.head.append(Object.assign(document.createElement("style"), { id: "letters", textContent: c }));
     }, css);
-    const size = (w, h) => (page, [width, height]) => page.setViewportSize({ width: width + w, height: height + h });
+    const size = (w, h) => (page, [width, height]) => resizeHeard(page, width + w, height + h);
     const STEPS = {
       "llega otro": (page) => page.evaluate(() => window.__aoHold("fx-flechas", "p2", "echo dos")), "se va": (page) => page.evaluate(() => window.__aoHolds(["p1"])),
       "ver detalle": detail, "ocultar detalle": detail,
@@ -3059,7 +3364,9 @@ try {
         ...(name === "perm.pages" && { ignoreDefaultArgs: ["--hide-scrollbars"] }), // the bar takes room, as in the app
       });
       try {
+        const frames = watchFrames(browser);
         const note = await run(browser);
+        expect(!frames.length, frames.join("; "));
         console.log(`CHECK ${name} ok${note ? ` (${note})` : ""}`);
       } catch (error) {
         // the renderer of a shared machine can die on its own ("Target crashed"): a case gets 3 tries for that and nothing else

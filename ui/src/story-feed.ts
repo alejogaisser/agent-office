@@ -139,6 +139,7 @@ export class StoryFeed {
       text: `${d.speaker}: ${d.text}`,
       time: hhmm(Date.now()),
       live: true,
+      asks: true,
     };
   }
 

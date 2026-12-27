@@ -170,6 +170,11 @@ if (query.get("island") === "role") {
       models[k] = { ...model, islands: [...model.islands, added] };
       if (k === current) world.setWorld(models[k]);
     },
+    /** A role of the session is archived: its island leaves. */
+    archive(k: number, agentId: string) {
+      models[k] = { ...models[k], islands: models[k].islands.filter((i) => i.agentId !== agentId) };
+      if (k === current) world.setWorld(models[k]);
+    },
   };
   (window as unknown as { __ao: typeof fixture }).__ao = fixture;
   world.setWorld(models[current]);

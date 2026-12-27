@@ -39,12 +39,13 @@ import { Panel } from "./panel";
 import { journey, projectInputs, projectKey, taskList, type Shown } from "./project-view";
 import { adjacent, edgeModel, neighbors, type EdgeModel } from "./session-edges"; // N7
 import { sessionNames } from "./session-name"; // codex: use display names in the session rankings.
+import { SnapshotLoader } from "./snapshot-loader";
 import { Store } from "./store";
 import { StoryFeed } from "./story-feed";
 import {
   alsoNamed, arrivals, cornerTrail, isNews, isShared, messageRelays, RelayWatch, sameAsked, speakerIsland, speakerRef, taskBar, taskCard, taskDialog, taskRelay, taskWorld, waitOf, withHolds, type Asked, type Task,
 } from "./task-place";
-import type { CodexLimits, Delta, QuotaSnapshot, QuotaUpdate, ResourceUsage, SessionView, StoryEvent } from "./types";
+import type { CodexLimits, Delta, QuotaSnapshot, QuotaUpdate, ResourceUsage, SessionView, Snapshot, StoryEvent } from "./types";
 import { el } from "./ui-kit";
 import { usagePanel } from "./usage-panel";
 import { cornerModel, hhmm, type ChatLine, type CornerModel, type WorldModel } from "./view-models";
@@ -81,8 +82,8 @@ const card = new IslandCard(cardRoot, (plugin, name) => {
   cardFetches++;
   return getAgentCard(plugin, name);
 });
-card.onClose(() => {
-  canvas.focus({ preventScroll: true });
+card.onClose((hadFocus) => {
+  if (hadFocus) canvas.focus({ preventScroll: true }); // it may close by itself while the person is answering a request
   world.requestRender(); // the signs may use the corner again: one frame
 });
 /** `personId`: the one that was clicked, marked in the list (ADR 0041). */
@@ -199,7 +200,7 @@ const hudHandlers: HudHandlers = {
   onDismiss: (id) => void dismiss(id),
   onConsumo: () => openLayer("consumo"),
   onOptions: () => openLayer("opciones"),
-  onHistory: () => void toggleHistory(),
+  onHistory: toggleHistory,
 };
 function renderHud(): void {
   const now = Date.now();
@@ -329,9 +330,12 @@ function updateAmbient(): void {
 function updateEmpty(): void {
   const empty = document.getElementById("empty");
   if (!empty) return;
-  const none = !store.error && store.sessions.size === 0;
-  empty.textContent = none ? "No hay sesiones abiertas. Abrí Claude Code, Codex, OpenCode o Antigravity en un proyecto y aparece acá." : (store.error ?? "");
-  empty.hidden = !none && !store.error;
+  // until the first load comes nobody knows whether there are sessions; the news may bring some before, and then they are what is seen
+  const none = store.sessions.size === 0;
+  const text = !loader.loaded ? (loader.failed && none ? "No pude cargar las sesiones. Sigo intentando." : "")
+    : store.error ?? (none ? "No hay sesiones abiertas. Abrí Claude Code, Codex, OpenCode o Antigravity en un proyecto y aparece acá." : "");
+  if (empty.textContent !== text) empty.textContent = text;
+  empty.hidden = text === "";
 }
 
 /** N2: the open card follows the data (it closes when its island or the session goes away). */
@@ -364,17 +368,21 @@ function historyLines(): ChatLine[] {
 }
 
 let historySig = "";
+/** The loads that opening it asked for and that did not come yet: until then, an empty one is not known to be empty. */
+let historyLoads = 0;
+const historyOpen = (): boolean => document.getElementById("voxel-history")?.hidden === false;
 /** The history of the whole task (ADR 0038). While it is closed there is nothing to do: opening it makes it again. */
 function drawHistory(opening = false): void {
-  if (!opening && document.getElementById("voxel-history")?.hidden !== false) return;
+  if (!opening && !historyOpen()) return;
   const t = store.selectedTask();
   // a session alone without story has nothing to list: the empty text says it
   const mute = t && t.sessions.length === 1 && !isShared(t) && !informs(t.holder, "story") ? `${toolLabel(t.holder)} no informa historial` : undefined;
   const lines = mute ? [] : historyLines();
-  const sig = JSON.stringify([mute, lines]);
+  const none = mute ?? (historyLoads > 0 ? "Cargando…" : undefined);
+  const sig = JSON.stringify([none, lines]);
   if (!opening && sig === historySig) return;
   historySig = sig;
-  chat.setHistory(lines, mute);
+  chat.setHistory(lines, none);
 }
 
 /** Asks the core for the story of the sessions of the task that have a newer one. */
@@ -384,10 +392,19 @@ async function loadHistory(force = false): Promise<void> {
   if (news.includes(true)) drawHistory();
 }
 
-async function toggleHistory(): Promise<void> {
-  await loadHistory(true);
+/** It opens at once with what is known; what the core says comes later, and only to a history that is still open. */
+function toggleHistory(): void {
+  if (historyOpen()) {
+    chat.toggleHistory(false);
+    return;
+  }
+  historyLoads++;
+  void loadHistory(true).finally(() => {
+    historyLoads--;
+    drawHistory();
+  });
   drawHistory(true);
-  chat.toggleHistory();
+  chat.toggleHistory(true);
 }
 
 function localLine(sessionId: string, speaker: string, text: string): ChatLine {
@@ -527,8 +544,9 @@ function drawLayer(): void {
 }
 
 function openLayer(k: LayerKey): void {
+  const opener = document.activeElement as HTMLElement | null; // before the card closes, which may move the focus
   card.close(); // N2
-  if (layerKey === null) layerOpener = document.activeElement as HTMLElement | null;
+  if (layerKey === null) layerOpener = opener?.isConnected ? opener : (document.activeElement as HTMLElement | null);
   void usageMark("tab", null, k);
   layerKey = k;
   layerSig = "";
@@ -547,7 +565,9 @@ function closeLayer(): void {
   syncGuard();
   viewEl.hidden = true;
   viewEl.replaceChildren();
-  layerOpener?.focus();
+  // the button of a request may have been drawn again meanwhile
+  const fid = layerOpener?.isConnected ? undefined : layerOpener?.dataset.fid;
+  (fid ? document.querySelector<HTMLElement>(`[data-fid="${CSS.escape(fid)}"]`) : layerOpener)?.focus();
   layerOpener = null;
   updateAmbient();
   world.requestRender(); // the world has its size back: draw once
@@ -615,8 +635,10 @@ function onDeltaMsg(d: Delta): void {
   void loadHistory();
 }
 
-async function reloadSnapshot(): Promise<void> {
-  const snap = await getSnapshot();
+const loader = new SnapshotLoader(getSnapshot, takeSnapshot, () => updateEmpty(), () => !isHidden());
+document.getElementById("empty")?.setAttribute("role", "status");
+
+function takeSnapshot(snap: Snapshot): void {
   store.load(snap);
   feed.invalidate();
   feed.meet(store.sessions.values());
@@ -629,7 +651,7 @@ async function reloadSnapshot(): Promise<void> {
 
 /** A notification was clicked: reload, then show that session's dialog in its task, ahead of an older one (`waitOf`). */
 async function handleNotifyClick(id: string | null): Promise<void> {
-  await reloadSnapshot().catch(() => {});
+  await loader.load().catch(() => {});
   const task = typeof id === "string" ? store.taskOf(id) : undefined;
   if (task) {
     closeLayer();
@@ -667,14 +689,15 @@ document.addEventListener("visibilitychange", () => {
     syncWaitClock(false);
     updateAmbient();
   } else {
-    void reloadSnapshot();
+    void loader.load(true); // what happened with the window hidden was not heard
   }
 });
 
-// The timers of the corner block and the islands move by the minute: no delta needed, and no scene frame forced.
+// The timers of the corner block, the islands and the open card move by the minute: no delta needed, and no scene frame forced.
 window.setInterval(() => {
   if (isHidden()) return;
   syncWorld();
+  syncCard();
   renderHud();
   if (layerKey === "consumo") usagePanel.refreshCodex(); // N4: a window may have reset since it was drawn
 }, 60_000);
@@ -698,10 +721,10 @@ async function start(): Promise<void> {
     world.setMinimized(m);
     if (m) syncWaitClock(false);
     updateAmbient();
-    if (!m) void reloadSnapshot();
+    if (!m) void loader.load(true);
   });
   await onNotifyClick((id) => void handleNotifyClick(id));
-  await reloadSnapshot();
+  await loader.load();
 }
 
 void start();

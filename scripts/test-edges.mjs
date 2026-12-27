@@ -17,6 +17,7 @@ import http from "node:http";
 import { createRequire } from "node:module";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { watchFrames } from "./frame-errors.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
@@ -948,7 +949,9 @@ try {
     for (let attempt = 1; ; attempt++) {
       const browser = await playwright.chromium.launch(process.env.TEST_EDGES_GPU === "1" ? { args: ["--use-angle=d3d11", "--enable-gpu", "--ignore-gpu-blocklist"] } : undefined); // much faster
       try {
+        const frames = watchFrames(browser);
         const note = await run(browser);
+        expect(!frames.length, frames.join("; "));
         console.log(`CHECK ${name} ok${note ? ` (${note})` : ""}`);
       } catch (error) {
         if (attempt < 3 && /Target crashed|ERR_ABORTED/.test(String(error?.message ?? error))) { await browser.close().catch(() => {}); continue; }

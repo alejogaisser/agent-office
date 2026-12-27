@@ -81,6 +81,7 @@ export type CreateHud = (root: HTMLElement) => HudApi;
 
 /** `say` is a passing box (it fades); a wait stays until decided; the history is hidden by default. */
 export interface ChatApi {
+  /** At most the last 5 lines wait for their turn, besides the ones that ask for something; all of them stay in the history. */
   say(line: ChatLine): void;
   /** N8B-B2: `emptyText` is what an empty history says (a tool without history says so). */
   setHistory(lines: ChatLine[], emptyText?: string): void;
