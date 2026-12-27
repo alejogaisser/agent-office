@@ -1261,7 +1261,7 @@ fn whoever_launched_dismissed_alone_leaves_the_work_that_goes_on() {
 
 #[test]
 fn a_notice_names_the_task_that_launched_and_opens_the_session_that_waits() {
-    let wait = |id: &str| WaitEntry { session_id: id.into(), title: "como hoy".into(), reason: WaitReason::Permission, since: T };
+    let wait = |id: &str| WaitEntry { session_id: id.into(), title: "como hoy".into(), reason: WaitReason::Permission, since: T, call: None };
     let named = |bench: &Bench, id: &str| {
         let entry = bench.book.name_waits(vec![wait(id)]).remove(0);
         assert_eq!(entry.session_id, id, "the answer goes to the one that asked");

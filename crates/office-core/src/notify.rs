@@ -18,6 +18,8 @@ pub struct WaitEntry {
     pub title: String,
     pub reason: WaitReason,
     pub since: i64,
+    /// What it waits on: the pending call, or the turn that ended. `None` while it is not known.
+    pub call: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,69 +68,96 @@ fn clip_title(t: &str) -> String {
     s
 }
 
+/// The last wait of a session.
+struct Seen {
+    reason: WaitReason,
+    call: Option<String>,
+    /// When it stopped waiting.
+    gone: Option<i64>,
+    /// When it is told, while nobody was told of it yet.
+    due: Option<i64>,
+}
+
+impl Seen {
+    /// Whether `w` is this same wait. An id that comes later does not make it another one, but once it is known, what
+    /// waits on another call, or on one that is not known yet, is another.
+    fn is(&self, w: &WaitEntry, now: i64) -> bool {
+        self.reason == w.reason
+            && (self.call.is_none() || self.call == w.call)
+            && self.gone.is_none_or(|gone| now - gone < SEEN_GRACE_MS)
+    }
+}
+
 pub struct Notifier {
     cfg: NotifyConfig,
-    /// session id -> (reason last seen, when it stopped waiting)
-    seen: HashMap<String, (WaitReason, Option<i64>)>,
-    batch: Vec<String>,
-    deadline: Option<i64>,
+    seen: HashMap<String, Seen>,
 }
 
 impl Notifier {
     pub fn new(cfg: NotifyConfig) -> Notifier {
-        Notifier { cfg, seen: HashMap::new(), batch: Vec::new(), deadline: None }
+        Notifier { cfg, seen: HashMap::new() }
     }
 
     /// Waits that exist at startup count as already seen (no burst on open).
     pub fn seed(&mut self, waits: &[WaitEntry]) {
         for w in waits {
-            self.seen.insert(w.session_id.clone(), (w.reason, None));
+            let seen = Seen { reason: w.reason, call: w.call.clone(), gone: None, due: None };
+            self.seen.insert(w.session_id.clone(), seen);
         }
     }
 
     pub fn observe(&mut self, waits: &[WaitEntry], now: i64) {
         for w in waits {
-            let is_new = match self.seen.get(&w.session_id) {
-                Some((r, gone)) if *r == w.reason => gone.map_or(false, |g| now - g >= SEEN_GRACE_MS),
-                _ => true,
-            };
-            self.seen.insert(w.session_id.clone(), (w.reason, None));
-            if is_new && self.cfg.allows(w.reason) && !self.batch.contains(&w.session_id) {
-                self.batch.push(w.session_id.clone());
+            // a burst goes in one toast: the notice that is about to go out takes this one too
+            let soon = self.deadline().map_or(now + BATCH_MS, |due| due.min(now + BATCH_MS));
+            match self.seen.get_mut(&w.session_id) {
+                Some(seen) if seen.is(w, now) => {
+                    if seen.gone.take().is_some() {
+                        seen.due = seen.due.map(|due| if due > now { due } else { now + BATCH_MS });
+                    }
+                    seen.call = w.call.clone();
+                }
+                last => {
+                    // right after another one with the same reason, it is told only if it lasts longer than its grace:
+                    // the user may be answering them one after the other in the terminal
+                    let ended = last.filter(|seen| seen.reason == w.reason).map(|seen| seen.gone.unwrap_or(now));
+                    let held = ended.map(|at| at + SEEN_GRACE_MS).filter(|until| *until > now);
+                    let due = held.map_or(soon, |until| until.max(now + BATCH_MS));
+                    let due = self.cfg.allows(w.reason).then_some(due);
+                    let seen = Seen { reason: w.reason, call: w.call.clone(), gone: None, due };
+                    self.seen.insert(w.session_id.clone(), seen);
+                }
             }
         }
         // Mark the ones that stopped waiting and forget them once the grace is over.
-        self.seen.retain(|id, (_, gone)| {
+        self.seen.retain(|id, seen| {
             if waits.iter().any(|w| &w.session_id == id) {
                 return true;
             }
-            let g = *gone.get_or_insert(now);
-            now - g < SEEN_GRACE_MS
+            let gone = *seen.gone.get_or_insert(now);
+            now - gone < SEEN_GRACE_MS
         });
-        // Drop from the batch what no longer waits or is no longer notifiable.
-        self.batch.retain(|id| waits.iter().any(|w| &w.session_id == id && self.cfg.allows(w.reason)));
-        if self.batch.is_empty() {
-            self.deadline = None;
-        } else if self.deadline.is_none() {
-            self.deadline = Some(now + BATCH_MS);
-        }
     }
 
+    /// When the next notice goes out.
     pub fn deadline(&self) -> Option<i64> {
-        self.deadline
+        self.seen.values().filter(|seen| seen.gone.is_none()).filter_map(|seen| seen.due).min()
     }
 
     pub fn flush(&mut self, waits: &[WaitEntry], now: i64, focused: bool) -> Flush {
-        match self.deadline {
-            Some(d) if now >= d => {}
-            _ => return Flush::NotDue,
+        if self.deadline().is_none_or(|due| now < due) {
+            return Flush::NotDue;
         }
-        self.deadline = None;
-        let ids = std::mem::take(&mut self.batch);
-        let mut entries: Vec<&WaitEntry> = ids
-            .iter()
-            .filter_map(|id| waits.iter().find(|w| &w.session_id == id && self.cfg.allows(w.reason)))
-            .collect();
+        let mut entries: Vec<&WaitEntry> = Vec::new();
+        for (id, seen) in self.seen.iter_mut().filter(|(_, seen)| seen.gone.is_none() && seen.due.is_some_and(|due| due <= now)) {
+            match waits.iter().find(|w| &w.session_id == id && self.cfg.allows(w.reason)) {
+                Some(wait) => {
+                    seen.due = None;
+                    entries.push(wait);
+                }
+                None => seen.gone = Some(now),
+            }
+        }
         if entries.is_empty() {
             return Flush::Empty;
         }
@@ -159,6 +188,7 @@ mod tests {
             title: task_title(project, task),
             reason: WaitReason::Permission,
             since: 1,
+            call: None,
         };
         let mut notifier = Notifier::new(NotifyConfig::default());
         notifier.observe(std::slice::from_ref(&wait), 1);

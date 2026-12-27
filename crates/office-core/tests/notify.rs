@@ -105,7 +105,12 @@ impl Env {
 }
 
 fn w(id: &str, reason: WaitReason, since: i64) -> WaitEntry {
-    WaitEntry { session_id: id.into(), title: format!("T-{id}"), reason, since }
+    WaitEntry { session_id: id.into(), title: format!("T-{id}"), reason, since, call: None }
+}
+
+/// The same with what it waits on.
+fn on(call: &str, wait: WaitEntry) -> Vec<WaitEntry> {
+    vec![WaitEntry { call: Some(call.into()), ..wait }]
 }
 
 fn perm(id: &str, since: i64) -> WaitEntry {
@@ -275,6 +280,131 @@ fn deadline_none_when_idle() {
     toast(n.flush(&waits, 40 + BATCH_MS, false));
     n.observe(&waits, 40 + BATCH_MS + 1);
     assert_eq!(n.deadline(), None);
+}
+
+const ALL: NotifyConfig = NotifyConfig { permission: true, question: true, finished: true };
+
+/// Another wait within the 10 s of the one before is told when they pass, by itself: nothing else has to happen.
+#[test]
+fn another_wait_within_the_grace_is_told_when_it_ends() {
+    for reason in [WaitReason::Permission, WaitReason::Question, WaitReason::Finished] {
+        let mut n = Notifier::new(ALL);
+        let first = on("a", w("s", reason, 0));
+        n.observe(&first, 0);
+        toast(n.flush(&first, BATCH_MS, false));
+        n.observe(&[], 5_000);
+        let second = on("b", w("s", reason, 6_000));
+        n.observe(&second, 6_000);
+        let due = 5_000 + SEEN_GRACE_MS;
+        assert_eq!(n.deadline(), Some(due), "{reason:?}");
+        assert_eq!(n.flush(&second, due - 1, false), Flush::NotDue, "not at once");
+        toast(n.flush(&second, due, false));
+        assert_eq!(n.deadline(), None);
+        n.observe(&second, due + 1_000);
+        n.observe(&[], due + 2_000);
+        n.observe(&second, due + 3_000);
+        assert_eq!(n.deadline(), None, "a flicker of the second does not tell it again");
+    }
+}
+
+/// The registry can go from one to the other without a look in between.
+#[test]
+fn another_wait_without_a_gap_is_told_too() {
+    let mut n = Notifier::new(ALL);
+    let first = on("a", perm("s", 0));
+    n.observe(&first, 0);
+    toast(n.flush(&first, BATCH_MS, false));
+    let second = on("b", perm("s", 60_000));
+    n.observe(&second, 60_000);
+    assert_eq!(n.deadline(), Some(60_000 + SEEN_GRACE_MS));
+    toast(n.flush(&second, 60_000 + SEEN_GRACE_MS, false));
+}
+
+/// Permissions approved one after the other in the terminal: only the one that is left waiting is told.
+#[test]
+fn waits_answered_in_a_row_are_not_told() {
+    let mut n = Notifier::new(ALL);
+    let first = on("p0", perm("s", 0));
+    n.observe(&first, 0);
+    toast(n.flush(&first, BATCH_MS, false));
+    for i in 1..10 {
+        let at = BATCH_MS + i * 4_000;
+        n.observe(&[], at);
+        let next = on(&format!("p{i}"), perm("s", at));
+        n.observe(&next, at + 500);
+        assert_eq!(n.flush(&next, at + 3_999, false), Flush::NotDue);
+    }
+    let gone = BATCH_MS + 36_000;
+    let last = on("p9", perm("s", gone));
+    assert_eq!(n.deadline(), Some(gone + SEEN_GRACE_MS));
+    toast(n.flush(&last, gone + SEEN_GRACE_MS, false));
+}
+
+/// The registry says «waiting» before the call is read: its id is not another wait. The one that comes when a known one
+/// is over is, also while nobody knows its call.
+#[test]
+fn an_id_that_comes_later_is_the_same_wait() {
+    let mut n = Notifier::new(ALL);
+    n.observe(&[perm("s", 0)], 0);
+    toast(n.flush(&[perm("s", 0)], BATCH_MS, false));
+    n.observe(&on("a", perm("s", 0)), 4_000);
+    assert_eq!(n.deadline(), None);
+    n.observe(&[perm("s", 20_000)], 20_000);
+    assert_eq!(n.deadline(), Some(20_000 + SEEN_GRACE_MS));
+    n.observe(&on("b", perm("s", 20_100)), 20_100);
+    assert_eq!(n.deadline(), Some(20_000 + SEEN_GRACE_MS), "its call does not begin it again");
+    toast(n.flush(&on("b", perm("s", 20_100)), 20_000 + SEEN_GRACE_MS, false));
+}
+
+/// Nobody was told yet, so a flicker does not lose the notice.
+#[test]
+fn a_flicker_before_the_notice_does_not_lose_it() {
+    let mut n = Notifier::new(ALL);
+    let first = on("a", perm("s", 0));
+    n.observe(&first, 0);
+    n.observe(&[], 1_000);
+    assert_eq!(n.deadline(), None);
+    n.observe(&first, 1_200);
+    toast(n.flush(&first, BATCH_MS, false));
+    n.observe(&[], 5_000);
+    let second = on("b", perm("s", 5_100));
+    n.observe(&second, 5_100);
+    n.observe(&[], 9_000);
+    n.observe(&second, 9_100);
+    toast(n.flush(&second, 5_000 + SEEN_GRACE_MS, false));
+}
+
+/// Two permissions in the same session, read from the registry and the transcript: by Main, and by the agent it waits for.
+#[test]
+fn the_call_of_a_second_permission_reaches_the_notice() {
+    let env = Env::new();
+    env.registry(8, "waiting");
+    let t = now_ms() - 60_000;
+    let result = |at: i64, id: &str| {
+        format!(
+            "{{\"type\":\"user\",\"timestamp\":\"{}\",\"message\":{{\"role\":\"user\",\"content\":[{{\"type\":\"tool_result\",\"tool_use_id\":\"{id}\",\"content\":\"x\"}}]}}}}",
+            iso(at)
+        )
+    };
+    append(&env.main, &[user_prompt(t, "go"), tool_use(t + 1_000, "r1", "Bash", "{\"command\":\"a\"}")]);
+    let mut o = env.office();
+    o.initial_scan(t + 2_000);
+    let call = |o: &Office| o.current_waits()[0].call.clone();
+    assert_eq!(call(&o).as_deref(), Some("r1"));
+    append(&env.main, &[result(t + 3_000, "r1"), tool_use(t + 4_000, "r2", "Bash", "{\"command\":\"b\"}")]);
+    o.on_paths_changed(std::slice::from_ref(&env.main), t + 4_000);
+    assert_eq!(call(&o).as_deref(), Some("r2"));
+    append(&env.main, &[result(t + 5_000, "r2"), tool_use(t + 6_000, "ag", "Agent", "{\"description\":\"x\",\"prompt\":\"x\"}")]);
+    o.on_paths_changed(std::slice::from_ref(&env.main), t + 6_000);
+    assert_eq!(call(&o).as_deref(), Some("ag"));
+    let sub = env.root.join("projects/C--q/s1/subagents/agent-a1.jsonl");
+    append(&sub, &[user_prompt(t + 7_000, "go")]);
+    std::fs::write(sub.with_file_name("agent-a1.meta.json"), "{\"toolUseId\":\"ag\",\"spawnDepth\":1}").unwrap();
+    o.on_paths_changed(std::slice::from_ref(&sub), t + 7_000);
+    assert_eq!(call(&o), None, "the agent has not asked for anything yet");
+    append(&sub, &[tool_use(t + 8_000, "s1", "Bash", "{\"command\":\"a\"}")]);
+    o.on_paths_changed(std::slice::from_ref(&sub), t + 8_000);
+    assert_eq!(call(&o).as_deref(), Some("s1"));
 }
 
 #[test]
