@@ -81,8 +81,8 @@ const card = new IslandCard(cardRoot, (plugin, name) => {
   cardFetches++;
   return getAgentCard(plugin, name);
 });
-card.onClose(() => {
-  canvas.focus({ preventScroll: true });
+card.onClose((hadFocus) => {
+  if (hadFocus) canvas.focus({ preventScroll: true }); // it may close by itself while the person is answering a request
   world.requestRender(); // the signs may use the corner again: one frame
 });
 /** `personId`: the one that was clicked, marked in the list (ADR 0041). */
@@ -527,8 +527,9 @@ function drawLayer(): void {
 }
 
 function openLayer(k: LayerKey): void {
+  const opener = document.activeElement as HTMLElement | null; // before the card closes, which may move the focus
   card.close(); // N2
-  if (layerKey === null) layerOpener = document.activeElement as HTMLElement | null;
+  if (layerKey === null) layerOpener = opener?.isConnected ? opener : (document.activeElement as HTMLElement | null);
   void usageMark("tab", null, k);
   layerKey = k;
   layerSig = "";
@@ -547,7 +548,9 @@ function closeLayer(): void {
   syncGuard();
   viewEl.hidden = true;
   viewEl.replaceChildren();
-  layerOpener?.focus();
+  // the button of a request may have been drawn again meanwhile
+  const fid = layerOpener?.isConnected ? undefined : layerOpener?.dataset.fid;
+  (fid ? document.querySelector<HTMLElement>(`[data-fid="${CSS.escape(fid)}"]`) : layerOpener)?.focus();
   layerOpener = null;
   updateAmbient();
   world.requestRender(); // the world has its size back: draw once

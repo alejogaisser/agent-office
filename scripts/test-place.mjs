@@ -1008,6 +1008,29 @@ await check("place.subagent", () => {
   }
 });
 
+// ---- the card that closes gives the focus back only if it had it ----
+await check("place.card-focus", () => {
+  const store = opened([codex, claude], [place([codex, claude], CL)]);
+  const host = new Node0("div"), scene = Object.assign(new Node0("canvas"), { tabIndex: 0 }), answer = new Node0("button");
+  page.append(host, scene, answer);
+  const card = new p.IslandCard(host, async () => ({ status: "missing", description: null, model: null, prompt: null, promptBytes: 0, promptTruncated: false, plugin: null, version: null }));
+  const had = [];
+  card.onClose((hadFocus) => had.push(hadFocus)); // main.ts sends it to the scene when it is true
+  const open = () => card.open(p.taskCard(store.selectedTask(), "role:software-architect", NOW));
+  // the role is archived while the person answers a request
+  open();
+  answer.focus();
+  card.update(null);
+  eq([had, document.activeElement === answer], [[false], true], "the focus was somewhere else");
+  open();
+  host.querySelector(".voxel-card__close").focus();
+  card.update(null);
+  open();
+  host.querySelector(".voxel-card__persons").focus();
+  card.close();
+  eq(had, [false, true, true], "it was in the card");
+});
+
 // ---- a request never takes the focus nor the scroll of the one before ----
 await check("place.focus", () => {
   const questions = [{ question: "¿Sigo?", header: null, multiSelect: false, options: [{ label: "Sí", description: null }, { label: "No", description: null }] }];

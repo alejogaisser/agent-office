@@ -91,7 +91,7 @@ export class IslandCard {
   private def: Def | null = null;
   private sig = "";
   private token = 0;
-  private closers: Array<() => void> = [];
+  private closers: Array<(hadFocus: boolean) => void> = [];
   private promptOpen = false;
   private promptFilled = false;
   /** ADR 0041: the person that is marked (`CardAgent.id`), while it is in the list. */
@@ -114,7 +114,8 @@ export class IslandCard {
     return this.model?.islandId ?? null;
   }
 
-  onClose(cb: () => void): void {
+  /** `hadFocus`: the focus was inside of the card, and it is lost with it. */
+  onClose(cb: (hadFocus: boolean) => void): void {
     this.closers.push(cb);
   }
 
@@ -163,6 +164,7 @@ export class IslandCard {
 
   close(): void {
     if (!this.model) return;
+    const hadFocus = this.root.contains(document.activeElement);
     this.token++;
     this.model = null;
     this.def = null;
@@ -171,7 +173,7 @@ export class IslandCard {
     this.person = null;
     this.rows.clear();
     this.root.replaceChildren();
-    for (const cb of this.closers) cb();
+    for (const cb of this.closers) cb(hadFocus);
   }
 
   /** The definition of the island shown: asked for once, never for Main nor for a tool that does not inform them. */

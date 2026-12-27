@@ -516,6 +516,66 @@ const cases = {
       expect(!(await card(page)), "«Cerrar» no cerró la ficha");
     } finally { await context.close(); }
   },
+  // I3: the card that closes by itself leaves the focus where the person has it, and only takes it to the scene if it was inside
+  async "n2.focus-on-close"(browser) {
+    const { context, page, errors } = await projectPage(browser, "lista");
+    try {
+      const focus = () => page.evaluate(() => { const a = document.activeElement; return a?.dataset?.fid ?? a?.className ?? a?.id; });
+      const scene = () => page.evaluate(() => document.activeElement?.id === "scene");
+      const openArchitect = async () => {
+        await page.evaluate(() => window.__aoCard.open("role:software-architect"));
+        await page.clock.runFor(300);
+        expect(await card(page), "no abrió la ficha");
+      };
+      /** The core archives that role. */
+      const archive = () => page.evaluate(() => {
+        const s = window.__aoSessions().find((x) => x.id === "fx-islas");
+        window.__aoGone = s.agents.filter((a) => a.role.key === "software-architect");
+        window.__aoDelta({ sessionsUpserted: [], sessionsRemoved: [], agentsUpserted: [], agentsRemoved: window.__aoGone.map((a) => ["fx-islas", a.id]), spawned: [], handoffs: [] });
+      });
+      const comeBack = () => page.evaluate(() => window.__aoDelta({ sessionsUpserted: [], sessionsRemoved: [], agentsUpserted: window.__aoGone.map((a) => ["fx-islas", a]), agentsRemoved: [], spawned: [], handoffs: [] }));
+      await page.clock.runFor(AT); // the Architect is there
+      // a permission with the keys on one of its buttons
+      await page.evaluate(() => window.__aoHold("fx-islas", "p-foco", "npm test"));
+      await page.clock.runFor(500);
+      await openArchitect();
+      await page.evaluate(() => document.querySelector("[data-fid^='perm-reject:']").focus());
+      const before = await focus();
+      expect(before.startsWith("perm-reject:"), `el foco no está en el permiso: ${before}`);
+      await archive();
+      await page.clock.runFor(300);
+      expect(!(await card(page)), "la ficha no se cerró sola");
+      expect((await focus()) === before, `al cerrarse sola llevó el foco a ${await focus()}`);
+      // inside of the card, it goes to the scene
+      await comeBack();
+      await page.clock.runFor(500);
+      await openArchitect();
+      await page.focus(".voxel-card__close");
+      await archive();
+      await page.clock.runFor(300);
+      expect(!(await card(page)) && (await scene()), `con el foco en la ficha, quedó en ${await focus()}`);
+      expect(!errors.length, errors.join("; "));
+    } finally { await context.close(); }
+  },
+  // I3: leaving Opciones or Consumo gives the focus back to the button that opened them, also with a card open
+  async "n2.layer-opener"(browser) {
+    const { context, page, errors } = await open(browser, { query: "&qa-ambient=0" });
+    try {
+      for (const button of [".voxel-corner", 'button[aria-label="Opciones"]']) for (const withCard of [false, true]) {
+        if (withCard) await page.evaluate(() => window.__aoCard.open("main"));
+        await page.clock.runFor(300);
+        await page.focus(button);
+        await page.keyboard.press("Enter");
+        await page.clock.runFor(500);
+        expect(await page.evaluate(() => !document.getElementById("view").hidden), `${button}: no abrió`);
+        await page.keyboard.press("Escape");
+        await page.clock.runFor(300);
+        const back = await page.evaluate((b) => document.activeElement === document.querySelector(b), button);
+        expect(back, `${button}${withCard ? " con ficha" : ""}: el foco volvió a ${await page.evaluate(() => document.activeElement?.className || document.activeElement?.id)}`);
+      }
+      expect(!errors.length, errors.join("; "));
+    } finally { await context.close(); }
+  },
   async "n2.session-switch"(browser) {
     const { context, page } = await open(browser, { query: "&qa-ambient=0" });
     try {
