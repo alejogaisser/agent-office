@@ -14,9 +14,13 @@ pub struct RegistryEntry {
     pub status: Option<String>,
     pub started_at: i64,
     pub updated_at: i64,
+    /// When `status` became what it is, or 0 if it is not said.
+    pub status_updated_at: i64,
     pub proc_start: Option<u64>,
     /// When the process began, or 0 if it is not known.
     pub began_at: i64,
+    /// The `now` of whoever read it, or 0 as it comes from the parser.
+    pub read_at: i64,
 }
 
 #[derive(Debug, Clone)]
@@ -131,6 +135,13 @@ struct RawReg {
     proc_start: Option<Value>,
 }
 
+/// Read apart from the rest: a number that no type holds fails the whole read, and the entry is not lost for this.
+#[derive(Deserialize)]
+struct RawStatusHour {
+    #[serde(rename = "statusUpdatedAt")]
+    status_updated_at: Option<Value>,
+}
+
 /// The start of the process as Windows says it, or what Claude wrote right after it. The earlier one: nothing that a
 /// process does is older than it.
 fn began_at(proc_start: Option<u64>, started_at: i64) -> i64 {
@@ -145,6 +156,7 @@ pub fn parse_registry_file(path: &Path) -> Option<RegistryEntry> {
     let pid = num(&r.pid)? as u32;
     let started_at = num(&r.started_at).unwrap_or(0);
     let proc_start = num(&r.proc_start).map(|v| v as u64);
+    let status_hour = serde_json::from_slice::<RawStatusHour>(&bytes).ok();
     Some(RegistryEntry {
         pid,
         session_id: r.session_id?,
@@ -153,8 +165,10 @@ pub fn parse_registry_file(path: &Path) -> Option<RegistryEntry> {
         status: r.status,
         started_at,
         updated_at: num(&r.updated_at).unwrap_or(0),
+        status_updated_at: status_hour.and_then(|hour| num(&hour.status_updated_at)).unwrap_or(0),
         proc_start,
         began_at: began_at(proc_start, started_at),
+        read_at: 0,
     })
 }
 

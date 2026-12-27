@@ -61,6 +61,8 @@ const MAX_DETAILS: usize = 16;
 const MAX_PENDING_REPORTS: usize = 256;
 /// S14: a registry «waiting» with no pending call is not a wait until this long after `updatedAt`.
 const PERM_GRACE_MS: i64 = 1_500;
+/// How far after the `now` of its read an hour of the registry is still good: `now` is taken before reading it.
+const REG_AHEAD_MS: i64 = 5_000;
 const MAX_REJECTED: usize = 1024;
 /// Sessions that left and are remembered.
 const MAX_LEFT: usize = 512;
@@ -1400,17 +1402,29 @@ impl Session {
                     return None;
                 }
             }
-            let since = self
-                .main
-                .pending
-                .iter()
-                .map(|p| p.ts)
-                .min()
-                .or_else(|| self.reg.as_ref().map(|r| r.updated_at).filter(|u| *u > 0))
-                .unwrap_or(self.main.last_activity_at);
+            let since = self.permission_since().unwrap_or(self.main.last_activity_at);
             return Some(WaitInfo { reason: WaitReason::Permission, since });
         }
         None
+    }
+
+    /// Since when Main asks for a permission: the hour of the registry's status, since a call can be pending for long
+    /// before it asks (an agent in the foreground). Without a good one, the oldest pending call.
+    fn permission_since(&self) -> Option<i64> {
+        let call = self.main.pending.iter().map(|p| p.ts).min();
+        let Some(reg) = self.reg.as_ref() else { return call };
+        let good = |at: &i64| *at > 0 && *at <= reg.read_at + REG_AHEAD_MS;
+        let asked = Some(reg.status_updated_at).filter(good);
+        let hour = match call {
+            Some(call) => asked.filter(|at| *at >= call),
+            None => {
+                // nothing that the process says is older than it
+                let began = if reg.began_at > 0 { reg.began_at } else { self.started() };
+                asked.filter(|at| *at >= began).or_else(|| Some(reg.updated_at).filter(good))
+            }
+        };
+        // not the `now` of the caller: it would move with every tick
+        hour.map(|at| at.min(reg.read_at)).or(call)
     }
 
     /// S14: when the grace of a registry «waiting» without a pending call ends
@@ -1420,7 +1434,7 @@ impl Session {
         if reg.status.as_deref() != Some("waiting") || !self.main.pending.is_empty() || reg.updated_at <= 0 {
             return None;
         }
-        Some(reg.updated_at + PERM_GRACE_MS)
+        Some(reg.updated_at.saturating_add(PERM_GRACE_MS))
     }
 
     /// S14: the instant the grace ends while it is still running (for `next_deadline_ms`).
@@ -2025,7 +2039,7 @@ impl Office {
         newest >= now - self.window_ms()
     }
 
-    fn reload_registry(&mut self) {
+    fn reload_registry(&mut self, now: i64) {
         self.registry.clear();
         self.holders.clear();
         self.registry_ok = self.cfg.use_session_registry && self.sessions_dir().is_dir();
@@ -2033,6 +2047,7 @@ impl Office {
             return;
         }
         for mut e in read_registry(&self.sessions_dir()) {
+            e.read_at = now;
             let alive = self.alive(&e);
             if alive {
                 self.holders.entry(e.session_id.clone()).or_default().push(Proc::of(&e));
@@ -2089,7 +2104,7 @@ impl Office {
 
     /// Registry sessions first, then recent transcripts. Adds only new sessions.
     fn scan(&mut self, now: i64) {
-        self.reload_registry();
+        self.reload_registry(now);
         self.add_registry_candidates(now);
         let fm = self.cfg.finished_max_ms();
         let cutoff = now - self.window_ms().max(fm);
@@ -2473,7 +2488,7 @@ impl Office {
 
     /// Re-reads the registry, updates liveness and adds newly alive sessions.
     fn apply_registry(&mut self, now: i64) {
-        self.reload_registry();
+        self.reload_registry(now);
         let live = self.live_procs();
         let ids: Vec<String> = self.sessions.keys().cloned().collect();
         for id in ids {

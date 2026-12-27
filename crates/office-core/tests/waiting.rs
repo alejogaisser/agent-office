@@ -1,4 +1,6 @@
 //! Wait derivation (S1): question, finished, permission, background settle. Synthetic data only.
+use office_core::config::NotifyConfig;
+use office_core::notify::{Flush, Notifier};
 use office_core::{
     Activity, Config, Office, ProcessProbe, SessionStatus, SessionView, WaitInfo, WaitReason,
 };
@@ -116,13 +118,20 @@ impl Env {
     }
 
     fn registry(&self, pid: u32, status: &str) {
+        self.entry(pid, "s1", status, "");
+    }
+
+    /// A registry entry with more fields, as JSON text so that they can be broken.
+    fn entry(&self, pid: u32, session: &str, status: &str, more: &str) -> PathBuf {
         std::fs::create_dir_all(self.root.join("sessions")).unwrap();
+        let path = self.root.join("sessions").join(format!("{pid}.json"));
         std::fs::write(
-            self.root.join("sessions").join(format!("{pid}.json")),
-            format!("{{\"pid\":{pid},\"sessionId\":\"s1\",\"cwd\":\"C:\\\\q\",\"status\":\"{status}\"}}"),
+            &path,
+            format!("{{\"pid\":{pid},\"sessionId\":\"{session}\",\"cwd\":\"C:\\\\q\",\"status\":\"{status}\"{more}}}"),
         )
         .unwrap();
         self.probe.0.lock().unwrap().insert(pid);
+        path
     }
 
     fn office(&self) -> Office {
@@ -302,4 +311,267 @@ fn wait_serializes_camel_case() {
     o.initial_scan(now_ms());
     let v = serde_json::to_value(session(&o)).unwrap();
     assert!(v.get("wait").expect("wait key present").is_null());
+}
+
+// ---- since of a permission --------------------------------------------------------------------
+
+const MIN: i64 = 60_000;
+
+fn agent_call(ts: i64, id: &str) -> String {
+    tool_use(ts, id, "Agent", "{\"subagent_type\":\"general-purpose\",\"description\":\"d\"}")
+}
+
+fn status_at(at: impl std::fmt::Display) -> String {
+    format!(",\"statusUpdatedAt\":{at}")
+}
+
+fn updated_at(at: impl std::fmt::Display) -> String {
+    format!(",\"updatedAt\":{at}")
+}
+
+/// A session that asks for a permission, read at `now`: a prompt at `start` and then `calls`.
+fn asking(now: i64, start: i64, calls: &[String], more: &str) -> (Env, Office) {
+    let env = Env::new();
+    env.entry(8, "s1", "waiting", more);
+    append(&env.main, &[user_prompt(start, "go")]);
+    append(&env.main, calls);
+    let mut o = env.office();
+    o.initial_scan(now);
+    (env, o)
+}
+
+fn permission_since(o: &Office) -> i64 {
+    let wait = session(o).wait.expect("a wait");
+    assert_eq!(wait.reason, WaitReason::Permission);
+    wait.since
+}
+
+#[test]
+fn a_permission_counts_from_the_hour_of_its_status_and_not_from_a_long_call() {
+    let now = now_ms();
+    let t = now - 41 * MIN;
+    let (_env, o) = asking(now, t - 5_000, &[agent_call(t, "ag1")], &status_at(t + 40 * MIN));
+    assert_eq!(permission_since(&o), t + 40 * MIN);
+    assert_eq!(o.current_waits()[0].since, t + 40 * MIN);
+}
+
+#[test]
+fn without_a_later_hour_of_the_status_it_counts_from_the_oldest_call() {
+    let now = now_ms();
+    let t = now - 40 * MIN;
+    let calls = [agent_call(t, "ag1"), tool_use(t + MIN, "r1", "Read", "{}")];
+    for more in [String::new(), status_at(t - 1), status_at(5), status_at(t - 10 * MIN) + &updated_at(now - MIN)] {
+        let (_env, o) = asking(now, t - 5_000, &calls, &more);
+        assert_eq!(permission_since(&o), t, "{more}");
+    }
+    let (_env, o) = asking(now, t - 5_000, &calls, &status_at(t));
+    assert_eq!(permission_since(&o), t);
+}
+
+#[test]
+fn without_a_pending_call_the_hour_of_the_status_counts() {
+    let now = now_ms();
+    let asked = now - 10 * MIN;
+    // `updatedAt` can move on its own
+    let more = status_at(asked) + &updated_at(now - MIN);
+    let (_env, o) = asking(now, asked - 5_000, &[], &more);
+    assert_eq!(permission_since(&o), asked);
+    // the field as text, as the other numbers of the registry can be
+    let (_env, o) = asking(now, asked - 5_000, &[], &status_at(format!("\"{asked}\"")));
+    assert_eq!(permission_since(&o), asked);
+}
+
+#[test]
+fn an_hour_older_than_the_session_or_its_process_is_not_taken() {
+    let now = now_ms();
+    let start = now - 10 * MIN;
+    let updated = now - MIN;
+    let started = |at: i64| format!(",\"startedAt\":{at}");
+    // older than the session
+    for old in [5, start - MIN] {
+        let (_env, o) = asking(now, start, &[], &(status_at(old) + &updated_at(updated)));
+        assert_eq!(permission_since(&o), updated, "{old}");
+        let (_env, o) = asking(now, start, &[], &status_at(old));
+        assert_eq!(permission_since(&o), start, "{old}, without updatedAt");
+    }
+    // a session resumed in a process that began later
+    let more = status_at(start + MIN) + &updated_at(updated) + &started(start + 5 * MIN);
+    let (_env, o) = asking(now, start, &[], &more);
+    assert_eq!(permission_since(&o), updated);
+}
+
+#[test]
+fn a_broken_or_future_hour_keeps_the_entry_and_what_was_shown_before() {
+    let now = now_ms();
+    let t = now - 40 * MIN;
+    let updated = now - MIN;
+    let future = (now + 60 * MIN).to_string();
+    let values = [
+        "\"abc\"",
+        "\"\"",
+        "null",
+        "true",
+        "{}",
+        "{\"at\":1}",
+        "[1]",
+        "0",
+        "-7",
+        "1.5",
+        "99999999999999999999999",
+        "9223372036854775807",
+        "1e400",
+        future.as_str(),
+    ];
+    for value in values {
+        let more = status_at(value) + &updated_at(updated);
+        let (_env, o) = asking(now, t - 5_000, &[agent_call(t, "ag1")], &more);
+        assert_eq!(permission_since(&o), t, "{value} with a call");
+        let (_env, o) = asking(now, t - 5_000, &[], &more);
+        assert_eq!(permission_since(&o), updated, "{value} without a call");
+    }
+    // the same field twice
+    let more = status_at(1) + &status_at(2) + &updated_at(updated);
+    let (_env, o) = asking(now, t - 5_000, &[], &more);
+    assert_eq!(permission_since(&o), updated);
+}
+
+#[test]
+fn an_updated_at_of_the_future_never_gives_a_since_after_now() {
+    let now = now_ms();
+    let start = now - 10 * MIN;
+    let future = now + 60 * MIN;
+    for more in [updated_at(future), status_at(future) + &updated_at(future), updated_at(i64::MAX)] {
+        let (_env, mut o) = asking(now, start, &[], &more);
+        for at in [now, now + 1, now + 2_000] {
+            o.tick(at);
+            assert_eq!(permission_since(&o), start, "{more} at +{}", at - now);
+        }
+    }
+}
+
+/// The worker takes `now` before it reads the registry.
+#[test]
+fn an_hour_a_little_after_now_is_good_and_stays_put() {
+    let now = now_ms();
+    let t = now - 40 * MIN;
+    let more = status_at(now + 30) + &updated_at(now + 30);
+    let (env, mut o) = asking(now - MIN, t - 5_000, &[agent_call(t, "ag1")], "");
+    let registry = env.entry(8, "s1", "waiting", &more);
+    o.on_paths_changed(&[registry], now);
+    assert_eq!(permission_since(&o), now);
+    for at in [now + 1, now + 29, now + 31, now + 5_000] {
+        o.tick(at);
+        assert_eq!(permission_since(&o), now, "at +{}", at - now);
+    }
+
+    // without a call, where the grace of `updatedAt` still applies
+    let (_env, mut o) = asking(now, t, &[], &more);
+    assert_eq!(permission_since(&o), now);
+    for at in [now + 2_000, now + 5_000] {
+        o.tick(at);
+        assert_eq!(permission_since(&o), now, "at +{}", at - now);
+    }
+    let (_env, o) = asking(now, t, &[], &updated_at(now + 30));
+    assert_eq!(permission_since(&o), now, "only updatedAt");
+}
+
+#[test]
+fn a_call_read_a_little_after_now_does_not_give_a_since_after_now() {
+    let now = now_ms();
+    let (_env, o) = asking(now, now - MIN, &[tool_use(now + 10, "r1", "Read", "{}")], &status_at(now + 40));
+    assert_eq!(permission_since(&o), now);
+}
+
+#[test]
+fn the_waits_of_other_sessions_keep_their_order() {
+    let now = now_ms();
+    let t = now - 40 * MIN;
+    for bad in ["\"abc\"".to_string(), "-1".to_string(), "{}".to_string(), (now + 60 * MIN).to_string()] {
+        let env = Env::new();
+        // s1 has a bad hour, s2 a good one after the call of s1, and s3 none: it does not borrow the one of s2
+        env.entry(8, "s1", "waiting", &status_at(&bad));
+        env.entry(9, "s2", "waiting", &status_at(now - 5 * MIN));
+        env.entry(10, "s3", "waiting", "");
+        for (id, at) in [("s1", t), ("s2", t - MIN), ("s3", t + MIN)] {
+            let file = env.root.join(format!("projects/C--q/{id}.jsonl"));
+            append(&file, &[user_prompt(at - 5_000, "go"), agent_call(at, "ag1")]);
+        }
+        let mut o = env.office();
+        o.initial_scan(now);
+        let mut waits: Vec<(i64, String)> = o.current_waits().into_iter().map(|w| (w.since, w.session_id)).collect();
+        waits.sort();
+        let expected = [(t, "s1"), (t + MIN, "s3"), (now - 5 * MIN, "s2")].map(|(at, id)| (at, id.to_string()));
+        assert_eq!(waits, expected, "{bad}");
+    }
+}
+
+/// Everything a wait does but its `since`, along one session, with the field and without it.
+fn trace(now: i64, with_field: bool) -> Vec<String> {
+    let env = Env::new();
+    let says = |status: &str, at: i64| {
+        // well before `updatedAt`, so that a grace counted from it would end at another time
+        let more = updated_at(at) + &if with_field { status_at(at - 1_400) } else { String::new() };
+        env.entry(8, "s1", status, &more)
+    };
+    let mut seen = Vec::new();
+    let mut notifier = Notifier::new(NotifyConfig { question: true, finished: true, ..NotifyConfig::default() });
+    let mut look = |o: &Office, at: i64| {
+        let waits = o.current_waits();
+        notifier.observe(&waits, at);
+        let told = match notifier.flush(&waits, at, false) {
+            Flush::Toast(toast) => format!("{toast:?}"),
+            Flush::NotDue => "not due".to_string(),
+            Flush::Empty => "empty".to_string(),
+            Flush::Suppressed(n) => format!("suppressed {n}"),
+        };
+        let waits: Vec<_> = waits.iter().map(|w| (w.reason, w.calls.clone(), w.of_agents.clone())).collect();
+        let deadline = o.next_deadline_ms().map(|d| d - now);
+        seen.push(format!("+{} {waits:?} {deadline:?} {:?} {told}", at - now, notifier.deadline().map(|d| d - now)));
+    };
+    append(&env.main, &[user_prompt(now - MIN, "go")]);
+    says("waiting", now - 100);
+    let mut o = env.office();
+    o.initial_scan(now);
+    look(&o, now);
+    for at in [1_399, 1_400, 6_000, 20_000] {
+        o.tick(now + at);
+        look(&o, now + at);
+    }
+    // a call, approved, and another permission
+    append(&env.main, &[agent_call(now + 21_000, "ag1")]);
+    o.on_paths_changed(&[env.main.clone()], now + 21_000);
+    look(&o, now + 21_000);
+    let entry = says("busy", now + 22_000);
+    o.on_paths_changed(&[entry], now + 22_000);
+    look(&o, now + 22_000);
+    let entry = says("waiting", now + 40_000);
+    o.on_paths_changed(&[entry], now + 40_000);
+    look(&o, now + 40_000);
+    for at in [44_000, 60_000] {
+        o.tick(now + at);
+        look(&o, now + at);
+    }
+    // a question, and the end of the turn
+    append(&env.main, &[tool_result(now + 61_000, "ag1"), ask(now + 62_000, "q1")]);
+    o.on_paths_changed(&[env.main.clone()], now + 62_000);
+    look(&o, now + 62_000);
+    o.tick(now + 80_000);
+    look(&o, now + 80_000);
+    let entry = says("idle", now + 81_000);
+    append(&env.main, &[tool_result(now + 81_000, "q1"), end_turn(now + 82_000), stop_hook(now + 82_100)]);
+    o.on_paths_changed(&[entry, env.main.clone()], now + 83_000);
+    look(&o, now + 83_000);
+    o.tick(now + 90_000);
+    look(&o, now + 90_000);
+    seen
+}
+
+#[test]
+fn the_field_changes_no_wait_no_deadline_and_no_notice() {
+    let now = now_ms();
+    let (with, without) = (trace(now, true), trace(now, false));
+    assert_eq!(with, without);
+    for part in ["Permission", "Question", "Finished", "Te espera"] {
+        assert!(with.iter().any(|step| step.contains(part)), "the sequence reaches {part}: {with:#?}");
+    }
 }
