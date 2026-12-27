@@ -211,6 +211,12 @@ export async function showWriteError(e: OptinError, op: "enable" | "undo" = "ena
         fix = "Quitá a mano los grupos de hooks que usan --ao-control-hook y volvé a intentar.";
         break;
       }
+      // `KEEPS_CHANGING` in optin.rs.
+      if (e.what === "keeps changing") {
+        cause.append(el("b", undefined, "Otro programa está cambiando settings.json"), " y no quise pisar lo que escribe.");
+        fix = "Esperá a que termine y volvé a intentar.";
+        break;
+      }
       cause.append(el("b", undefined, "No pude escribir en settings.json"), ` (${e.what}).`);
       fix = "Revisá que el archivo y su carpeta se puedan escribir y volvé a intentar.";
   }
@@ -221,6 +227,8 @@ export async function showWriteError(e: OptinError, op: "enable" | "undo" = "ena
       undefined,
       half
         ? "El archivo todavía tiene los hooks de Agent Office."
+        : e.kind === "io" && e.what === "keeps changing"
+        ? "Tu archivo quedó como lo dejó el otro programa."
         : op === "enable"
         ? "Tu archivo quedó exactamente igual que antes y no se creó ningún backup."
         : "Tu archivo quedó exactamente igual que antes.",
