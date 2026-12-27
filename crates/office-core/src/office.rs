@@ -1494,31 +1494,32 @@ impl Session {
         }
     }
 
-    /// What tells this wait from the next one with the same reason. `None` while it is not known: the registry can say
+    /// What tells this wait from the next one with the same reason. Empty while it is not known: the registry can say
     /// «waiting» before the call is read.
-    fn wait_call(&self, reason: WaitReason) -> Option<String> {
+    fn wait_calls(&self, reason: WaitReason) -> Vec<String> {
         match reason {
             WaitReason::Question => {
-                let asks = self.main.pending.iter().filter(|p| p.name == ASK_TOOL);
-                asks.min_by_key(|p| p.ts).map(|p| p.id.clone())
+                self.main.pending.iter().filter(|p| p.name == ASK_TOOL).map(|p| p.id.clone()).collect()
             }
-            WaitReason::Finished => self.main.turn_ended_at.map(|at| format!("turn:{at}")),
-            WaitReason::Permission => self.permission_call(),
+            WaitReason::Finished => self.main.turn_ended_at.map(|at| format!("turn:{at}")).into_iter().collect(),
+            WaitReason::Permission => self.permission_calls(),
         }
     }
 
-    /// The oldest pending call, like the detail of the card. While Main only waits for an agent, the one of that agent.
-    fn permission_call(&self) -> Option<String> {
-        let mut pending = &self.main.pending;
-        for _ in 0..=self.subs.len() {
-            let first = pending.iter().min_by_key(|p| p.ts)?;
-            let of_launch = |s: &&Sub| s.tool_use_id.as_deref() == Some(first.id.as_str());
-            match self.subs.values().find(of_launch).filter(|_| pending.len() == 1) {
-                Some(sub) => pending = &sub.tracker.pending,
-                None => return Some(first.id.clone()),
+    /// Every pending call that can be asking for the permission: the ones of Main and, in the place of a launch, the ones
+    /// of the agent it waits for.
+    fn permission_calls(&self) -> Vec<String> {
+        let mut calls = Vec::new();
+        let mut entered: HashSet<&str> = HashSet::new();
+        let mut left: Vec<_> = self.main.pending.iter().collect();
+        while let Some(p) = left.pop() {
+            match self.subs.iter().find(|(_, sub)| sub.tool_use_id.as_deref() == Some(p.id.as_str())) {
+                Some((id, sub)) if entered.insert(id) => left.extend(&sub.tracker.pending),
+                Some(_) => {}
+                None => calls.push(p.id.clone()),
             }
         }
-        None
+        calls
     }
 
     /// When a pending background-settle turns into «Finished» (None when not applicable).
@@ -2654,7 +2655,7 @@ impl Office {
                     title: s.notify_title(),
                     reason: w.reason,
                     since: w.since,
-                    call: s.wait_call(w.reason),
+                    calls: s.wait_calls(w.reason),
                 })
             })
             .collect()

@@ -105,12 +105,12 @@ impl Env {
 }
 
 fn w(id: &str, reason: WaitReason, since: i64) -> WaitEntry {
-    WaitEntry { session_id: id.into(), title: format!("T-{id}"), reason, since, call: None }
+    WaitEntry { session_id: id.into(), title: format!("T-{id}"), reason, since, calls: Vec::new() }
 }
 
 /// The same with what it waits on.
 fn on(call: &str, wait: WaitEntry) -> Vec<WaitEntry> {
-    vec![WaitEntry { call: Some(call.into()), ..wait }]
+    vec![WaitEntry { calls: vec![call.into()], ..wait }]
 }
 
 fn perm(id: &str, since: i64) -> WaitEntry {
@@ -389,22 +389,87 @@ fn the_call_of_a_second_permission_reaches_the_notice() {
     append(&env.main, &[user_prompt(t, "go"), tool_use(t + 1_000, "r1", "Bash", "{\"command\":\"a\"}")]);
     let mut o = env.office();
     o.initial_scan(t + 2_000);
-    let call = |o: &Office| o.current_waits()[0].call.clone();
-    assert_eq!(call(&o).as_deref(), Some("r1"));
+    let call = |o: &Office| o.current_waits()[0].calls.join(" ");
+    assert_eq!(call(&o), "r1");
     append(&env.main, &[result(t + 3_000, "r1"), tool_use(t + 4_000, "r2", "Bash", "{\"command\":\"b\"}")]);
     o.on_paths_changed(std::slice::from_ref(&env.main), t + 4_000);
-    assert_eq!(call(&o).as_deref(), Some("r2"));
+    assert_eq!(call(&o), "r2");
     append(&env.main, &[result(t + 5_000, "r2"), tool_use(t + 6_000, "ag", "Agent", "{\"description\":\"x\",\"prompt\":\"x\"}")]);
     o.on_paths_changed(std::slice::from_ref(&env.main), t + 6_000);
-    assert_eq!(call(&o).as_deref(), Some("ag"));
+    assert_eq!(call(&o), "ag");
     let sub = env.root.join("projects/C--q/s1/subagents/agent-a1.jsonl");
     append(&sub, &[user_prompt(t + 7_000, "go")]);
     std::fs::write(sub.with_file_name("agent-a1.meta.json"), "{\"toolUseId\":\"ag\",\"spawnDepth\":1}").unwrap();
     o.on_paths_changed(std::slice::from_ref(&sub), t + 7_000);
-    assert_eq!(call(&o), None, "the agent has not asked for anything yet");
+    assert_eq!(call(&o), "", "the agent has not asked for anything yet");
     append(&sub, &[tool_use(t + 8_000, "s1", "Bash", "{\"command\":\"a\"}")]);
     o.on_paths_changed(std::slice::from_ref(&sub), t + 8_000);
-    assert_eq!(call(&o).as_deref(), Some("s1"));
+    assert_eq!(call(&o), "s1");
+}
+
+fn tool_result(at: i64, id: &str) -> String {
+    let block = serde_json::json!([{"type": "tool_result", "tool_use_id": id, "content": "x"}]);
+    serde_json::json!({"type": "user", "timestamp": iso(at), "message": {"role": "user", "content": block}}).to_string()
+}
+
+/// Told, and then `lines` are written, 5 s after the waiting stopped for a moment.
+fn told_again(o: &mut Office, file: &std::path::Path, lines: &[String], t: i64) -> bool {
+    let mut n = Notifier::new(ALL);
+    n.observe(&o.current_waits(), t);
+    toast(n.flush(&o.current_waits(), t + BATCH_MS, false));
+    append(file, lines);
+    o.on_paths_changed(&[file.to_path_buf()], t + 5_000);
+    // seen with no gap, and after one
+    n.observe(&o.current_waits(), t + 5_000);
+    let without_gap = n.deadline().is_some();
+    n.observe(&[], t + 6_000);
+    n.observe(&o.current_waits(), t + 7_000);
+    assert_eq!(n.deadline().is_some(), without_gap);
+    without_gap
+}
+
+/// Main waits for two agents and the second one asks. The first one ends: it is the same permission.
+#[test]
+fn an_agent_that_ends_does_not_tell_the_permission_of_the_other_again() {
+    let t = now_ms() - 60_000;
+    for (ends, again) in [("ag1", false), ("ag2", false), ("both", true)] {
+        let env = Env::new();
+        env.registry(8, "waiting");
+        let launch = |at: i64, id: &str| tool_use(at, id, "Agent", "{\"description\":\"x\",\"prompt\":\"x\"}");
+        append(&env.main, &[user_prompt(t, "go"), launch(t + 1_000, "ag1"), launch(t + 1_001, "ag2")]);
+        for (agent, id) in [("a1", "ag1"), ("a2", "ag2")] {
+            let sub = env.root.join(format!("projects/C--q/s1/subagents/agent-{agent}.jsonl"));
+            append(&sub, &[user_prompt(t + 1_500, "go"), tool_use(t + 2_000, &format!("bash-{id}"), "Bash", "{\"command\":\"a\"}")]);
+            std::fs::write(sub.with_file_name(format!("agent-{agent}.meta.json")), format!("{{\"toolUseId\":\"{id}\",\"spawnDepth\":1}}")).unwrap();
+        }
+        let mut o = env.office();
+        o.initial_scan(t + 3_000);
+        let lines = match ends {
+            "both" => vec![tool_result(t + 7_000, "ag1"), tool_result(t + 7_000, "ag2"), tool_use(t + 7_500, "next", "Bash", "{\"command\":\"a\"}")],
+            id => vec![tool_result(t + 7_000, id)],
+        };
+        assert_eq!(told_again(&mut o, &env.main, &lines, t + 3_000), again, "{ends}");
+    }
+}
+
+/// Two calls of Main at once: nothing says which one asked, so the permission is told again when none is left.
+#[test]
+fn a_call_that_ends_does_not_tell_the_permission_of_the_other_again() {
+    let t = now_ms() - 60_000;
+    let bash = |at: i64, id: &str| tool_use(at, id, "Bash", "{\"command\":\"a\"}");
+    for (lines, again) in [
+        (vec![tool_result(t + 7_000, "b1")], false),
+        (vec![tool_result(t + 7_000, "b2")], false),
+        (vec![tool_result(t + 7_000, "b1"), bash(t + 7_100, "b3")], false),
+        (vec![tool_result(t + 7_000, "b1"), tool_result(t + 7_000, "b2"), bash(t + 7_100, "b3")], true),
+    ] {
+        let env = Env::new();
+        env.registry(8, "waiting");
+        append(&env.main, &[user_prompt(t, "go"), bash(t + 1_000, "b1"), bash(t + 1_001, "b2")]);
+        let mut o = env.office();
+        o.initial_scan(t + 3_000);
+        assert_eq!(told_again(&mut o, &env.main, &lines, t + 3_000), again, "{lines:?}");
+    }
 }
 
 #[test]
