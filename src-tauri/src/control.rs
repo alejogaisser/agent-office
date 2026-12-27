@@ -42,6 +42,10 @@ const CHECK_EVERY_MS: u128 = 2000;
 const RO_KEEP_MS: i64 = 60_000;
 const RO_MAX: usize = 64;
 const SHUTDOWN_WAIT_MS: u64 = 400;
+/// The note of a control that waits because `settings.json` could not be read when the app opened.
+const UNREADABLE: &str = "unreadable";
+/// How often that file is looked at again.
+const SETTINGS_RETRY_MS: u128 = 2000;
 /// S14: permission holds per host; the ones over the cap are released at once.
 const MAX_PERM_HOLDS: usize = 8;
 /// S14: the session stopped waiting for this long (against registry flicker): release the hold.
@@ -161,6 +165,8 @@ struct St {
     note: Option<String>,
     rev: u64,
     last_check: Option<Instant>,
+    /// When `settings.json` was looked at for the last time, while it could not be read.
+    last_look: Option<Instant>,
 }
 
 struct Inner {
@@ -180,6 +186,8 @@ struct Inner {
     notify: Box<dyn Fn(&ControlStatus) + Send + Sync>,
     conns: AtomicUsize,
     bad_requests: AtomicUsize,
+    /// Held by whoever turns the control on or off. Taken before `st`.
+    turning: Mutex<()>,
     st: Mutex<St>,
 }
 
@@ -789,6 +797,36 @@ fn hold(
 // Host
 // ---------------------------------------------------------------------------------------
 
+/// What `settings.json` says of the control when the app opens.
+struct Found {
+    run: RunState,
+    activated_at: i64,
+    hook_exe: Option<String>,
+    note: Option<String>,
+}
+
+/// Never writes in `settings.json`. While it cannot be read nothing else is touched: the hooks may be there.
+fn look(paths: &OptinPaths, started_at: i64) -> Found {
+    let inst = optin::installed(paths);
+    let mut found = Found { run: RunState::Off, activated_at: 0, hook_exe: inst.hook_exe, note: None };
+    if inst.note.as_deref() == Some(UNREADABLE) {
+        found.note = inst.note;
+    } else if inst.active {
+        found.run = RunState::Active;
+        found.activated_at = inst.state.as_ref().map_or(started_at, |s| s.activated_at);
+        found.note = inst.note.filter(|note| note == "hooks-without-state");
+    } else {
+        if inst.state.is_some() {
+            // The hooks are gone (removed by hand): the control is off and we say so.
+            let _ = std::fs::remove_file(&paths.state);
+            found.note = Some("state-without-hooks".into());
+            log("control: state without hooks cleared");
+        }
+        let _ = std::fs::remove_file(&paths.port_file);
+    }
+    found
+}
+
 impl ControlHost {
     /// Reads the settings and, if the control is on, opens the channel. With it off nothing
     /// is created: no listener, no port file.
@@ -828,25 +866,8 @@ impl ControlHost {
         notify: Box<dyn Fn(&ControlStatus) + Send + Sync>,
     ) -> ControlHost {
         let started_at = now_ms();
-        let inst = optin::installed(&paths);
-        let mut note = None;
-        let mut run = RunState::Off;
-        let mut activated_at = 0;
-        if inst.active {
-            run = RunState::Active;
-            activated_at = inst.state.as_ref().map_or(started_at, |s| s.activated_at);
-            if inst.note.as_deref() == Some("hooks-without-state") {
-                note = Some("hooks-without-state".into());
-            }
-        } else {
-            if inst.state.is_some() {
-                // The hooks are gone (removed by hand): the control is off and we say so.
-                let _ = std::fs::remove_file(&paths.state);
-                note = Some("state-without-hooks".into());
-                log("control: state without hooks cleared");
-            }
-            let _ = std::fs::remove_file(&paths.port_file);
-        }
+        let found = look(&paths, started_at);
+        let on = found.run == RunState::Active;
         let inner = Arc::new(Inner {
             paths,
             timeout_s,
@@ -860,10 +881,11 @@ impl ControlHost {
             notify,
             conns: AtomicUsize::new(0),
             bad_requests: AtomicUsize::new(0),
+            turning: Mutex::new(()),
             st: Mutex::new(St {
-                run,
-                activated_at,
-                hook_exe: inst.hook_exe,
+                run: found.run,
+                activated_at: found.activated_at,
+                hook_exe: found.hook_exe,
                 port: None,
                 stop: None,
                 holds: Vec::new(),
@@ -873,22 +895,75 @@ impl ControlHost {
                 perm_ro: Vec::new(),
                 asking: Vec::new(),
                 perm_seq: 0,
-                note,
+                note: found.note,
                 rev: 0,
                 last_check: None,
+                last_look: None,
             }),
         });
-        if run == RunState::Active {
-            if let Err(e) = start_listener(&inner) {
-                log(&format!("control: channel not started ({:?})", e.kind()));
-                inner.lock().run = RunState::Down;
-            }
+        let host = ControlHost { inner };
+        if on {
+            host.listen();
         }
-        ControlHost { inner }
+        host
     }
 
     pub fn status(&self) -> ControlStatus {
         self.inner.status()
+    }
+
+    /// Called by the worker on every turn: while `settings.json` could not be read, looks at it again now and then.
+    pub fn retry_settings(&self) {
+        {
+            let mut g = self.inner.lock();
+            let early = g.last_look.is_some_and(|at| at.elapsed().as_millis() < SETTINGS_RETRY_MS);
+            if g.note.as_deref() != Some(UNREADABLE) || early {
+                return;
+            }
+            g.last_look = Some(Instant::now());
+        }
+        // the user is turning it on or off: that looks at the file too
+        if let Ok(_turning) = self.inner.turning.try_lock() {
+            self.resume();
+        }
+    }
+
+    /// Leaves the control as if `settings.json` had been read when the app opened. False if there was nothing to do, or
+    /// if it still cannot be read. Call it with `turning` held.
+    fn resume(&self) -> bool {
+        if self.inner.lock().note.as_deref() != Some(UNREADABLE) {
+            return false;
+        }
+        let found = look(&self.inner.paths, self.inner.started_at);
+        if found.note.as_deref() == Some(UNREADABLE) {
+            return false;
+        }
+        let on = found.run == RunState::Active;
+        {
+            let mut g = self.inner.lock();
+            g.run = found.run;
+            g.activated_at = found.activated_at;
+            g.hook_exe = found.hook_exe;
+            g.note = found.note;
+        }
+        if on {
+            self.listen();
+        }
+        log(&format!("control: settings read again, {}", if on { "on" } else { "off" }));
+        self.inner.changed();
+        true
+    }
+
+    /// Opens the channel, or says that it is down.
+    fn listen(&self) {
+        if let Err(e) = start_listener(&self.inner) {
+            log(&format!("control: channel not started ({:?})", e.kind()));
+            self.inner.lock().run = RunState::Down;
+        }
+    }
+
+    fn turning(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.inner.turning.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Called by the worker on every turn with the questions the core shows as pending.
@@ -943,10 +1018,17 @@ impl ControlHost {
     }
 
     pub fn preview(&self) -> Result<Preview, OptinError> {
+        let _turning = self.turning();
+        self.resume();
         optin::preview(&self.inner.paths, self.inner.timeout_s)
     }
 
     pub fn enable(&self) -> Result<ControlStatus, OptinError> {
+        let _turning = self.turning();
+        // it was on, and only its file could not be read
+        if self.resume() && self.inner.lock().run != RunState::Off {
+            return Ok(self.inner.status());
+        }
         let st: ControlState = optin::enable(&self.inner.paths, now_ms())?;
         let hook_exe = optin::installed(&self.inner.paths).hook_exe;
         {
@@ -956,10 +1038,7 @@ impl ControlHost {
             g.run = RunState::Active;
             g.note = None;
         }
-        if let Err(e) = start_listener(&self.inner) {
-            log(&format!("control: channel not started ({:?})", e.kind()));
-            self.inner.lock().run = RunState::Down;
-        }
+        self.listen();
         log("control: enabled");
         self.inner.changed();
         Ok(self.inner.status())
@@ -970,6 +1049,7 @@ impl ControlHost {
     }
 
     pub fn undo(&self) -> Result<UndoOutcome, OptinError> {
+        let _turning = self.turning();
         let out = optin::undo(&self.inner.paths)?;
         {
             let mut g = self.inner.lock();
@@ -1408,6 +1488,80 @@ mod tests {
         assert_eq!(h.status().state, RunState::Off);
         assert!(!paths.port_file.exists() && !paths.state.exists());
         assert!(h.inner.lock().port.is_none());
+    }
+
+    /// The control was on, and `settings.json` cannot be read when the app opens.
+    fn unreadable(broken: &[u8]) -> (Tmp, OptinPaths, Vec<u8>, ControlHost) {
+        let dir = Tmp::new();
+        let claude = dir.path().join("claude");
+        std::fs::create_dir_all(&claude).unwrap();
+        let paths = OptinPaths::resolve(&claude, None, Some(&dir.path().join("local")), Path::new("C:\\fake\\agent-office.exe"));
+        std::fs::write(&paths.settings, b"{}\n").unwrap();
+        optin::enable(&paths, 7).unwrap();
+        let good = std::fs::read(&paths.settings).unwrap();
+        std::fs::write(&paths.settings, broken).unwrap();
+        let host = ControlHost::with(paths.clone(), 120, false, 10_000, 5000, Box::new(|_| {}));
+        (dir, paths, good, host)
+    }
+
+    #[test]
+    fn control_unreadable_settings_wait_and_come_back() {
+        let half = br#"{"hooks": {"#;
+        let (_dir, paths, good, h) = unreadable(half);
+        let st = h.status();
+        assert_eq!((st.state, st.note.as_deref()), (RunState::Off, Some("unreadable")));
+        assert!(paths.state.exists(), "the state is kept");
+        assert!(!h.resume(), "still broken");
+        assert_eq!(h.status().note.as_deref(), Some("unreadable"));
+        assert_eq!(std::fs::read(&paths.settings).unwrap(), half, "nothing is written");
+        std::fs::write(&paths.settings, &good).unwrap();
+        assert!(h.resume());
+        let st = h.status();
+        assert_eq!((st.state, st.note, st.activated_at), (RunState::Active, None, 7));
+        assert_eq!(st.hook_exe.as_deref(), Some("C:\\fake\\agent-office.exe"));
+        assert!(h.channel_ok(), "it listens");
+        assert!(!h.resume(), "only once");
+        assert_eq!(std::fs::read(&paths.settings).unwrap(), good, "nothing is written");
+        h.shutdown();
+    }
+
+    #[test]
+    fn control_unreadable_settings_without_hooks_in_the_end() {
+        let (_dir, paths, _, h) = unreadable(b"");
+        assert_eq!(h.status().note.as_deref(), Some("unreadable"));
+        std::fs::write(&paths.settings, b"{}\n").unwrap();
+        assert!(h.resume());
+        assert_eq!((h.status().state, h.status().note.as_deref()), (RunState::Off, Some("state-without-hooks")));
+        assert!(!paths.state.exists() && !paths.port_file.exists());
+    }
+
+    /// «Activar» while it waits does not fail with «ya tiene hooks».
+    #[test]
+    fn control_enable_while_it_waits() {
+        let (_dir, paths, good, h) = unreadable(b"{");
+        assert!(matches!(h.enable(), Err(OptinError::Broken { .. })));
+        assert!(paths.state.exists());
+        std::fs::write(&paths.settings, &good).unwrap();
+        assert_eq!(h.enable().unwrap().state, RunState::Active);
+        assert_eq!(std::fs::read(&paths.settings).unwrap(), good);
+        h.shutdown();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn control_locked_settings_are_unreadable() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let (_dir, paths, good, first) = unreadable(b"{");
+        drop(first);
+        std::fs::write(&paths.settings, &good).unwrap();
+        let lock = std::fs::OpenOptions::new().read(true).write(true).share_mode(0).open(&paths.settings).unwrap();
+        let h = ControlHost::with(paths.clone(), 120, false, 10_000, 5000, Box::new(|_| {}));
+        assert_eq!((h.status().state, h.status().note.as_deref()), (RunState::Off, Some("unreadable")));
+        assert!(paths.state.exists());
+        drop(lock);
+        assert!(h.resume());
+        assert_eq!(h.status().state, RunState::Active);
+        h.shutdown();
     }
 
     #[test]
