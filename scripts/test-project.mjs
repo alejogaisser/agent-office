@@ -481,6 +481,12 @@ await check("waiting.rows", () => {
   eq([waitingOf(only, [], "w1").blink, waitingOf(only, [], null).blink, waitingOf(opened([main, still]))], [false, true, null]);
 });
 
+await check("waiting.future", () => {
+  // the core may date a wait a little ahead: it has just begun, and never a negative time
+  const [row] = waitingOf(opened([task("f1", { name: "guion", o: asking(NOW + 90 * MIN) })])).rows;
+  eq([row.meta, row.aria.split(", ").at(-1)], ["pide permiso \u00b7 Claude \u00b7 recién", "recién"]);
+});
+
 await check("waiting.twins", () => {
   // the same task, tool and minute: a number, and it stays with its session whoever waits longer
   const [one, two] = joined(task("v1", { from: 30, o: asking(NOW - MIN) }), task("v2", { from: 30, o: asking(NOW - 9 * MIN) }));
