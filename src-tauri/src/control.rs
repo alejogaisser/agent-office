@@ -805,16 +805,26 @@ struct Found {
     note: Option<String>,
 }
 
+/// Whether the control may be in a `settings.json` that cannot be read: its state says so, or the text has its mark.
+fn may_be_on(paths: &OptinPaths, of_another: bool) -> bool {
+    let marked = |text: Vec<u8>| text.windows(control::HOOK_FLAG.len()).any(|part| part == control::HOOK_FLAG.as_bytes());
+    (paths.state.exists() && !of_another) || std::fs::read(&paths.settings).is_ok_and(marked)
+}
+
 /// Never writes in `settings.json`. While it cannot be read nothing else is touched: the hooks may be there.
 fn look(paths: &OptinPaths, started_at: i64) -> Found {
     let inst = optin::installed(paths);
+    // the state can be of the control in another `settings.json`: this one says nothing of it
+    let of_another = inst.state.as_ref().is_some_and(|s| !s.settings_path.is_empty() && Path::new(&s.settings_path) != paths.settings);
     let mut found = Found { run: RunState::Off, activated_at: 0, hook_exe: inst.hook_exe, note: None };
-    if inst.note.as_deref() == Some(UNREADABLE) {
+    if inst.note.as_deref() == Some(UNREADABLE) && may_be_on(paths, of_another) {
         found.note = inst.note;
     } else if inst.active {
         found.run = RunState::Active;
         found.activated_at = inst.state.as_ref().map_or(started_at, |s| s.activated_at);
         found.note = inst.note.filter(|note| note == "hooks-without-state");
+    } else if of_another {
+        log("control: the state is of another settings file, kept");
     } else {
         if inst.state.is_some() {
             // The hooks are gone (removed by hand): the control is off and we say so.
@@ -914,13 +924,17 @@ impl ControlHost {
 
     /// Called by the worker on every turn: while `settings.json` could not be read, looks at it again now and then.
     pub fn retry_settings(&self) {
+        self.retry_settings_at(Instant::now());
+    }
+
+    fn retry_settings_at(&self, now: Instant) {
         {
             let mut g = self.inner.lock();
-            let early = g.last_look.is_some_and(|at| at.elapsed().as_millis() < SETTINGS_RETRY_MS);
+            let early = g.last_look.is_some_and(|at| now.saturating_duration_since(at).as_millis() < SETTINGS_RETRY_MS);
             if g.note.as_deref() != Some(UNREADABLE) || early {
                 return;
             }
-            g.last_look = Some(Instant::now());
+            g.last_look = Some(now);
         }
         // the user is turning it on or off: that looks at the file too
         if let Ok(_turning) = self.inner.turning.try_lock() {
@@ -1533,6 +1547,69 @@ mod tests {
         assert!(h.resume());
         assert_eq!((h.status().state, h.status().note.as_deref()), (RunState::Off, Some("state-without-hooks")));
         assert!(!paths.state.exists() && !paths.port_file.exists());
+    }
+
+    /// The worker calls it on every turn.
+    #[test]
+    fn control_retry_reads_a_good_file_again() {
+        let (_dir, paths, good, h) = unreadable(b"{");
+        std::fs::write(&paths.settings, &good).unwrap();
+        h.retry_settings();
+        assert_eq!((h.status().state, h.status().note), (RunState::Active, None));
+        h.shutdown();
+    }
+
+    #[test]
+    fn control_retry_waits_for_its_time() {
+        let (_dir, paths, good, h) = unreadable(b"{");
+        let first = Instant::now();
+        let at = |ms: u128| first + Duration::from_millis(ms as u64);
+        h.retry_settings_at(first);
+        std::fs::write(&paths.settings, &good).unwrap();
+        h.retry_settings_at(at(SETTINGS_RETRY_MS - 1));
+        assert_eq!(h.status().note.as_deref(), Some("unreadable"), "too early to read it again");
+        h.retry_settings_at(at(SETTINGS_RETRY_MS));
+        assert_eq!((h.status().state, h.status().note), (RunState::Active, None));
+        h.shutdown();
+    }
+
+    /// Who never turned the control on is not told of a pause.
+    #[test]
+    fn control_unreadable_settings_without_a_trace_of_ours_say_nothing() {
+        let (_dir, paths, good, first) = unreadable(b"{");
+        drop(first);
+        let open = || ControlHost::with(paths.clone(), 120, false, 10_000, 5000, Box::new(|_| {}));
+        std::fs::remove_file(&paths.state).unwrap();
+        let h = open();
+        assert_eq!((h.status().state, h.status().note), (RunState::Off, None));
+        std::fs::write(&paths.settings, &good).unwrap();
+        h.retry_settings();
+        assert_eq!(h.status().state, RunState::Off, "it does not look again");
+        // half of the file, with the mark of our hooks
+        std::fs::write(&paths.settings, &good[..good.len() - 4]).unwrap();
+        assert_eq!(open().status().note.as_deref(), Some("unreadable"));
+    }
+
+    /// The state names the `settings.json` of another folder: nothing of that control is deleted.
+    #[test]
+    fn control_state_of_another_file_is_kept() {
+        for here in [&b"{}\n"[..], b"{"] {
+            let (dir, paths, good, first) = unreadable(b"{");
+            drop(first);
+            std::fs::write(&paths.settings, &good).unwrap();
+            std::fs::write(&paths.port_file, b"{}").unwrap();
+            let state = std::fs::read(&paths.state).unwrap();
+            let other = dir.path().join("other");
+            std::fs::create_dir_all(&other).unwrap();
+            let looked = OptinPaths::resolve(&other, None, Some(&dir.path().join("local")), Path::new("C:\\fake\\agent-office.exe"));
+            assert_eq!(looked.state, paths.state);
+            std::fs::write(&looked.settings, here).unwrap();
+            let h = ControlHost::with(looked, 120, false, 10_000, 5000, Box::new(|_| {}));
+            assert_eq!((h.status().state, h.status().note), (RunState::Off, None));
+            assert_eq!(std::fs::read(&paths.state).unwrap(), state);
+            assert!(paths.port_file.exists());
+            assert_eq!(optin::undo(&paths).unwrap().variant, UndoVariant::Exact, "it can still be undone");
+        }
     }
 
     /// «Activar» while it waits does not fail with «ya tiene hooks».
