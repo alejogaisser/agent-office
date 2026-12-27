@@ -38,6 +38,7 @@ writeFileSync(entry, [
   `export * from ${JSON.stringify(join(root, "ui/src/scene/voxel-motion.ts"))};`,
   `export { parseMotion, parseMotionQuery, MOTION_DEFAULTS } from ${JSON.stringify(join(root, "ui/src/motion-prefs.ts"))};`,
   `export * from ${JSON.stringify(join(root, "ui/src/scene/voxel-agents.ts"))};`,
+  `export * from ${JSON.stringify(join(root, "ui/src/scene/draw-guard.ts"))};`,
   `export { meshRecipeData } from ${JSON.stringify(join(root, "ui/src/scene/voxel-mesh.ts"))};`,
   `export { recipeFromBlocks } from ${JSON.stringify(join(root, "ui/src/scene/voxel-recipes.ts"))};`,
   `export { voxelKinds } from ${JSON.stringify(join(root, "ui/src/scene/voxel-materials.ts"))};`,
@@ -312,6 +313,37 @@ check("sink.revive", () => {
   const early = motion.markEvent(half, true, false, 450, true);
   ok(Math.abs(early.from - motion.markLift(half, 450)) < 1e-12 && early.from > -motion.SINK && early.from < 0, `desde ${early.from}`);
   return `−${motion.SINK} → 0 en ${end} ms`;
+});
+
+check("draw.guard", () => {
+  // a frame that always fails for ten minutes, asked for at every refresh, as with the camera moving
+  const told = [];
+  const guard = motion.createDrawGuard((e) => told.push(e.message));
+  let tries = 0, first = 0;
+  for (let now = 0; now < 600_000; now += 16) {
+    if (guard.wait(now) > 0) continue;
+    tries++;
+    if (now < 1000) first++;
+    guard.failed(new Error("siempre el mismo"), now);
+  }
+  ok(first >= 2, `solo ${first} intentos en el primer segundo`);
+  ok(tries <= 600_000 / motion.RETRY_MAX_MS + 6, `${tries} intentos en 10 minutos`);
+  ok(told.length <= 10, `${told.length} avisos en 10 minutos`);
+  // it comes back: nothing waits, and the next failure starts again from the shortest wait
+  guard.drawn();
+  ok(guard.wait(600_000) === 0, "sigue esperando");
+  guard.failed(new Error("otro"), 600_000);
+  ok(guard.wait(600_000) === motion.RETRY_MS, `espera ${guard.wait(600_000)}`);
+  // one frame yes and one no, and every error with other words
+  told.length = 0;
+  const mixed = motion.createDrawGuard((e) => told.push(e.message));
+  for (let now = 0; now < 59_000; now += 16) {
+    if (mixed.wait(now) > 0) continue;
+    if (now % 32) mixed.drawn();
+    else mixed.failed(new Error(`error ${now}`), now);
+  }
+  ok(told.length === motion.TELL_MOST, `${told.length} avisos distintos en un minuto`);
+  return `${tries} intentos en 10 minutos`;
 });
 
 process.exit(failed ? 1 : 0);

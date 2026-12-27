@@ -11,6 +11,7 @@ import {
 import "./labels.css";
 import type { IslandModel, PersonModel, WorldModel } from "../view-models";
 import type { CreateWorld, RelayEvent, TravelDir, WorldApi } from "../world-api";
+import { createDrawGuard } from "./draw-guard";
 import { createVoxelBeam, type VoxelBeamStrip } from "./voxel-beam";
 import { initVoxelDebug } from "./voxel-debug";
 import { HUB_COARSEST, islandMeshes, STAGE_BYTES, TINTS, type StageStats } from "./voxel-islands";
@@ -337,6 +338,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   let cadence = 0, nextFrameAt = 0;
   let presentedPhase = 0;
   let scheduledSlot: number | "idle" | undefined;
+  const guard = createDrawGuard((error) => console.error("Falló un cuadro del mundo; lo vuelvo a intentar", error));
   let labelsVisible = !(import.meta.env.DEV && captureParams?.get("labels") === "0");
   let worldDirty = true, treeDirty = true, labelsDirty = true;
   let packets = 0, pulses = 0, expansions = 0, calls = 0, voxels = 0, frames = 0, buildMs = 0;
@@ -1286,6 +1288,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
 
   function schedule(delay = 0, slot?: number | "idle"): void {
     if (minimized || document.hidden) return;
+    const held = guard.wait(performance.now());
+    if (held > delay) [delay, slot] = [held, undefined];
     if (raf) {
       // An immediate request can use an already queued refresh even before the idle phase changes.
       if (!delay && slot === undefined && scheduledSlot === "idle") scheduledSlot = undefined;
@@ -1304,7 +1308,20 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     }
   }
 
+  /** An error in a frame would leave the world still for good: nobody else asks for the next one. */
   function draw(now: number): void {
+    try {
+      drawFrame(now);
+      guard.drawn();
+    } catch (error) {
+      guard.failed(error, performance.now());
+      cancelFrame();
+      worldDirty = treeDirty = labelsDirty = true; // what the frame took as done may not be on screen
+      schedule();
+    }
+  }
+
+  function drawFrame(now: number): void {
     const slot = scheduledSlot;
     scheduledSlot = undefined;
     raf = 0;

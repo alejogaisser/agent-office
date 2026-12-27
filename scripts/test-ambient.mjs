@@ -401,6 +401,47 @@ const cases = {
       return `frames +${d} en 30 s`;
     } finally { await context.close(); }
   },
+  // A frame that throws: it is told once, tried again with longer waits, never with the window hidden, and the world goes on.
+  async "ambient.draw-error"(browser) {
+    const { context, page } = await open(browser);
+    try {
+      const told = [];
+      page.on("console", (msg) => { if (msg.type() === "error") told.push(msg.text()); });
+      const thrown = [];
+      page.on("pageerror", (e) => thrown.push(String(e.message ?? e)));
+      await page.evaluate(() => {
+        const proto = WebGL2RenderingContext.prototype, clear = proto.clear;
+        window.__broken = true;
+        window.__tries = 0;
+        proto.clear = function (...args) {
+          if (window.__broken) { window.__tries++; throw new Error("cuadro roto a propósito"); }
+          return clear.apply(this, args);
+        };
+      });
+      const tries = () => page.evaluate(() => window.__tries);
+      const at = (await stats(page)).frames;
+      await page.clock.runFor(60000);
+      const failed = await tries();
+      expect(failed >= 3 && failed <= 14, `${failed} intentos en 60 s`);
+      expect((await stats(page)).frames === at, "contó un cuadro que no se dibujó");
+      expect(told.length === 1 && !thrown.length, `consola: ${JSON.stringify(told)}; sin atajar: ${thrown.join("; ")}`);
+      // asked for at every refresh, as with the camera moving
+      for (let i = 0; i < 300; i++) {
+        await page.evaluate(() => window.__aoScene.redraw());
+        await page.clock.runFor(16);
+      }
+      expect((await tries()) - failed <= 2, `${(await tries()) - failed} intentos en 4,8 s de pedidos seguidos`);
+      await page.evaluate(() => window.__aoScene.setMinimized(true));
+      const before = await tries();
+      await page.clock.runFor(30000);
+      expect((await tries()) === before, "siguió intentando con la ventana minimizada");
+      await page.evaluate(() => { window.__broken = false; window.__aoScene.setMinimized(false); });
+      await page.clock.runFor(9000);
+      const rate = await delta(page, 10000);
+      expect(rate >= 119 && rate <= 121, `al arreglarse: ${rate} cuadros en 10 s (esperado 120 ± 1)`);
+      return `${failed} intentos en 60 s, 1 aviso, y después ${rate / 10} cuadros/s`;
+    } finally { await context.close(); }
+  },
   async "ambient.adaptive"(browser) {
     const { context, page } = await open(browser);
     try {
