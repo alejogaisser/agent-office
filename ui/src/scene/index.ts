@@ -1921,14 +1921,19 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     const metrics = canvas.getBoundingClientRect();
     const w = Math.max(1, Math.round(metrics.width || window.innerWidth));
     const h = Math.max(1, Math.round(metrics.height || window.innerHeight));
-    if (w === width && h === height) return;
+    const ratio = Math.min(window.devicePixelRatio || 1, 1.25), sized = w !== width || h !== height;
+    if (!sized && ratio === renderer.getPixelRatio()) return;
     width = w;
     height = h;
     signs.forgetSizes();
     tags.forgetSizes();
     signsSettle = true;
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.25));
+    renderer.setPixelRatio(ratio);
     renderer.setSize(width, height, false);
+    if (!sized) { // only sharper or less sharp: the camera stays
+      schedule();
+      return;
+    }
     camera.aspect = width / height;
     if (import.meta.env.DEV && pose === "overview" && captureParams?.get("qa-shift") === "1") {
       camera.setViewOffset(width, height, 1, 0, width, height);
@@ -2096,6 +2101,12 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   });
   const resizeObserver = new ResizeObserver(resize);
   resizeObserver.observe(canvas);
+  /** Another scale of Windows, or a monitor with another one: with the same size in CSS pixels, nothing else tells it. */
+  const watchScale = (): void => window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`).addEventListener("change", () => {
+    resize();
+    watchScale();
+  }, { once: true });
+  watchScale();
   // N1: labels are born hidden (display:none), which does not request the web font, so ask for Monocraft
   // explicitly; widths measured with the fallback font are reset once it has loaded
   void Promise.all([document.fonts.ready, document.fonts.load('1em "Monocraft"').catch(() => [])]).then(() => {

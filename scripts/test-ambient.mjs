@@ -442,6 +442,34 @@ const cases = {
       return `${failed} intentos en 60 s, 1 aviso, y después ${rate / 10} cuadros/s`;
     } finally { await context.close(); }
   },
+  // I5: another scale of Windows with the same size in CSS pixels: the canvas gets its pixels, and the camera does not move.
+  async "ambient.scale"(browser) {
+    const { context, page, errors } = await open(browser, { query: "&qa-ambient=0" });
+    try {
+      const cdp = await context.newCDPSession(page);
+      const seen = () => page.evaluate(() => { const c = document.getElementById("scene"); return { size: `${c.width}x${c.height}`, css: `${c.clientWidth}x${c.clientHeight}`, ratio: devicePixelRatio }; });
+      let resized = 0;
+      await page.exposeFunction("__resized", () => { resized++; });
+      await page.evaluate(() => window.addEventListener("resize", () => window.__resized()));
+      const camera = JSON.stringify((await stats(page)).camera.position);
+      const notes = [];
+      // there and back, twice: what listens has to go on listening. Over 125 % it stays in 1.25
+      for (const [ratio, size] of [[1.25, "800x500"], [1, "640x400"], [1.5, "800x500"], [1, "640x400"]]) {
+        const frames = (await stats(page)).frames;
+        await cdp.send("Emulation.setDeviceMetricsOverride", { width: 640, height: 400, deviceScaleFactor: ratio, mobile: false });
+        await sleep(300);
+        await page.clock.runFor(500);
+        const s = await seen();
+        expect(s.ratio === ratio && s.css === "640x400", `la escala no cambió: ${JSON.stringify(s)}`);
+        expect(s.size === size, `al ${ratio * 100} %: ${s.size} (esperado ${size})`);
+        expect((await stats(page)).frames > frames, `al ${ratio * 100} % no volvió a dibujar`);
+        notes.push(`${ratio * 100} % ${s.size}`);
+      }
+      expect(JSON.stringify((await stats(page)).camera.position) === camera, "la cámara se movió");
+      expect(!errors.length, errors.join("; "));
+      return `${notes.join(", ")}; «resize» de la ventana: ${resized}`;
+    } finally { await context.close(); }
+  },
   async "ambient.adaptive"(browser) {
     const { context, page } = await open(browser);
     try {
