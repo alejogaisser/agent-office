@@ -7,6 +7,7 @@ export interface RecipeMesh {
   normals: Int8Array<ArrayBuffer>;
   uvs: Uint8Array<ArrayBuffer>;
   surfaces: Float32Array<ArrayBuffer>;
+  /** Per vertex: contact light 0–3 in the two low bits, and the share of the sun it misses, in quarters, above them. */
   occlusion: Uint8Array<ArrayBuffer>;
   indices: Uint32Array<ArrayBuffer>;
 }
@@ -32,6 +33,26 @@ const uvs = cube.getAttribute("uv");
 const isMist = (kind: VoxelKind) => kind === "mistWater" || kind === "mistBlend" || kind === "mistTail";
 const isLiquid = (kind: VoxelKind) => kind === "water" || kind === "foam" || isMist(kind);
 
+/**
+ * ADR 0057: towards the sun, in cells. The scene never moves it (index.ts places the light here), so the shadow it casts
+ * inside each island is worked out once, with the mesh.
+ */
+export const SUN = { x: -55, y: Math.hypot(55, 73), z: 73 } as const;
+
+/** The cells a ray to the sun goes through from the middle of a cell, in order: the same steps from every cell. */
+const sunPath = (() => {
+  const { x, y, z } = SUN;
+  const axes = [Math.abs(1 / x), Math.abs(1 / y), Math.abs(1 / z)], next = axes.map((step) => step / 2);
+  const at = [0, 0, 0], signs = [Math.sign(x), Math.sign(y), Math.sign(z)], path: number[] = [];
+  while (at[1] < 192) {
+    const axis = next[1] <= next[0] && next[1] <= next[2] ? 1 : next[0] <= next[2] ? 0 : 2;
+    at[axis] += signs[axis];
+    next[axis] += axes[axis];
+    path.push(at[0], at[1], at[2]);
+  }
+  return Int16Array.from(path);
+})();
+
 function meshBuffer() {
   return { positions: [] as number[], normals: [] as number[], uvs: [] as number[],
     surfaces: [] as number[], occlusion: [] as number[], indices: [] as number[] };
@@ -48,17 +69,42 @@ function packMesh(mesh: ReturnType<typeof meshBuffer>): RecipeMesh {
 
 export function meshBlocks(blocks: Block[], kinds: VoxelKind[], halfX: number, halfZ: number, step = 1) {
   const layers = new Map(kinds.map((kind, layer) => [kind, layer]));
+  let low = 0, high = 0;
+  for (const { y } of blocks) {
+    if (y < low) low = y;
+    if (y > high) high = y;
+  }
   // Padding keeps lookup coordinates collision-free when sampling a cell outside a face.
-  const strideZ = 2 * Math.ceil(halfX / step) + 3;
-  const strideY = strideZ * (2 * Math.ceil(halfZ / step) + 3);
+  const padX = Math.ceil(halfX / step) + 2, padZ = Math.ceil(halfZ / step) + 2, padY = 2 - Math.floor(low / step);
+  const sizeX = 2 * padX + 1, sizeZ = 2 * padZ + 1, sizeY = Math.ceil(high / step) + padY + 3;
+  const strideZ = sizeX, strideY = sizeX * sizeZ;
   const key = (x: number, y: number, z: number) =>
-    Math.round(x / step) + Math.round(y / step) * strideY + Math.round(z / step) * strideZ;
-  const full = new Map(blocks.filter(({ size }) => size === undefined).map(
-    ({ x, y, z, kind }) => [key(x, y, z), kind],
-  ));
-  function occludes(cell: number): boolean {
-    const kind = full.get(cell);
-    return kind !== undefined && !isLiquid(kind);
+    (Math.round(x / step) + padX) + (Math.round(y / step) + padY) * strideY + (Math.round(z / step) + padZ) * strideZ;
+  // Layer + 1 of the block of each cell (0: air), and which cells stop the light (liquids do not).
+  const cells = new Uint8Array(strideY * sizeY), solidCells = new Uint8Array(cells.length);
+  for (const { x, y, z, size, kind } of blocks) {
+    if (size !== undefined) continue;
+    const at = key(x, y, z);
+    cells[at] = layers.get(kind)! + 1;
+    if (!isLiquid(kind)) solidCells[at] = 1;
+  }
+  const occludes = (cell: number): boolean => solidCells[cell] === 1;
+  // Whether the sun reaches the middle of a cell: 0 not looked at yet, 1 yes, 2 no.
+  const sun = new Uint8Array(cells.length);
+  function shaded(cell: number): boolean {
+    if (sun[cell] === 0) {
+      const x = cell % sizeX, z = Math.floor(cell / strideZ) % sizeZ, y = Math.floor(cell / strideY);
+      sun[cell] = 1;
+      for (let i = 0; i < sunPath.length; i += 3) {
+        const rx = x + sunPath[i], ry = y + sunPath[i + 1], rz = z + sunPath[i + 2];
+        if (rx < 0 || rx >= sizeX || rz < 0 || rz >= sizeZ || ry >= sizeY) break;
+        if (solidCells[ry * strideY + rz * strideZ + rx]) {
+          sun[cell] = 2;
+          break;
+        }
+      }
+    }
+    return sun[cell] === 2;
   }
   const solid = meshBuffer(), liquid = meshBuffer();
   const packed = new Float64Array(blocks.length * 4);
@@ -75,29 +121,39 @@ export function meshBlocks(blocks: Block[], kinds: VoxelKind[], halfX: number, h
     for (let face = 0; face < 24; face += 4) {
       const nx = normals.getX(face), ny = normals.getY(face), nz = normals.getZ(face);
       const exposedCell = key(x, y, z) + nx + ny * strideY + nz * strideZ;
-      const neighbor = size === undefined ? full.get(exposedCell) : undefined;
+      const beside = size === undefined ? cells[exposedCell] : 0;
+      const neighbor = beside ? kinds[beside - 1] : undefined;
       // Water does not cast shadows. Keep adjacent solid faces for the depth pass.
       if (neighbor && !isMist(neighbor) && (flowing || !isLiquid(neighbor))) continue;
       const first = mesh.positions.length / 3;
+      const sunny = nx * SUN.x + ny * SUN.y + nz * SUN.z > 0;
       for (let vertex = face; vertex < face + 4; vertex++) {
         const px = positions.getX(vertex), py = positions.getY(vertex), pz = positions.getZ(vertex);
         mesh.positions.push(x + px * scale, y + py * scale, z + pz * scale);
         mesh.normals.push(nx, ny, nz);
         mesh.uvs.push(uvs.getX(vertex), uvs.getY(vertex));
         mesh.surfaces.push(layers.get(kind)!, shade ?? 1, py, scale);
-        let light = 3;
-        if (!flowing && size === undefined) {
+        let light = 3, missing = 0;
+        if (size === undefined) {
           const tangentA = nx ? Math.sign(py) * strideY : Math.sign(px);
           const tangentB = nz ? Math.sign(py) * strideY : Math.sign(pz) * strideZ;
-          const sideA = occludes(exposedCell + tangentA);
-          const sideB = occludes(exposedCell + tangentB);
-          light = sideA && sideB ? 0 : 3 - Number(sideA) - Number(sideB)
-            - Number(occludes(exposedCell + tangentA + tangentB));
+          const cellA = exposedCell + tangentA, cellB = exposedCell + tangentB, corner = cellA + tangentB;
+          const sideA = occludes(cellA), sideB = occludes(cellB), hidden = occludes(corner);
+          if (!flowing) light = sideA && sideB ? 0 : 3 - Number(sideA) - Number(sideB) - Number(hidden);
+          if (sunny) {
+            // The free cells around the vertex: their mean gives the shadow an edge one block wide instead of a saw.
+            let open = 1, dark = Number(shaded(exposedCell));
+            if (!sideA) { open++; dark += Number(shaded(cellA)); }
+            if (!sideB) { open++; dark += Number(shaded(cellB)); }
+            if (!hidden && !(sideA && sideB)) { open++; dark += Number(shaded(corner)); }
+            missing = Math.round(dark / open * 4);
+          }
         }
-        mesh.occlusion.push(light);
+        mesh.occlusion.push(light + 4 * missing);
       }
-      const light = mesh.occlusion;
-      if (light[first] + light[first + 3] > light[first + 1] + light[first + 2]) {
+      const at = (corner: number) => mesh.occlusion[first + corner] & 3, dark = (corner: number) => mesh.occlusion[first + corner] >> 2;
+      const contact = at(0) + at(3) - at(1) - at(2);
+      if (contact > 0 || (contact === 0 && dark(0) + dark(3) < dark(1) + dark(2))) {
         mesh.indices.push(first, first + 2, first + 3, first, first + 3, first + 1);
       } else {
         mesh.indices.push(first, first + 2, first + 1, first + 2, first + 3, first + 1);

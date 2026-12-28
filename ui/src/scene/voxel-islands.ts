@@ -1,4 +1,5 @@
 import { BufferAttribute, BufferGeometry, Color, Group, Mesh, MeshBasicMaterial, Scene } from "three";
+import { chooseLevels, type DetailItem, type Level } from "./voxel-detail";
 import type { Island } from "./voxel-layout";
 import type { MeshLevel, MeshedRecipe, RecipeMesh } from "./voxel-mesh";
 import type { RecipeId } from "./voxel-recipes";
@@ -107,21 +108,18 @@ function levelShapes({ solid, liquid }: MeshLevel, attributeOf: WeakMap<ArrayBuf
   return [geometryFor(solid, attributeOf), geometryFor(liquid, attributeOf)];
 }
 
-export function detailFor(pixels: number, previous: number | undefined): number {
-  if (previous === 0 && pixels >= 280) return 0;
-  if (pixels >= 325) return 0;
-  if (previous === 2 && pixels < 140) return 2;
-  if (pixels < 112) return 2;
-  return 1;
-}
+/** The coarsest level of a team hub: in 4-block cubes the plaza is a plain box, and its mid costs few triangles. */
+export const HUB_COARSEST: Level = 1;
 
-/** The coarsest level of a team hub. It is half as wide as an island, so by size on screen alone it went far at about half the
- * distance, and in 4-block cubes the plaza is a plain box. Mid costs 1.4k triangles more per hub (Main's mid is 37k). */
-export const HUB_COARSEST = 1;
-
-/** The level `update()` draws: a close view (`shadow`, the shadow focus) spends full geometry, the rest never does. */
-export function pickDetail(pixels: number, previous: number | undefined, shadow: boolean, coarsest = 2): number {
-  return Math.min(coarsest, Math.max(shadow ? 0 : 1, detailFor(pixels, previous)));
+/** What an island needs to choose its level this frame. */
+export interface IslandView {
+  id: string;
+  /** Size of a block on screen, in physical pixels. */
+  pixelsPerBlock: number;
+  priority: number;
+  /** The island up close: it casts and takes the shadows of the shadow map; the rest use the ones baked in their mesh. */
+  shadow: boolean;
+  hub: boolean;
 }
 
 export interface StageStats {
@@ -153,6 +151,7 @@ export function islandMeshes(scene: Scene, surfaces: ReturnType<typeof islandSur
   let stageLoaded = false;
   let uploadedBytes = 0;
   let last = { tasks: 0, bytes: 0 };
+  let triangles = 0;
 
   const isUploaded = (array: ArrayBufferView) => uploaded.has(array);
   function markUploaded(array: ArrayBufferView): void {
@@ -175,6 +174,7 @@ export function islandMeshes(scene: Scene, surfaces: ReturnType<typeof islandSur
     const uniforms: IslandUniforms = {
       cut: { value: top }, tint: { value: working.clone() }, dormant: { value: false },
       flat: { value: flat }, fade: { value: 1 }, outgoing: { value: false }, islandLift: { value: 0 },
+      bakedSun: { value: 1 },
     };
     const group = new Group();
     shapes.forEach((shape, i) => {
@@ -197,8 +197,9 @@ export function islandMeshes(scene: Scene, surfaces: ReturnType<typeof islandSur
       level.group.visible = false;
       group.add(level.group);
     }
-    return { id: recipe.id, recipe: recipe as Meshed, group, levels, current: undefined as number | undefined,
-      outgoing: null as number | null, started: 0, blend: 1, pixels: 0, lift: 0, compiled: false, waited: 0 };
+    const tris = shapes.map((parts) => parts.reduce((sum, shape) => sum + (shape.index?.count ?? 0) / 3, 0)) as [number, number, number];
+    return { id: recipe.id, recipe: recipe as Meshed, group, levels, tris, current: undefined as Level | undefined,
+      outgoing: null as Level | null, started: 0, blend: 1, pixels: 0, lift: 0, compiled: false, waited: 0 };
   }
 
   function disposeGroup(group: Group): void {
@@ -377,41 +378,71 @@ export function islandMeshes(scene: Scene, surfaces: ReturnType<typeof islandSur
       const current = instances.get(id)?.current;
       return current === undefined ? undefined : steps[current];
     },
-    /** `fresh` (N7, under the clouds): picks the level as a first draw would, without the hysteresis of the one it had. */
-    update(id: string, pixels: number, now: number, animate: boolean, shadow: boolean, fresh = false, coarsest = 2) {
-      const instance = instances.get(id)!;
-      instance.pixels = pixels;
-      const previous = instance.current;
-      if (instance.outgoing !== null && (!animate || now - instance.started >= blendMs)) instance.outgoing = null;
-      if (instance.outgoing === null) {
-        // A close view spends full geometry on its focus island.
-        const next = pickDetail(pixels, fresh ? undefined : previous, shadow, coarsest);
+    /**
+     * Chooses the level of every island (voxel-detail.ts) and sets up what is drawn. The islands never pass `budget`
+     * triangles, not even while they fade from one level to the other, when both are drawn: a fade that does not fit is a
+     * cut. `fresh` (N7, under the clouds): picks the levels as a first draw would, without the hysteresis of the ones they had.
+     */
+    update(views: readonly IslandView[], now: number, animate: boolean, budget: number, fresh = false) {
+      const previous = new Map<string, Level>();
+      const items = views.map((view): DetailItem => {
+        const { current, tris } = instances.get(view.id)!;
+        if (current !== undefined && !fresh) previous.set(view.id, current);
+        const [near, mid, far] = tris;
+        return { ...view, tris: [near, mid, view.hub ? mid : far] };
+      });
+      const chosen = chooseLevels(items, previous, budget);
+      triangles = 0;
+      for (const { id, pixelsPerBlock, hub } of views) {
+        const instance = instances.get(id)!, next = Math.min(hub ? HUB_COARSEST : 2, chosen.get(id)!) as Level;
+        instance.pixels = pixelsPerBlock;
+        if (instance.outgoing !== null && (!animate || now - instance.started >= blendMs)) instance.outgoing = null;
+        if (animate && instance.current !== undefined && instance.current !== next) {
+          // Back to the level that was fading out: the fade runs backwards from where it is.
+          const left = instance.outgoing === next ? blendMs - (now - instance.started) : 0;
+          instance.outgoing = instance.current;
+          instance.started = now - left;
+        }
         instance.current = next;
-        if (animate && previous !== undefined && previous !== next) {
-          instance.outgoing = previous;
-          instance.started = now;
+        triangles += instance.tris[next];
+      }
+      // The fades take what is left of the budget, the most important island first.
+      let blending = false;
+      for (const { id } of [...views].sort((a, b) => b.priority - a.priority || b.pixelsPerBlock - a.pixelsPerBlock)) {
+        const instance = instances.get(id)!;
+        if (instance.outgoing === null) continue;
+        const extra = instance.tris[instance.outgoing];
+        if (triangles + extra > budget) instance.outgoing = null;
+        else {
+          triangles += extra;
+          blending = true;
         }
       }
-      const outgoing = instance.outgoing;
-      const blend = outgoing === null ? 1 : Math.max(0, Math.min(1, (now - instance.started) / blendMs));
-      instance.blend = blend;
-      // Keep one caster during the crossfade. Both visible levels may receive it.
-      const shadowLevel = outgoing !== null && blend < 0.5 ? outgoing : instance.current;
       let changedShadow = false;
-      instance.levels.forEach(({ group, uniforms }, index) => {
-        group.visible = index === instance.current || index === outgoing;
-        uniforms.fade.value = blend;
-        uniforms.outgoing.value = index === outgoing;
-        for (const child of group.children) {
-          const part = child as Part;
-          const cast = shadow && index === shadowLevel && !part.userData.liquid;
-          changedShadow ||= part.castShadow !== cast;
-          part.castShadow = cast;
-          part.receiveShadow = shadow;
-        }
-      });
-      return { blending: outgoing !== null, changedShadow };
+      for (const { id, shadow } of views) {
+        const instance = instances.get(id)!, { outgoing } = instance;
+        const blend = outgoing === null ? 1 : Math.max(0, Math.min(1, (now - instance.started) / blendMs));
+        instance.blend = blend;
+        // Keep one caster during the crossfade. Both visible levels may receive it.
+        const shadowLevel = outgoing !== null && blend < 0.5 ? outgoing : instance.current;
+        instance.levels.forEach(({ group, uniforms }, index) => {
+          group.visible = index === instance.current || index === outgoing;
+          uniforms.fade.value = blend;
+          uniforms.outgoing.value = index === outgoing;
+          uniforms.bakedSun.value = shadow ? 0 : 1;
+          for (const child of group.children) {
+            const part = child as Part;
+            const cast = shadow && index === shadowLevel && !part.userData.liquid;
+            changedShadow ||= part.castShadow !== cast;
+            part.castShadow = cast;
+            part.receiveShadow = shadow;
+          }
+        });
+      }
+      return { blending, changedShadow };
     },
+    /** Triangles of the islands in the last `update`, without the shadow pass. */
+    triangles: () => triangles,
     stats() {
       const lod = { near: 0, mid: 0, far: 0 };
       const details = [];

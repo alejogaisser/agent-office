@@ -1,6 +1,6 @@
 import {
-  ACESFilmicToneMapping, BoxGeometry, Color, DirectionalLight, DynamicDrawUsage, FogExp2,
-  HemisphereLight, InstancedMesh, Matrix4, MathUtils, MeshBasicMaterial, PerspectiveCamera, Raycaster, Scene, Spherical, SRGBColorSpace,
+  ACESFilmicToneMapping, BoxGeometry, type BufferGeometry, Color, DirectionalLight, DynamicDrawUsage, FogExp2,
+  HemisphereLight, InstancedMesh, Matrix4, MathUtils, Mesh, MeshBasicMaterial, PerspectiveCamera, Raycaster, Scene, Spherical, SRGBColorSpace,
   Vector2, Vector3, Vector4, WebGLRenderer,
 } from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
@@ -14,8 +14,8 @@ import type { CreateWorld, RelayEvent, TravelDir, WorldApi } from "../world-api"
 import { createDrawGuard } from "./draw-guard";
 import { createVoxelBeam, type VoxelBeamStrip } from "./voxel-beam";
 import { initVoxelDebug } from "./voxel-debug";
-import { HUB_COARSEST, islandMeshes, STAGE_BYTES, TINTS, type StageStats } from "./voxel-islands";
-import type { MeshedRecipe } from "./voxel-mesh";
+import { islandMeshes, STAGE_BYTES, TINTS, type StageStats } from "./voxel-islands";
+import { SUN, type MeshedRecipe } from "./voxel-mesh";
 import { buildRoleBatch, isMeshBatch, type MeshBatch, type MeshRequest } from "./voxel-mesh-batch";
 import type { IslandMetrics } from "./baked/grid.mjs";
 import type { KitCatalogMetrics } from "../dev/kit-catalog";
@@ -33,7 +33,7 @@ import {
   tripOffset, tripPhase, type Trip, type TripState,
 } from "./voxel-travel";
 import { createPreloader, layoutJob, worldSignature, type LayoutJob, type PreparedWorld } from "./voxel-preload";
-import { applyAtmosphere } from "./voxel-atmosphere";
+import { applyAtmosphere, fogDensity } from "./voxel-atmosphere";
 import { getAtmosphere, onAtmosphere, setAtmosphere, type AtmosphereId } from "../atmosphere";
 import { islandSurfaces } from "./voxel-surfaces";
 import { getMotion, onMotion, setMotion, type MotionPrefs } from "../motion-prefs";
@@ -72,6 +72,9 @@ const AUTO_IDLE_MS = 15000;
 const WORLD_PHASE_HZ = 12;
 // Let rAF pick the closest upcoming refresh. The deadline stays on the original cadence grid.
 const FRAME_LEAD_MS = 8;
+/** ADR 0057: the most triangles a frame draws, the shadow map aside, and what is kept free for what moves between two frames. */
+const FRAME_TRIANGLES = 1_500_000;
+const SPARE_TRIANGLES = 60_000;
 const clamp = (n: number) => Math.min(1, Math.max(0, n));
 // fixes-a: a worker that does not answer by then is dropped and the world is built on the main thread.
 const BOOT_TIMEOUT_MS = 15000;
@@ -170,7 +173,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   const debug = overlay.parentElement?.querySelector<HTMLElement>("#debug");
   let renderer: WebGLRenderer;
   try {
-    renderer = new WebGLRenderer({ canvas, alpha: true, antialias: false, powerPreference: "low-power" });
+    renderer = new WebGLRenderer({ canvas, alpha: true, antialias: true, powerPreference: "low-power" });
   } catch {
     const unavailable = fallBack();
     const message = document.createElement("p");
@@ -192,7 +195,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   scene.fog = new FogExp2(0xd3e6f3, 0.0012);
   const hemisphere = new HemisphereLight(0xcfe6ff, 0x8c7a5e, 1);
   scene.add(hemisphere);
-  const sunDirection = new Vector3(-55, Math.hypot(55, 73), 73);
+  const sunDirection = new Vector3(SUN.x, SUN.y, SUN.z);
   const sunlight = new DirectionalLight(0xfff0d8, 3.4);
   sunlight.position.copy(sunDirection);
   sunlight.castShadow = true;
@@ -280,10 +283,16 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   let atmosphere = getAtmosphere();
   const atmosphereTargets = { scene, hemisphere, sun: sunlight, renderer, sky, glow, waterFog, waterTint, materials,
     baseEmissive };
+  /** ADR 0057: the fog thins as the world grows; it depends on the islands and never on the camera, so moving changes no color. */
+  const clearFog = (): void => {
+    const reach = Math.max(0, ...[...islands.values()].map(({ center, recipe }) => Math.hypot(center.x, center.z) + recipe.radius));
+    (scene.fog as FogExp2).density = fogDensity(atmosphere, reach);
+  };
   applyAtmosphere(atmosphere, atmosphereTargets);
   onAtmosphere((id) => {
     atmosphere = id;
     applyAtmosphere(id, atmosphereTargets);
+    clearFog();
     schedule();
   });
   // DEV: `?qa-ambient=0` keeps the rest loop off, so captures and the F1 rest check stay frame-exact.
@@ -1166,18 +1175,30 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       } else shadowRadius = 0;
       renderer.shadowMap.needsUpdate = true;
     }
-    const focalPixels = height / (2 * Math.tan(MathUtils.degToRad(camera.fov / 2)));
+    const focalPixels = height * renderer.getPixelRatio() / (2 * Math.tan(MathUtils.degToRad(camera.fov / 2)));
     // N7: during a trip the detail follows the pose it ends on (or leaves from), so it neither pops while the camera moves nor
     // depends on the path (a session after a trip draws what the same session loaded directly draws).
     const eye = trip ? tripBase.target.clone().add(tripBase.offset) : camera.position;
-    lodMoving = false;
-    for (const [id, island] of islands) {
-      const pixels = focalPixels * Math.max(...island.recipe.footprint) / Math.max(1, island.center.distanceTo(eye));
-      const state = meshes.update(id, pixels, now, !reduced.matches && !trip, island === focused, trip !== null,
-        island.hub === null ? undefined : HUB_COARSEST);
-      lodMoving ||= state.blending;
-      if (state.changedShadow) renderer.shadowMap.needsUpdate = true;
+    const views = [...islands].map(([id, island]) => ({
+      id, hub: island.hub !== null, shadow: island === focused,
+      pixelsPerBlock: focalPixels / Math.max(1, island.center.distanceTo(eye)),
+      priority: island === focused ? 2 : island === main ? 1 : 0,
+    }));
+    const budget = FRAME_TRIANGLES - SPARE_TRIANGLES - sceneryTriangles();
+    const state = meshes.update(views, now, !reduced.matches && !trip, budget, trip !== null);
+    lodMoving = state.blending;
+    if (state.changedShadow) renderer.shadowMap.needsUpdate = true;
+  }
+
+  /** What a frame draws besides the islands (sky, bridges, persons, birds, water drops), rounded up so the detail does not follow every drop. */
+  function sceneryTriangles(): number {
+    let total = 0;
+    for (const object of scene.children) {
+      if (!(object instanceof Mesh) || !object.visible) continue;
+      const { index, attributes } = object.geometry as BufferGeometry;
+      total += (index?.count ?? attributes.position?.count ?? 0) / 3 * (object instanceof InstancedMesh ? object.count : 1);
     }
+    return Math.ceil(total / 20_000) * 20_000;
   }
 
   function updateEffects(now: number): void {
@@ -1588,6 +1609,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     if (geometryChanged) {
       layoutVersion++;
       rebuildRoutes();
+      clearFog();
       meshes.reconcile(islands);
       lap("reconcile");
       life.setRecipes([...islands].map(([id, { recipe, center }]) => ({ id, recipe, center })));
@@ -2429,6 +2451,14 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
         applyPose({ target: orbit.target.clone(), offset });
         schedule();
       },
+      /** Puts the camera anywhere (degrees, blocks): the capture and stress scripts aim with it. */
+      look(view: { target: [number, number, number]; azimuth: number; elevation: number; distance: number }) {
+        manualInput();
+        const polar = MathUtils.degToRad(90 - view.elevation);
+        applyPose({ target: new Vector3(...view.target),
+          offset: new Vector3().setFromSphericalCoords(view.distance, polar, MathUtils.degToRad(view.azimuth)) });
+        schedule();
+      },
       /** N6: moves the target to (x, z), limited like a pan; for tests to reach an edge. */
       panTo(x: number, z: number) {
         manualInput();
@@ -2454,6 +2484,10 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
         glow: glow.value,
         waterFog: waterFog.value,
         tris: renderer.info.render.triangles,
+        /** ADR 0057: what the last frame drew without the shadow map: islands and everything else (rounded up). */
+        drawn: { islands: meshes.triangles(), scenery: sceneryTriangles(), limit: FRAME_TRIANGLES },
+        fogDensity: (scene.fog as FogExp2).density,
+        reach: Math.max(0, ...[...islands.values()].map(({ center, recipe }) => Math.hypot(center.x, center.z) + recipe.radius)),
         meshReady,
         meshError,
         boot: { ...bootStatus },

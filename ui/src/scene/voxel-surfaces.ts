@@ -14,6 +14,8 @@ export interface IslandUniforms {
   outgoing: { value: boolean };
   /** F10b: the island group's float (its y offset), subtracted from world coordinates so textures stay put. */
   islandLift: { value: number };
+  /** ADR 0057: 1 takes the sun's shadow from the mesh; 0 on the island up close, where the shadow map casts it. */
+  bakedSun: { value: number };
 }
 
 const side = 16;
@@ -111,6 +113,7 @@ export function islandSurfaces(sources: Map<VoxelKind, MeshStandardMaterial>, ti
     flat varying vec2 voxelLayerShade;
     flat varying highp uint voxelHash;
     varying float voxelAO;
+    varying float voxelSun;
     varying vec2 voxelUv;
     varying vec3 voxelWorld;
     flat varying vec3 voxelFace;
@@ -169,7 +172,7 @@ export function islandSurfaces(sources: Map<VoxelKind, MeshStandardMaterial>, ti
         normalMap: liquid ? null : normalMap, emissive: 0xffffff, emissiveIntensity: liquid ? 0 : 1,
         shadowSide: FrontSide,
       });
-      material.customProgramCacheKey = () => liquid ? "voxel-island-liquid-fixes" : "voxel-island-solid-fixes";
+      material.customProgramCacheKey = () => liquid ? "voxel-island-liquid-t1" : "voxel-island-solid-t1";
       material.onBeforeCompile = (shader) => {
         // fixes-d: liquids read `voxelTime` from `flow` («Mundo vivo»: still at 0 with it off); nothing else in them
         // depends on the time (no lantern or wind in water), so the solids keep the ambient clock.
@@ -177,7 +180,7 @@ export function islandSurfaces(sources: Map<VoxelKind, MeshStandardMaterial>, ti
           voxelNormals: { value: normals }, voxelParams: { value: params }, islandCut: state.cut,
           islandTint: state.tint, islandDormant: state.dormant, voxelAoStrength: { value: aoStrength },
           islandFlat: state.flat, islandFade: state.fade, islandOutgoing: state.outgoing, voxelMean: { value: mean },
-          voxelGlow: glow, islandLift: state.islandLift, voxelWind: wind, voxelWaterFog: waterFog,
+          voxelGlow: glow, islandLift: state.islandLift, islandBakedSun: state.bakedSun, voxelWind: wind, voxelWaterFog: waterFog,
           voxelWaterTint: waterTint });
         shader.vertexShader = vertex + shader.vertexShader.replace("#include <begin_vertex>", `
           #include <begin_vertex>
@@ -195,13 +198,17 @@ export function islandSurfaces(sources: Map<VoxelKind, MeshStandardMaterial>, ti
             float sway = voxelWind * sin(6.2831853 * voxelTime / ${WIND_PERIOD.toFixed(2)} + 0.35 * (windCell.x + windCell.z));
             transformed.xz += sway * vec2(0.8, 0.6);
           }
-          voxelAO = 0.58 + 0.14 * voxelOcclusion;
+          // Two numbers in one attribute (voxel-mesh.ts): contact light 0–3, plus 4 for each quarter of the sun it misses.
+          float sunMissing = floor(voxelOcclusion / 4.0);
+          voxelAO = 0.58 + 0.14 * (voxelOcclusion - 4.0 * sunMissing);
+          voxelSun = 1.0 - 0.25 * sunMissing;
         `);
         shader.fragmentShader = `
           ${declareCut}
           flat varying vec2 voxelLayerShade;
           flat varying highp uint voxelHash;
           varying float voxelAO;
+          varying float voxelSun;
           varying vec2 voxelUv;
           varying vec3 voxelWorld;
           flat varying vec3 voxelFace;
@@ -218,6 +225,7 @@ export function islandSurfaces(sources: Map<VoxelKind, MeshStandardMaterial>, ti
           uniform float islandFade;
           uniform bool islandOutgoing;
           uniform float voxelAoStrength;
+          uniform float islandBakedSun;
           uniform float voxelGlow;
           uniform float voxelWaterFog;
           uniform vec3 voxelWaterTint;
@@ -258,9 +266,10 @@ export function islandSurfaces(sources: Map<VoxelKind, MeshStandardMaterial>, ti
           `).replace("#include <aomap_fragment>", `
             #include <aomap_fragment>
             float contact = mix(1.0, voxelAO, voxelAoStrength);
-            reflectedLight.directDiffuse *= contact;
+            float sunlight = contact * mix(1.0, voxelSun, islandBakedSun);
+            reflectedLight.directDiffuse *= sunlight;
             reflectedLight.indirectDiffuse *= contact;
-            reflectedLight.directSpecular *= contact;
+            reflectedLight.directSpecular *= sunlight;
             reflectedLight.indirectSpecular *= contact;
           `);
         // fixes-b: the water takes only part of the fog (Atmosphere.waterFog), so the falls keep their hue at dusk.
