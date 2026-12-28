@@ -746,7 +746,8 @@ check("layout.return", () => {
     // on df56ed1, counted the same way: islands that move when one is not there any more, and when one hangs from another
     "con nietos": [arrivals(300, 60, known, 16, 4), { without: 266, hangs: 0 }],
     "con un equipo sin dirección": [arrivals(300, 60, [...known, "finance"], 16), { without: 190, hangs: 60 }],
-    "con dos equipos sin dirección": [arrivals(300, 60, ["software", "general", "finance", "ventas"], 16), {}], // al faltar una: 403 on df56ed1, 413 now
+    // The only limit that is not the one of df56ed1, which moved 403: it keeps today's 413 from growing, it does not accept it. Alejo decides.
+    "con dos equipos sin dirección": [arrivals(300, 60, ["software", "general", "finance", "ventas"], 16), { without: 413 }],
     "con relevo y juegos": [arrivals(300, 60, ["software", "general", scene.RELAY_HUB, "game"], 16), { without: 408, hangs: 64 }],
     // in the last one of these a later island is in the way of a place that was not taken: who comes back does not go beside it
     "con relevo y juegos, otros": [arrivals(1000, 60, ["software", "general", scene.RELAY_HUB, "game"], 16), { without: 407, hangs: 61 }],
@@ -756,7 +757,7 @@ check("layout.return", () => {
     for (const [key, what] of Object.entries({ back: "al volver sin cambios", arrives: "al llegar otra", far: "al llegar otra lejos de la vista", leaves: "al salir una", again: "al salir y volver", others: "al volver una que salió" })) {
       ok(n[key] === 0, `${name}: ${n[key]} islas se mudan ${what}`);
     }
-    for (const [key, limit] of Object.entries(most)) ok(n[key] <= limit, `${name}: ${n[key]} islas se mudan ${key === "without" ? "al faltar una" : "al colgar de otra"} (df56ed1 ${limit})`);
+    for (const [key, limit] of Object.entries(most)) ok(n[key] <= limit, `${name}: ${n[key]} islas se mudan ${key === "without" ? "al faltar una" : "al colgar de otra"} (límite ${limit})`);
     notes.push(`${name} ${n.islands} islas: ${n.without} al faltar una, ${n.hangs} al colgar de otra`);
   }
   return `0 mudanzas al volver, reabrir, llegar otra y salir y volver; ${notes.join("; ")}`;
