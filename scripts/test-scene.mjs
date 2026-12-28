@@ -54,7 +54,7 @@ check("lod.size", () => {
 
 check("lod.budget", () => {
   // Attack: 25 big islands and Main, the zoom in jumps back and forth, islands that come and go: the cap holds in every frame.
-  const next = random(57), budget = 1_500_000;
+  const next = random(57), budget = 1_000_000;
   let previous = new Map(), most = 0, frames = 0;
   for (let i = 0; i < 4000; i++) {
     const zoom = i % 7 === 0 ? next() * 8 : 0.4 + 3 * Math.abs(Math.sin(i / 40)), count = 1 + Math.floor(next() * 25);
@@ -79,7 +79,7 @@ check("lod.budget", () => {
 check("lod.flicker", () => {
   // Attack: the zoom moved ±2 % for 200 frames around every size, with room to spare and with a tight budget.
   let sizes = 0;
-  for (const budget of [1e9, 1_500_000, 700_000, 300_000]) for (let center = 0.5; center <= 2.6; center += 0.02) {
+  for (const budget of [1e9, 1_000_000, 700_000, 300_000]) for (let center = 0.5; center <= 2.6; center += 0.02) {
     const base = Array.from({ length: 14 }, (_, k) => lodItem(`i${k}`, center * (0.8 + k * 0.03), 0.6 + (k % 5) * 0.1));
     let previous = scene.chooseLevels(base, new Map(), budget);
     const changes = new Map();

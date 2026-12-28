@@ -73,7 +73,7 @@ const WORLD_PHASE_HZ = 12;
 // Let rAF pick the closest upcoming refresh. The deadline stays on the original cadence grid.
 const FRAME_LEAD_MS = 8;
 /** ADR 0057: the most triangles a frame draws, the shadow map aside, and what is kept free for what moves between two frames. */
-const FRAME_TRIANGLES = 1_500_000;
+const FRAME_TRIANGLES = 1_000_000;
 const SPARE_TRIANGLES = 60_000;
 const clamp = (n: number) => Math.min(1, Math.max(0, n));
 // fixes-a: a worker that does not answer by then is dropped and the world is built on the main thread.

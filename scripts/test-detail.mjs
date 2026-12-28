@@ -19,7 +19,7 @@ const PORT = Number(process.env.TEST_DETAIL_PORT) || 5173;
 const base = `http://localhost:${PORT}`;
 const T0 = Date.parse("2026-12-17T12:00:00Z");
 const GPU = { args: ["--use-angle=d3d11", "--enable-gpu", "--ignore-gpu-blocklist"] };
-const FRAME_LIMIT = 1_500_000;
+const FRAME_LIMIT = 1_000_000;
 
 let playwright;
 for (const from of [path.join(repo, "ui", "package.json"), import.meta.url]) {
