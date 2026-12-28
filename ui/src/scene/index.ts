@@ -1479,10 +1479,17 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     // how tall a person stands on screen, before it is drawn bigger from afar
     const stand = AGENT_SCALE * FIGURE_TOP * height / (2 * Math.tan(MathUtils.degToRad(camera.fov / 2)));
     const upright = Math.hypot(camera.position.x - orbit.target.x, camera.position.z - orbit.target.z) / Math.max(1, camera.position.distanceTo(orbit.target));
-    agents.update(crowd, islands, lifts, (id) => meshes.ready(id) ? meshes.level(id) : undefined,
+    const drawPersons = () => agents.update(crowd, islands, lifts, (id) => meshes.ready(id) ? meshes.level(id) : undefined,
       (id) => stand * upright / Math.max(1, islands.get(id)!.center.distanceTo(camera.position)), t, clocks.agents);
     if ((labelsDirty || building) && !(trip && tripStats.cover >= 1)) placeLabels();
     // F10a: 12 steps per second, so the fake clock's ±3 ms between runs lands on the same frame (motion sheets).
+    drawPersons();
+    // ADR 0063: the detail of this frame was decided with the persons of the last one. When many arrive at once and they do not
+    // fit, it is decided again with them, and they stand on the ground of the detail that is drawn.
+    if (sceneryTriangles() > detailScenery && meshes.triangles() + sceneryTriangles() > FRAME_TRIANGLES) {
+      updateDetail(now);
+      drawPersons();
+    }
     phase.value = t;
     worldPhase.value = clocks.world;
     beam.setTime(phase.value);
