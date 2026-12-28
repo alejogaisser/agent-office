@@ -358,6 +358,7 @@ Máximo tres coders a la vez, cada uno en su worktree. Navegador, compilación y
 - **Detalles:** una pista breve la primera vez y la explicación fija en Opciones.
 - **Límite conocido que hereda de T1:** a 640×400, con avisos y paneles, un nudo puede quedar tapado (`hub:general` en `tarea=paralelo`). No tiene agente, y T1 no sacrifica islas ni carteles por él (0063). Los avisos de borde tienen que contar también lo que está en cuadro pero tapado.
 - **Corrimientos de la cámara que hereda de T1 (0063):** desde la vista general, el paneo puede llegar antes a su límite, porque la mira ya no está siempre en el medio; y la vista puede correrse un poco al reencuadrar si cambiaron los avisos del borde. T2 los revisa al rehacer el paneo.
+- **Fallas de T1 que arregla T2 (0063):** con la ficha o el historial abiertos, los avisos del borde se corren y el encuadre los sigue; hay que medirlos en su lugar de siempre, y no mover la mira si la mejora es mínima. Va junto con AC30. Falta una prueba de que la cámara al abrir la app ya cuenta los paneles (`panelsLate`), y que la espera común de mallas falle si vence.
 - **Criterios:** AC6 a AC12, y AC30, obligatorio.
 
 ### T3. Base para islas grandes (opus, difícil, en paralelo con T2)
@@ -373,6 +374,7 @@ Máximo tres coders a la vez, cada uno en su worktree. Navegador, compilación y
 - **Deja listo para T5 y T6:** los 12 diseños registrados. Los nuevos empiezan con una versión simple, así cada grupo reemplaza solo sus archivos. Desde acá `landmarks.mjs` queda congelado.
 - **Contrato:** `islandLook({ roleKey, agentId, main, hubTeam }) → { recipe, variant }`, pura. Compositor: `compose(seed, profile) → { grid, features }`, como hoy.
 - **Cuidado:** `test-place` y `test-world` esperan hoy `refugio` para sesiones y roles ajenos. Para sesiones pasa a `vasallo`; un rol ajeno desconocido sigue en `refugio`, y el nombre del plugin sigue sin influir en la forma.
+- **Tamaño viejo de cada isla:** todo diseño que crece, acá y en T6, agrega su tamaño anterior a `OLD_SIZES` (`voxel-layout.ts`). Sin eso, el piso del 80 % de Main no lo cuenta (0063).
 - **Criterios:** AC5, AC17, AC18, AC19 en nudos.
 
 ### T5. Main, castillo (opus, difícil, en paralelo con T6)
