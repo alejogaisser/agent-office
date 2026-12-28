@@ -98,6 +98,15 @@ const NEAREST = 60;
 const HIDDEN_COST = 700;
 /** What each degree around its hub that an island takes is worth, in the same blocks: the bridges of who comes next go through there. */
 const HEADING_COST = 5.5;
+/** The role of the island of a whole session that joined (task-place.ts). */
+const SESSION_ROLE = "session";
+/**
+ * ADR 0063: the headings (°) off the Main→hub axis of the sessions that joined, in turns. A session brings its own islands
+ * with it, so each one gets a side: they stay out of each other's way, and one that is missing moves fewer of the rest.
+ */
+const SESSION_LANES = [-40, 40, 0];
+/** What a place costs a session: each block between it and its hub past the gap of a bridge, and each degree off its heading. */
+const AWAY_COST = 2, LANE_COST = 1;
 /** From the middle of the frame to its top, with room for an island that is cut a little; what is past it counts OUTSIDE_COST times more. */
 const FRAME_REACH = 130;
 const OUTSIDE_COST = 2;
@@ -453,6 +462,11 @@ function fanPosition(islands: Map<string, Island>, model: IslandModel, recipe: M
   };
   const headings = [0];
   for (let k = 1; k * FAN.step <= FAN.limit; k++) headings.push(k * FAN.step, -k * FAN.step);
+  // ADR 0063: from afar any place looks near the middle of the frame, so a session that joined went far from its hub and took its
+  // islands out of sight. For it only its hub and its heading count, not what is seen from the overview. Its turn comes from the
+  // world and not from who is already placed: opened whole, a task lists its newest session first.
+  const session = model.roleKey === SESSION_ROLE;
+  const lane = SESSION_LANES[Math.max(0, (hub.model as Partial<HubModel>).sessions?.indexOf(model.agentId) ?? 0) % SESSION_LANES.length];
   /** `clear`: whether no bridge is in the way, once it is worked out; it is the same for the strict test and the loose one. */
   const slots: { point: Vector3; ring: number; borrowed: boolean; price: number; clear?: boolean }[] = [];
   for (let ring = 0; ring < FAN.rings * RING_PARTS; ring++) {
@@ -461,7 +475,9 @@ function fanPosition(islands: Map<string, Island>, model: IslandModel, recipe: M
       if (!point) continue;
       const side = support(recipe, unit(axis + heading * DEG)) + BRIDGE_BOW;
       const taken = Math.asin(Math.min(1, side / Math.hypot(point.x - hub.center.x, point.z - hub.center.z))) / DEG;
-      const borrowed = Math.abs(heading) > FAN.free, price = awayFromMiddle({ center: point, recipe }) + HEADING_COST * taken;
+      const borrowed = Math.abs(heading) > FAN.free;
+      const price = session ? AWAY_COST * Math.max(0, clearance(hub, { center: point, recipe }) - GAP.link) + LANE_COST * Math.abs(heading - lane)
+        : awayFromMiddle({ center: point, recipe }) + HEADING_COST * taken;
       // a little further is one more place, that costs the same and a bit: not one to fall back on when a later island is in the way
       for (const push of PUSHES) {
         const pushed = slotPoint(heading, ring, push)!;
@@ -480,7 +496,7 @@ function fanPosition(islands: Map<string, Island>, model: IslandModel, recipe: M
       if (slot.clear === false || !test.spaced(point)) continue;
       // The bridges are what takes long, so they are the last thing asked, and only of a place that would be the best.
       let hidden = 0, cost = price;
-      for (const island of others) {
+      if (!session) for (const island of others) {
         hidden += covered(island, { center: point, recipe });
         cost = price + HIDDEN_COST * hidden;
         if (cost >= most) break;
@@ -546,6 +562,9 @@ export function createIsland(islands: Map<string, Island>, model: IslandModel, r
 
 const byName = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
+/** `sessions`: the sessions that joined through this hub, in the order they started (ADR 0063). */
+interface HubModel extends IslandModel { sessions: string[] }
+
 /** The hub models of a session, one per team with a direct child of Main, in the order their first child arrived. */
 export function hubModels(main: IslandModel, islands: IslandModel[]): IslandModel[] {
   const teams = new Map<string, IslandModel[]>();
@@ -554,10 +573,11 @@ export function hubModels(main: IslandModel, islands: IslandModel[]): IslandMode
     const team = model.team ?? "general";
     teams.set(team, [...(teams.get(team) ?? []), model]);
   }
-  return [...teams].map(([team, children]): IslandModel => ({
+  return [...teams].map(([team, children]): HubModel => ({
     agentId: hubId(team), parentId: main.agentId, roleKey: "", name: "",
     mark: children.every((child) => child.mark === "done") ? "done" : "wait",
     statusText: "", timeText: "", tokensText: "", startedAt: Math.min(...children.map((child) => child.startedAt)), team, people: [],
+    sessions: children.filter((child) => child.roleKey === SESSION_ROLE).sort((a, b) => (before(a, b) ? -1 : 1)).map((child) => child.agentId),
   })).sort((a, b) => a.startedAt - b.startedAt || byName(compassTeam(a.team!), compassTeam(b.team!)) || byName(a.team!, b.team!));
 }
 
