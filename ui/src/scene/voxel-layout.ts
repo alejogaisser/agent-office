@@ -140,11 +140,15 @@ export function covered(a: Spot, b: Spot): number {
   if (front.depth < NEAREST) return 0;
   const near = front.outline, far = back.outline, scale = front.depth / back.depth;
   const du = (back.x - front.x) * front.depth / SQUARE, dv = (back.y - front.y) * front.depth / SQUARE;
+  // Only the squares of the one behind that fall on the box of the one in front: most pairs have none.
+  const firstU = Math.max(0, Math.floor((near.left - du) / scale - far.left) - 1), lastU = Math.min(far.width, Math.ceil((near.left + near.width - du) / scale - far.left) + 1);
+  const firstV = Math.max(0, Math.floor((near.low - dv) / scale - far.low) - 1), lastV = Math.min(far.height, Math.ceil((near.low + near.height - dv) / scale - far.low) + 1);
+  if (firstU >= lastU || firstV >= lastV) return 0;
   let hidden = 0;
-  for (let v = 0; v < far.height; v++) {
+  for (let v = firstV; v < lastV; v++) {
     const row = Math.floor((v + far.low + 0.5) * scale + dv) - near.low;
     if (row < 0 || row >= near.height) continue;
-    for (let u = 0; u < far.width; u++) {
+    for (let u = firstU; u < lastU; u++) {
       const column = Math.floor((u + far.left + 0.5) * scale + du) - near.left;
       if (column >= 0 && column < near.width) hidden += far.filled[v * far.width + u] & near.filled[row * near.width + column];
     }
@@ -308,27 +312,41 @@ function candidateTest(islands: Map<string, Island>, model: IslandModel, recipe:
   // An agent of a team stays closer to its hub than to Main and to any other hub, there or still to come: it reads as a group.
   const rivals = !group ? [] : placed.filter((island) => island !== group && (island.hub !== null || !island.model.parentId)).map((island) => island.center);
   const grouped = (point: Vector3) => !group || rivals.every((rival) => point.distanceTo(rival) > point.distanceTo(group.center) + 1);
-  const spaced = (point: Vector3) => free(point) && grouped(point) && placed.every((island) =>
-    island.model.agentId === model.agentId || clearance(island, { center: point, recipe }) >= gapOf(island, mine));
+  // `support` is between the short half and the long one: only the pairs in between need the real clearance.
+  const pairs = placed.filter((island) => island.model.agentId !== model.agentId).map((island) => {
+    const gap = gapOf(island, mine), { halfX, halfZ } = island.recipe;
+    return { island, gap, x: island.center.x, z: island.center.z, close: Math.min(halfX, halfZ) + Math.min(recipe.halfX, recipe.halfZ) + gap - 1e-6,
+      far: Math.max(halfX, halfZ) + Math.max(recipe.halfX, recipe.halfZ) + gap + 1e-6 };
+  });
+  const apart = (point: Vector3) => pairs.every(({ island, gap, x, z, close, far }) => {
+    const distance = Math.hypot(point.x - x, point.z - z);
+    return distance >= far || (distance >= close && clearance(island, { center: point, recipe }) >= gap);
+  });
+  const spaced = (point: Vector3) => free(point) && apart(point) && grouped(point);
   const clear = (point: Vector3) => {
     const temp = { model, center: point, recipe, born: 0, building: null, anchor: mine.anchor, hub: null } as Island;
+    // The bridges that are there go first: they are worked out already, and the new one costs more than all the rest.
+    const crossed = placedRoutes().some((entry) => {
+      if (!touches(entry.area, temp)) return false;
+      const route = entry.exact ??= placedRoute(entry.from, entry.island);
+      return near(route, temp) && route.route.points.some((p) => inBox(p, temp));
+    });
+    if (crossed) return false;
     if (anchor) {
       // A route that cannot touch any other box (see `reach`) is not built.
       const others = placed.filter((island) => island !== anchor && island.model.agentId !== model.agentId);
       const area = reach(anchor, temp);
       const hit = others.filter((island) => touches(area, island));
       if (hit.length) {
-        const mineRoute = makeRoute(anchor, temp).points;
+        const curve = routeCurve(anchor, temp);
+        if (hit.some((island) => goesDeep(curve, island))) return false;
+        const mineRoute = routePoints(curve);
         if (hit.some((island) => mineRoute.some((p) => inBox(p, island)))) return false;
       }
     }
-    return placedRoutes().every((entry) => {
-      if (!touches(entry.area, temp)) return true;
-      const route = entry.exact ??= placedRoute(entry.from, entry.island);
-      return !near(route, temp) || !route.route.points.some((p) => inBox(p, temp));
-    });
+    return true;
   };
-  return (point: Vector3, bridges: boolean) => spaced(point) && (!bridges || clear(point));
+  return Object.assign((point: Vector3, bridges: boolean) => spaced(point) && (!bridges || clear(point)), { spaced, clear });
 }
 
 type Test = ReturnType<typeof candidateTest>;
@@ -434,7 +452,8 @@ function fanPosition(islands: Map<string, Island>, model: IslandModel, recipe: M
   };
   const headings = [0];
   for (let k = 1; k * FAN.step <= FAN.limit; k++) headings.push(k * FAN.step, -k * FAN.step);
-  const slots: { point: Vector3; ring: number; borrowed: boolean; price: number }[] = [];
+  /** `clear`: whether no bridge is in the way, once it is worked out; it is the same for the strict test and the loose one. */
+  const slots: { point: Vector3; ring: number; borrowed: boolean; price: number; clear?: boolean }[] = [];
   for (let ring = 0; ring < FAN.rings * RING_PARTS; ring++) {
     for (const heading of headings) {
       const point = slotPoint(heading, ring, 0);
@@ -454,11 +473,18 @@ function fanPosition(islands: Map<string, Island>, model: IslandModel, recipe: M
   const others = [...islands.values()].filter((island) => island.hub !== null || island === main || before(island.model, model)).concat(shared.toCome ?? []);
   for (const test of [strict, loose]) {
     let best: { point: Vector3; borrowed: boolean; cost: number } | undefined;
-    for (const { point, borrowed, price } of slots) {
-      if (best && price >= best.cost) break; // from here on, not even one that hides nothing is better
-      if (!test(point, true)) continue;
-      const cost = price + HIDDEN_COST * others.reduce((sum, island) => sum + covered(island, { center: point, recipe }), 0);
-      if (!best || cost < best.cost) best = { point, borrowed, cost };
+    for (const slot of slots) {
+      const { point, borrowed, price } = slot, most = best?.cost ?? Infinity;
+      if (price >= most) break; // from here on, not even one that hides nothing is better
+      if (slot.clear === false || !test.spaced(point)) continue;
+      // The bridges are what takes long, so they are the last thing asked, and only of a place that would be the best.
+      let hidden = 0, cost = price;
+      for (const island of others) {
+        hidden += covered(island, { center: point, recipe });
+        cost = price + HIDDEN_COST * hidden;
+        if (cost >= most) break;
+      }
+      if (cost < most && (slot.clear ??= test.clear(point))) best = { point, borrowed, cost };
     }
     if (!best) continue;
     if (best.borrowed) stats.borrowed++;
@@ -741,7 +767,30 @@ export function routeKey(from: string, to: string): string {
   return JSON.stringify([from, to].sort());
 }
 
+/** The points of a bridge are at most this far apart along its curve. */
+const ROUTE_STEP = 1.5;
+const routePoints = (curve: CubicBezierCurve3) => curve.getSpacedPoints(Math.max(12, Math.ceil(curve.getLength() / ROUTE_STEP)));
+
+/**
+ * Whether the curve of a bridge goes so far into the box of an island that some of its points are inside for sure. It looks at
+ * a few places of the curve, a small part of what its points take; when it says no, the points have to be looked at.
+ */
+const DEEP_LOOKS = 32;
+function goesDeep({ v0, v1, v2, v3 }: CubicBezierCurve3, { center, recipe }: Ends): boolean {
+  const wide = recipe.halfX - 2 * ROUTE_STEP, deep = recipe.halfZ - 2 * ROUTE_STEP;
+  for (let k = 1; k < DEEP_LOOKS; k++) {
+    const t = k / DEEP_LOOKS, r = 1 - t, a = r * r * r, b = 3 * r * r * t, c = 3 * r * t * t, d = t * t * t;
+    if (Math.abs(a * v0.x + b * v1.x + c * v2.x + d * v3.x - center.x) <= wide
+      && Math.abs(a * v0.z + b * v1.z + c * v2.z + d * v3.z - center.z) <= deep) return true;
+  }
+  return false;
+}
+
 export function makeRoute(from: Island, to: Island, fixtureOnly = false): Route {
+  return { from: from.model.agentId, to: to.model.agentId, fixtureOnly, points: routePoints(routeCurve(from, to, fixtureOnly)), building: null };
+}
+
+function routeCurve(from: Ends, to: Ends, fixtureOnly = false): CubicBezierCurve3 {
   const between = to.center.clone().sub(from.center);
   const bend = new Vector3(between.z, 0, -between.x).normalize();
   if (bend.x + bend.z < 0) bend.negate();
@@ -749,7 +798,7 @@ export function makeRoute(from: Island, to: Island, fixtureOnly = false): Route 
   const midpoint = from.center.clone().lerp(to.center, 0.5)
     .addScaledVector(bend, fixtureOnly ? Math.max(20, length * 0.49) : Math.min(9, length * 0.13));
 
-  function terraceEdge(island: Island): Vector3 {
+  function terraceEdge(island: Ends): Vector3 {
     const outward = midpoint.clone().sub(island.center).normalize();
     let edge = 0;
     // Intersect the ray with the actual base blocks so diagonal routes begin at the cliff.
@@ -774,13 +823,7 @@ export function makeRoute(from: Island, to: Island, fixtureOnly = false): Route 
   const second = end.clone().lerp(midpoint, 0.64).setY(lift);
   const curve = new CubicBezierCurve3(start, first, second, end);
   curve.arcLengthDivisions = 48;
-  return {
-    from: from.model.agentId,
-    to: to.model.agentId,
-    fixtureOnly,
-    points: curve.getSpacedPoints(Math.max(12, Math.ceil(curve.getLength() / 1.5))),
-    building: null,
-  };
+  return curve;
 }
 
 /** The terrace blocks of a recipe from the one reaching furthest from the centre to the one reaching least (cached per recipe). */

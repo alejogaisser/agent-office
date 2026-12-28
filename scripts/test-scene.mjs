@@ -15,7 +15,7 @@ const scene = await loadScene({
   "voxel-mesh.ts": "meshBlocks, meshRecipeData",
   "voxel-mesh-batch.ts": "buildRoleBatch, isMeshBatch, meshRoleIsland, meshTransferables",
   "voxel-islands.ts": "HUB_COARSEST, STAGE_BYTES, stageTasks, takeStage",
-  "voxel-layout.ts": "FAN, FRONT_ANGLE, GAP, HUB_PREFIX, RELAY_HUB, RING_STEP, SPARE_COMPASS, TEAM_COMPASS, anchorOf, chooseOverview, clearance, createIsland, gapOf, hubId, hubModels, isHub, layoutStats, legacyFitPoints, makeRoute, pathLegs, support, ringsFor",
+  "voxel-layout.ts": "FAN, FRONT_ANGLE, GAP, HUB_PREFIX, RELAY_HUB, RING_STEP, SPARE_COMPASS, TEAM_COMPASS, anchorOf, chooseOverview, clearance, covered, createIsland, gapOf, hubId, hubModels, isHub, layoutStats, legacyFitPoints, makeRoute, pathLegs, support, ringsFor",
   "voxel-camera.ts": "FIELD_OF_VIEW, OVERVIEW_DIRECTION, fitPerspective, hitIsland, islandBox, islandBounds, keepCameraClear",
   "voxel-recipes.ts": "recipeId, recipeIds",
   "voxel-materials.ts": "voxelKinds, voxelMaterial",
@@ -745,6 +745,56 @@ check("layout.return", () => {
     notes.push(`${name} ${n.islands} islas: ${n.without} al faltar una, ${n.hangs} al colgar de otra`);
   }
   return `0 mudanzas al volver, reabrir, llegar otra y salir y volver; ${notes.join("; ")}`;
+});
+
+// What an island hides is counted only where the two boxes meet: it has to be the same as counting all of it, square by square.
+check("layout.covered", () => {
+  const at = 380, wide = 3, view = scene.OVERVIEW_DIRECTION, side = new Vector3(0, 1, 0).cross(view).normalize(), up = new Vector3().crossVectors(view, side).normalize();
+  const shapes = new Map(roleRecipes.concat("observatorio").map((id) => {
+    const { blocks } = byId.get(id), filled = new Set();
+    for (let i = 0; i < blocks.length; i += 4) {
+      const p = new Vector3(blocks[i], blocks[i + 1], blocks[i + 2]);
+      filled.add(`${Math.floor((p.x * side.x + p.z * side.z) / wide)},${Math.floor(p.dot(up) / wide)}`);
+    }
+    return [id, { filled, squares: [...filled].map((key) => key.split(",").map(Number)) }];
+  }));
+  const next = random(57), ids = [...shapes.keys()];
+  let some = 0, none = 0;
+  for (let i = 0; i < 1500; i++) {
+    const [a, b] = [0, 1].map(() => ({ recipe: byId.get(ids[Math.floor(next() * ids.length)]), center: new Vector3(Math.round(next() * 260 - 130), 0, Math.round(next() * 260 - 130)) }));
+    const [front, back] = [a, b].sort((x, y) => (at - x.center.dot(view)) - (at - y.center.dot(view)));
+    const near = at - front.center.dot(view), far = at - back.center.dot(view), scale = near / far;
+    const du = (back.center.dot(side) / far - front.center.dot(side) / near) * near / wide, dv = (back.center.dot(up) / far - front.center.dot(up) / near) * near / wide;
+    const { filled } = shapes.get(front.recipe.id), { squares } = shapes.get(back.recipe.id);
+    const hidden = near < 60 ? 0 : squares.filter(([u, v]) => filled.has(`${Math.floor((u + 0.5) * scale + du)},${Math.floor((v + 0.5) * scale + dv)}`)).length;
+    const got = scene.covered(a, b);
+    ok(Math.abs(got - hidden / squares.length) < 1e-9, `par ${i}, ${front.recipe.id} delante de ${back.recipe.id}: ${got} (contado entero ${hidden / squares.length})`);
+    if (hidden) some++; else none++;
+  }
+  ok(some > 200 && none > 200, `${some} pares se tapan y ${none} no`);
+  return `1500 pares: ${some} se tapan, ${none} no`;
+});
+
+// Placing an island is done in one frame. With a team of 25 of the biggest it took 27 ms each (4 on df56ed1). The clock of the
+// machine does not count: it is compared with bridges, the same work that made it slow.
+check("layout.cost", () => {
+  const refugio = byId.get("refugio"), agents = Array.from({ length: 25 }, (_, i) => model(`r${i}`, "main", "general", i + 1)), ratios = [], times = [];
+  for (let turn = 0; turn < 7; turn++) {
+    const islands = buildFixture([]), all = [];
+    islands.set(scene.hubId("general"), scene.createIsland(islands, scene.hubModels(mainModel, agents)[0], byId.get("plaza"), 0));
+    for (const agent of agents) {
+      const began = performance.now();
+      islands.set(agent.agentId, scene.createIsland(islands, agent, refugio, 0));
+      all.push(performance.now() - began);
+    }
+    const [from, ...rest] = [...islands.values()].slice(1), began = performance.now();
+    for (let i = 0; i < 100; i++) scene.makeRoute(from, rest[i % rest.length]);
+    ratios.push(all.sort((a, b) => a - b)[12] / (performance.now() - began));
+    times.push(all[12]);
+  }
+  const mid = (list) => list.sort((a, b) => a - b)[3];
+  ok(mid(ratios) <= 7, `ubicar una isla cuesta ${(100 * mid(ratios)).toFixed(0)} puentes (${mid(times).toFixed(1)} ms)`);
+  return `ubicar una de 25 refugio cuesta lo que ${(100 * mid(ratios)).toFixed(0)} puentes (${mid(times).toFixed(1)} ms)`;
 });
 
 check("route.ends", () => {
