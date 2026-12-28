@@ -703,6 +703,106 @@ function sessions() {
     return roles.map((role) => [next(), role]).sort((a, b) => a[0] - b[0]).slice(0, n).map(([, [role, team]], i) => ({ ...model(role, "main", team, i + 1), roleKey: role }));
   });
 }
+/**
+ * Tasks with other sessions in them, as `taskWorld` lists them: the newest session first with its own agents, and the ones of the
+ * session in the middle at the end. Each world is the list after every arrival, so the last one is the task opened whole.
+ */
+function tasks(first, count) {
+  const names = ["software-architect", "software-engineer", "software-test-engineer", "software-code-reviewer", "Explore", "software-debugger", "content-writer"];
+  const teamOf = (role) => (role === "Explore" ? "general" : role.split("-")[0]);
+  return Array.from({ length: count }, (_, k) => {
+    const next = random(first + k), all = [], add = (session, id, parentId, role, team) => all.push({ session, agent: { ...model(id, parentId, team, all.length + 1), roleKey: role } });
+    const agents = (session, n) => {
+      const at = session ? `@s${session}/` : "", roles = names.map((role) => [next(), role]).sort((a, b) => a[0] - b[0]).slice(0, n).map(([, role]) => role);
+      roles.forEach((role, i) => add(session, `${at}role:${role}`, i > 0 && next() < 0.25 ? `${at}role:${roles[i - 1]}` : `${at}main`, role, teamOf(role)));
+    };
+    agents(0, 1 + Math.floor(next() * 4));
+    for (let session = 1, n = 1 + Math.floor(next() * 3); session <= n; session++) {
+      add(session, `@s${session}/main`, "main", "session", scene.RELAY_HUB);
+      agents(session, Math.floor(next() * 5));
+    }
+    if (next() < 0.5) {
+      const role = ["product-spec", "general-purpose"][Math.floor(next() * 2)];
+      add(0, `role:${role}`, "main", role, role.split("-")[0]);
+    }
+    const listed = (n) => all.slice(0, n).sort((a, b) => (b.session || -1) - (a.session || -1) || a.agent.startedAt - b.agent.startedAt).map(({ agent }) => agent);
+    return all.map((_, i) => listed(i + 1));
+  });
+}
+const TASKS = tasks(4000, 120);
+const recipeFor = ({ agentId, roleKey }) => byId.get(agentId === "main" ? "observatorio" : scene.isHub(agentId) ? "plaza" : scene.recipeId(roleKey, false));
+const openWorld = (list) => scene.layoutSession({ sessionId: "x", main: mainModel, islands: list, activeAgentId: null }, recipeFor, 0).islands;
+
+// ADR 0063: the island of a session that joined stays by its hub, and its agents with it. The numbers are the ones of df56ed1 on
+// these 120 tasks (240 sessions), edge to edge; with nothing to pay for being far they were 317 blocks away on average.
+check("layout.sessions", () => {
+  const far = { sesiones: [], agentes: [] };
+  for (const steps of TASKS) {
+    const list = steps.at(-1), islands = openWorld(list), hub = islands.get(scene.hubId(scene.RELAY_HUB));
+    for (const { agentId, roleKey, parentId } of list) {
+      if (roleKey === "session") far.sesiones.push(scene.clearance(hub, islands.get(agentId)));
+      else if (parentId.endsWith("/main")) far.agentes.push(scene.clearance(islands.get(parentId), islands.get(agentId)));
+    }
+  }
+  const was = { sesiones: { count: 240, mean: 72.9, tenth: 105.6, most: 247.5 }, agentes: { count: 396, mean: 40.3, most: 111.9 } }, notes = [];
+  for (const [name, limit] of Object.entries(was)) {
+    const all = far[name].sort((a, b) => a - b), mean = all.reduce((sum, d) => sum + d, 0) / all.length, tenth = all[Math.floor(all.length * 0.9)], most = all.at(-1);
+    const got = `${name}: media ${mean.toFixed(1)}, una de cada diez a ${tenth.toFixed(1)}, la peor a ${most.toFixed(1)}`;
+    ok(all.length === limit.count, `${all.length} ${name} (esperado ${limit.count})`);
+    ok(mean <= limit.mean && tenth <= (limit.tenth ?? Infinity) && most <= limit.most, `${got} (df56ed1 ${Object.values(limit).slice(1).join(", ")})`);
+    notes.push(got);
+  }
+  return notes.join("; ");
+});
+
+/** Invented sessions of one to twelve islands and what df56ed1 showed: Main's height in px at 1670x940 and at 1280x800. */
+const ROSTER = [["software-architect", "software"], ["software-engineer", "software"], ["software-test-engineer", "software"], ["software-debugger", "software"],
+  ["software-docs-writer", "software"], ["Explore", "general"], ["general-purpose", "general"], ["software-code-reviewer", "software"], ["product-spec", "product"],
+  ["product-discovery", "product"], ["content-writer", "content"], ["content-editor", "content"]];
+const ROSTERS = [2, 3, 4, 5, 6, 8, 10, 12].map((n) => [`primeros ${n}`, ROSTER.slice(0, n)]).concat(Array.from({ length: 10 }, (_, k) => {
+  const next = random(k + 1), n = 3 + Math.floor(next() * 7);
+  return [`azar ${k + 1}`, [...ROSTER].sort(() => next() - 0.5).slice(0, n)];
+}));
+const MAIN_WAS = { "1670x940": [573.9, 573.9, 573.9, 565.7, 565.7, 519.9, 420.2, 684, 592.8, 479, 468.3, 468.7, 598.8, 563, 569, 563, 565.7, 632.7],
+  "1280x800": [481.4, 481.4, 481.4, 481.4, 481.4, 442.4, 357.6, 582.1, 504.5, 407.7, 398.6, 398.9, 509.6, 479.1, 484.2, 479.1, 481.4, 538.4] };
+// ADR 0063: the islands that grew are in frame because Main gives up some height, never more than a fifth of what it had, and no
+// more islands are out of the frame than today. The vertices of the designs may be out of memory by then (ADR 0061).
+check("layout.floor", () => {
+  const recipeOf = (agent) => {
+    const { solid, liquid, detail, ...recipe } = recipeFor(agent);
+    for (const name of ["solid", "liquid", "detail"]) Object.defineProperty(recipe, name, { enumerable: true, get() { throw new Error(`leyó la malla de ${recipe.id}`); } });
+    return recipe;
+  }, notes = [];
+  for (const [size, limit] of [["1670x940", 7], ["1280x800", 9]]) {
+    const [width, height] = size.split("x").map(Number), kept = [], out = [];
+    ROSTERS.forEach(([name, roles], k) => {
+      const models = roles.map(([role, team], i) => ({ ...model(`r${i}`, "main", team, i + 1), roleKey: role })), islands = openWorld(models);
+      const { pose } = scene.chooseOverview({ islands, routes: routesOf(islands), legacy: scene.legacyFitPoints(islands.get("main"), models, recipeOf), activeId: null, focusId: null,
+        view: scene.OVERVIEW_DIRECTION, aspect: width / height, tall: true });
+      const camera = new PerspectiveCamera(scene.FIELD_OF_VIEW, width / height, 1, 5000), at = new Vector3();
+      camera.position.copy(pose.target).add(pose.offset);
+      camera.lookAt(pose.target);
+      camera.updateMatrixWorld();
+      const { min, max } = scene.islandBox(islands.get("main"));
+      const ys = [min.x, max.x].flatMap((x) => [min.y, max.y].flatMap((y) => [min.z, max.z].map((z) => at.set(x, y, z).project(camera).y)));
+      kept.push([(Math.max(...ys) - Math.min(...ys)) * height / 2, name]);
+      for (const { hub, center, recipe: { blocks } } of islands.values()) {
+        let seen = false;
+        for (let i = 0; i < blocks.length && !seen; i += 4) {
+          const { x, y } = at.set(blocks[i] + center.x, blocks[i + 1], blocks[i + 2] + center.z).project(camera);
+          seen = Math.abs(x) < 1 && Math.abs(y) < 1;
+        }
+        if (!seen && hub === null) out.push(name);
+      }
+    });
+    const [least, name] = kept.map(([px, who], k) => [px / MAIN_WAS[size][k], who]).sort((a, b) => a[0] - b[0])[0];
+    ok(least >= 0.8 - 1e-3, `${size}, ${name}: Main queda al ${(100 * least).toFixed(1)} % del alto que tenía`);
+    ok(out.length <= limit, `${size}: ${out.length} islas fuera del cuadro (${out.join(", ")}; límite ${limit})`);
+    notes.push(`${size}: Main al ${(100 * least).toFixed(1)} % como poco (${name}), ${out.length} islas fuera`);
+  }
+  return notes.join("; ");
+});
+
 // ADR 0062: an island goes back to its place. On coming back to a session, on opening the app again and when one that left is
 // back, everybody is where it was; and when the world is another one, no more islands move than on df56ed1.
 check("layout.return", () => {
@@ -719,14 +819,16 @@ check("layout.return", () => {
     return islands;
   };
   const moved = (from, to) => [...from].filter(([id, { center }]) => to.has(id) && !to.get(id).center.equals(center)).length;
+  /** Each world is the list after every arrival; the ones that are one list arrive in its order. */
   const count = (lists) => {
     const n = { islands: 0, back: 0, arrives: 0, far: 0, leaves: 0, again: 0, others: 0, without: 0, hangs: 0 };
-    for (const list of lists) {
-      const seen = see(list.map((_, i) => list.slice(0, i + 1))), whole = open(list), last = list.at(-1), parents = new Set(list.map(({ parentId }) => parentId));
+    for (const world of lists) {
+      const steps = Array.isArray(world[0]) ? world : world.map((_, i) => world.slice(0, i + 1)), list = steps.at(-1), before = steps.at(-2) ?? [];
+      const seen = see(steps), whole = open(list), last = list.at(-1), parents = new Set(list.map(({ parentId }) => parentId));
       n.islands += list.length;
       n.back += moved(seen, whole);
-      n.arrives += moved(see([list.slice(0, -1)]), see([list.slice(0, -1), list]));
-      n.far += moved(open(list.slice(0, -1)), whole);
+      n.arrives += moved(see([before]), see([before, list]));
+      n.far += moved(open(before), whole);
       for (let i = 0; i < list.length; i += Math.ceil(list.length / 4)) {
         if (parents.has(list[i].agentId)) continue;
         const less = list.filter((_, j) => j !== i), live = see([less], new Map(seen));
@@ -746,21 +848,24 @@ check("layout.return", () => {
     // on df56ed1, counted the same way: islands that move when one is not there any more, and when one hangs from another
     "con nietos": [arrivals(300, 60, known, 16, 4), { without: 266, hangs: 0 }],
     "con un equipo sin dirección": [arrivals(300, 60, [...known, "finance"], 16), { without: 190, hangs: 60 }],
-    // The only limit that is not the one of df56ed1, which moved 403: it keeps today's 413 from growing, it does not accept it. Alejo decides.
-    "con dos equipos sin dirección": [arrivals(300, 60, ["software", "general", "finance", "ventas"], 16), { without: 413 }],
+    // The only limit that is not the one of df56ed1, which moved 403: Alejo accepted these 413 on 28/12 (ADR 0062)
+    "con dos equipos sin dirección": [arrivals(300, 60, ["software", "general", "finance", "ventas"], 16), { without: 413, hangs: 60 }],
     "con relevo y juegos": [arrivals(300, 60, ["software", "general", scene.RELAY_HUB, "game"], 16), { without: 408, hangs: 64 }],
     // in the last one of these a later island is in the way of a place that was not taken: who comes back does not go beside it
     "con relevo y juegos, otros": [arrivals(1000, 60, ["software", "general", scene.RELAY_HUB, "game"], 16), { without: 407, hangs: 61 }],
+    // The islands of other sessions of the task. Here an island may be elsewhere when the task is opened whole, because it lists the
+    // newest session first: df56ed1 did it too, and these are its numbers.
+    "con sesiones que se suman": [TASKS, { back: 591, far: 147, without: 225, hangs: 124 }],
   };
   for (const [name, [lists, most]] of Object.entries(worlds)) {
     const n = count(lists);
     for (const [key, what] of Object.entries({ back: "al volver sin cambios", arrives: "al llegar otra", far: "al llegar otra lejos de la vista", leaves: "al salir una", again: "al salir y volver", others: "al volver una que salió" })) {
-      ok(n[key] === 0, `${name}: ${n[key]} islas se mudan ${what}`);
+      ok(n[key] <= (most[key] ?? 0), `${name}: ${n[key]} islas se mudan ${what}`);
     }
-    for (const [key, limit] of Object.entries(most)) ok(n[key] <= limit, `${name}: ${n[key]} islas se mudan ${key === "without" ? "al faltar una" : "al colgar de otra"} (límite ${limit})`);
-    notes.push(`${name} ${n.islands} islas: ${n.without} al faltar una, ${n.hangs} al colgar de otra`);
+    for (const [key, what] of Object.entries({ without: "al faltar una", hangs: "al colgar de otra" })) ok(n[key] <= most[key], `${name}: ${n[key]} islas se mudan ${what} (límite ${most[key]})`);
+    notes.push(`${name} ${n.islands} islas: ${n.back ? `${n.back} al reabrir, ` : ""}${n.without} al faltar una, ${n.hangs} al colgar de otra`);
   }
-  return `0 mudanzas al volver, reabrir, llegar otra y salir y volver; ${notes.join("; ")}`;
+  return `0 mudanzas al volver, reabrir, llegar otra y salir y volver en los mundos de una sesión; ${notes.join("; ")}`;
 });
 
 // What an island hides is counted only where the two boxes meet: it has to be the same as counting all of it, square by square.
