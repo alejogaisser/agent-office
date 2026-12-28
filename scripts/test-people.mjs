@@ -70,9 +70,20 @@ async function open(browser, query, { size = [1280, 800], at = 0, reducedMotion 
   }
   if (at) await page.clock.fastForward(at);
   await page.clock.runFor(3000);
+  await drawn(page);
   return { context, page, errors };
 }
 const stats = (page) => page.evaluate(() => window.__aoScene.stats());
+/** Until every design is on screen: one that was not loaded is meshed in a worker, in real time and not in the fake clock's. */
+async function drawn(page) {
+  for (let i = 0; i < 600; i++) {
+    const { staging, meshing } = await stats(page);
+    if (!staging.hidden.length && !meshing.waiting) return;
+    await sleep(10);
+    await page.clock.runFor(17);
+  }
+  throw new Check("una isla no terminó de cargar");
+}
 
 /**
  * What the signs on screen cover, from the page as drawn: the boxes of the DOM against each other, the panels and the
@@ -432,11 +443,18 @@ const cases = {
       try {
         const role = (i, activity) => ({ id: `rol-${i}`, key: `rol-${i}`, label: long ? `Rol de prueba con un nombre largo ${i}` : `Rol ${i}`, team: ["general", "software", "content", "product"][i % 4], activity, activitySince: 1000 + i });
         await change(page, "fx-islas", Array.from({ length: 9 }, (_, i) => role(i, "writing")));
-        await page.clock.runFor(6000);
-        // the one in front of Main, at the foot of the screen: the dialog opens right there
+        await drawn(page);
+        await page.clock.runFor(8000);
+        // the one in front of Main
         const n = 6, asking = `role:rol-${n}`;
         await change(page, "fx-islas", [role(n, "waiting")]);
         await page.evaluate((agentId) => window.__aoHold("fx-islas", "perm-d", "npm test", { agentId }), `rol-${n}`);
+        await page.clock.runFor(4000);
+        // the user moves the view until that island is at the foot of the screen, where the dialog is
+        await page.evaluate(() => {
+          const { target: [x, y, z], azimuth, elevation, distance } = window.__aoScene.stats().camera, a = azimuth * Math.PI / 180;
+          window.__aoScene.look({ target: [x - 110 * Math.sin(a), y, z - 110 * Math.cos(a)], azimuth, elevation, distance });
+        });
         await page.clock.runFor(3000);
         const s = await stats(page), sign = s.signs.find(({ id }) => id === asking);
         if (process.env.SHOTS) await page.screenshot({ path: path.join(process.env.SHOTS, `permiso${long ? "-largo" : ""}-900.png`) });
@@ -458,8 +476,9 @@ const cases = {
   async "people.full"(browser) {
     const { context, page } = await open(browser, "fixture=islas&codex=1", { at: 76000 });
     try {
-      const n = 170;
+      const n = 260; // more than the places of the island of today
       await change(page, "fx-islas", helpers(n, (i) => ({ activity: i === 160 ? "waiting" : i === 165 ? "writing" : "done", startedAt: 1000 + i })));
+      await drawn(page);
       await page.clock.runFor(4000);
       const s = await stats(page), id = "role:general-purpose", bodies = at(s.agents, id), sign = await signOf(page, id), without = n - bodies.length;
       expect(bodies.length > 100 && without > 0, `${bodies.length} cuerpos para ${n}`);
@@ -475,7 +494,8 @@ const cases = {
     const { context, page } = await open(browser, "fixture=islas&codex=1", { at: 76000 });
     try {
       await change(page, "fx-islas", helpers(1, () => ({})));
-      await page.clock.runFor(4000);
+      await drawn(page);
+      await page.clock.runFor(6000);
       expect((await stats(page)).settled, "no estaba en reposo");
       await page.evaluate(() => window.__aoScene.relay({ kind: "message", fromAgentId: "main", fromPersonId: "main", toAgentId: "role:general-purpose", toPersonId: "ay-0", atMs: Date.now() }));
       await page.clock.runFor(200);

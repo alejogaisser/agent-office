@@ -765,7 +765,7 @@ const cases = {
         for (const part of ["solid", "liquid"]) for (const f of facesInSight(s, size, islandOf(s, id), part)) if (free(f)) kinds.set(f.kind, [...(kinds.get(f.kind) ?? []), f]);
         let clicks = 0;
         for (const [kind, list] of kinds) for (const f of spread(list, 3)) {
-          const [x, y] = [f.at[0] * size[0], f.at[1] * size[1]];
+          const [x, y] = [Math.round(f.at[0] * size[0]), Math.round(f.at[1] * size[1])]; // a click has whole pixels: the nearest, or the page drops the rest
           const got = await click(x, y);
           expect(got.join() === id, `${where}: el clic en ${kind} (${x.toFixed(0)}, ${y.toFixed(0)}) dio «${got}»`);
           clicks++;
