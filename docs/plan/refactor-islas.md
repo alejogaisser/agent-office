@@ -360,6 +360,7 @@ Máximo tres coders a la vez, cada uno en su worktree. Navegador, compilación y
 - **Límite conocido que hereda de T1:** a 640×400, con avisos y paneles, un nudo puede quedar tapado (`hub:general` en `tarea=paralelo`). No tiene agente, y T1 no sacrifica islas ni carteles por él (0063). Los avisos de borde tienen que contar también lo que está en cuadro pero tapado.
 - **Corrimientos de la cámara que hereda de T1 (0063):** desde la vista general, el paneo puede llegar antes a su límite, porque la mira ya no está siempre en el medio; y la vista puede correrse un poco al reencuadrar si cambiaron los avisos del borde. T2 los revisa al rehacer el paneo.
 - **Fallas de T1 que arregla T2 (0063):** con la ficha o el historial abiertos, los avisos del borde se corren y el encuadre los sigue; hay que medirlos en su lugar de siempre, y no mover la mira si la mejora es mínima. Es AC31, y va junto con AC30. Falta una prueba de que la cámara al abrir la app ya cuenta los paneles (`panelsLate`), y que la espera común de mallas falle si vence.
+- **Observaciones de la última revisión de T1 (ciclo 3):** el cartel de una isla que llega se mide en el primer cuadro en que se la ve (2 a 4 ms estimados, sin medir): medirlo antes, mientras está oculta. Y `layout.fresh` tiene que mover además una isla sin cambiarle el nombre. `perm.read` falla a veces con el teclado, también en `df56ed1`: encontrar la causa.
 - **Criterios:** AC6 a AC12, y AC30 y AC31, obligatorios.
 
 ### T3. Base para islas grandes (opus, difícil, en paralelo con T2)
