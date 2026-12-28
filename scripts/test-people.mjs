@@ -238,6 +238,7 @@ const cases = {
       const { context, page, errors } = await open(browser, "fixture=islas&proyecto=lista&qa-ambient=0", { size, at: 76000 });
       try {
         await change(page, "fx-islas", reviewers(n));
+        await drawn(page);
         await page.clock.runFor(6000);
         const island = (who) => who === null ? "main" : `role:rol-${Number(who.slice(4)) % 10}`;
         const levels = { full: 0, short: 0 };
@@ -835,6 +836,7 @@ const cases = {
       await page.clock.runFor(6000);
       const engineers = (activities) => activities.map((activity, i) => ({ id: `cx-${i}`, key: "software-engineer", label: "Engineer", team: "software", activity }));
       await change(page, CX, engineers(["writing", "done", "reading", "waiting"]));
+      await drawn(page);
       await page.clock.runFor(4000);
       const first = await stats(page), people = await worldPeople(page);
       expect(people.filter(([id]) => id === ENGINEER).length === 5 && people.length === 8, `personas de Codex: ${JSON.stringify(people)}`);
