@@ -553,6 +553,38 @@ const cases = {
     }
     return notes.join("; ");
   },
+  // ADR 0061: an island whose mesh takes long, or never comes, is no reason to draw: the scene rests as if it was not there. The
+  // worker does not answer for 15 s, or it fails and the main thread cannot do it either.
+  async "design.wait"(browser) {
+    const notes = [];
+    for (const reducedMotion of ["reduce", "no-preference"]) for (const fault of ["hang", "error"]) {
+      const { context, page, errors } = await open(browser, `fixture=mundo&labels=0&qa-remesh=${fault}`, { density: 1, reducedMotion });
+      try {
+        const name = `${fault === "hang" ? "el worker no contesta" : "fallan el worker y el hilo principal"}, ${reducedMotion === "reduce" ? "movimiento reducido" : "con movimiento"}`;
+        const some = [["software-architect", "software"], ["Explore", "general"]], id = "role:general-purpose";
+        await show(page, some);
+        await letGo(page);
+        const grids = /baked-island\.ts/;
+        if (fault === "error") await context.route(grids, (route) => route.abort());
+        /** Frames in 10 s, after the ones the change itself asks for. */
+        const frames = async () => { const from = (await stats(page)).frames; await page.clock.runFor(10_000); return (await stats(page)).frames - from; };
+        const rest = await frames();
+        await page.evaluate((list) => window.__ao.show(list), [...some, ["general-purpose", "general"]]);
+        for (let i = 0; i < 20; i++) { await page.clock.runFor(100); await sleep(10); }
+        const waiting = await frames(), s = await stats(page);
+        expect(s.staging.hidden.includes(id) && s.meshing.waiting === 1, `${name}: la isla no espera su malla, la prueba no prueba nada: ${JSON.stringify(s.meshing)}`);
+        expect(!s.settled, `${name}: la escena dice que terminó y falta una isla`);
+        expect(waiting <= rest + 5, `${name}: ${waiting} cuadros en 10 s mientras falta una malla, y ${rest} sin esa isla`);
+        // whoever delivers it asks for the frame: the island comes without anybody touching anything
+        if (fault === "error") await context.unroute(grids);
+        for (let i = 0; i < 60 && (await stats(page)).staging.hidden.length; i++) { await page.clock.runFor(250); await sleep(20); }
+        expect(!(await stats(page)).staging.hidden.length, `${name}: la isla no apareció`);
+        expect(!errors.length, errors.join("; "));
+        notes.push(`${name}: ${waiting} cuadros en 10 s (${rest} sin esa isla), y después aparece`);
+      } finally { await context.close(); }
+    }
+    return notes.join("; ");
+  },
   // ADR 0061: the card loses everything. The islands come back as they were, also when their state changes, one leaves, one
   // comes back or one of a new design arrives in the middle, and when it is lost again before they are back.
   async "design.context"(browser) {

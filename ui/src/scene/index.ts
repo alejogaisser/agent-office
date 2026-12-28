@@ -1414,8 +1414,10 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     if (staged.promoted) worldDirty = treeDirty = labelsDirty = true;
     // fixes-e: an island's walk (its spots and loop, 4–16 ms) is worked out from its second hidden frame, one step per frame,
     // so its first visible frame does not pay for it.
+    let walksLeft = false;
     for (const [id, island] of islands) {
       if (island.hub !== null || meshes.ready(id) || walkReady.has(id)) continue;
+      walksLeft = true;
       if (!hiddenSeen.has(id)) hiddenSeen.add(id);
       else {
         if (crews.prepareStep(id, island.recipe)) walkReady.add(id);
@@ -1495,7 +1497,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     if (!animated && sceneryTriangles() !== detailScenery) lodMoving = true;
     ambientLive = animated && restAmbient && meshReady && islands.size > 0;
     // Preserve the refresh-by-refresh camera and the staged upload, even when ambient motion is off.
-    if (moving || (dragging && ambientLive) || lodMoving || meshes.pending() > 0 || crews.pending()) {
+    if (moving || (dragging && ambientLive) || lodMoving || meshes.pending() > 0 || walksLeft || crews.pending()) {
       cadence = 0;
       schedule();
     } else {
@@ -2647,7 +2649,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
           coasting: orbitMoving,
           pan: { reach: PAN_REACH, excess: panExcess(rectsNow(), orbit.target), rects: rectsNow().rects, segments: rectsNow().segments },
         },
-        settled: meshReady && meshes.pending() === 0 && !trip && !flight && !orbitMoving && !lodMoving && queued.length === 0 && pulsesUntil.size === 0
+        settled: meshReady && meshes.pending() === 0 && meshes.complete() && !trip && !flight && !orbitMoving && !lodMoving && queued.length === 0 && pulsesUntil.size === 0
           && eventsActive === 0 && !events.busy()
           && ![...islands.values()].some((island) => island.building !== null)
           && ![...routes.values()].some((route) => route.building !== null),

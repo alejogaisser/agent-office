@@ -450,8 +450,13 @@ export function islandMeshes(scene: Scene, surfaces: ReturnType<typeof islandSur
     cost: (id: RecipeId) => designOf(id).parts[0].reduce((sum, count) => sum + count, 0),
     /** True once the island is in the scene (program compiled, every buffer up). */
     ready: (id: string) => shown.has(id),
-    /** Queued tasks plus islands still waiting to be shown: more frames are needed while it is above 0. */
-    pending: () => queue.length + instances.size - shown.size,
+    /**
+     * Queued tasks plus the hidden islands whose design is here: more frames are needed while it is above 0. One that waits for
+     * its mesh needs none, and may wait for long: whoever delivers it asks for the next frame.
+     */
+    pending: () => queue.length + [...instances].filter(([id, instance]) => !shown.has(id) && designOf(instance.id).shapes).length,
+    /** Whether every island is in the scene. */
+    complete: () => shown.size === instances.size,
     stageStats(): StageStats {
       const there = [...designs].filter(([, { shapes }]) => shapes), held = there.flatMap(([, { shapes }]) => shapes!.flat().flatMap(attributesOf));
       return { pending: queue.length, hidden: [...instances.keys()].filter((id) => !shown.has(id)),
