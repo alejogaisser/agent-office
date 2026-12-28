@@ -1,3 +1,4 @@
+import { freeBuffer } from "./voxel-buffers";
 import { isMeshBatch, buildRoleBatch, type MeshRequest } from "./voxel-mesh-batch";
 import type { MeshedRecipe } from "./voxel-mesh";
 import type { RecipeId } from "./voxel-recipes";
@@ -8,6 +9,11 @@ import type { RecipeId } from "./voxel-recipes";
 
 export const createMeshWorker = () => new Worker(new URL("./voxel-mesh.worker.ts", import.meta.url), { type: "module" });
 
+/** The vertices of a recipe: every array of every level. */
+export const meshArrays = ({ solid, liquid, detail }: MeshedRecipe): ArrayBufferView[] =>
+  [{ solid, liquid }, ...detail].flatMap((level) => [level.solid, level.liquid])
+    .flatMap(({ positions, normals, uvs, surfaces, occlusion, indices }) => [positions, normals, uvs, surfaces, occlusion, indices]);
+
 const dropped = new WeakSet<MeshedRecipe>();
 /** Whether the recipe still has its vertices: they last until everything that reads them is worked out (`dropMeshes`). */
 export const hasMeshes = (recipe: MeshedRecipe): boolean => !dropped.has(recipe);
@@ -15,6 +21,7 @@ export const hasMeshes = (recipe: MeshedRecipe): boolean => !dropped.has(recipe)
 export function dropMeshes(recipe: MeshedRecipe): void {
   if (dropped.has(recipe)) return;
   dropped.add(recipe);
+  meshArrays(recipe).forEach(freeBuffer);
   for (const name of ["solid", "liquid", "detail"] as const) {
     Object.defineProperty(recipe, name, { get() { throw new Error(`La malla de ${recipe.id} ya no está en memoria (${name})`); } });
   }

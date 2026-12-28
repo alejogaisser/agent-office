@@ -1,6 +1,6 @@
 # 0062. An island always goes back to its place
 - Date: 2026-12-28
-- Status: accepted (Alejo, 2026-12-28), with the limits of `df56ed1`; completes how 0057 chooses the places
+- Status: Alejo asked, through the coordination, for the islands to stay as in `main` (2026-12-28). He has not seen this decision: how it is done was accepted by the coordination, with the limits of `df56ed1`. Completes how 0057 chooses the places
 - Decision: the place of an island depends on who came before it, in the order of the world (`startedAt`, then id), and on nothing that comes later. Coming back to a session, opening the app again, an agent that leaves and is back or one that arrives while another session is in sight move nobody.
 - Decision: the hubs that are not there yet count as if they were, one per free direction, each on its exact place: with its gap, its bridge and what it hides. Before, an approximate spot was kept free, and when the hubs came first, on coming back, an island next to that spot went elsewhere.
 - Decision: what a place hides is counted only against the islands that came before and the hubs. The room and the bridges are still checked against everybody.

@@ -1,4 +1,5 @@
 import { BufferAttribute, BufferGeometry, Color, Group, Mesh, MeshBasicMaterial, Scene, Sphere, Vector3 } from "three";
+import { freeBuffer, holdBuffer } from "./voxel-buffers";
 import { chooseLevels, type DetailItem, type Level } from "./voxel-detail";
 import type { Island } from "./voxel-layout";
 import type { MeshLevel, MeshedRecipe, RecipeMesh } from "./voxel-mesh";
@@ -94,12 +95,15 @@ const attributeSizes: Record<StageName, number> = { position: 3, normal: 3, uv: 
 
 /** Runs when the array is on the card: from there on only the card has it. The renderer never reads it again. */
 function letGo(this: BufferAttribute): void {
+  const spent = this.array;
   this.array = new (this.array.constructor as new (length: number) => BufferAttribute["array"])(0);
+  freeBuffer(spent);
 }
 
 function geometryFor(mesh: RecipeMesh): BufferGeometry {
   const geometry = new BufferGeometry();
   for (const name of stageNames) {
+    holdBuffer(mesh[stageFields[name]]);
     const attribute = new BufferAttribute(mesh[stageFields[name]], attributeSizes[name]).onUpload(letGo);
     if (name === "index") geometry.setIndex(attribute);
     else geometry.setAttribute(name, attribute);

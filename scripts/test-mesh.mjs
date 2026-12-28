@@ -8,7 +8,8 @@ import { check, finish, loadGrid, loadScene, ok, random, throwsWith } from "./sc
 const scene = await loadScene({ "voxel-mesh.ts": "SUN, meshBlocks, meshRecipeData, packBlocks", "voxel-materials.ts": "voxelKinds",
   "voxel-mesh-batch.ts": "blocksOf, buildRoleBatch", "voxel-recipes.ts": "recipeFromBlocks", "voxel-people.ts": "peoplePlaces, peopleZones, topAt",
   "voxel-agents.ts": "agentSpots, walkableCells", "voxel-labels.ts": "outlineOf", "voxel-camera.ts": "hitIsland",
-  "voxel-layout.ts": "covered, makeRoute", three: "Ray, Vector3" });
+  "voxel-layout.ts": "covered, makeRoute", "voxel-buffers.ts": "freeBuffer, holdBuffer", "voxel-islands.ts": "DESIGN_KEEP_MS, islandMeshes",
+  "voxel-mesh-source.ts": "dropMeshes, hasMeshes, meshArrays", three: "MeshBasicMaterial, Ray, Scene, Vector3" });
 const { SUN, voxelKinds } = scene;
 
 const block = (x, y, z, kind = "slate") => ({ x, y, z, kind });
@@ -178,6 +179,100 @@ check("mesh.pack-same", () => {
   }
   ok(hits > clicks / 3 && hits < clicks, `${hits} de ${clicks} clics dieron en una isla: no prueban nada`);
   return `9 diseños: personas, suelo, caminos, carteles, puentes y ${clicks} clics (${hits} en una isla) iguales; ${(bytes / 1048576).toFixed(1)} MB en vez de ${(bytes / 131072).toFixed(1)}`;
+});
+
+// ADR 0061: the bytes of a mesh go at once and never before the last one that needs them. The card here is a list of what it
+// was given; what it ends up with has to be the mesh, whatever happens on the way, with and without `ArrayBuffer.transfer`.
+check("mesh.free", () => {
+  const { transfer } = ArrayBuffer.prototype, notes = [];
+  ok(transfer, "este Node no tiene ArrayBuffer.transfer: la prueba no prueba nada");
+  const fresh = (id) => scene.buildRoleBatch(voxelKinds, loadGrid, [id]).recipes[0];
+  const bytesOf = (array) => Buffer.from(array.buffer, array.byteOffset, array.byteLength);
+  const wanted = scene.meshArrays(fresh("refugio")).map((array) => Buffer.from(bytesOf(array)));
+  const total = wanted.reduce((sum, { length }) => sum + length, 0), left = (list) => list.reduce((sum, { byteLength }) => sum + byteLength, 0);
+  /** A scene with a card of its own. `asked`: the designs it is waiting for. */
+  const world = () => {
+    const asked = [], surfaces = { create: () => new scene.MeshBasicMaterial() }, meshes = scene.islandMeshes(new scene.Scene(), surfaces, (id) => asked.push(id));
+    let card = new Map();
+    const render = (stage) => {
+      const { geometry } = stage.children[0];
+      for (const attribute of [...Object.values(geometry.attributes), geometry.index]) {
+        if (!attribute || card.has(attribute)) continue;
+        card.set(attribute, Buffer.from(bytesOf(attribute.array)));
+        attribute.onUploadCallback();
+      }
+    };
+    const frame = (budget = 1) => meshes.stage(budget, { render, compile: () => null });
+    return { asked, meshes, frame, all() { while (meshes.stageStats().pending) frame(); }, lose() { card = new Map(); meshes.restore(() => {}); }, card: () => [...card.values()] };
+  };
+  const island = (recipe) => new Map([["a", { model: { agentId: "a" }, recipe, center: new scene.Vector3() }]]);
+  /** The card has every array of the mesh, whole, `times` times. */
+  const whole = (given, where, times = 1) => {
+    const count = (list) => list.filter(({ length }) => length).map((b) => b.toString("base64")).sort();
+    ok(count(given).join() === count(Array(times).fill(wanted).flat()).join(), `${where}: en la placa hay ${given.length} bloques que no son los de la malla`);
+  };
+  for (const engine of ["con transfer", "sin transfer"]) {
+    const instant = engine === "con transfer";
+    if (!instant) delete ArrayBuffer.prototype.transfer;
+    try {
+      const gone = (buffers, where) => ok(left(buffers) === (instant ? 0 : total), `${engine}, ${where}: quedan ${left(buffers)} bytes de ${total}`);
+      const buffersOf = (recipe) => [...new Set(scene.meshArrays(recipe).map(({ buffer }) => buffer))];
+      { // two designs with the same arrays: the first one is all up and the other one has not started
+        const w = world(), one = fresh("refugio"), buffers = buffersOf(one), two = { ...one, id: "taller" };
+        for (const recipe of [one, two]) { w.meshes.describe(recipe); w.meshes.load(recipe); }
+        const half = w.meshes.stageStats().pending / 2;
+        while (w.meshes.stageStats().pending > half) w.frame();
+        ok(left(buffers) === total, `${engine}: a mitad de camino se soltaron ${total - left(buffers)} bytes que otra geometría necesitaba`);
+        w.all();
+        whole(w.card(), `${engine}, dos geometrías`, 2);
+        gone(buffers, "dos geometrías");
+      }
+      { // two views of one buffer: the bytes go with the last one
+        const buffer = new ArrayBuffer(16), [a, b] = [new Uint8Array(buffer, 0, 8), new Uint8Array(buffer, 8, 8).fill(7)];
+        [a, b].forEach(scene.holdBuffer);
+        scene.freeBuffer(a);
+        ok(b.length === 8 && b[7] === 7, `${engine}: se soltó un bloque que otro usaba`);
+        scene.freeBuffer(b);
+        scene.freeBuffer(b);
+        ok(buffer.byteLength === (instant ? 0 : 16), `${engine}: quedan ${buffer.byteLength} bytes del bloque compartido`);
+      }
+      { // the boot: the page still needs the vertices, the context goes with a part of them on the card, and only then they are dropped
+        const w = world(), recipe = fresh("refugio"), buffers = buffersOf(recipe);
+        scene.meshArrays(recipe).forEach(scene.holdBuffer);
+        w.meshes.describe(recipe);
+        w.meshes.reconcile(island(recipe));
+        w.meshes.load(recipe);
+        for (let i = 0; i < 6; i++) w.frame();
+        ok(w.card().length > 1 && w.meshes.stageStats().pending > 1, "no se perdió a mitad de la carga");
+        ok(left(buffers) === total, `${engine}: se soltaron vértices que el arranque todavía usa`);
+        w.lose();
+        ok(w.asked.at(-1) === "refugio" && scene.hasMeshes(recipe), `${engine}: no volvió a pedir el diseño`);
+        w.meshes.load(recipe);
+        w.frame();
+        scene.dropMeshes(recipe); // in the middle of the second load
+        w.all();
+        whole(w.card(), `${engine}, contexto perdido`);
+        // nobody uses it for a minute, its bytes are gone, and the island comes back
+        w.meshes.reconcile(new Map());
+        w.meshes.sweep(1);
+        w.meshes.sweep(2 + scene.DESIGN_KEEP_MS);
+        ok(!w.meshes.stageStats().designs.length, `${engine}: el diseño sigue en la placa`);
+        const asked = w.asked.length, again = fresh("refugio"), next = buffersOf(again), before = w.card().length;
+        w.meshes.reconcile(island(recipe));
+        ok(w.asked.length === asked + 1 && !scene.hasMeshes(recipe), `${engine}: la isla volvió y nadie pidió su malla`);
+        w.meshes.load(again);
+        w.all();
+        while (w.meshes.pending()) w.frame();
+        whole(w.card().slice(before), `${engine}, la isla que vuelve`);
+        gone(next, "la isla que vuelve");
+        ok(w.meshes.ready("a"), `${engine}: la isla no volvió a la escena`);
+      }
+      notes.push(`${engine}: quedan ${instant ? 0 : total} bytes`);
+    } finally {
+      if (!instant) Object.defineProperty(ArrayBuffer.prototype, "transfer", { value: transfer, writable: true, configurable: true });
+    }
+  }
+  return `refugio, ${total} bytes; ${notes.join(", ")}; la placa recibe lo mismo`;
 });
 
 finish();

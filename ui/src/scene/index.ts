@@ -13,11 +13,12 @@ import type { IslandModel, PersonModel, WorldModel } from "../view-models";
 import type { CreateWorld, RelayEvent, TravelDir, WorldApi } from "../world-api";
 import { createDrawGuard } from "./draw-guard";
 import { createVoxelBeam, type VoxelBeamStrip } from "./voxel-beam";
+import { holdBuffer } from "./voxel-buffers";
 import { initVoxelDebug } from "./voxel-debug";
 import { islandMeshes, STAGE_BYTES, TINTS, type StageStats } from "./voxel-islands";
 import { SUN, type MeshedRecipe } from "./voxel-mesh";
 import { buildRoleBatch, isMeshBatch, type MeshBatch, type MeshRequest } from "./voxel-mesh-batch";
-import { createMeshSource, createMeshWorker, dropMeshes, hasMeshes } from "./voxel-mesh-source";
+import { createMeshSource, createMeshWorker, dropMeshes, hasMeshes, meshArrays } from "./voxel-mesh-source";
 import type { IslandMetrics } from "./baked/grid.mjs";
 import type { KitCatalogMetrics } from "../dev/kit-catalog";
 import {
@@ -2248,7 +2249,10 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   /** Hands a batch (from the worker or the main thread) to the scene, the same way for both. */
   function finishBoot(data: Exclude<MeshBatch, { error: string }>, source: "worker" | "main", bootStart: number): void {
     const started = performance.now();
-    for (const recipe of data.recipes) recipes.set(recipe.id, recipe);
+    for (const recipe of data.recipes) {
+      recipes.set(recipe.id, recipe);
+      meshArrays(recipe).forEach(holdBuffer); // until `dropMeshes`
+    }
     handoffMs = performance.now() - started;
     workerMs = data.durationMs;
     workerElapsedMs = data.elapsedMs;

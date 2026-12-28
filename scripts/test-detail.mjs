@@ -615,6 +615,60 @@ const cases = {
       return `píxeles distintos de ${1670 * 940 * 2.25}: ${notes.join("; ")}`;
     } finally { await context.close(); }
   },
+  // ADR 0061: the page gives back the bytes of the vertices at once, without the garbage collector. An engine that cannot do it
+  // shows the same: a design that was let go comes back, also when the context is lost with a part of it on the card.
+  async "design.free"(browser) {
+    const notes = [];
+    for (const instant of [true, false]) {
+      const { context, page, errors } = await open(browser, "fixture=mundo&labels=0", { watch: false, reducedMotion: "reduce", init: instant ? () => {
+        const { transfer } = ArrayBuffer.prototype;
+        window.__freed = 0;
+        ArrayBuffer.prototype.transfer = function (...args) { window.__freed += this.byteLength; return transfer.apply(this, args); };
+      } : () => { delete ArrayBuffer.prototype.transfer; } });
+      try {
+        const where = instant ? "con transfer" : "sin transfer", id = "role:general-purpose";
+        const some = [["software-architect", "software"], ["Explore", "general"]], all = [...some, ["general-purpose", "general"]];
+        const freed = () => page.evaluate(() => (ArrayBuffer.prototype.transfer ? window.__freed : -1));
+        await show(page, all);
+        await letGo(page);
+        const boot = await freed(); // the nine designs, 44.8 MB
+        expect(instant ? boot > 40 * 2 ** 20 : boot === -1, `${where}: la página soltó ${boot} bytes`);
+        const at = islandOf(await stats(page), id);
+        await look(page, { target: [at.x, 0, at.z], azimuth: 38, elevation: 30, distance: 170 });
+        const shot = async () => { await settle(page); await page.clock.runFor(3000); await settle(page); return page.screenshot(); };
+        const wanted = await shot();
+        const leave = async () => {
+          await show(page, some);
+          await page.clock.runFor(62_000);
+          expect(!(await stats(page)).staging.designs.includes("refugio"), `${where}: refugio sigue en la placa`);
+          await page.evaluate((list) => window.__ao.show(list), all);
+        };
+        await leave();
+        const back = await differ(page, wanted, await shot());
+        await leave();
+        const before = (await stats(page)).staging.uploadedBytes;
+        let half = false;
+        for (let i = 0; i < 4000 && !half; i++) {
+          await step(page);
+          const { staging } = await stats(page);
+          half = staging.uploadedBytes > before && staging.pending > 0;
+          if (!half) await sleep(2);
+        }
+        expect(half, `${where}: no se perdió a mitad de la carga`);
+        await context3d(page, "loseContext");
+        await page.clock.runFor(200);
+        await context3d(page, "restoreContext");
+        await sleep(100);
+        const lost = await differ(page, wanted, await shot());
+        for (const [what, { pixels, total }] of [["la isla que vuelve", back], ["el contexto perdido a mitad de la carga", lost]])
+          expect(pixels < total * 0.0005, `${where}, ${what}: ${pixels} píxeles distintos`);
+        const now = await stats(page);
+        expect(now.meshing.heldBytes === 0 && !now.staging.hidden.length && !errors.length, `${where}: quedan ${now.meshing.heldBytes} bytes, sin volver ${now.staging.hidden}, ${errors.join("; ")}`);
+        notes.push(`${where}: ${instant ? `${MB(boot)} devueltos al abrir, ` : ""}${back.pixels} y ${lost.pixels} píxeles distintos`);
+      } finally { await context.close(); }
+    }
+    return notes.join("; ");
+  },
   // AC4: the same pixels of the same island, up close and not: only the point the camera turns around moves, along its line
   // of sight. The faces in the sun and in the shade are the ones of the baked grid. Also in every frame of the change.
   async "detail.sun"(browser) {
