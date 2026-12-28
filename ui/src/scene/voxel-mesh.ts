@@ -22,7 +22,8 @@ export interface MeshLevel {
 }
 
 export interface MeshedRecipe extends Bounds, MeshLevel {
-  blocks: Float64Array<ArrayBuffer>;
+  /** x, y, z and size of each block, whole numbers of one byte: all the page keeps of an island (`packBlocks`). */
+  blocks: Int8Array<ArrayBuffer>;
   terraceStart: number;
   terraceEnd: number;
   detail: [MeshLevel, MeshLevel];
@@ -80,6 +81,22 @@ function packMesh(mesh: ReturnType<typeof meshBuffer>): RecipeMesh {
   };
 }
 
+/**
+ * The blocks of an island in 4 bytes each. Enough for one of 160 a side around its middle; a block that does not fit stops the
+ * mesh instead of ending up somewhere else.
+ */
+export function packBlocks(blocks: Block[]): Int8Array<ArrayBuffer> {
+  const packed = new Int8Array(blocks.length * 4);
+  blocks.forEach(({ x, y, z, size = 1, kind }, index) => {
+    const values = [x, y, z, size];
+    packed.set(values, index * 4);
+    if (values.some((value, i) => packed[index * 4 + i] !== value)) {
+      throw new Error(`El bloque (${x}, ${y}, ${z}) de ${kind}, de tamaño ${size}, no entra en los datos de la isla: cada número es un entero de −128 a 127`);
+    }
+  });
+  return packed;
+}
+
 export function meshBlocks(blocks: Block[], kinds: VoxelKind[], halfX: number, halfZ: number, step = 1) {
   const layers = new Map(kinds.map((kind, layer) => [kind, layer]));
   let low = 0, high = 0;
@@ -121,7 +138,6 @@ export function meshBlocks(blocks: Block[], kinds: VoxelKind[], halfX: number, h
     return sun[cell] === 2;
   }
   const solid = meshBuffer(), liquid = meshBuffer();
-  const packed = new Float64Array(blocks.length * 4);
   let terraceStart = -1, terraceEnd = -1;
   blocks.forEach(({ x, y, z, size, kind, shade }, index) => {
     const scale = size ?? step;
@@ -129,7 +145,6 @@ export function meshBlocks(blocks: Block[], kinds: VoxelKind[], halfX: number, h
       if (terraceStart < 0) terraceStart = index * 4;
       terraceEnd = (index + 1) * 4;
     }
-    packed.set([x, y, z, scale], index * 4);
     const flowing = isLiquid(kind);
     const mesh = flowing ? liquid : solid;
     for (let face = 0; face < 24; face += 4) {
@@ -176,14 +191,14 @@ export function meshBlocks(blocks: Block[], kinds: VoxelKind[], halfX: number, h
       }
     }
   });
-  return { blocks: packed, terraceStart: Math.max(0, terraceStart),
+  return { terraceStart: Math.max(0, terraceStart),
     terraceEnd: Math.max(0, terraceEnd), solid: packMesh(solid), liquid: packMesh(liquid) };
 }
 
 export function meshRecipeData({ blocks, ...bounds }: ReturnType<typeof makeIsland>, kinds: VoxelKind[]): MeshedRecipe {
   const near = meshBlocks(blocks, kinds, bounds.halfX, bounds.halfZ);
   return {
-    ...bounds, ...near,
+    ...bounds, ...near, blocks: packBlocks(blocks),
     detail: [meshCoarse(blocks, kinds, bounds, 2), meshCoarse(blocks, kinds, bounds, 4)],
     footprint: [2 * bounds.halfX, 2 * bounds.halfZ],
   };

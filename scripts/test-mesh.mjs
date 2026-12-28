@@ -3,10 +3,13 @@
 // shadow and the shadow of the sun (ADR 0057). Output: `CHECK <name> ok` or `FAIL <name>: <why>`; exit 1 if any fails.
 //
 //   node scripts/test-mesh.mjs        (or `npm run test:mesh` from ui/)
-import { check, finish, loadScene, ok } from "./scene-kit.mjs";
+import { check, finish, loadGrid, loadScene, ok, random, throwsWith } from "./scene-kit.mjs";
 
-const { meshBlocks, SUN, voxelKinds } = await loadScene({ "voxel-mesh.ts": "SUN, meshBlocks", "voxel-materials.ts": "voxelKinds" });
-const scene = { meshBlocks };
+const scene = await loadScene({ "voxel-mesh.ts": "SUN, meshBlocks, meshRecipeData, packBlocks", "voxel-materials.ts": "voxelKinds",
+  "voxel-mesh-batch.ts": "blocksOf, buildRoleBatch", "voxel-recipes.ts": "recipeFromBlocks", "voxel-people.ts": "peoplePlaces, peopleZones, topAt",
+  "voxel-agents.ts": "agentSpots, walkableCells", "voxel-labels.ts": "outlineOf", "voxel-camera.ts": "hitIsland",
+  "voxel-layout.ts": "covered, makeRoute", three: "Ray, Vector3" });
+const { SUN, voxelKinds } = scene;
 
 const block = (x, y, z, kind = "slate") => ({ x, y, z, kind });
 const faces = (mesh) => mesh.indices.length / 6;
@@ -116,6 +119,65 @@ check("mesh.sun", () => {
   const again = scene.meshBlocks([...floor, ...roof], voxelKinds, 13, 13);
   ok(Buffer.from(again.solid.occlusion).equals(Buffer.from(covered.solid.occlusion)), "dos mallas distintas");
   return `sombra corrida ${dx},${dz}; niveles ${[...levels].sort().join(",")}`;
+});
+
+check("mesh.pack", () => {
+  // 160 a side around the middle, and the last value of each side that fits
+  const edges = [[-80, -80, -80], [79, 79, 79], [80, 80, 80], [-128, -128, -128], [127, 127, 127], [-1, 0, -127]];
+  const packed = scene.packBlocks(edges.map((at) => block(...at)));
+  ok(packed.BYTES_PER_ELEMENT === 1 && packed.join() === edges.map((at) => [...at, 1].join()).join(), `guardado: ${packed.join()}`);
+  const wide = [];
+  for (let x = -80; x < 80; x++) for (let z = -80; z < 80; z++) wide.push(block(x, 0, z));
+  const island = scene.meshRecipeData(scene.recipeFromBlocks("refugio", wide), voxelKinds);
+  ok(island.blocks.length === 160 * 160 * 4 && Math.min(...island.blocks) === -80 && island.halfX === 80.5, "la isla de 160 de lado");
+  const wrong = [[128, 0, 0], [0, 128, 0], [0, 0, 128], [-129, 0, 0], [0, -129, 0], [0, 0, -129], [0.5, 0, 0], [0, -0.5, 0], [256, 0, 0], [NaN, 0, 0], [Infinity, 0, 0]];
+  const says = ({ x, y, z, kind, size = 1 }) => `El bloque (${x}, ${y}, ${z}) de ${kind}, de tamaño ${size}, no entra en los datos de la isla: cada número es un entero de −128 a 127`;
+  for (const at of wrong) {
+    throwsWith(() => scene.packBlocks([block(0, 0, 0), block(...at)]), says(block(...at)));
+    // and through the whole way of an island: nothing is cut on the way
+    if (at.every(Number.isInteger)) throwsWith(() => scene.meshRecipeData(scene.recipeFromBlocks("refugio", [block(0, 0, 0), block(...at)]), voxelKinds), says(block(...at)));
+  }
+  for (const size of [0.5, 128]) throwsWith(() => scene.packBlocks([{ ...block(1, 2, 3), size }]), says({ ...block(1, 2, 3), size }));
+  return `de −128 a 127, una isla de 160 de lado, ${wrong.length + 2} que no entran avisan`;
+});
+
+check("mesh.pack-same", () => {
+  // Click, persons, floor, signs, bridges and what hides what, with the bytes and with the numbers of before (64 bits each)
+  const { recipes } = scene.buildRoleBatch(voxelKinds, loadGrid), center = new scene.Vector3(), next = random(61);
+  ok(recipes.length === 9, `${recipes.length} diseños`);
+  let clicks = 0, hits = 0, bytes = 0;
+  const seen = (recipe) => {
+    const out = {}, places = scene.peoplePlaces(recipe);
+    out.lugares = places;
+    out.zonas = [6, 24].map((size) => scene.peopleZones(recipe, size).map((zone) => [...zone.keys()]));
+    out.suelo = Array.from({ length: 161 * 161 }, (_, i) => scene.topAt(recipe, i % 161 - 80, Math.floor(i / 161) - 80));
+    out.caminos = [[...scene.walkableCells(recipe)], scene.agentSpots(recipe)];
+    const { points, parts } = scene.outlineOf(recipe.blocks);
+    out.contorno = [points, ...parts].map((list) => [...list]);
+    return out;
+  };
+  const route = (recipe, x, z) => scene.makeRoute({ model: { agentId: "a" }, center, recipe }, { model: { agentId: "b" }, center: new scene.Vector3(x, 0, z), recipe }).points;
+  for (const recipe of recipes) {
+    const wide = Float64Array.from(scene.recipeFromBlocks(recipe.id, scene.blocksOf(loadGrid(recipe.id))).blocks.flatMap(({ x, y, z, size = 1 }) => [x, y, z, size]));
+    const before = { ...recipe, blocks: wide };
+    ok(wide.length === recipe.blocks.length && wide.every((v, i) => v === recipe.blocks[i]), `${recipe.id}: cambió un bloque`);
+    bytes += recipe.blocks.byteLength;
+    const [a, b] = [seen(recipe), seen(before)];
+    for (const key of Object.keys(a)) ok(JSON.stringify(a[key]) === JSON.stringify(b[key]), `${recipe.id}: cambió ${key}`);
+    for (const [x, z] of [[150, 20], [-90, 130], [-40, -160]]) ok(JSON.stringify(route(recipe, x, z)) === JSON.stringify(route(before, x, z)), `${recipe.id}: cambió un puente`);
+    const other = new scene.Vector3(30, 0, 40);
+    ok(scene.covered({ center, recipe }, { center: other, recipe }) === scene.covered({ center, recipe: before }, { center: other, recipe: before }), `${recipe.id}: cambió lo que tapa`);
+    for (let i = 0; i < 40; i++) {
+      const from = new scene.Vector3((next() - 0.5) * 200, 60 + next() * 100, 120 + next() * 60), to = new scene.Vector3((next() - 0.5) * 2 * recipe.halfX, (next() - 0.5) * 30, (next() - 0.5) * 2 * recipe.halfZ);
+      const ray = new scene.Ray(from, to.sub(from).normalize()), cut = i % 4 ? recipe.top : 0;
+      const [now, was] = [recipe, before].map((r) => scene.hitIsland(ray, { center, recipe: r }, Infinity, cut));
+      ok(now === was, `${recipe.id}: un clic dio ${now} y antes ${was}`);
+      clicks++;
+      if (now < Infinity) hits++;
+    }
+  }
+  ok(hits > clicks / 3 && hits < clicks, `${hits} de ${clicks} clics dieron en una isla: no prueban nada`);
+  return `9 diseños: personas, suelo, caminos, carteles, puentes y ${clicks} clics (${hits} en una isla) iguales; ${(bytes / 1048576).toFixed(1)} MB en vez de ${(bytes / 131072).toFixed(1)}`;
 });
 
 finish();
