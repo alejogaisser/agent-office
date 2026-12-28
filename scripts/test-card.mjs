@@ -10,7 +10,7 @@
 // n2.frames-rest, n2.frames-ambient, n2.cost, r5.retired, e2.persons, e2.person, e2.codex, e2.messages, e2.pick, e2.notice,
 // n2.focus-on-close, n2.layer-opener, n2.notices, n2.minute, load.retry, options.focus, history.instant
 // (ADR 0041, 0043, 0046), t4.agents, t4.warn, t4.foreign, t4.titles, t4.signs, t4.long (ADR 0040,
-// `&flujo=`), p6.relay, p6.parallel, p6.launched, p6.card, p6.room, p6.perms, p6.keep, p6.asker, p6.history,
+// `&flujo=`), p6.relay, p6.parallel, p6.launched, p6.card, p6.room, p6.sight, p6.perms, p6.keep, p6.asker, p6.history,
 // p6.dismiss, p6.back (ADR 0038, `&tarea=`), project.list, project.perms, project.more, project.history, project.guard,
 // project.names, project.hidden, project.resize, project.tall, project.full (ADR 0038, `&proyecto=`), perm.first, perm.params,
 // perm.focus (what is approved was in sight; the last two leave PNGs in TEST_CARD_OUT, if it is given), perm.touch, perm.random (
@@ -127,14 +127,14 @@ function fixtureSecrets() {
 }
 const SECRETS = fixtureSecrets();
 
-async function open(browser, { query = "", at = AT, finishScript = false, size = [1280, 800], still = false } = {}) {
+async function open(browser, { query = "", at = AT, finishScript = false, size = [1280, 800], still = false, pose = "&pose=overview" } = {}) {
   const context = await browser.newContext({ viewport: { width: size[0], height: size[1] }, deviceScaleFactor: 1, timezoneId: "UTC", locale: "es-AR" });
   const page = await context.newPage();
   const errors = [];
   page.on("pageerror", (e) => errors.push(String(e.message ?? e)));
   await page.clock.install({ time: T0 });
   await page.clock.pauseAt(T0 + 1000);
-  await page.goto(`${base}/?fixture=islas&pose=overview${query}`);
+  await page.goto(`${base}/?fixture=islas${pose}${query}`);
   const deadline = Date.now() + 60000;
   for (;;) {
     const ready = await page.evaluate(() => {
@@ -213,7 +213,15 @@ async function flowCard(page, key) {
 const TASK = "task:00000000000000aa";
 const TASK_CX = "codex:00000000-0000-4000-8000-0000000000a1";
 const TASK_OTHER = "fx-otra";
-const taskPage = (browser, kind, o = {}) => open(browser, { size: o.size, at: o.at, query: `&qa-ambient=0&tarea=${kind}${o.query ?? ""}` });
+const taskPage = (browser, kind, o = {}) => open(browser, { size: o.size, at: o.at, pose: o.pose, query: `&qa-ambient=0&tarea=${kind}${o.query ?? ""}` });
+/** The person asks for the overview with the keyboard, and waits until nothing moves. */
+const goHome = async (page) => {
+  await page.focus("#scene");
+  await page.keyboard.press("Home");
+  await page.clock.runFor(500);
+  for (let i = 0; i < 40 && !(await stats(page)).settled; i++) await page.clock.runFor(500);
+  expect((await stats(page)).settled, "la escena no se asentó al volver a la vista general");
+};
 /** What the page says of the task: the corner, the signs (also the ones out of the frame), the box and where each island is. */
 const taskView = async (page) => ({
   ...await page.evaluate(() => {
@@ -1604,6 +1612,34 @@ Object.assign(cases, {
       }
     }
     return notes.join("; ");
+  },
+  async "p6.sight"(browser) {
+    // ADR 0063: every island, hub and sign that the overview of df56ed1 showed is in sight, with at least a quarter of it. What it
+    // showed is fixed data: how many points of a grid of 6 px reached each island with nothing of the page on top, and its signs.
+    const was = JSON.parse(fs.readFileSync(path.join(here, "overview-df56ed1.json"), "utf8")), bad = [], notes = [];
+    for (const [where, { points, signs }] of Object.entries(was)) {
+      const [kind, size] = where.split(" ");
+      const { context, page, errors } = await taskPage(browser, kind, { size: size.split("x").map(Number), at: AFTER_SCRIPT, pose: "", query: "&limites=ok&sessions=8" });
+      try {
+        await goHome(page);
+        const now = await page.evaluate(() => {
+          const seen = {};
+          for (let y = 3; y < innerHeight; y += 6) for (let x = 3; x < innerWidth; x += 6) {
+            const id = window.__aoScene.islandAt(x, y);
+            if (id !== null && document.elementFromPoint(x, y)?.tagName === "CANVAS") seen[id] = (seen[id] ?? 0) + 1;
+          }
+          const shown = (e) => e.style.visibility !== "hidden" && e.style.display !== "none" && e.getBoundingClientRect().width > 0;
+          return { seen, signs: [...document.querySelectorAll(".voxel-label")].filter(shown).map((e) => e.dataset.agentId) };
+        });
+        const lost = Object.entries(points).filter(([id, n]) => (now.seen[id] ?? 0) < Math.max(1, n / 4)).map(([id, n]) => `${id} (${now.seen[id] ?? 0} de ${n} puntos)`);
+        const unsigned = signs.filter((id) => !now.signs.includes(id));
+        if (lost.length || unsigned.length) bad.push(`${where}: no se ve ${lost.join(", ") || "-"}; sin cartel ${unsigned.join(", ") || "-"}`);
+        expect(!errors.length, `${where}: ${errors.join("; ")}`);
+        notes.push(`${where} ${Object.keys(points).length} y ${signs.length}`);
+      } finally { await context.close(); }
+    }
+    expect(!bad.length, bad.join(" | "));
+    return `islas y carteles de df56ed1 a la vista: ${notes.join(", ")}`;
   },
   async "p6.perms"(browser) {
     // AC20: one dialog at a time, the oldest first, and the answer goes to the session that asked. And a click that was on
