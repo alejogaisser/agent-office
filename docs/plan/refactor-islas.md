@@ -376,6 +376,7 @@ Máximo tres coders a la vez, cada uno en su worktree. Navegador, compilación y
 
 - **Archivos:** `scripts/citadel/**`, `baked/roles/observatorio.rle`, `voxel-layout.ts`, `scripts/test-citadel.mjs`, `scripts/test-scene.mjs` (`layout.*`).
 - **Entrega intermedia:** volumen sin detalle con capturas, para corregir proporciones antes de decorar.
+- **Antes de empezar:** los datos de bloques en RAM admiten coordenadas de −128 a 127 desde T1 (ADR 0061), y el castillo del prototipo mide unas 184 celdas de alto. Hay que ampliarlos; hoy falla con un mensaje claro.
 - **Criterios:** AC19, AC20, AC22, AC23, AC25, AC29.
 
 ### T6. Islas por grupos (en paralelo; cada grupo toca solo sus `roles/<diseño>.mjs`, `checks/<diseño>.mjs` y `.rle`)
