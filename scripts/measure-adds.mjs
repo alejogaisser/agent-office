@@ -9,8 +9,8 @@
 // run. Reads `__aoScene.stats().adds` (DEV) after four adds: `layout` (setWorld), `stage` (the staged upload of that
 // frame), `build` (layout + the draw before `renderer.render`, without the stage; the F3 «build»), `submit` (the render
 // call) and `total` (stage + build + submit); `bytes` and `tasks` are the upload of the frame and `interval` the time
-// since the previous frame. Also the boot's `warmup` (prepareGraphics, Main's walk, textures). Add `&qa-stage=all` or
-// `&qa-prefetch=0` to the query for the other modes.
+// since the previous frame. Also the boot's `warmup` (prepareGraphics, Main's walk, textures). Add `&qa-stage=all`
+// to the query for the other mode.
 // Vite: reuses one already answering on http://localhost:5173/, or starts one and stops it on exit.
 import path from "node:path";
 import http from "node:http";

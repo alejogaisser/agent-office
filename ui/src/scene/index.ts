@@ -17,6 +17,7 @@ import { initVoxelDebug } from "./voxel-debug";
 import { islandMeshes, STAGE_BYTES, TINTS, type StageStats } from "./voxel-islands";
 import { SUN, type MeshedRecipe } from "./voxel-mesh";
 import { buildRoleBatch, isMeshBatch, type MeshBatch, type MeshRequest } from "./voxel-mesh-batch";
+import { createMeshSource, createMeshWorker, dropMeshes, hasMeshes } from "./voxel-mesh-source";
 import type { IslandMetrics } from "./baked/grid.mjs";
 import type { KitCatalogMetrics } from "../dev/kit-catalog";
 import {
@@ -46,7 +47,7 @@ import {
 } from "./voxel-labels";
 import { createSigns, createTags, figureOf, type SignOrder, type TagText } from "./voxel-signs";
 import { createLife } from "./voxel-life";
-import { AGENT_SCALE, agentState, createAgents, FIGURE_TOP } from "./voxel-agents";
+import { AGENT_SCALE, agentState, createAgents, FIGURE_TOP, warmCoarse } from "./voxel-agents";
 import { createCrews, LAYOUT_STEP_MS, peopleOf, topAt } from "./voxel-people";
 import { createEvents, type Floating } from "./voxel-events";
 
@@ -189,6 +190,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.autoUpdate = false;
   renderer.info.autoReset = false;
+  const graphics = renderer.getContext();
 
   const scene = new Scene();
   // F9: fog, lights, exposure and sky come from the theme (voxel-atmosphere.ts), applied below.
@@ -270,7 +272,19 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   const waterFog = { value: 1 };
   const waterTint = { value: new Vector3(1, 1, 1) };
   const surfaces = islandSurfaces(materials, phase, aoStrength, glow, wind, waterFog, waterTint, worldPhase);
-  const meshes = islandMeshes(scene, surfaces);
+  // ADR 0061: a design that is not on the card comes from the vertices of the boot while they last, or is meshed again.
+  const meshes = islandMeshes(scene, surfaces, (id) => {
+    const recipe = recipes.get(id)!;
+    if (hasMeshes(recipe)) meshes.load(recipe);
+    else source.ask(id);
+  });
+  let sweepTimer = 0;
+  /** Frees the designs nobody uses when their time comes. By a timer and not by the frames: at rest there may be none. */
+  function sweepDesigns(): void {
+    window.clearTimeout(sweepTimer);
+    const next = meshes.sweep(performance.now());
+    if (next < Infinity) sweepTimer = window.setTimeout(sweepDesigns, next);
+  }
   const life = createLife(scene, geometry);
   // F10c, ADR 0041: one cube character per agent: where each one is (voxel-people.ts) and drawing them (voxel-agents.ts).
   const agents = createAgents(scene, geometry);
@@ -317,12 +331,19 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   let latestFocus: string | null | undefined;
   // DEV: `?qa-worker=error|hang|garbage|fail-once` breaks the boot on purpose (fixes.worker-* in test-ambient).
   const qaWorker = import.meta.env.DEV ? captureParams?.get("qa-worker") ?? null : null;
-  // fixes-e: DEV `?qa-stage=all` uploads everything in one frame (the fixes-d behavior, for the hash bisection) and
-  // `?qa-prefetch=0` skips the boot preload (so the staged upload of a new island can be watched).
+  // fixes-e: DEV `?qa-stage=all` uploads everything in one frame (the fixes-d behavior, for the hash bisection).
+  // ADR 0061 DEV: `?qa-remesh=error|hang|garbage` breaks the worker that meshes a design again.
   // N7 DEV: `?qa-preload=0` ignores the layouts prepared ahead (every trip lays out under the clouds, the cold worst case).
   const qaPreload = !(import.meta.env.DEV && captureParams?.get("qa-preload") === "0");
   const qaStageAll = import.meta.env.DEV && captureParams?.get("qa-stage") === "all";
-  const qaPrefetch = !(import.meta.env.DEV && captureParams?.get("qa-prefetch") === "0");
+  const qaRemesh = import.meta.env.DEV ? captureParams?.get("qa-remesh") ?? null : null;
+  const source = createMeshSource(() => ({ kinds: voxelKinds, previewSeed, previewKit, previewRole,
+    ...(import.meta.env.DEV && (qaRemesh === "error" || qaRemesh === "garbage" || qaRemesh === "hang") && { qaFail: qaRemesh }) }),
+  BOOT_TIMEOUT_MS, (recipe) => {
+    meshes.load(recipe);
+    sweepDesigns(); // whoever asked for it may be gone
+    schedule();
+  });
   const measuredAdds: AddRecord[] = [];
   // fixes-e: the add being measured (production too, for F3): its ids, and one entry per frame until all are shown.
   let currentAdd: { ids: string[]; layoutMs: number; frames: AddFrame[] } | null = null;
@@ -376,6 +397,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   const tripStats = { phase: "idle" as TripState["phase"] | "idle", cover: 0, dir: 0, swaps: 0, swapCover: -1, lastHoldMs: 0, frames: 0,
     swapSections: {} as Record<string, number>, log: [] as Record<string, number | string>[] };
   const recipeOf = (agent: IslandModel) => recipes.get(isHub(agent.agentId) ? HUB_RECIPE : recipeId(agent.roleKey, agent.agentId === "main"))!;
+  /** The designs a world draws, hubs included. */
+  const designsOf = (m: WorldModel): Set<RecipeId> => new Set([m.main, ...hubModels(m.main, m.islands), ...m.islands].map((agent) => recipeOf(agent).id));
   // N7: the layouts of the neighbour sessions, prepared ahead in idle time (voxel-preload.ts); it never asks for a frame.
   const whenIdle = (run: (budgetMs: number) => void): void => {
     const idle = window.requestIdleCallback as typeof window.requestIdleCallback | undefined;
@@ -414,6 +437,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   let shadowFocus: Island | undefined;
   let shadowRadius = 0;
   let lodMoving = false;
+  /** `sceneryTriangles` when the detail was last decided. */
+  let detailScenery = 0;
   // F10b: each island's float this frame, the lift the shadow camera was placed with, and the bridges' rest heights.
   const lifts = new Map<string, number>();
   let shadowLift = 0;
@@ -1186,7 +1211,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       pixelsPerBlock: focalPixels / Math.max(1, island.center.distanceTo(eye)),
       priority: island === focused ? 2 : island === main ? 1 : 0,
     }));
-    const budget = FRAME_TRIANGLES - SPARE_TRIANGLES - sceneryTriangles();
+    detailScenery = sceneryTriangles();
+    const budget = FRAME_TRIANGLES - SPARE_TRIANGLES - detailScenery;
     const state = meshes.update(views, now, !reduced.matches && !trip, budget, trip !== null);
     lodMoving = state.blending;
     if (state.changedShadow) renderer.shadowMap.needsUpdate = true;
@@ -1350,6 +1376,10 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     scheduledSlot = undefined;
     raf = 0;
     if (minimized || document.hidden) return;
+    if (graphics.isContextLost()) { // nothing would reach the card; `webglcontextrestored` asks for the next frame
+      cadence = 0;
+      return;
+    }
     const animated = ambient && fps > 0 && !reduced.matches;
     const nextClocks = worldClocks(now, animated, motion);
     if (slot === "idle" && animated && nextClocks.phase <= presentedPhase) {
@@ -1379,7 +1409,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       compile: (group) => qaStageAll ? (renderer.compile(group, camera, scene), null) : renderer.compileAsync(group, camera, scene),
     }, compiles);
     const stageMs = measuring ? performance.now() - started : 0;
-    if (staged.promoted) worldDirty = labelsDirty = true;
+    // treeDirty: the shadow map was drawn without it, and at rest nobody would draw it again
+    if (staged.promoted) worldDirty = treeDirty = labelsDirty = true;
     // fixes-e: an island's walk (its spots and loop, 4–16 ms) is worked out from its second hidden frame, one step per frame,
     // so its first visible frame does not pay for it.
     for (const [id, island] of islands) {
@@ -1458,6 +1489,9 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     calls = renderer.info.render.calls;
     frames++;
     treeDirty = false;
+    // The persons and bridges of this frame came after its detail was decided: if they changed what is left for the islands,
+    // and nothing else would draw again, one more frame decides it, so the same session always ends with the same detail.
+    if (!animated && sceneryTriangles() !== detailScenery) lodMoving = true;
     ambientLive = animated && restAmbient && meshReady && islands.size > 0;
     // Preserve the refresh-by-refresh camera and the staged upload, even when ambient motion is off.
     if (moving || (dragging && ambientLive) || lodMoving || meshes.pending() > 0 || crews.pending()) {
@@ -1613,6 +1647,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       rebuildRoutes();
       clearFog();
       meshes.reconcile(islands);
+      sweepDesigns();
       lap("reconcile");
       life.setRecipes([...islands].map(([id, { recipe, center }]) => ({ id, recipe, center })));
       lap("life");
@@ -1667,6 +1702,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     tripLayout = tripFocus = null;
     tripStats.dir = dir;
     tripStats.phase = "out";
+    meshes.want(designsOf(next));
     preloader.stats[preloader.get(next) ? "hits" : "misses"]++;
     lastSceneActivityAt = now;
     schedule();
@@ -1764,6 +1800,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       else if (!tripSwapped) {
         // Not swapped yet: only the destination changes (a new arrow, or a delta of the destination), one swap in all.
         tripWorld = next;
+        meshes.want(designsOf(next));
         return;
       } else if (next.sessionId !== model?.sessionId) {
         // Another session while it was coming down: chain from the cover and the camera it is at.
@@ -2076,6 +2113,14 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       staging: meshes.stageStats(),
     }),
   });
+  // ADR 0061: the card lost everything (the driver restarted, the notebook changed card) and there is a new context. The renderer
+  // puts back what it has in memory; the islands are not there, so they are meshed again and come back whole, one by one.
+  canvas.addEventListener("webglcontextrestored", () => {
+    if (meshReady) meshes.restore((group) => { renderer.compile(group, camera, scene); });
+    worldDirty = treeDirty = labelsDirty = signsSettle = true;
+    renderer.shadowMap.needsUpdate = true;
+    schedule();
+  });
   window.addEventListener("pagehide", (event) => {
     if (!event.persisted) {
       preloader.clear();
@@ -2085,6 +2130,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       orbit.dispose();
       sky.dispose();
       worker?.terminate();
+      source.dispose();
+      window.clearTimeout(sweepTimer);
       meshes.dispose();
       life.dispose();
       agents.dispose();
@@ -2211,6 +2258,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     }
     try {
       const beforeWarmup = performance.now();
+      for (const recipe of recipes.values()) meshes.describe(recipe);
       prepareGraphics(recipes.get("observatorio")!);
       // fixes-d: Main's walk (~100 ms) is worked out here, not on its first add (F11 measured a 71.7 ms hitch).
       crews.prepare("main", recipes.get("observatorio")!);
@@ -2219,8 +2267,6 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       // N1 ciclo 2: the terrace order of every recipe (bridges) here too, not on the add that brings a hub and its first agent.
       for (const recipe of recipes.values()) { warmTerraceOrder(recipe); life.warm(recipe); outlines.set(recipe.id, outlineOf(recipe.blocks)); }
       uploadTextures();
-      // fixes-e: the other recipes go up a few MB per frame behind whatever an island is waiting for; Main is up already.
-      if (!qaStageAll && qaPrefetch) meshes.prefetch(recipes.values());
       warmupMs = performance.now() - beforeWarmup;
     } catch (error) {
       failedMesh(String(error));
@@ -2236,6 +2282,12 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     schedule();
     // ADR 0041: the places of the persons, a few ms per idle moment; an island that opens before goes on from there (draw).
     const steps = [...recipes.values()].filter(({ id }) => id !== HUB_RECIPE && id !== "observatorio").flatMap(crews.placeSteps);
+    // ADR 0061: after that nobody reads the vertices of a recipe: what is left of them is worked out here, and they go.
+    steps.push(...[...recipes.values()].map((recipe) => () => {
+      warmCoarse(recipe);
+      dropMeshes(recipe);
+      return true;
+    }));
     const next = (budgetMs: number) => {
       if (steps[0]?.(MathUtils.clamp(budgetMs, TRAVEL_PREP_SLICE_MS, 12))) steps.shift();
       if (steps.length) whenIdle(next);
@@ -2289,7 +2341,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       void fallBackToMain(reason, attempt, bootStart);
     };
     try {
-      const current = new Worker(new URL("./voxel-mesh.worker.ts", import.meta.url), { type: "module" });
+      const current = createMeshWorker();
       worker = current;
       current.onmessage = ({ data }: MessageEvent<unknown>) => {
         if (attempt !== bootStatus.attempts || bootStatus.state !== "loading") return;
@@ -2412,6 +2464,10 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       });
       return ends.set(recipe, Float64Array.from(all)).get(recipe)!;
     };
+    /** Bytes of the vertices of the recipes that were not dropped yet. */
+    const heldVertices = () => [...recipes.values()].filter(hasMeshes).reduce((sum, { solid, liquid, detail }) =>
+      sum + [{ solid, liquid }, ...detail].flatMap((level) => [level.solid, level.liquid]).reduce((n, mesh) =>
+        n + Object.values(mesh).reduce((bytes, array: ArrayBufferView) => bytes + array.byteLength, 0), 0), 0);
     if (pose !== null && !useCapturePose) console.warn(`pose desconocida: ${pose}`);
     (window as unknown as { __aoScene?: unknown }).__aoScene = {
       pose: pose ?? "overview",
@@ -2509,11 +2565,13 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
         meshBuilds: meshes.builds(),
         mainTriangles: (() => {
           const main = islands.get(model?.main.agentId ?? "")?.recipe;
-          return main ? (main.solid.indices.length + main.liquid.indices.length) / 3 : 0;
+          return main ? meshes.cost(main.id) : 0;
         })(),
         adds: measuredAdds,
         relayTimes,
         staging: meshes.stageStats(),
+        /** ADR 0061: the vertices the page still holds, and who meshed what again. */
+        meshing: { ...source.stats(), heldBytes: heldVertices() + meshes.stageStats().heldBytes },
         clocks: { phase: clocks.phase, world: clocks.world, wind: clocks.wind },
         recipes: [...islands].map(([id, { recipe, center }]) => ({ agentId: id, recipeId: recipe.id, x: center.x, z: center.z })),
         heights: [...islands].map(([id, i]) => ({ id, recipeId: i.recipe.id, height: i.recipe.top - i.recipe.bottom })),

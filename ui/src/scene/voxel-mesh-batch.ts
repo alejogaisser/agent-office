@@ -12,8 +12,10 @@ export interface MeshRequest {
   previewSeed?: string;
   previewKit?: boolean;
   previewRole?: RecipeId;
-  /** DEV: `"error"` throws inside the worker, `"garbage"` answers `{ nope: 1 }` (fixes.worker-*). */
-  qaFail?: "error" | "garbage";
+  /** Only these designs (ADR 0061: the ones somebody needs again); all of them without it. */
+  only?: RecipeId[];
+  /** DEV: `"error"` throws inside the worker, `"garbage"` answers `{ nope: 1 }` and `"hang"` never does (fixes.worker-*). */
+  qaFail?: "error" | "garbage" | "hang";
 }
 
 export type MeshBatch = { error: string } | {
@@ -39,11 +41,11 @@ export function meshRoleIsland(id: RecipeId, grid: Grid, layers: VoxelKind[]): M
   return recipe;
 }
 
-/** Every role recipe in `recipeIds` order, or `{ error }` with the message of whatever threw. */
-export function buildRoleBatch(kinds: VoxelKind[], loadGrid: (id: RecipeId) => Grid): MeshBatch {
+/** The role recipes of `ids`, all of them in `recipeIds` order without it, or `{ error }` with the message of whatever threw. */
+export function buildRoleBatch(kinds: VoxelKind[], loadGrid: (id: RecipeId) => Grid, ids: readonly RecipeId[] = recipeIds): MeshBatch {
   const start = performance.now();
   try {
-    const recipes = recipeIds.map((id) => meshRoleIsland(id, loadGrid(id), kinds));
+    const recipes = ids.map((id) => meshRoleIsland(id, loadGrid(id), kinds));
     const end = performance.now();
     return { recipes, durationMs: end - start, elapsedMs: end - start };
   } catch (error) {

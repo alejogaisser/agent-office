@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// ADR 0057, in a real browser with the GPU: the detail of the islands, its cap, the shadow of the sun and the new `refugio`.
+// ADR 0057 and 0061, in a real browser with the GPU: the detail of the islands, its cap, the shadow of the sun, the new
+// `refugio`, and the designs that go up to the card, leave it and come back after losing the graphics context.
 // Each case tries to break one limit of the plan (AC1 to AC5, AC23, AC26 of T1) and reads what the page really drew: the
 // triangles come from the calls to WebGL, the light from the pixels, and what is a face, a floor or a wall from the baked
 // grid, never from the function under test.
@@ -99,7 +100,7 @@ function watchGl() {
   });
 }
 
-async function open(browser, query, { size = [1670, 940], density = 1.5, reducedMotion = "no-preference", watch = true } = {}) {
+async function open(browser, query, { size = [1670, 940], density = 1.5, reducedMotion = "no-preference", watch = true, init } = {}) {
   const context = await browser.newContext({ viewport: { width: size[0], height: size[1] }, deviceScaleFactor: density, timezoneId: "UTC", locale: "es-AR", reducedMotion });
   const page = await context.newPage();
   const errors = [];
@@ -107,6 +108,7 @@ async function open(browser, query, { size = [1670, 940], density = 1.5, reduced
   await page.clock.install({ time: T0 });
   await page.clock.pauseAt(T0 + 1000);
   if (watch) await page.addInitScript(watchGl);
+  if (init) await page.addInitScript(init);
   await page.goto(`${base}/island-preview.html?${query}`);
   await ready(page);
   return { context, page, errors };
@@ -196,6 +198,74 @@ function lampsOnScreen(s, size) {
   }
   return out;
 }
+/**
+ * Runs in the page before anything else: the bytes of the buffers that are on the card, from the calls to WebGL, and whether a
+ * frame ever drew an island whose buffers were not all there (the card says it with an error, or the indices are short).
+ */
+function watchBuffers() {
+  const T = window.__buffers = { live: 0, short: [], errors: [], sent: [], most: [0, 0] }, proto = WebGL2RenderingContext.prototype;
+  let sizes = new WeakMap(), bound = new Map(), arrays = new WeakMap(), vertices = null;
+  const wrap = (name, before) => { const call = proto[name]; proto[name] = function (...args) { before.call(this, args); return call.apply(this, args); }; };
+  // the index buffer is of the vertex array that is bound, the other one is of the context
+  wrap("bindVertexArray", ([array]) => { vertices = array; });
+  wrap("bindBuffer", ([kind, buffer]) => { if (kind === 34963 && vertices) arrays.set(vertices, buffer); else bound.set(kind, buffer); });
+  wrap("bufferData", function ([kind, data]) {
+    const buffer = kind === 34963 && vertices ? arrays.get(vertices) : bound.get(kind), bytes = typeof data === "number" ? data : data.byteLength;
+    if (!buffer || this.isContextLost()) return;
+    T.live += bytes - (sizes.get(buffer) ?? 0);
+    T.sent.push(bytes);
+    sizes.set(buffer, bytes);
+  });
+  wrap("deleteBuffer", ([buffer]) => { if (buffer) { T.live -= sizes.get(buffer) ?? 0; sizes.delete(buffer); } });
+  wrap("drawElements", function ([, count]) {
+    if (this.isContextLost()) return;
+    const buffer = vertices ? arrays.get(vertices) : bound.get(34963);
+    if ((sizes.get(buffer) ?? 0) < count * 2) T.short.push(count);
+  });
+  window.addEventListener("webglcontextlost", () => { sizes = new WeakMap(); bound = new Map(); arrays = new WeakMap(); vertices = null; T.live = 0; }, true);
+  const raf = window.requestAnimationFrame.bind(window);
+  window.requestAnimationFrame = (draw) => raf((t) => {
+    T.sent = [];
+    draw(t);
+    const sent = T.sent.filter((bytes) => bytes > 65_536), bytes = sent.reduce((sum, n) => sum + n, 0);
+    if (sent.length > 1 && bytes > T.most[0]) T.most = [bytes, sent.length]; // one array alone may be bigger than the share of a frame
+    const gl = document.querySelector("#scene")?.getContext("webgl2"), error = gl && !gl.isContextLost() ? gl.getError() : 0;
+    if (error && error !== 37442) T.errors.push(error); // CONTEXT_LOST_WEBGL is told once
+  });
+}
+const buffers = (page) => page.evaluate(() => ({ live: window.__buffers.live, short: window.__buffers.short.length, errors: window.__buffers.errors }));
+/** The most a frame sent to the card in several buffers, from here on. */
+const sentFrom = (page) => page.evaluate(() => { window.__buffers.most = [0, 0]; });
+const mostSent = (page) => page.evaluate(() => window.__buffers.most);
+/** Until the page lets go of the vertices: it does it in idle moments, after the places of the persons. */
+async function letGo(page) {
+  for (let i = 0; i < 120; i++) {
+    if ((await stats(page)).meshing.heldBytes === 0) return;
+    await page.clock.runFor(1000);
+  }
+  throw new Check(`la página sigue guardando ${(await stats(page)).meshing.heldBytes} bytes de vértices`);
+}
+/** How many pixels of two shots differ by more than 2 of 255, and the farthest one. */
+const differ = (page, one, two) => page.evaluate(async (shots) => {
+  const [a, b] = await Promise.all(shots.map(async (b64) => {
+    const map = await createImageBitmap(await (await fetch(`data:image/png;base64,${b64}`)).blob()), c = new OffscreenCanvas(map.width, map.height).getContext("2d");
+    c.drawImage(map, 0, 0);
+    return c.getImageData(0, 0, map.width, map.height).data;
+  }));
+  let pixels = 0, most = 0;
+  for (let i = 0; i < a.length; i += 4) {
+    const off = Math.max(Math.abs(a[i] - b[i]), Math.abs(a[i + 1] - b[i + 1]), Math.abs(a[i + 2] - b[i + 2]));
+    if (off > 2) pixels++;
+    most = Math.max(most, off);
+  }
+  return { pixels, most, total: a.length / 4 };
+}, [one.toString("base64"), two.toString("base64")]);
+const context3d = (page, what) => page.evaluate((name) => {
+  const gl = document.querySelector("#scene").getContext("webgl2");
+  (window.__lose ??= gl.getExtension("WEBGL_lose_context"))[name]();
+}, what);
+const MB = (bytes) => `${(bytes / 2 ** 20).toFixed(1)} MB`;
+
 const spread = (list, n) => Array.from({ length: Math.min(n, list.length) }, (_, i) => list[Math.floor(i * list.length / Math.min(n, list.length))]);
 const mean = (list) => list.reduce((sum, v) => sum + v, 0) / list.length;
 const islandOf = (s, id) => s.recipes.find((r) => r.agentId === id);
@@ -291,6 +361,24 @@ const cases = {
       return `24 lados a ${far.toFixed(1)} bloques: hasta ${most} cuadros por segundo en reposo`;
     } finally { await context.close(); }
   },
+  // With nothing else drawing (reduced motion), the detail is decided with the persons and bridges in the scene, whenever
+  // each design arrived: the same session always opens the same, and the reserve of 60,000 is not used up.
+  async "detail.open"(browser) {
+    const seen = new Set();
+    let most = 0;
+    for (let k = 0; k < 6; k++) {
+      const { context, page, errors } = await open(browser, "fixture=viaje&session=3", { reducedMotion: "reduce" });
+      try {
+        const { drawn, details } = await stats(page);
+        most = Math.max(most, drawn.islands + drawn.scenery);
+        expect(most + 60_000 <= FRAME_LIMIT, `al abrir, ${most} triángulos: usa la reserva`);
+        seen.add(details.map(({ id, level }) => `${id} ${level}`).sort().join());
+        expect(!errors.length, errors.join("; "));
+      } finally { await context.close(); }
+    }
+    expect(seen.size === 1, `abrir la misma sesión dio ${seen.size} detalles distintos`);
+    return `6 veces la misma sesión de 25, el mismo detalle; ${most} triángulos`;
+  },
   // AC3: the zoom trembles ±2 % for 200 frames around every place where some island changes its level.
   async "detail.flicker"(browser) {
     const notes = [];
@@ -359,6 +447,173 @@ const cases = {
       } finally { await context.close(); }
     }
     return notes.join("; ");
+  },
+  // ADR 0061: the card has the designs in use and the page has the vertices of nobody. What reads an island after that (a click,
+  // the persons, the shadow of the one up close, the ground at every detail) does not miss them. A design that comes and goes
+  // is not freed and loaded each time; one that nobody uses for a minute leaves the card.
+  async "design.use"(browser) {
+    const { context, page, errors } = await open(browser, "fixture=mundo", { init: watchBuffers });
+    try {
+      // the persons have their own buffers, that grow: the world with the most of them goes first
+      const some = [["software-architect", "software", 3], ["Explore", "general", 1, "done"], ["general-purpose", "general", 2]];
+      await show(page, some);
+      await letGo(page);
+      let s = await stats(page);
+      const used = (now) => [...new Set(now.recipes.map((r) => r.recipeId))].sort().join();
+      expect([...s.staging.designs].sort().join() === used(s), `en la placa: ${s.staging.designs}; en uso: ${used(s)}`);
+      const some3 = (await buffers(page)).live, designs = s.staging.cardBytes;
+      expect(some3 >= designs && some3 < designs + 6 * 2 ** 20, `WebGL tiene ${some3} bytes y la escena cuenta ${designs}`);
+      // everything that reads an island, near, mid and far
+      for (const distance of [70, 420, 900]) {
+        const at = islandOf(s, "role:general-purpose");
+        await look(page, { target: [at.x, 0, at.z], azimuth: 38, elevation: 30, distance });
+        await settle(page);
+        const now = await stats(page);
+        expect(now.agents.filter((a) => a.id === "role:general-purpose").length === 2, `a ${distance}: ${now.agents.length} personas`);
+      }
+      const at = islandOf(s, "role:general-purpose");
+      await look(page, { target: [at.x, 6, at.z], azimuth: 38, elevation: 30, distance: 120 });
+      await settle(page);
+      await page.mouse.click(835, 470);
+      await settle(page);
+      expect((await page.evaluate(() => window.__ao.picks)).at(-1) === "role:general-purpose", "el clic no encontró la isla");
+      expect((await stats(page)).shadow.id === "role:general-purpose", "la isla de cerca no da sombra");
+      // it comes and goes every second for a minute and a half: nobody loads anything
+      const before = await stats(page);
+      for (let i = 0; i < 45; i++) {
+        await page.evaluate((list) => window.__ao.show(list), i % 2 ? some : some.slice(0, 2));
+        await page.clock.runFor(2000);
+      }
+      s = await stats(page);
+      expect(s.meshing.asked === before.meshing.asked && s.staging.uploadedBytes === before.staging.uploadedBytes, `con una isla que va y viene se cargó ${s.meshing.asked - before.meshing.asked} veces`);
+      // nobody uses it for a minute: it leaves the card, and only it
+      await show(page, some.slice(0, 2));
+      const still = (await buffers(page)).live;
+      await page.clock.runFor(62_000);
+      s = await stats(page);
+      const less = (await buffers(page)).live;
+      expect(!s.staging.designs.includes("refugio") && [...s.staging.designs].sort().join() === used(s), `en la placa: ${s.staging.designs}`);
+      expect(still - less > 7 * 2 ** 20 && still - less < 9 * 2 ** 20, `la placa soltó ${still - less} bytes; refugio ocupa 7,6 MB`);
+      const after = await buffers(page);
+      expect(!after.short && !after.errors.length && !errors.length, `${after.short} dibujos cortos, WebGL ${after.errors}, ${errors.join("; ")}`);
+      return `con 5 diseños: ${MB(some3)} en la placa y 0 bytes de vértices en la página; 45 idas y vueltas sin cargar nada; sin refugio, ${MB(less)}`;
+    } finally { await context.close(); }
+  },
+  // ADR 0061: an island of a design that is not loaded. Frame by frame: it is not in the scene until all of it is on the card,
+  // its first frame is already the final one, and no frame sends more than its share.
+  async "design.arrive"(browser) {
+    const notes = [];
+    for (const fault of ["", "error", "garbage", "hang"]) {
+      const { context, page, errors } = await open(browser, `fixture=mundo&labels=0${fault && `&qa-remesh=${fault}`}`, { init: watchBuffers, reducedMotion: "reduce" });
+      try {
+        const some = [["software-architect", "software"], ["Explore", "general"]], id = "role:general-purpose";
+        await show(page, some);
+        await letGo(page);
+        await show(page, [...some, ["general-purpose", "general"]]);
+        const at = islandOf(await stats(page), id);
+        await show(page, some);
+        await page.clock.runFor(62_000);
+        await look(page, { target: [at.x, 0, at.z], azimuth: 38, elevation: 30, distance: 170 });
+        await settle(page);
+        const asked = (await stats(page)).meshing, empty = await page.screenshot();
+        expect(!(await stats(page)).staging.designs.includes("refugio"), "refugio sigue en la placa: la prueba no prueba nada");
+        await page.evaluate((list) => window.__ao.show(list), [...some, ["general-purpose", "general"]]);
+        await sentFrom(page);
+        let hidden = 0, first = null;
+        for (let i = 0; i < 4000 && !first; i++) {
+          await step(page);
+          const { staging } = await stats(page);
+          expect(staging.last.bytes <= 4 * 2 ** 20 || staging.last.tasks === 1, `un cuadro subió ${staging.last.bytes} bytes en ${staging.last.tasks} tareas`);
+          if (staging.hidden.includes(id)) { hidden++; await sleep(2); } else first = await page.screenshot();
+        }
+        expect(first, "la isla no apareció");
+        const [bytes, sent] = await mostSent(page);
+        expect(bytes > 0 && bytes <= 4 * 2 ** 20, `un cuadro mandó a la placa ${bytes} bytes en ${sent} buffers`);
+        expect(hidden > 0, "no esperó por su malla: la prueba no prueba nada");
+        await settle(page);
+        await page.clock.runFor(2000);
+        const last = await page.screenshot(), changed = await differ(page, first, last), added = await differ(page, empty, last);
+        expect(added.pixels > 50_000, `la isla ocupa ${added.pixels} píxeles: la cámara no la mira`);
+        expect(changed.pixels < added.pixels * 0.002, `su primer cuadro no es el final: ${changed.pixels} píxeles distintos de ${added.pixels}`);
+        const now = (await stats(page)).meshing, seen = await buffers(page);
+        expect(now.asked === asked.asked + 1 && (fault ? now.main > asked.main : now.worker === asked.worker + 1), `quién la preparó: ${JSON.stringify(now)}`);
+        expect(now.heldBytes === 0, `quedaron ${now.heldBytes} bytes de vértices en la página`);
+        expect(!seen.short && !seen.errors.length && !errors.length, `${seen.short} dibujos cortos, WebGL ${seen.errors}, ${errors.join("; ")}`);
+        // and with the same worker, or without it, everything comes back after losing the context
+        await context3d(page, "loseContext");
+        await page.clock.runFor(200);
+        await context3d(page, "restoreContext");
+        await sleep(100);
+        await settle(page);
+        await page.clock.runFor(2000);
+        const again = await differ(page, last, await page.screenshot());
+        expect(again.pixels < added.pixels * 0.002, `tras perder el contexto: ${again.pixels} píxeles distintos`);
+        notes.push(`${fault || "con el worker"}: oculta ${hidden} cuadros, después entera (${changed.pixels} de ${added.pixels} píxeles distintos del final)`);
+      } finally { await context.close(); }
+    }
+    return notes.join("; ");
+  },
+  // ADR 0061: the card loses everything. The islands come back as they were, also when their state changes, one leaves, one
+  // comes back or one of a new design arrives in the middle, and when it is lost again before they are back.
+  async "design.context"(browser) {
+    const { context, page, errors } = await open(browser, "fixture=mundo&labels=0", { init: watchBuffers, reducedMotion: "reduce" });
+    try {
+      const all = (arch, exp, ref, more = []) => [["software-architect", "software", 2, arch], ["Explore", "general", 1, exp], ["general-purpose", "general", 3, ref], ...more];
+      const put = (list) => page.evaluate((agents) => window.__ao.show(agents), list);
+      await show(page, all("work", "wait", "work", [["product-spec", "product"]]));
+      await letGo(page);
+      const s = await stats(page), middle = islandOf(s, "role:Explore");
+      const shot = async () => {
+        await look(page, { target: [middle.x * 0.5, 0, middle.z * 0.5], azimuth: 38, elevation: 34, distance: 420 });
+        await settle(page);
+        await page.clock.runFor(3000);
+        await settle(page);
+        return page.screenshot();
+      };
+      const lose = async () => { await context3d(page, "loseContext"); await sleep(30); await page.clock.runFor(200); };
+      const back = async () => { await context3d(page, "restoreContext"); for (let i = 0; i < 50 && await page.evaluate(() => document.querySelector("#scene").getContext("webgl2").isContextLost()); i++) await sleep(20); };
+      const base = all("work", "wait", "work"), other = all("done", "error", "wait"), fresh = [["content-writer", "content"]];
+      /** Each one ends in `end`; what happens in between is what tries to break it. */
+      const attacks = {
+        "se pierde y vuelve": { end: base, async run() { await lose(); await back(); } },
+        "cambian los estados con el contexto perdido": { end: other, async run() { await lose(); await put(other); await page.clock.runFor(500); await back(); } },
+        "cambian los estados mientras vuelven": { end: other, async run() { await lose(); await back(); await step(page); await put(other); } },
+        "una isla sale antes y vuelve con el contexto perdido": { end: base, async run() { await show(page, base.slice(0, 2)); await lose(); await put(base); await page.clock.runFor(500); await back(); } },
+        "una isla sale antes y vuelve justo después": { end: base, async run() { await show(page, base.slice(0, 2)); await lose(); await back(); await put(base); } },
+        "una isla sale con el contexto perdido y vuelve": { end: base, async run() { await lose(); await put(base.slice(0, 2)); await page.clock.runFor(500); await back(); await step(page, 100); await put(base); } },
+        "su diseño ya no estaba cargado": { end: base, async run() { await show(page, base.slice(0, 2)); await page.clock.runFor(62_000); expect(!(await stats(page)).staging.designs.includes("refugio"), "refugio sigue cargado"); await put(base); await step(page); await lose(); await back(); } },
+        "llega un diseño nuevo con el contexto perdido": { end: [...base, ...fresh], async run() { await lose(); await put([...base, ...fresh]); await page.clock.runFor(500); await back(); } },
+        "se pierde otra vez antes de que vuelvan": { end: base, async run() { await lose(); await back(); await step(page, 60); await lose(); await back(); await step(page); await lose(); await back(); } },
+      };
+      const notes = [];
+      for (const [name, { end, run }] of Object.entries(attacks)) {
+        await show(page, end);
+        const wanted = await shot(), before = (await stats(page));
+        await show(page, base);
+        await shot();
+        await sentFrom(page);
+        await run();
+        const now = await shot(), after = await stats(page), { pixels, most, total } = await differ(page, wanted, now);
+        const [bytes, sent] = await mostSent(page);
+        expect(bytes > 0 && bytes <= 4 * 2 ** 20, `${name}: un cuadro mandó a la placa ${bytes} bytes en ${sent} buffers`);
+        expect(!after.staging.hidden.length, `${name}: no volvieron ${after.staging.hidden}`);
+        const state = (x) => JSON.stringify([x.details.map((d) => [d.id, d.level]).sort(), x.cuts.map((c) => [c.id, c.mark, c.tint, c.dormant]).sort(), x.agents.map((a) => [a.person, a.state]).sort()]);
+        expect(state(after) === state(before), `${name}: ${state(after)} en vez de ${state(before)}`);
+        expect(pixels < total * 0.0005, `${name}: ${pixels} píxeles distintos, hasta ${most} de 255`);
+        await letGo(page);
+        const { short, errors: wrong } = await buffers(page);
+        expect(!short && !wrong.length && !errors.length, `${name}: ${short} dibujos cortos, WebGL ${wrong}, ${errors.join("; ")}`);
+        notes.push(`${name}: ${pixels}`);
+      }
+      // and it still can be clicked and drawn with its shadow
+      const at = islandOf(await stats(page), "role:general-purpose");
+      await look(page, { target: [at.x, 6, at.z], azimuth: 38, elevation: 30, distance: 120 });
+      await settle(page);
+      await page.mouse.click(835, 470);
+      await settle(page);
+      expect((await page.evaluate(() => window.__ao.picks)).at(-1) === "role:general-purpose", "después de todo, el clic no encontró la isla");
+      return `píxeles distintos de ${1670 * 940 * 2.25}: ${notes.join("; ")}`;
+    } finally { await context.close(); }
   },
   // AC4: the same pixels of the same island, up close and not: only the point the camera turns around moves, along its line
   // of sight. The faces in the sun and in the shade are the ones of the baked grid. Also in every frame of the change.

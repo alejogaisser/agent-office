@@ -11,6 +11,8 @@ export interface RecipeMesh {
   /** Per vertex: contact light 0–3 in the two low bits, and the share of the sun it misses, in quarters, above them. */
   occlusion: Uint8Array<ArrayBuffer>;
   indices: Uint32Array<ArrayBuffer>;
+  /** The middle of its box: the renderer sorts by it, and the main thread does not go over every vertex to find it. */
+  middle: Float32Array<ArrayBuffer>;
 }
 
 type Bounds = Omit<ReturnType<typeof makeIsland>, "blocks">;
@@ -64,11 +66,17 @@ function meshBuffer() {
 }
 
 function packMesh(mesh: ReturnType<typeof meshBuffer>): RecipeMesh {
+  const low = [Infinity, Infinity, Infinity], high = [-Infinity, -Infinity, -Infinity];
+  mesh.positions.forEach((at, i) => {
+    if (at < low[i % 3]) low[i % 3] = at;
+    if (at > high[i % 3]) high[i % 3] = at;
+  });
   return {
     positions: new Float32Array(mesh.positions), normals: new Int8Array(mesh.normals),
     uvs: new Uint8Array(mesh.uvs), surfaces: new Float32Array(mesh.surfaces),
     occlusion: new Uint8Array(mesh.occlusion),
     indices: new Uint32Array(mesh.indices),
+    middle: Float32Array.from(low, (at, axis) => (mesh.positions.length ? (at + high[axis]) / 2 : 0)),
   };
 }
 

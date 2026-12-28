@@ -1,0 +1,12 @@
+# 0061. Only the designs in use on the card, and their vertices nowhere else
+- Date: 2026-12-28
+- Status: accepted with the plan (the second way out of its memory limit, Alejo, 2026-12-28); waits for its measurement
+- Decision: the card holds the buffers of Main and of the designs some island of the world has (`voxel-islands.ts`). A design nobody has used for 60 s is freed, by a timer, so coming and going between sessions loads nothing again. The boot no longer sends all of them (it replaces the preload of fixes-e).
+- Decision: the page keeps no copy of the vertices. Each array goes as soon as the card has it, and those of the boot in the idle moments after it, once the places of the persons are worked out. Click, persons, bridges and signs read the blocks, never the vertices; the floor an island shows from afar is kept apart (0.4 MB for the nine designs).
+- Decision: a design that is not on the card is meshed again in a worker, one at a time (`voxel-mesh-source.ts`). If the worker fails, answers something that is not a mesh or takes over 15 s, the main thread does it (0031), and tries again if that fails too.
+- Decision: an island enters the scene only when its program is ready and every buffer of its design is up, 4 MB per frame at most. When a trip starts, the designs of where it goes are asked for under the clouds.
+- Decision: when the graphics context is lost nothing is drawn. When it comes back, Main and the designs in use are meshed again and the islands come back whole, one by one.
+- Decision: an island that enters the scene asks for the shadow map again. With reduced motion Main stayed without its shadow until something changed; it already happened before this refactor.
+- Decision: with nothing else drawing, if the persons and bridges of a frame changed what is left for the islands, one more frame decides the detail. If not, the same session opened with one island more or less in full detail.
+- Reason: with 8 islands the app took 127 MB more than before the refactor, and the limit is 80. The vertices of the nine designs are 44.8 MB, and they were twice: on the card and in the page.
+- Consequences: a new island of a design that is not there takes about 0.3 s to appear instead of 0.05 s, with no long frame. Changing session takes the same under the clouds; with reduced motion, which has none, the islands of new designs take up to about 0.5 s. A session with all nine designs, as the ones the limit is measured with, frees the copy of the page and nothing on the card.

@@ -3,7 +3,7 @@ import "../styles.css";
 import "./kit-preview.css";
 import { createWorld } from "../scene";
 import { catalogSpec } from "../scene/kit/kit.mjs";
-import type { IslandModel, WorldModel } from "../view-models";
+import { FAILED_TEXT, type IslandModel, type WorldModel } from "../view-models";
 import type { TravelDir } from "../world-api";
 
 const query = new URLSearchParams(location.search);
@@ -180,18 +180,19 @@ if (query.get("island") === "role") {
   world.setWorld(models[current]);
 } else if (query.get("fixture") === "mundo") {
   // ADR 0057: the world is whatever the test asks for (test-detail.mjs). It starts with Main alone; `__ao.show(agents)` puts
-  // these islands, each [role, team, persons (1)], with the role as its id. A role without a design of its own is a `refugio`.
+  // these islands, each [role, team, persons (1), mark (wait; `error` is a wait that says so)], with the role as its id. A role without a design of its own is a `refugio`.
   let model: WorldModel = { ...preview, sessionId: "mundo", title: "Mundo", elapsedText: "", main: { ...preview.main, name: "Main" } };
   const fixture = {
     world: () => model,
     /** The islands picked by a click so far. */
     picks: [] as string[],
-    show(agents: [role: string, team: string, people?: number][]) {
+    show(agents: [role: string, team: string, people?: number, mark?: IslandModel["mark"] | "error"][]) {
       model = {
         ...model,
-        islands: agents.map(([roleKey, team, people = 1], index) => ({
+        islands: agents.map(([roleKey, team, people = 1, state], index) => ({
           ...preview.main, roleKey, agentId: `role:${roleKey}`, parentId: "main", name: roleKey, timeText: "0 min", team, startedAt: index + 1,
-          people: Array.from({ length: people }, (_, i) => ({ id: `${roleKey}:${i}`, mark: "work" as const, statusText: "", name: `${roleKey} ${i}`,
+          ...(state && { mark: state === "error" ? "wait" as const : state, statusText: state === "error" ? FAILED_TEXT : "" }),
+          people: Array.from({ length: people }, (_, i) => ({ id: `${roleKey}:${i}`, mark: state === "error" ? "wait" as const : state ?? "work" as const, statusText: state === "error" ? FAILED_TEXT : "", name: `${roleKey} ${i}`,
             title: null, model: null, startedAt: index + 1 + i / 100 })),
         })),
       };

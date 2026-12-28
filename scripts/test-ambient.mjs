@@ -5,7 +5,7 @@
 // fixes-d adds `f10b.water-off` and `f10d.relay-new` / `f10d.relay-existing`.
 // fixes-a adds `fixes.worker-*` (`?qa-worker=error|hang|garbage|fail-once`: notice, main-thread fallback, «Reintentar»);
 // they open with `waitReady: false` and poll the boot in real time before moving the clock.
-// fixes-e adds `fixes.stage` and `fixes.stage-reduced` (the staged upload of a new island, `?qa-prefetch=0`) and the
+// fixes-e adds `fixes.stage` and `fixes.stage-reduced` (the staged upload of a new island) and the
 // scene's own `relayTimes` in `f10d.relay-new`; `f10b.water-off` holds the float still and reads `stats().clocks`.
 //
 //   node scripts/test-ambient.mjs [case,case]        (or `npm run test:ambient [case,case]` from ui/)
@@ -1984,7 +1984,7 @@ const cases = {
   async "fixes.stage"(browser) {
     const errors = [];
     {
-      const { context, page, errors: errs } = await open(browser, { at: 9000, query: "&qa-prefetch=0" });
+      const { context, page, errors: errs } = await open(browser, { at: 9000 });
       errors.push(errs);
       try {
         const budget = 4 * 1024 * 1024;
@@ -2016,7 +2016,7 @@ const cases = {
         errors.push(errs);
       } finally { await context.close(); }
     }
-    // With the preload on: the add at 10 s is hidden ≤2 frames; after settling nothing is pending and everything is up.
+    // The add at 10 s is hidden ≤2 frames, with the vertices of the boot; after settling nothing is pending.
     const { context, page, errors: errs2 } = await open(browser, { at: 9000 });
     try {
       const list = await samples(page, 2500, 16, () => { const x = window.__aoScene.stats(); return { hidden: x.staging.hidden, frames: x.frames }; });
@@ -2027,15 +2027,17 @@ const cases = {
       await finish(page);
       const s = await stats(page);
       expect(s.staging.pending === 0, `pendiente ${s.staging.pending}`);
-      const mb = s.staging.uploadedBytes / 1048576;
-      expect(mb > 30 && mb < 45, `subido ${mb.toFixed(1)} MB (esperado ≈ la suma de stage.cost, 35,2)`);
+      // ADR 0061: the designs in use are up, whole and sent once, and no other.
+      const mb = s.staging.uploadedBytes / 1048576, used = [...new Set(s.recipes.map((r) => r.recipeId))].sort().join();
+      expect([...s.staging.designs].sort().join() === used, `en la placa ${s.staging.designs}; en uso ${used}`);
+      expect(s.staging.uploadedBytes === s.staging.cardBytes && mb > 16, `subido ${mb.toFixed(1)} MB, en la placa ${(s.staging.cardBytes / 1048576).toFixed(1)}`);
       expect(!errs2.length, errs2.join("; "));
       return `alta oculta ${hiddenFrames} cuadros, subido ${mb.toFixed(1)} MB, pendiente 0`;
     } finally { await context.close(); }
   },
   // fixes-e · AC34: with reduced motion the island enters hidden and shows complete from its first visible frame.
   async "fixes.stage-reduced"(browser) {
-    const { context, page, errors } = await open(browser, { at: 9000, query: "&qa-prefetch=0", reducedMotion: "reduce" });
+    const { context, page, errors } = await open(browser, { at: 9000, reducedMotion: "reduce" });
     try {
       const pick = () => {
         const s = window.__aoScene.stats();
@@ -2052,7 +2054,7 @@ const cases = {
         }
         expect(v.events === 0, `eventos activos a ${t} ms`);
       }
-      expect(seen.size > 0, "ninguna isla pasó por oculta (con qa-prefetch=0 se espera al menos una)");
+      expect(seen.size > 0, "ninguna isla pasó por oculta");
       expect(!errors.length, errors.join("; "));
       return `${seen.size} islas pasaron por oculta (${hiddenFrames} muestras), completas desde su primer cuadro visible`;
     } finally { await context.close(); }
