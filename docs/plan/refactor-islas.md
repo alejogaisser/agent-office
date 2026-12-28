@@ -235,6 +235,7 @@ Salvo que se aclare, las pruebas de navegador son a 1670×940 con densidad 1,5. 
 - AC20: cada isla tiene su pieza dominante y los elementos de su fila en «Repertorio». Cómo: una comprobación por diseño que cuenta esos elementos en la grilla.
 - AC21: Alejo reconoce el rol en la lámina numerada con al menos 10 de 12 aciertos, tras ver una vez la lista de nombres.
 - AC22: Main mide al menos 2 veces la altura de toda otra isla (mismo cálculo que `vac4`) y su planta es 152×128 o mayor.
+- AC29 (T5, condición de Alejo del 28/12: «mientras que despues se note que es mas grande»): en la vista general, el castillo se ve claramente más grande que la Main de `df56ed1`, no solo que la de T1. Cómo: fixture `equipos` de día, alto de Main en píxeles, con las dos capturas al lado. Esperado: al menos 20 % más alto. Si el encuadre no lo permite, se ajusta el encuadre y no la meta. Hasta T5, Alejo aceptó que se vea cerca de 20 % más baja.
 - AC23: hay lugar para la gente. Ataque: 8 agentes en cada diseño y 12 en Main. Esperado: posiciones distintas, sobre suelo, ninguna dentro de un bloque.
 - AC24: ningún cartel tapa otro ni sale de cuadro donde hoy no pasa. Cómo: `test-labels` con 1, 8 y 25 islas.
 - AC25: los puentes terminan en el borde de la isla y no la atraviesan. Cómo: `route.ends` y `layout.bridges` con los tamaños nuevos.
@@ -375,7 +376,7 @@ Máximo tres coders a la vez, cada uno en su worktree. Navegador, compilación y
 
 - **Archivos:** `scripts/citadel/**`, `baked/roles/observatorio.rle`, `voxel-layout.ts`, `scripts/test-citadel.mjs`, `scripts/test-scene.mjs` (`layout.*`).
 - **Entrega intermedia:** volumen sin detalle con capturas, para corregir proporciones antes de decorar.
-- **Criterios:** AC19, AC20, AC22, AC23, AC25.
+- **Criterios:** AC19, AC20, AC22, AC23, AC25, AC29.
 
 ### T6. Islas por grupos (en paralelo; cada grupo toca solo sus `roles/<diseño>.mjs`, `checks/<diseño>.mjs` y `.rle`)
 
