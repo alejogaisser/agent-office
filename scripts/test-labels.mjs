@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { decodeGrid } from "../ui/src/scene/baked/grid.mjs";
+import { worlds } from "./scene-kit.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 let failed = false;
@@ -35,6 +36,8 @@ writeFileSync(entry, [
   `export { buildRoleBatch } from ${src("voxel-mesh-batch.ts")};`,
   `export { voxelKinds } from ${src("voxel-materials.ts")};`,
   `export { FIELD_OF_VIEW, hitIsland } from ${src("voxel-camera.ts")};`,
+  `export { recipeIds } from ${src("voxel-recipes.ts")};`,
+  `export { GAP, clearance, createIsland, gapOf, hubId, hubModels, isHub, makeRoute } from ${src("voxel-layout.ts")};`,
   `export { Matrix4, PerspectiveCamera, Ray, Vector3 } from "three";`,
 ].join("\n"));
 await esbuild.build({ entryPoints: [entry], bundle: true, format: "esm", platform: "neutral", outfile: out, logLevel: "error",
@@ -271,19 +274,28 @@ check("labels.asks", () => {
 
 // ---- AC26: signs that hold still ----
 const RING = ["taller", "estudio", "banco", "radar", "archivo", "puesto", "refugio", "taller", "estudio", "banco", "radar"];
-/** Main and eleven islands around, from one side of the camera. */
-function archipelago(azimuth, lift = 0, width = 900, height = 600) {
-  const { m, position } = camera(azimuth, 330, width, height, [0, 5, 0]);
+/** Main and eleven islands with the plazas of their teams, where the app puts them (the DEV fixture `lod`), all in the frame. */
+const APP = (() => {
+  const { buildFixture, FIXTURES } = worlds(L, recipes);
+  const places = [...buildFixture(FIXTURES.d, (_, i) => RING[i]).values()].map(({ model, recipe, center: { x, z } }) => ({ id: model.agentId, recipe: recipe.id, x, z }));
+  const middle = (axis) => (Math.min(...places.map((p) => p[axis])) + Math.max(...places.map((p) => p[axis]))) / 2;
+  return { places, distance: 640, target: [middle("x"), 5, middle("z")] };
+})();
+/** The same eleven in two tight rings around Main, closer than the app ever puts them (24 blocks of gap): only to time a crowd. */
+const CROWD = { distance: 330, target: [0, 5, 0], places: [{ id: "main", recipe: "observatorio", x: 0, z: 0 }, ...RING.map((recipe, i) => {
+  const a = i * 2 * Math.PI / RING.length, d = i % 2 ? 120 : 95;
+  return { id: `i${i}`, recipe, x: Math.cos(a) * d, z: Math.sin(a) * d };
+})] };
+/** One of those worlds, from one side of the camera. */
+function archipelago(azimuth, lift = 0, { places, distance, target } = APP, width = 900, height = 600) {
+  const { m, position } = camera(azimuth, distance, width, height, target);
   const shape = (id, recipe, x, z, up) => {
     const at = { x, y: up, z }, outline = outlines.get(recipe);
     return { id, depth: Math.hypot(position.x - x, position.y, position.z - z), hull: L.convexHull(L.projectPoints(outline.points, at, m, width, height)),
       parts: () => outline.parts.map((p) => L.convexHull(L.projectPoints(p, at, m, width, height))) };
   };
-  const islands = [shape("main", "observatorio", 0, 0, lift), ...RING.map((recipe, i) => {
-    const a = i * 2 * Math.PI / RING.length, d = i % 2 ? 120 : 95;
-    return shape(`i${i}`, recipe, Math.cos(a) * d, Math.sin(a) * d, lift * (i % 3 - 1));
-  })];
-  const signs = islands.map((s, i) => { const b = L.boundsOf(s.hull); return sign(s.id, i === 0 ? SIGN_KEEP : i % 3, (b.left + b.right) / 2); }).sort((a, b) => b.group - a.group);
+  const islands = places.map(({ id, recipe, x, z }, i) => shape(id, recipe, x, z, lift * (i === 0 ? 1 : (i - 1) % 3 - 1)));
+  const signs = islands.filter(({ id }) => !L.isHub(id)).map((s, i) => { const b = L.boundsOf(s.hull); return sign(s.id, i === 0 ? SIGN_KEEP : i % 3, (b.left + b.right) / 2); }).sort((a, b) => b.group - a.group);
   return screen({ width, height, islands, signs, panels: PANELS_900 });
 }
 const slots = (result) => JSON.stringify([...result.signs].map(([id, p]) => [id, p.level, p.slot, p.dx, p.dy]).sort());
@@ -438,20 +450,17 @@ function placeBefore(islands, view, eye) {
 check("labels.cost", () => {
   const tags = people(12);
   const time = (mode, step, before) => {
-    let previous = L.placeSigns(archipelago(0)), tagged = new Map();
+    let previous = L.placeSigns(archipelago(0, 0, CROWD)), tagged = new Map();
     const all = [];
     for (let k = 0; k < 900; k++) {
       const azimuth = k * step;
-      const { m, position } = camera(azimuth, 330, 900, 600, [0, 5, 0]);
+      const { m, position } = camera(azimuth, CROWD.distance, 900, 600, CROWD.target);
       const view = new L.Matrix4().fromArray(m);
-      const old = ["observatorio", ...RING].map((recipe, i) => {
-        const a = (i - 1) * 2 * Math.PI / RING.length, d = i === 0 ? 0 : (i - 1) % 2 ? 120 : 95;
-        return { recipe: recipes.get(recipe), center: new L.Vector3(Math.cos(a) * d, 0, Math.sin(a) * d) };
-      });
+      const old = CROWD.places.map(({ recipe, x, z }) => ({ recipe: recipes.get(recipe), center: new L.Vector3(x, 0, z) }));
       const started = performance.now(); // projecting the outlines counts too
       if (before) placeBefore(old, view, position);
       else {
-        const input = { ...archipelago(azimuth, 0.3 * Math.sin(k / 12)), previous, mode };
+        const input = { ...archipelago(azimuth, 0.3 * Math.sin(k / 12), CROWD), previous, mode };
         previous = L.placeSigns(input);
         tagged = L.placeTags({ width: 900, height: 600, blocked: [...input.panels, ...[...previous.signs.values()].map((p) => p.box)], others: input.islands.slice(1), own: input.islands[0], max: 12, bodies: tags.map((t) => t.person), tags, previous: tagged });
       }
