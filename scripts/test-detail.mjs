@@ -370,19 +370,23 @@ const cases = {
         await page.evaluate((t) => { window.__aoScene.setMotion({ world: false, agents: false }); window.__aoScene.setMotionOverride({ lift: 0 }); window.__aoScene.setAtmosphere(t); }, theme);
         await show(page, TEAMS);
         let s = await stats(page);
-        const at = islandOf(s, id), size = [1670, 940], view = { azimuth: 20, elevation: 40 };
-        const near = { target: [at.x, 4, at.z], ...view, distance: id === "main" ? 260 : 150 };
-        await look(page, near);
-        await settle(page);
-        s = await stats(page);
-        expect(s.shadow.id === id, `la isla en foco es ${s.shadow.id}`);
-        const eye = s.camera.position, line = s.camera.target.map((v, k) => v - eye[k]), length = Math.hypot(...line);
-        // the point of the line of sight, farther or nearer, where another island is the nearest one
-        let away = null;
-        for (let far = length; far < 3000 && !away; far += 5) {
-          const p = eye.map((v, k) => v + line[k] / length * far);
-          const order = s.recipes.map((r) => [Math.hypot(r.x - p[0], p[1], r.z - p[2]), r.agentId]).sort((a, b) => a[0] - b[0]);
-          if (order[0][1] !== id && order[1][0] - order[0][0] > 2) away = { target: p, ...view, distance: far };
+        const at = islandOf(s, id), size = [1670, 940];
+        // from the first side where some point of the line of sight, farther than the island, has another one as the nearest
+        let near = null, away = null;
+        for (const azimuth of [20, 50, 80, -10, -40, 110]) {
+          const view = { azimuth, elevation: 40 };
+          near = { target: [at.x, 4, at.z], ...view, distance: id === "main" ? 260 : 150 };
+          await look(page, near);
+          await settle(page);
+          s = await stats(page);
+          expect(s.shadow.id === id, `la isla en foco es ${s.shadow.id}`);
+          const eye = s.camera.position, line = s.camera.target.map((v, k) => v - eye[k]), length = Math.hypot(...line);
+          for (let far = length; far < 3000 && !away; far += 5) {
+            const p = eye.map((v, k) => v + line[k] / length * far);
+            const order = s.recipes.map((r) => [Math.hypot(r.x - p[0], p[1], r.z - p[2]), r.agentId]).sort((a, b) => a[0] - b[0]);
+            if (order[0][1] !== id && order[1][0] - order[0][0] > 2) away = { target: p, ...view, distance: far };
+          }
+          if (away) break;
         }
         expect(away, "ningún punto de la mirada deja otra isla más cerca");
         const every = facesInSight(s, size, at), faces = every.filter((f) => f.normal[0] * -55 + f.normal[1] * 91 + f.normal[2] * 73 > 0 && f.contact.every((c) => c === 3)
@@ -491,7 +495,7 @@ const cases = {
     const { context, page } = await open(browser, "fixture=mundo");
     try {
       const size = [1670, 940], id = "role:general-purpose";
-      await show(page, TEAMS);
+      await show(page, TEAMS.filter(([role]) => !["software-debugger", "software-docs-writer", "oficio-raro", "content-editor"].includes(role))); // with these, the overview has it in sight
       await page.evaluate(() => { window.__aoScene.setMotion({ world: false, agents: false }); window.__aoScene.setMotionOverride({ lift: 0 }); });
       await settle(page);
       const click = async (x, y) => { await page.mouse.click(x, y); return page.evaluate(() => window.__ao.picks.splice(0)); };

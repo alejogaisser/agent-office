@@ -96,6 +96,9 @@ const NEAREST = 60;
 const HIDDEN_COST = 500;
 /** What each degree around its hub that an island takes is worth, in the same blocks: the bridges of who comes next go through there. */
 const HEADING_COST = 2.5;
+/** From the middle of the frame to its top, with room for an island that is cut a little; what is past it counts OUTSIDE_COST times more. */
+const FRAME_REACH = 140;
+const OUTSIDE_COST = 2;
 /** Width by height of the frame the places are compared with. */
 const VIEW_ASPECT = 16 / 9;
 const SIDEWAYS = new Vector3(0, 1, 0).cross(OVERVIEW_DIRECTION).normalize();
@@ -147,11 +150,12 @@ export function covered(a: Spot, b: Spot): number {
   return hidden / far.count;
 }
 
-/** How far from the middle of the frame the farthest side of an island is, in blocks at the distance of Main. */
+/** How far from the middle of the frame the farthest side of an island is, in blocks at the distance of Main, and more if it is outside. */
 function awayFromMiddle({ center, recipe }: Spot): number {
   const { left, low, width, height } = outlineOf(recipe), x = center.dot(SIDEWAYS), y = center.dot(UPWARDS);
   const size = VIEW_DISTANCE / Math.max(NEAREST, VIEW_DISTANCE - center.dot(OVERVIEW_DIRECTION));
-  return size * Math.max(Math.max(-x - left * SQUARE, x + (left + width) * SQUARE) / VIEW_ASPECT, -y - low * SQUARE, y + (low + height) * SQUARE);
+  const away = size * Math.max(Math.max(-x - left * SQUARE, x + (left + width) * SQUARE) / VIEW_ASPECT, -y - low * SQUARE, y + (low + height) * SQUARE);
+  return away + OUTSIDE_COST * Math.max(0, away - FRAME_REACH);
 }
 
 type Placed = Pick<Island, "model" | "center" | "recipe" | "anchor">;
@@ -780,6 +784,7 @@ function terraceOrder(recipe: MeshedRecipe): { order: Int32Array; reach: Float64
 /** Works out the terrace order of a recipe ahead of its first bridge (boot warm-up): the sort is the cost of a cold `makeRoute`. */
 export function warmTerraceOrder(recipe: MeshedRecipe): void {
   terraceOrder(recipe);
+  outlineOf(recipe);
 }
 
 const hitX: [number, number] = [0, 0], hitZ: [number, number] = [0, 0];
