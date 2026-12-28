@@ -7,6 +7,9 @@ export const MAX_ELEVATION = MathUtils.degToRad(80);
 export const MIN_DISTANCE = 15;
 export const MAX_DISTANCE = 600;
 export const OVERVIEW_DIRECTION = new Vector3(0.78, 0.67, 1).normalize();
+/** The part of the screen a fit fills, the rest is for the panels: across, and up and down on a tall window and on a low one. */
+const FRAME_WIDE = 0.82;
+export const FRAME_TALL = 0.79, FRAME_LOW = 0.69;
 const UP = new Vector3(0, 1, 0);
 const cameraClearance = 1.5;
 
@@ -46,8 +49,8 @@ export function fitPerspective(points: Vector3[], view: Vector3, aspect: number,
   let distance = MIN_DISTANCE;
   for (const point of points) {
     const delta = point.clone().sub(target);
-    const x = Math.abs(delta.dot(right)) / (tangent * aspect * (close ? 0.94 : 0.82));
-    const y = Math.abs(delta.dot(up)) / (tangent * (close ? 0.94 : tall ? 0.79 : 0.69));
+    const x = Math.abs(delta.dot(right)) / (tangent * aspect * (close ? 0.94 : FRAME_WIDE));
+    const y = Math.abs(delta.dot(up)) / (tangent * (close ? 0.94 : tall ? FRAME_TALL : FRAME_LOW));
     distance = Math.max(distance, delta.dot(view) + Math.max(x, y) + 2);
   }
   return { target, offset: view.clone().multiplyScalar(distance) };

@@ -1,6 +1,6 @@
 import { CubicBezierCurve3, PerspectiveCamera, Vector3 } from "three";
 import type { IslandModel } from "../view-models";
-import { FIELD_OF_VIEW, OVERVIEW_DIRECTION, fitPerspective, islandBounds, islandBox, type CameraPose } from "./voxel-camera";
+import { FIELD_OF_VIEW, FRAME_LOW, FRAME_TALL, OVERVIEW_DIRECTION, fitPerspective, islandBounds, islandBox, type CameraPose } from "./voxel-camera";
 import type { MeshedRecipe } from "./voxel-mesh";
 
 export interface Island {
@@ -629,10 +629,29 @@ function legacyPosition(placed: Island[], model: IslandModel, recipe: Footprint,
  * The points a camera fit of a44cc42 would frame for these models (in arrival order): the bounds of every island and the
  * bridges between them while the session has ≤12 islands, else Main and the chains of the active and the focused island.
  */
-/** The points of a legacy fit and where its focused island sat (the camera leans 8 % towards it). */
-export type LegacyFit = Vector3[] & { speaker?: Vector3 };
+/** The points of a legacy fit and where its focused island sat (the camera leans 8 % towards it); `before`, the same with the islands at their old size. */
+export type LegacyFit = Vector3[] & { speaker?: Vector3; before?: LegacyFit };
+
+/** ADR 0063: the size of the islands that grew, before they did: Main is measured against what it was with them. */
+const OLD_SIZES: Record<string, Pick<MeshedRecipe, "halfX" | "halfZ" | "top" | "bottom">> = {
+  refugio: { halfX: 18.5, halfZ: 17.5, top: 15.5, bottom: -29.5 },
+};
+const oldRecipes = new WeakMap<MeshedRecipe, MeshedRecipe>();
+function oldRecipe(recipe: MeshedRecipe): MeshedRecipe {
+  const size = OLD_SIZES[recipe.id];
+  if (!size) return recipe;
+  // not a copy: the vertices may be out of memory by now (ADR 0061), and copying reads them
+  return oldRecipes.get(recipe) ?? oldRecipes.set(recipe, Object.assign(Object.create(recipe) as MeshedRecipe, size)).get(recipe)!;
+}
 
 export function legacyFitPoints(main: Island, models: IslandModel[], recipeOf: (model: IslandModel) => MeshedRecipe,
+  focus: { activeId?: string | null; focusId?: string | null } = {}): LegacyFit {
+  const fit = legacyPoints(main, models, recipeOf, focus);
+  if (models.some((model) => recipeOf(model).id in OLD_SIZES)) fit.before = legacyPoints(main, models, (model) => oldRecipe(recipeOf(model)), focus);
+  return fit;
+}
+
+function legacyPoints(main: Island, models: IslandModel[], recipeOf: (model: IslandModel) => MeshedRecipe,
   focus: { activeId?: string | null; focusId?: string | null } = {}): LegacyFit {
   const placed: Island[] = [];
   const byId = new Map<string, Island>();
@@ -684,6 +703,8 @@ export interface OverviewInput {
   aspect: number;
   tall: boolean;
   speaker?: Vector3;
+  /** What covers the canvas and stays there (ADR 0063), in the coordinates of the frame: -1 to 1, up and to the right. */
+  panels?: { left: number; right: number; top: number; bottom: number }[];
   /** DEV pose `overview`: frame every island whatever the budget. */
   all?: boolean;
 }
@@ -700,9 +721,17 @@ export interface OverviewChoice {
   everything: number | null;
 }
 
+/** ADR 0063: the least of its old height that Main keeps in the overview. */
+const MAIN_KEEPS = 0.8;
+/** How far (blocks) from the middle of a subset its camera may look: sideways, in depth, and the steps of the first try and of the second. */
+const AIM = { wide: 64, deep: 64, step: 16, fine: 8 };
+/** What seeing Main or the active island whole is worth, against any other; and what each 100 blocks away from the middle cost. */
+const FIRST_WEIGHT = 3, AIM_COST = 0.1;
+
 /**
  * The overview camera. Everything in frame when it fits the budget of the old layout; otherwise Main, the hubs, the active
- * team and the chain of the focus; then fewer. With more than 12 agent islands (hubs do not count) Main and the chains, as before.
+ * team and the chain of the focus; then fewer, and the camera moves sideways, without getting any further, to where it sees most
+ * of the ones that were left out. With more than 12 agent islands (hubs do not count) Main and the chains, as before.
  */
 export function chooseOverview(input: OverviewInput): OverviewChoice {
   const { islands, view, aspect, tall, speaker } = input;
@@ -723,7 +752,9 @@ export function chooseOverview(input: OverviewInput): OverviewChoice {
   const reach = (pose: CameraPose) => pose.target.clone().add(pose.offset).distanceTo(main?.center ?? new Vector3());
   const legacyPose = input.legacy.length ? fitPerspective(input.legacy, view, aspect, tall, input.legacy.speaker, false) : undefined;
   const budget = legacyPose ? reach(legacyPose) : Infinity;
-  const target = legacyPose ? size(legacyPose) : 0;
+  const old = input.legacy.before;
+  // ADR 0063: Main gives up some height so that the islands that grew are in frame, and never more than MAIN_KEEPS of what it had.
+  const target = Math.max(legacyPose ? size(legacyPose) : 0, old ? MAIN_KEEPS * size(fitPerspective(old, view, aspect, tall, old.speaker, false)) : 0);
   const enough = (pose: CameraPose) => size(pose) >= target - 1e-9;
   const hubOf = (island: Island | undefined): Island | undefined => {
     for (let node = island, seen = 0; node && seen < 32; node = islands.get(node.anchor ?? ""), seen++) if (node.hub !== null) return node;
@@ -752,6 +783,45 @@ export function chooseOverview(input: OverviewInput): OverviewChoice {
   const focusChains = [...chain(input.activeId), ...chain(input.focusId)];
   const unique = (list: (Island | undefined)[]) => [...new Set(list.filter((island): island is Island => !!island))];
   const everything = fit(everyone, "all");
+  /** The part (0 to 1) of the box of an island in sight: on the usable part of the frame and under no panel; the camera is already there. */
+  const inSight = (island: Island): number => {
+    let left = Infinity, right = -Infinity, low = Infinity, high = -Infinity;
+    for (const corner of islandBounds(island)) {
+      const { x, y } = corner.project(camera);
+      left = Math.min(left, x); right = Math.max(right, x); low = Math.min(low, y); high = Math.max(high, y);
+    }
+    const common = (from: number, to: number, least: number, most: number) => Math.max(0, Math.min(to, most) - Math.max(from, least));
+    const tallest = tall ? FRAME_TALL : FRAME_LOW, area = (right - left) * (high - low);
+    const covered = (input.panels ?? []).reduce((sum, p) => sum + common(left, right, p.left, p.right) * common(low, high, p.bottom, p.top), 0);
+    return common(left, right, -1, 1) * common(low, high, -tallest, tallest) / area * Math.max(0, 1 - covered / area);
+  };
+  /**
+   * ADR 0063: a subset leaves islands out, and centred on itself it may leave them out next to an empty side, or under a
+   * notice. With Main as tall as it is, the camera looks a bit to a side, where most of the islands are in sight; the nearest to
+   * the middle of the ones that are as good.
+   */
+  const aimed = (from: CameraPose): CameraPose => {
+    const height = size(from), agentsOnly = everyone.filter((island) => island.hub === null);
+    const sideways = new Vector3().setFromMatrixColumn(camera.matrixWorld, 0), deep = new Vector3(-sideways.z, 0, sideways.x);
+    let best = { pose: from, x: 0, z: 0 }, most = -Infinity;
+    const look = (x: number, z: number): void => {
+      if (Math.abs(x) > AIM.wide || Math.abs(z) > AIM.deep) return;
+      const pose = { target: from.target.clone().addScaledVector(sideways, x).addScaledVector(deep, z), offset: from.offset.clone() };
+      // Main seen from another side is a bit taller or shorter: its height goes with the inverse of the distance
+      for (let i = 0; i < 6; i++) pose.offset.multiplyScalar(size(pose) / height);
+      const slack = size(pose) / height;
+      if (Math.abs(slack - 1) > 1e-3) return;
+      if (slack < 1) pose.offset.multiplyScalar(slack);
+      size(pose); // leaves the camera there
+      const seen = agentsOnly.reduce((sum, island) => sum + inSight(island) * (island === main || island.model.agentId === input.activeId ? FIRST_WEIGHT : 1), 0)
+        - AIM_COST * Math.hypot(x, z) / 100;
+      if (seen > most + 1e-6) [most, best] = [seen, { pose, x, z }];
+    };
+    for (let x = -AIM.wide; x <= AIM.wide; x += AIM.step) for (let z = -AIM.deep; z <= AIM.deep; z += AIM.step) look(x, z);
+    const { x, z } = best;
+    for (const dx of [-AIM.fine, 0, AIM.fine]) for (const dz of [-AIM.fine, 0, AIM.fine]) if (dx || dz) look(x + dx, z + dz);
+    return best.pose;
+  };
   /** A subset frame tighter than the old one backs off along its view until Main is exactly as tall as before: more islands in frame. */
   const done = (tried: ReturnType<typeof fit>): OverviewChoice => {
     let { pose } = tried;
@@ -765,6 +835,7 @@ export function chooseOverview(input: OverviewInput): OverviewChoice {
       }
       pose = scaled(low);
     }
+    if (tried.rule === "subset" && tried.fits) pose = aimed(pose);
     return { pose, rule: tried.rule, ids: tried.ids, overBudget: !tried.fits, used: reach(pose), budget, everything: reach(everything.pose) };
   };
   const many = agents > 12 && !input.all;

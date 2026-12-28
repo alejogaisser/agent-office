@@ -480,6 +480,14 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
 
   /** `user`: a flight the person asked for (double click, Home) also runs with the ambient off. */
   function aim(snap = false, keepHeading = false, user = false): void {
+  /** The fixed zones of the HUD in the coordinates of the frame, and the pixels they come from. */
+  function fixedPanels() {
+    const boxes = hudBoxes(FIXED_ZONES);
+    return { key: JSON.stringify(boxes), list: boxes.map(({ left, top, right, bottom }) => ({ left: left / width * 2 - 1, right: right / width * 2 - 1, top: 1 - top / height * 2, bottom: 1 - bottom / height * 2 })) };
+  }
+  /** The zones the overview was framed around; `panelsLate`: the world that framed it came before its own HUD, so the next frame looks again. */
+  let framedPanels = "", panelsLate = false;
+
     if (mode === "manual") return;
     let featured = mode === "island" ? islands.get(selectedIsland ?? "") : undefined;
     let close = mode === "island";
@@ -499,7 +507,9 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     } else {
       // N1: the overview keeps Main as big as the old layout did; whatever does not fit stays out of the frame.
       const choice = chooseOverview({ islands, routes: routes.values(), legacy: legacyBudget(), activeId: model?.activeAgentId ?? null,
-        focusId: focus, view, aspect: camera.aspect, tall: height >= 680, speaker });
+        focusId: focus, view, aspect: camera.aspect, tall: height >= 680, speaker, panels: panels.list });
+      const panels = fixedPanels();
+      framedPanels = panels.key;
       to = choice.pose;
       framing = { rule: choice.rule, overBudget: choice.overBudget, used: choice.used, budget: choice.budget,
         everything: choice.everything, ids: choice.ids.length };
@@ -1395,6 +1405,10 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     lastDrawAt = started;
     const moving = cameraFrame(now);
     if (tripSkipDraw) {
+    if (panelsLate) {
+      panelsLate = false;
+      if (mode === "overview" && !trip && framing?.rule === "subset" && fixedPanels().key !== framedPanels) aim(true);
+    }
       // N7: the frame of the swap only takes the new world in; the clouds on screen stay, and the next frame builds it.
       tripSkipDraw = false;
       logTripFrame(performance.now() - started, 0, 0, interval);
@@ -1660,7 +1674,10 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     if (marksChanged) worldDirty = labelsDirty = signsSettle = true;
     const cameraChanged = geometryChanged || previousFocus !== next?.activeAgentId;
     if (mode === "island" && !islands.has(selectedIsland ?? "")) mode = "overview";
-    if (cameraChanged && (mode === "overview" || (import.meta.env.DEV && useCapturePose))) aim(!same, same);
+    if (cameraChanged && (mode === "overview" || (import.meta.env.DEV && useCapturePose))) {
+      aim(!same, same);
+      panelsLate ||= !same;
+    }
     lap("aim");
     if (adopted) tripStats.swapSections = laps;
     if (geometryChanged) {
