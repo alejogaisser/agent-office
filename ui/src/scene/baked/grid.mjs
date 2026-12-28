@@ -10,6 +10,8 @@ export const material = Object.freeze({
   snow: 35, ice: 36, sandstone: 37,
   tile: 38, brick: 39, timber: 40, hay: 41, wheat: 42, flowers: 43, sail: 44, log: 45,
   books: 46, hedge: 47,
+  // ADR 0057: the cherry blossom of the refuge.
+  blossom: 48,
 });
 // Code -> VoxelKind, shared by the bake, the worker and the tests. The index is the AOI1 code.
 export const materialKind = Object.freeze([
@@ -18,11 +20,11 @@ export const materialKind = Object.freeze([
   "wire", "lantern", "plaster", "roof", "pine", "cherry", "mistWater", "mistBlend", "mistTail", "foam", "slate", "shale",
   "snow", "ice", "sandstone",
   "terracotta", "brick", "timber", "hay", "wheat", "flowers", "sail", "log",
-  "books", "hedge",
+  "books", "hedge", "blossom",
 ]);
 export const architecture = new Set([12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 33, 34, 37, 38, 39, 40, 44, 45, 46]);
 export const vegetation = new Set([material.grass, material.moss, material.vine, material.leaves, material.pine, material.cherry,
-  material.wheat, material.flowers, material.hedge]);
+  material.wheat, material.flowers, material.hedge, material.blossom]);
 const headerBytes = 20;
 const magic = 0x414f4931; // AOI1
 export const neighbors = [[1, 0], [-1, 0], [0, 1], [0, -1]];

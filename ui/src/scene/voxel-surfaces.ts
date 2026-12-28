@@ -85,7 +85,8 @@ export function islandSurfaces(sources: Map<VoxelKind, MeshStandardMaterial>, ti
   glow: { value: number } = { value: 1 }, wind: { value: number } = { value: 0 },
   waterFog: { value: number } = { value: 1 }, waterTint: { value: Vector3 } = { value: new Vector3(1, 1, 1) },
   flow: { value: number } = time) {
-  // F10b: leaves and crops sway as whole cells (every face of a block moves alike), near and mid detail only.
+  // F10b: leaves and crops sway, near and mid detail only. ADR 0057: by vertex and not by cell, so two blocks that touch
+  // move their shared edge alike and no crack opens between them.
   const windy = WIND_KINDS.map((kind) => `abs(voxelSurface.x - ${index(kind)}.0) < 0.5`).join(" || ");
   const materials = voxelKinds.map((kind) => sources.get(kind)!);
   const tiles = voxelKinds.flatMap((kind) => Array.from({ length: tileVariants }, (_, variant) => voxelTile(kind, variant)));
@@ -141,6 +142,11 @@ export function islandSurfaces(sources: Map<VoxelKind, MeshStandardMaterial>, ti
     vec2 waterUv = fract((floor(waterCoords * 16.0) + 0.5) / 16.0);
     vec3 texel = islandFlat ? voxelMean[int(layer)]
       : textureGrad(voxelColors, vec3(waterUv, tileLayer), dFdx(waterCoords), dFdy(waterCoords)).rgb;
+    // ADR 0057: deep and shallow patches in the pools, and lumps that go down the falls: tones wider than one block.
+    float waterLump = sin(floor(waterSpan * 2.0) * 1.9 + floor(waterFall.y * 0.6) * 1.7) * 0.5
+      + sin(floor(waterSpan) * 2.7 - floor(waterFall.y * 0.25) * 2.3) * 0.5;
+    float waterDepth = sin(floor(voxelWorld.x) * 0.55 + sin(floor(voxelWorld.z) * 0.4) * 1.6) * cos(floor(voxelWorld.z) * 0.62);
+    if (!islandFlat) texel *= 1.0 + mix(0.16 * waterLump, 0.18 * waterDepth, waterTop);
     float coverage = 1.0;
     if (!islandFlat && surface.w >= 0.0) {
       coverage = surface.w + clamp(voxelLocalHeight, 0.0, 1.0) / 3.0;
@@ -194,8 +200,7 @@ export function islandSurfaces(sources: Map<VoxelKind, MeshStandardMaterial>, ti
           vec3 worldCenter = voxelWorld - mat3(modelMatrix) * localCubePoint(normal, uv) * voxelSurface.w;
           voxelHash = hashCell(ivec3(floor(worldCenter + 0.5)));
           if (voxelWind > 0.0 && voxelSurface.w < 3.0 && (${windy})) {
-            vec3 windCell = floor(worldCenter + 0.5);
-            float sway = voxelWind * sin(6.2831853 * voxelTime / ${WIND_PERIOD.toFixed(2)} + 0.35 * (windCell.x + windCell.z));
+            float sway = voxelWind * sin(6.2831853 * voxelTime / ${WIND_PERIOD.toFixed(2)} + 0.35 * (voxelWorld.x + voxelWorld.z));
             transformed.xz += sway * vec2(0.8, 0.6);
           }
           // Two numbers in one attribute (voxel-mesh.ts): contact light 0–3, plus 4 for each quarter of the sun it misses.

@@ -9,7 +9,7 @@ export const MIN_Y = -40;
 const rockish = new Set([...terrainCodes, m.snow, m.ice]);
 
 // profile: { width, depth, maxY, floorY, shape: { n, rx, rz, coast }, relief, underside: { depth, edge, exponent, lobes,
-//   noise }, strata: [codes], soil, cap: { code, alt, altPct }, rim: { ledge, vinesPct, vineLen: [a, b] },
+//   noise, cliff (how far the rock walls of the edge drop here and there) }, strata: [codes], soil, cap: { code, alt, altPct }, rim: { ledge, vinesPct, vineLen: [a, b] },
 //   drips: { count, len: [a, b] }, roots: { count, len: [a, b] }, mossPct, bowl }
 // relief: "flat" | { peak, radius, x, z, crag } | { shelves: [{ x, z, rx, rz, h }] }
 export function roleTerrain(seed, profile) {
@@ -115,7 +115,7 @@ export function roleTerrain(seed, profile) {
     const r = Math.min(1, radialAt(x, z));
     const t = Math.min(1, distanceAt(x, z) / (under.reach ?? 14));
     let d = edgeDepth + (under.depth - edgeDepth) * t ** (under.exponent ?? 1)
-      + (under.noise ?? 4) * (noise(x, z, 6, 11) - 0.5) + 2 * noise(x, z, 3, 12);
+      + (under.noise ?? 4) * (noise(x, z, 6, 11) - 0.5) + 2 * noise(x, z, 3, 12) + (under.cliff ?? 0) * noise(x, z, 9, 13);
     for (const lobe of lobes) d += lobe.amplitude * Math.exp(-((x - lobe.x) ** 2 + (z - lobe.z) ** 2) / (2 * lobe.sigma ** 2));
     const top = isRim(x, z) ? -1 : reliefAt(x, z);
     const bottom = Math.max(floorY, Math.min(top - 2, -Math.round(d)));

@@ -1,5 +1,6 @@
 import { BoxGeometry } from "three";
 import type { VoxelKind } from "./voxel-materials";
+import { WIND_KINDS } from "./voxel-motion";
 import { makeIsland, type Block } from "./voxel-recipes";
 
 export interface RecipeMesh {
@@ -31,6 +32,7 @@ const positions = cube.getAttribute("position");
 const normals = cube.getAttribute("normal");
 const uvs = cube.getAttribute("uv");
 const isMist = (kind: VoxelKind) => kind === "mistWater" || kind === "mistBlend" || kind === "mistTail";
+const windy: ReadonlySet<VoxelKind> = new Set<VoxelKind>(WIND_KINDS);
 const isLiquid = (kind: VoxelKind) => kind === "water" || kind === "foam" || isMist(kind);
 
 /**
@@ -124,7 +126,8 @@ export function meshBlocks(blocks: Block[], kinds: VoxelKind[], halfX: number, h
       const beside = size === undefined ? cells[exposedCell] : 0;
       const neighbor = beside ? kinds[beside - 1] : undefined;
       // Water does not cast shadows. Keep adjacent solid faces for the depth pass.
-      if (neighbor && !isMist(neighbor) && (flowing || !isLiquid(neighbor))) continue;
+      // Leaves sway away from what they touch: the block behind keeps its face, or the sky would show through the crack.
+      if (neighbor && !isMist(neighbor) && (flowing || !isLiquid(neighbor)) && !(windy.has(neighbor) && !windy.has(kind))) continue;
       const first = mesh.positions.length / 3;
       const sunny = nx * SUN.x + ny * SUN.y + nz * SUN.z > 0;
       for (let vertex = face; vertex < face + 4; vertex++) {

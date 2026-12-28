@@ -132,7 +132,7 @@ check("route.lift", () => {
 
 check("wind.kinds", () => {
   const kinds = motion.WIND_KINDS.join(", ");
-  ok(kinds === "leaves, cherry, goldleaf, moss, hedge, flowers, wheat", kinds);
+  ok(kinds === "leaves, cherry, goldleaf, blossom, hedge, flowers, wheat", kinds);
   ok(motion.WIND_AMPLITUDE > 0 && motion.WIND_AMPLITUDE <= 0.15, `amplitud ${motion.WIND_AMPLITUDE}`);
   ok(Math.abs(motion.windSway(3, 4, 1.3)) <= motion.WIND_AMPLITUDE + 1e-9, "sway pasa la amplitud");
   ok(motion.windSway(0, 0, 0) === 0 && motion.windSway(1, 0, 0) !== motion.windSway(0, 3, 0), "sway no depende de la celda");

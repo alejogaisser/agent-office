@@ -54,6 +54,8 @@ const palette = {
   log: ["#5d4229", "#7a5733", "#3c2a19", "#a07a4b"], // troncos con corteza
   books: ["#8a3428", "#3f5f8a", "#4a3020", "#d6b04c"], // lomos de libros de colores entre estantes
   hedge: ["#3f7a34", "#5d9a42", "#2a5424", "#7fb456"], // seto de hojas chicas densas
+  // ADR 0057: flor de cerezo. Al final, para no mover capas ni semillas; `cherry` (lavanda) queda como estaba.
+  blossom: ["#efa3be", "#f8c4d5", "#d27d9f", "#ffe3ec"],
 } as const;
 
 export const voxelKinds = Object.keys(palette) as (keyof typeof palette)[];
@@ -211,6 +213,15 @@ function texel(kind: VoxelKind, x: number, y: number, seed: number, variant: num
     if (cluster < 18 || (leaf < 22 && random > 50)) return 2;
     if (random > 90 || (leaf > 80 && y % 2 === 0)) return 3;
     return (x + y * 3 + variant) % 4 === 0 ? 1 : leaf > 55 ? 1 : 0;
+  }
+  if (kind === "blossom") {
+    // Flor de cerezo: racimos de pétalos de 2 px con centro claro. Cada variante tiene otro tono dominante (rosa, claro, rosa,
+    // rosa hondo), así la copa se lee en cubos sueltos y no como un globo de un solo color.
+    const petal = grain((x + variant) >> 1, (y + (x >> 2)) >> 1, seed + 53);
+    if (petal > 90) return 3;
+    if (variant === 1) return petal < 58 ? 1 : petal < 88 ? 0 : 3;
+    if (variant === 3) return petal < 52 ? 2 : 0;
+    return petal < 18 ? 2 : petal > 66 ? 1 : 0;
   }
   if (kind === "oak") {
     if (y === 0 || y === 7 || y === 15 || x === (y < 7 ? 10 : 4)) return 2;

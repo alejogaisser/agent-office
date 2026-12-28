@@ -46,7 +46,7 @@ const LEDGE = 2;
 
 /** Tops nobody stands on: plants, liquids and thin things. */
 const NO_TOP: ReadonlySet<VoxelKind> = new Set<VoxelKind>([
-  "leaves", "cherry", "goldleaf", "hedge", "flowers", "wheat", "water", "foam", "mistWater", "mistBlend", "mistTail",
+  "leaves", "cherry", "blossom", "goldleaf", "hedge", "flowers", "wheat", "water", "foam", "mistWater", "mistBlend", "mistTail",
 ]);
 
 const FRONT_HEADING = Math.atan2(FRONT.x, FRONT.z);
