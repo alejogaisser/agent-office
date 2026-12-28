@@ -162,6 +162,8 @@ export function voxelDiagnostics(world: WorldApi): Diagnostics | undefined {
 
 /** HUD zones the DOM labels dodge. N7: `button.voxel-edge` are the edge arrows (tramo A). */
 const RESERVED = ".voxel-corner, .voxel-tools, .voxel-sessions, .voxel-dialog, .voxel-history, .voxel-card, button.voxel-edge";
+/** ADR 0063: the ones the overview is framed around. Not the dialog, the history nor a card: they come and go, and the camera would follow them. */
+const FIXED_ZONES = ".voxel-corner, .voxel-tools, button.voxel-edge";
 
 function fallBack(): WorldApi {
   return {
@@ -478,8 +480,6 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     return legacyFit.fit;
   }
 
-  /** `user`: a flight the person asked for (double click, Home) also runs with the ambient off. */
-  function aim(snap = false, keepHeading = false, user = false): void {
   /** The fixed zones of the HUD in the coordinates of the frame, and the pixels they come from. */
   function fixedPanels() {
     const boxes = hudBoxes(FIXED_ZONES);
@@ -488,6 +488,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   /** The zones the overview was framed around; `panelsLate`: the world that framed it came before its own HUD, so the next frame looks again. */
   let framedPanels = "", panelsLate = false;
 
+  /** `user`: a flight the person asked for (double click, Home) also runs with the ambient off. */
+  function aim(snap = false, keepHeading = false, user = false): void {
     if (mode === "manual") return;
     let featured = mode === "island" ? islands.get(selectedIsland ?? "") : undefined;
     let close = mode === "island";
@@ -506,10 +508,10 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       framing = null;
     } else {
       // N1: the overview keeps Main as big as the old layout did; whatever does not fit stays out of the frame.
-      const choice = chooseOverview({ islands, routes: routes.values(), legacy: legacyBudget(), activeId: model?.activeAgentId ?? null,
-        focusId: focus, view, aspect: camera.aspect, tall: height >= 680, speaker, panels: panels.list });
       const panels = fixedPanels();
       framedPanels = panels.key;
+      const choice = chooseOverview({ islands, routes: routes.values(), legacy: legacyBudget(), activeId: model?.activeAgentId ?? null,
+        focusId: focus, view, aspect: camera.aspect, tall: height >= 680, speaker, panels: panels.list });
       to = choice.pose;
       framing = { rule: choice.rule, overBudget: choice.overBudget, used: choice.used, budget: choice.budget,
         everything: choice.everything, ids: choice.ids.length };
@@ -650,9 +652,9 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   }
 
   /** The HUD zones that the signs dodge, in pixels of the canvas. */
-  function hudBoxes(): Rect[] {
+  function hudBoxes(zones = RESERVED): Rect[] {
     const offset = canvas.getBoundingClientRect();
-    return Array.from(overlay.parentElement?.querySelectorAll(RESERVED) ?? [], (el) => el.getBoundingClientRect())
+    return Array.from(overlay.parentElement?.querySelectorAll(zones) ?? [], (el) => el.getBoundingClientRect())
       .filter((box) => box.width > 0 && box.height > 0)
       .map((box) => ({ left: box.left - offset.left, top: box.top - offset.top, right: box.right - offset.left, bottom: box.bottom - offset.top }));
   }
@@ -1403,12 +1405,12 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     const started = performance.now();
     const interval = lastDrawAt ? started - lastDrawAt : 0;
     lastDrawAt = started;
-    const moving = cameraFrame(now);
-    if (tripSkipDraw) {
     if (panelsLate) {
       panelsLate = false;
       if (mode === "overview" && !trip && framing?.rule === "subset" && fixedPanels().key !== framedPanels) aim(true);
     }
+    const moving = cameraFrame(now);
+    if (tripSkipDraw) {
       // N7: the frame of the swap only takes the new world in; the clouds on screen stay, and the next frame builds it.
       tripSkipDraw = false;
       logTripFrame(performance.now() - started, 0, 0, interval);
@@ -1481,8 +1483,6 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     const upright = Math.hypot(camera.position.x - orbit.target.x, camera.position.z - orbit.target.z) / Math.max(1, camera.position.distanceTo(orbit.target));
     const drawPersons = () => agents.update(crowd, islands, lifts, (id) => meshes.ready(id) ? meshes.level(id) : undefined,
       (id) => stand * upright / Math.max(1, islands.get(id)!.center.distanceTo(camera.position)), t, clocks.agents);
-    if ((labelsDirty || building) && !(trip && tripStats.cover >= 1)) placeLabels();
-    // F10a: 12 steps per second, so the fake clock's ±3 ms between runs lands on the same frame (motion sheets).
     drawPersons();
     // ADR 0063: the detail of this frame was decided with the persons of the last one. When many arrive at once and they do not
     // fit, it is decided again with them, and they stand on the ground of the detail that is drawn.
@@ -1490,6 +1490,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       updateDetail(now);
       drawPersons();
     }
+    if ((labelsDirty || building) && !(trip && tripStats.cover >= 1)) placeLabels();
+    // F10a: 12 steps per second, so the fake clock's ±3 ms between runs lands on the same frame (motion sheets).
     phase.value = t;
     worldPhase.value = clocks.world;
     beam.setTime(phase.value);
