@@ -635,12 +635,11 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   /** How much a sign holds its place (voxel-labels.ts) and its turn to choose. */
   function signOrder(shapes: ReadonlyMap<string, IslandShape>): SignOrder[] {
     const chosen = new Set([focus, mode === "island" ? selectedIsland : null, cardOpen() ? pickedIsland : null]);
-    const now = performance.now();
     const out: (SignOrder & { turn: number })[] = [];
     for (const [id, island] of islands) {
       const shape = shapes.get(id);
-      // N1: a hub has no sign (the others dodge it as an island)
-      if (island.hub !== null || !shape || (island.building !== null && now - island.building < BUILD * 0.6)) continue;
+      // N1: a hub has no sign (the others dodge it as an island). An island that arrives has its own from its first block.
+      if (island.hub !== null || !shape) continue;
       const { mark } = island.model, asking = asks(island.model);
       const turn = asking ? 0 : id === model?.main.agentId ? 1 : chosen.has(id) ? 2 : id === model?.activeAgentId && mark === "work" ? 3
         : mark === "work" ? 4 : mark === "wait" ? 5 : 6;
