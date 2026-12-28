@@ -254,6 +254,15 @@ async function dragWith(page, { button = "left", shift = false, px = 120, py = 0
   return steps * 16;
 }
 
+/**
+ * N6: the target over Main, far from the limit of the pan. The overview may look at a place next to it (ADR 0063), and there the
+ * limit slides a small drag by a hundredth of a block; what it does at the limit is `n6.limits`.
+ */
+async function overMain(page) {
+  await page.evaluate(() => window.__aoScene.panTo(0, 0));
+  await page.clock.runFor(1000);
+}
+
 /** N6: screen right of the camera, flat on the plane (from a `stats().camera`). */
 function cameraRight({ position, target }) {
   const fx = target[0] - position[0], fz = target[2] - position[2], len = Math.hypot(fx, fz);
@@ -701,6 +710,7 @@ const cases = {
     const { context, page } = await open(browser, { fixture: "lod", query: "&qa-ambient=0&pose=overview", at: 3000 });
     try {
       await page.clock.runFor(3000);
+      await overMain(page);
       const notes = [];
       // The vertical drags go first: the sub-threshold inertia a sideways drag leaves is applied by the next one.
       for (const how of [{ button: "right" }, { button: "left", shift: true }]) {
@@ -931,6 +941,7 @@ const cases = {
     const { context, page } = await open(browser);
     try {
       await page.evaluate(() => window.__aoScene.setAmbient(24, true));
+      await overMain(page);
       await page.clock.runFor(16000);
       const idle = await delta(page, 1000);
       expect(idle >= 11 && idle <= 13, `reposo: ${idle} cuadros/s`);
@@ -950,6 +961,7 @@ const cases = {
     const { context, page } = await open(browser, { query: "&qa-ambient=0", reducedMotion: "reduce" });
     try {
       await page.focus("canvas#scene");
+      await overMain(page);
       await dragWith(page, { button: "right", px: 200, steps: 10 });
       const released = (await stats(page)).camera.target;
       await page.clock.runFor(300);

@@ -2,6 +2,7 @@ import { CubicBezierCurve3, PerspectiveCamera, Vector3 } from "three";
 import type { IslandModel } from "../view-models";
 import { FIELD_OF_VIEW, FRAME_LOW, FRAME_TALL, OVERVIEW_DIRECTION, fitPerspective, islandBounds, islandBox, type CameraPose } from "./voxel-camera";
 import type { MeshedRecipe } from "./voxel-mesh";
+import { PAN_KEY_STEP, panExcess, panZone } from "./voxel-pan";
 
 export interface Island {
   model: IslandModel;
@@ -723,10 +724,10 @@ export interface OverviewChoice {
 
 /** ADR 0063: the least of its old height that Main keeps in the overview. */
 const MAIN_KEEPS = 0.8;
-/** How far (blocks) from the middle of a subset its camera may look: sideways, in depth, and the steps of the first try and of the second. */
-const AIM = { wide: 64, deep: 64, step: 16, fine: 8 };
-/** What seeing Main or the active island whole is worth, against any other; and what each 100 blocks away from the middle cost. */
-const FIRST_WEIGHT = 3, AIM_COST = 0.1;
+/** How far (blocks) from the middle of a subset its camera may look: sideways, up or down, and the steps of the first try and of the second. */
+const AIM = { wide: 64, high: 32, step: 16, fine: 8 };
+/** What seeing Main or the active island whole is worth, against any other, and a hub, that has no agent; and what 100 blocks cost: away from the middle, and that the pan loses. */
+const FIRST_WEIGHT = 3, HUB_WEIGHT = 0.5, AIM_COST = 0.5, ROOM_COST = 3;
 
 /**
  * The overview camera. Everything in frame when it fits the budget of the old layout; otherwise Main, the hubs, the active
@@ -797,29 +798,34 @@ export function chooseOverview(input: OverviewInput): OverviewChoice {
   };
   /**
    * ADR 0063: a subset leaves islands out, and centred on itself it may leave them out next to an empty side, or under a
-   * notice. With Main as tall as it is, the camera looks a bit to a side, where most of the islands are in sight; the nearest to
-   * the middle of the ones that are as good.
+   * notice. With Main as tall as it is, the camera looks a bit to a side, up or down, where most of the islands are in sight; the nearest to
+   * the middle of the ones that are as good. Unless it takes a lot, the hand
+   * keeps the room it has from the middle to go to either side: past the islands there is a limit (voxel-pan.ts).
    */
   const aimed = (from: CameraPose): CameraPose => {
-    const height = size(from), agentsOnly = everyone.filter((island) => island.hub === null);
-    const sideways = new Vector3().setFromMatrixColumn(camera.matrixWorld, 0), deep = new Vector3(-sideways.z, 0, sideways.x);
-    let best = { pose: from, x: 0, z: 0 }, most = -Infinity;
-    const look = (x: number, z: number): void => {
-      if (Math.abs(x) > AIM.wide || Math.abs(z) > AIM.deep) return;
-      const pose = { target: from.target.clone().addScaledVector(sideways, x).addScaledVector(deep, z), offset: from.offset.clone() };
+    const height = size(from);
+    const sideways = new Vector3().setFromMatrixColumn(camera.matrixWorld, 0);
+    const zone = panZone(everyone, routes), key = from.offset.length() * PAN_KEY_STEP;
+    /** How much of a step of the keyboard to either side the limit of the pan would take. */
+    const cut = (at: Vector3) => Math.max(...[-1, 0, 1].map((steps) => panExcess(zone, at.clone().addScaledVector(sideways, steps * key)))) - panExcess(zone, at);
+    const room = cut(from.target);
+    let best = { pose: from, x: 0, y: 0 }, most = -Infinity;
+    const look = (x: number, y: number): void => {
+      if (Math.abs(x) > AIM.wide || Math.abs(y) > AIM.high) return;
+      const pose = { target: from.target.clone().addScaledVector(sideways, x).add(new Vector3(0, y, 0)), offset: from.offset.clone() };
       // Main seen from another side is a bit taller or shorter: its height goes with the inverse of the distance
       for (let i = 0; i < 6; i++) pose.offset.multiplyScalar(size(pose) / height);
       const slack = size(pose) / height;
       if (Math.abs(slack - 1) > 1e-3) return;
       if (slack < 1) pose.offset.multiplyScalar(slack);
       size(pose); // leaves the camera there
-      const seen = agentsOnly.reduce((sum, island) => sum + inSight(island) * (island === main || island.model.agentId === input.activeId ? FIRST_WEIGHT : 1), 0)
-        - AIM_COST * Math.hypot(x, z) / 100;
-      if (seen > most + 1e-6) [most, best] = [seen, { pose, x, z }];
+      const seen = everyone.reduce((sum, island) => sum + inSight(island) * (island === main || island.model.agentId === input.activeId ? FIRST_WEIGHT : island.hub !== null ? HUB_WEIGHT : 1), 0)
+        - (AIM_COST * Math.hypot(x, y) + ROOM_COST * Math.max(0, cut(pose.target) - room)) / 100;
+      if (seen > most + 1e-6) [most, best] = [seen, { pose, x, y }];
     };
-    for (let x = -AIM.wide; x <= AIM.wide; x += AIM.step) for (let z = -AIM.deep; z <= AIM.deep; z += AIM.step) look(x, z);
-    const { x, z } = best;
-    for (const dx of [-AIM.fine, 0, AIM.fine]) for (const dz of [-AIM.fine, 0, AIM.fine]) if (dx || dz) look(x + dx, z + dz);
+    for (let x = -AIM.wide; x <= AIM.wide; x += AIM.step) for (let y = -AIM.high; y <= AIM.high; y += AIM.step) look(x, y);
+    const { x, y } = best;
+    for (const dx of [-AIM.fine, 0, AIM.fine]) for (const dy of [-AIM.fine, 0, AIM.fine]) if (dx || dy) look(x + dx, y + dy);
     return best.pose;
   };
   /** A subset frame tighter than the old one backs off along its view until Main is exactly as tall as before: more islands in frame. */

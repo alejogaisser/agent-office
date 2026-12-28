@@ -355,6 +355,7 @@ Máximo tres coders a la vez, cada uno en su worktree. Navegador, compilación y
 - **Archivos:** `ui/src/scene/index.ts`, `voxel-pan.ts`, `voxel-camera.ts`, `voxel-offscreen.ts` (nuevo, avisos de borde), `labels.css`; `ui/src/options.ts`, `motion-prefs.ts`, `styles.css`; `scripts/test-move.mjs`, `test-ambient.mjs`; `README.md`.
 - **Contrato:** `offscreenGroups(islas, cámara, ventana) → { lado, ids, estadoMásUrgente, destino }[]`, pura. Un aviso agrupa las islas del mismo lado: «3 islas». Son botones con nombre accesible.
 - **Detalles:** una pista breve la primera vez y la explicación fija en Opciones.
+- **Límite conocido que hereda de T1:** a 640×400, con avisos y paneles, un nudo puede quedar tapado (`hub:general` en `tarea=paralelo`). No tiene agente, y T1 no sacrifica islas ni carteles por él (0063). Los avisos de borde tienen que contar también lo que está en cuadro pero tapado.
 - **Criterios:** AC6 a AC12.
 
 ### T3. Base para islas grandes (opus, difícil, en paralelo con T2)
