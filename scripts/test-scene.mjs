@@ -667,6 +667,86 @@ check("layout.hidden", () => {
   return notes.join("; ");
 });
 
+/** `count` worlds of `teams`, each with its agents in the order they arrived; `below` of them hang from another agent. */
+function arrivals(first, count, teams, most, below = 0) {
+  const roles = roleRecipes.length;
+  return Array.from({ length: count }, (_, k) => {
+    const next = random(first + k), direct = 4 + Math.floor(next() * (most - 3));
+    const list = Array.from({ length: direct }, (_, i) => ({ ...model(`d${i}`, "main", teams[Math.floor(next() * teams.length)], i + 1), roleKey: `${Math.floor(next() * roles)}` }));
+    for (let i = 0; i < below; i++) list.push({ ...model(`g${i}`, `d${Math.floor(next() * direct)}`, teams[Math.floor(next() * teams.length)], direct + i + 1), roleKey: `${Math.floor(next() * roles)}` });
+    return list;
+  });
+}
+/** The islands by role of a real session, up to one per role we know: the 60 worlds where the moves were counted. */
+function sessions() {
+  const named = { software: "architect engineer test-engineer debugger docs-writer security-reviewer code-reviewer", product: "discovery spec ux research docs",
+    game: "programmer designer tester artist docs", content: "writer editor scout docs" };
+  const roles = Object.entries(named).flatMap(([team, list]) => list.split(" ").map((role) => [`${team}-${role}`, team]))
+    .concat(["Explore", "general-purpose", "plan-helper", "general-memory"].map((role) => [role, "general"]));
+  return Array.from({ length: 60 }, (_, k) => {
+    const next = random(9000 + k), n = 4 + Math.floor(next() * 21);
+    return roles.map((role) => [next(), role]).sort((a, b) => a[0] - b[0]).slice(0, n).map(([, [role, team]], i) => ({ ...model(role, "main", team, i + 1), roleKey: role }));
+  });
+}
+// ADR 0062: an island goes back to its place. On coming back to a session, on opening the app again and when one that left is
+// back, everybody is where it was; and when the world is another one, no more islands move than on df56ed1.
+check("layout.return", () => {
+  const recipeOf = ({ agentId, roleKey }) => byId.get(agentId === "main" ? "observatorio" : scene.isHub(agentId) ? "plaza"
+    : /^\d+$/.test(roleKey) ? roleRecipes[Number(roleKey)] : scene.recipeId(roleKey, false));
+  const open = (list) => scene.layoutSession({ sessionId: "x", main: mainModel, islands: list, activeAgentId: null }, recipeOf, 0).islands;
+  /** The session in sight, as the scene does: who leaves goes, who is there keeps its place. */
+  const see = (steps, islands = new Map()) => {
+    for (const list of steps) {
+      const want = [mainModel, ...scene.hubModels(mainModel, list), ...list], ids = new Set(want.map(({ agentId }) => agentId));
+      for (const id of [...islands.keys()]) if (!ids.has(id)) islands.delete(id);
+      for (const agent of want) islands.set(agent.agentId, scene.createIsland(islands, agent, recipeOf(agent), 0));
+    }
+    return islands;
+  };
+  const moved = (from, to) => [...from].filter(([id, { center }]) => to.has(id) && !to.get(id).center.equals(center)).length;
+  const count = (lists) => {
+    const n = { islands: 0, back: 0, arrives: 0, far: 0, leaves: 0, again: 0, others: 0, without: 0, hangs: 0 };
+    for (const list of lists) {
+      const seen = see(list.map((_, i) => list.slice(0, i + 1))), whole = open(list), last = list.at(-1), parents = new Set(list.map(({ parentId }) => parentId));
+      n.islands += list.length;
+      n.back += moved(seen, whole);
+      n.arrives += moved(see([list.slice(0, -1)]), see([list.slice(0, -1), list]));
+      n.far += moved(open(list.slice(0, -1)), whole);
+      for (let i = 0; i < list.length; i += Math.ceil(list.length / 4)) {
+        if (parents.has(list[i].agentId)) continue;
+        const less = list.filter((_, j) => j !== i), live = see([less], new Map(seen));
+        n.leaves += moved(seen, live);
+        const again = see([list], live), alone = (all) => new Map([[list[i].agentId, all.get(list[i].agentId)]]);
+        n.again += moved(alone(seen), again);
+        n.others += moved(seen, again) - moved(alone(seen), again);
+        n.without += moved(whole, open(less));
+      }
+      if (last.parentId === "main") n.hangs += moved(whole, open([...list.slice(0, -1), { ...last, parentId: list[0].agentId }]));
+    }
+    return n;
+  };
+  const known = ["software", "general", "product", "content", "game"], notes = [];
+  const worlds = {
+    "sesiones de hoy": [sessions(), { without: 310, hangs: 60 }],
+    // on df56ed1, counted the same way: islands that move when one is not there any more, and when one hangs from another
+    "con nietos": [arrivals(300, 60, known, 16, 4), { without: 266, hangs: 0 }],
+    "con un equipo sin dirección": [arrivals(300, 60, [...known, "finance"], 16), { without: 190, hangs: 60 }],
+    "con dos equipos sin dirección": [arrivals(300, 60, ["software", "general", "finance", "ventas"], 16), {}], // al faltar una: 403 on df56ed1, 413 now
+    "con relevo y juegos": [arrivals(300, 60, ["software", "general", scene.RELAY_HUB, "game"], 16), { without: 408, hangs: 64 }],
+    // in the last one of these a later island is in the way of a place that was not taken: who comes back does not go beside it
+    "con relevo y juegos, otros": [arrivals(1000, 60, ["software", "general", scene.RELAY_HUB, "game"], 16), { without: 407, hangs: 61 }],
+  };
+  for (const [name, [lists, most]] of Object.entries(worlds)) {
+    const n = count(lists);
+    for (const [key, what] of Object.entries({ back: "al volver sin cambios", arrives: "al llegar otra", far: "al llegar otra lejos de la vista", leaves: "al salir una", again: "al salir y volver", others: "al volver una que salió" })) {
+      ok(n[key] === 0, `${name}: ${n[key]} islas se mudan ${what}`);
+    }
+    for (const [key, limit] of Object.entries(most)) ok(n[key] <= limit, `${name}: ${n[key]} islas se mudan ${key === "without" ? "al faltar una" : "al colgar de otra"} (df56ed1 ${limit})`);
+    notes.push(`${name} ${n.islands} islas: ${n.without} al faltar una, ${n.hangs} al colgar de otra`);
+  }
+  return `0 mudanzas al volver, reabrir, llegar otra y salir y volver; ${notes.join("; ")}`;
+});
+
 check("route.ends", () => {
   const islands = layout();
   const pairs = [["main", "hijo-0"], ["main", "hijo-5"], ["hijo-1", "nieto-1"]];

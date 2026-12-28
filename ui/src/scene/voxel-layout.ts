@@ -46,7 +46,9 @@ export const GAP = { mainHub: 60, link: 28, team: 24, other: 36 } as const;
  * The fan of a team around its hub: rings RING_STEP apart (closer for the big islands: `ringsFor`), and on each ring the
  * headings (°) off the Main→hub axis every `step`. Up to `limit` off the axis; the headings past `free` only while the
  * neighbouring compass direction has no hub ("borrowed"). Of the places where it fits, an island takes the one that costs
- * least: near the middle of the overview, hiding no other and leaving headings for the bridges of who comes next.
+ * least: near the middle of the overview, hiding none of those that came before and leaving headings for the bridges of who
+ * comes next. Nothing of that depends on who comes later nor on whether a hub is there yet, so an island that is placed
+ * again, on coming back to a session or on coming back itself, takes the same place.
  */
 export const FAN = { step: 8, limit: 104, free: 56, rings: 6 } as const;
 /** The least distance between two rings of a fan. */
@@ -93,11 +95,11 @@ const SQUARE = 3;
 /** Closer to that camera than this, an island is beside it: it is out of the frame. */
 const NEAREST = 60;
 /** What hiding (or being hidden by) a whole island is worth, in blocks away from the middle of the frame. */
-const HIDDEN_COST = 500;
+const HIDDEN_COST = 700;
 /** What each degree around its hub that an island takes is worth, in the same blocks: the bridges of who comes next go through there. */
-const HEADING_COST = 2.5;
+const HEADING_COST = 5.5;
 /** From the middle of the frame to its top, with room for an island that is cut a little; what is past it counts OUTSIDE_COST times more. */
-const FRAME_REACH = 140;
+const FRAME_REACH = 130;
 const OUTSIDE_COST = 2;
 /** Width by height of the frame the places are compared with. */
 const VIEW_ASPECT = 16 / 9;
@@ -200,15 +202,34 @@ const inBox = (point: Vector3, { center, recipe }: Pick<Island, "center" | "reci
 const HUB_HALF = 13.5;
 
 /** The spots where a hub of a compass direction no team has taken yet would go, so no agent settles in them. */
-function reservedSpots(islands: Map<string, Island>): { center: Vector3; reach: number; known: boolean }[] {
+function reservedSpots(islands: Map<string, Island>): Vector3[] {
   const main = mainOf(islands);
   if (!main) return [];
   const taken = new Set([...islands.values()].filter((island) => island.hub !== null).map(compassOf));
+  const plaza = plazaOf(islands);
   return [...Object.values(TEAM_COMPASS), ...SPARE_COMPASS].filter((deg) => !taken.has(deg)).map((deg) => {
-    const known = Object.values(TEAM_COMPASS).includes(deg);
     const u = unit(FRONT_ANGLE + deg * DEG);
-    const distance = support(main.recipe, u) + HUB_HALF + GAP.mainHub;
-    return { center: new Vector3(u.x * distance, 0, u.z * distance), reach: HUB_HALF + GAP.other, known };
+    return hubPoint(main, u, plaza ? support(plaza, u) : HUB_HALF, 0);
+  });
+}
+const plazaOf = (islands: Map<string, Island>) => [...islands.values()].find((island) => island.hub !== null)?.recipe;
+/** Where a hub goes along `u`, `push` blocks further than its place. */
+function hubPoint({ center, recipe }: Spot, u: { x: number; z: number }, half: number, push: number): Vector3 {
+  const distance = support(recipe, u) + half + GAP.mainHub + 1 + push;
+  return new Vector3(Math.round(center.x + u.x * distance), 0, Math.round(center.z + u.z * distance));
+}
+
+/**
+ * The hubs that are not there yet, one per free direction and each on its exact place: whoever is placed now keeps to them, to
+ * their bridges and to what they hide, as it will when it is placed again with all the hubs first. None until there is a first hub.
+ */
+function hubsToCome(islands: Map<string, Island>): Island[] {
+  const main = mainOf(islands), recipe = plazaOf(islands);
+  if (!main || !recipe) return [];
+  return reservedSpots(islands).map((center) => {
+    const team = `?${center.x},${center.z}`;
+    return { model: { ...main.model, agentId: hubId(team), parentId: main.model.agentId, team }, center, recipe, born: 0, building: null,
+      anchor: main.model.agentId, hub: team };
   });
 }
 
@@ -218,9 +239,9 @@ function reservedSpots(islands: Map<string, Island>): { center: Vector3; reach: 
  * new box. makeRoute is untouched.
  */
 interface Bounded { route: Route; minX: number; maxX: number; minZ: number; maxZ: number }
-/** The routes of the placed islands (with the x/z bounds of their points), shared by the tests of one placement. */
+/** The routes of the placed islands (with the x/z bounds of their points) and the hubs still to come, shared by the tests of one placement. */
 interface PlacedRoute { from: Island; island: Island; area: Area; exact?: Bounded }
-type RouteCache = { routes?: PlacedRoute[] };
+type RouteCache = { routes?: PlacedRoute[]; toCome?: Island[] };
 
 interface Area { minX: number; maxX: number; minZ: number; maxZ: number }
 type Ends = Pick<Island, "center" | "recipe">;
@@ -269,22 +290,23 @@ function placedRoute(from: Island, to: Island): Bounded {
 }
 
 function candidateTest(islands: Map<string, Island>, model: IslandModel, recipe: MeshedRecipe, anchor: Island | undefined,
-  group?: Island, ahead = true, shared: RouteCache = {}) {
-  const placed = [...islands.values()];
+  group?: Island, shared: RouteCache = {}) {
+  const agent = !isHub(model.agentId) && !!model.parentId;
+  const toCome = agent ? shared.toCome ??= hubsToCome(islands) : [];
+  const placed = [...islands.values(), ...toCome];
   const mine = { model, anchor: anchor?.model.agentId ?? null };
   const placedRoutes = () => shared.routes ??= placed.flatMap((island): PlacedRoute[] => {
     const from = island.anchor ? islands.get(island.anchor) : undefined;
     return from && island.model.agentId !== model.agentId ? [{ from, island, area: reach(from, island) }] : [];
   });
-  const spots = isHub(model.agentId) || !model.parentId ? [] : reservedSpots(islands);
+  const spots = agent && !toCome.length ? reservedSpots(islands) : []; // before the first hub, whose size is not known
   const free = (point: Vector3) => spots.every((spot) => {
-    const u = new Vector3(point.x - spot.center.x, 0, point.z - spot.center.z);
+    const u = new Vector3(point.x - spot.x, 0, point.z - spot.z);
     const d = u.length();
-    return d === 0 ? false : d >= spot.reach + support(recipe, { x: u.x / d, z: u.z / d });
+    return d === 0 ? false : d >= HUB_HALF + GAP.other + support(recipe, { x: u.x / d, z: u.z / d });
   });
-  // An agent of a team stays closer to its hub than to Main, to any other hub and to the spot of a hub still to come: it reads as a group.
-  const rivals = !group ? [] : placed.filter((island) => island !== group && (island.hub !== null || !island.model.parentId)).map((island) => island.center)
-    .concat(ahead ? reservedSpots(islands).filter((spot) => spot.known).map((spot) => spot.center) : []);
+  // An agent of a team stays closer to its hub than to Main and to any other hub, there or still to come: it reads as a group.
+  const rivals = !group ? [] : placed.filter((island) => island !== group && (island.hub !== null || !island.model.parentId)).map((island) => island.center);
   const grouped = (point: Vector3) => !group || rivals.every((rival) => point.distanceTo(rival) > point.distanceTo(group.center) + 1);
   const spaced = (point: Vector3) => free(point) && grouped(point) && placed.every((island) =>
     island.model.agentId === model.agentId || clearance(island, { center: point, recipe }) >= gapOf(island, mine));
@@ -377,13 +399,16 @@ function hubPosition(islands: Map<string, Island>, model: IslandModel, recipe: M
   const anchor = main?.model.agentId ?? null;
   if (deg !== null) {
     for (const push of HUB_PUSHES) {
-      const point = new Vector3(Math.round(origin.x + u.x * (distance + push)), 0, Math.round(origin.z + u.z * (distance + push)));
+      const point = main ? hubPoint(main, u, support(recipe, u), push) : new Vector3(Math.round(u.x * (distance + push)), 0, Math.round(u.z * (distance + push)));
       if (test(point, true)) return { center: point, anchor };
     }
   }
   stats.overflow++;
   return { center: search(origin, angle, distance, test), anchor };
 }
+
+/** Whether an island comes before another in the world, whatever the order they are placed in now. */
+const before = (a: IslandModel, b: IslandModel) => a.startedAt < b.startedAt || (a.startedAt === b.startedAt && byName(a.agentId, b.agentId) < 0);
 
 /** The fan around a hub: the cheapest of its places (see FAN) that passes the strictest test any of them passes. */
 function fanPosition(islands: Map<string, Island>, model: IslandModel, recipe: MeshedRecipe, main: Island | undefined): Placement {
@@ -400,43 +425,38 @@ function fanPosition(islands: Map<string, Island>, model: IslandModel, recipe: M
   const axis = angleOf(hub.center);
   // first the team reads as a group (closer to its hub than to anything else), then, if that leaves no room, any free slot
   const shared: RouteCache = {};
-  const strict = candidateTest(islands, model, recipe, hub, hub, true, shared), middle = candidateTest(islands, model, recipe, hub, hub, false, shared);
-  const loose = candidateTest(islands, model, recipe, hub, undefined, true, shared);
+  const strict = candidateTest(islands, model, recipe, hub, hub, shared), loose = candidateTest(islands, model, recipe, hub, undefined, shared);
   const slotPoint = (heading: number, ring: number, push: number): Vector3 | null => {
     const u = unit(axis + heading * DEG), rings = ringsFor(recipe, u);
     if (ring >= rings.count) return null;
     const away = Math.ceil(support(hub.recipe, u) + support(recipe, u) + GAP.link + ring * rings.step) + 1 + push;
     return new Vector3(Math.round(hub.center.x + u.x * away), 0, Math.round(hub.center.z + u.z * away));
   };
-  const place = (test: Test, heading: number, ring: number, borrowed: boolean): Vector3 | null => {
-    for (const push of PUSHES) {
-      const point = slotPoint(heading, ring, push);
-      if (!point) return null;
-      if (!borrowed && angleBetween(angleOf(point), axis) > FAN_LIMIT * DEG + 1e-9) continue;
-      if (test(point, true)) return point;
-    }
-    return null;
-  };
   const headings = [0];
   for (let k = 1; k * FAN.step <= FAN.limit; k++) headings.push(k * FAN.step, -k * FAN.step);
-  const slots: { heading: number; ring: number; borrowed: boolean; price: number }[] = [];
+  const slots: { point: Vector3; ring: number; borrowed: boolean; price: number }[] = [];
   for (let ring = 0; ring < FAN.rings * RING_PARTS; ring++) {
     for (const heading of headings) {
       const point = slotPoint(heading, ring, 0);
       if (!point) continue;
       const side = support(recipe, unit(axis + heading * DEG)) + BRIDGE_BOW;
       const taken = Math.asin(Math.min(1, side / Math.hypot(point.x - hub.center.x, point.z - hub.center.z))) / DEG;
-      slots.push({ heading, ring, borrowed: Math.abs(heading) > FAN.free, price: awayFromMiddle({ center: point, recipe }) + HEADING_COST * taken });
+      const borrowed = Math.abs(heading) > FAN.free, price = awayFromMiddle({ center: point, recipe }) + HEADING_COST * taken;
+      // a little further is one more place, that costs the same and a bit: not one to fall back on when a later island is in the way
+      for (const push of PUSHES) {
+        const pushed = slotPoint(heading, ring, push)!;
+        if (borrowed || angleBetween(angleOf(pushed), axis) <= FAN_LIMIT * DEG + 1e-9) slots.push({ point: pushed, ring, borrowed, price: price + push });
+      }
     }
   }
   slots.sort((a, b) => a.price - b.price || a.ring - b.ring);
-  const others = [...islands.values()].filter((island) => island.model.agentId !== model.agentId);
-  for (const test of [strict, middle, loose]) {
+  // Only those that came before count, in the order of the world, and every hub: see FAN.
+  const others = [...islands.values()].filter((island) => island.hub !== null || island === main || before(island.model, model)).concat(shared.toCome ?? []);
+  for (const test of [strict, loose]) {
     let best: { point: Vector3; borrowed: boolean; cost: number } | undefined;
-    for (const { heading, ring, borrowed, price } of slots) {
+    for (const { point, borrowed, price } of slots) {
       if (best && price >= best.cost) break; // from here on, not even one that hides nothing is better
-      const point = place(test, heading, ring, borrowed);
-      if (!point) continue;
+      if (!test(point, true)) continue;
       const cost = price + HIDDEN_COST * others.reduce((sum, island) => sum + covered(island, { center: point, recipe }), 0);
       if (!best || cost < best.cost) best = { point, borrowed, cost };
     }
@@ -455,7 +475,7 @@ function fanPosition(islands: Map<string, Island>, model: IslandModel, recipe: M
 function branchPosition(islands: Map<string, Island>, model: IslandModel, recipe: MeshedRecipe, parent: Island): Placement {
   const origin = parent.center;
   const from = islands.get(parent.anchor ?? "")?.center ?? new Vector3();
-  const siblingCount = [...islands.values()].filter((island) => island.model.parentId === model.parentId).length;
+  const siblingCount = [...islands.values()].filter((island) => island.model.parentId === model.parentId && before(island.model, model)).length;
   const angle = Math.atan2(origin.z - from.z, origin.x - from.x) + (siblingCount % 2 ? 0.77 : -1.05);
   const distance = Math.ceil(support(parent.recipe, unit(angle)) + support(recipe, unit(angle)) + GAP.link) + 1 + 18 * Math.floor(siblingCount / 2);
   return { center: search(origin, angle, distance, candidateTest(islands, model, recipe, parent)), anchor: parent.model.agentId };
