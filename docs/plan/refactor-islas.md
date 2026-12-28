@@ -421,6 +421,8 @@ Al cerrar cada tramo, tester y reviewer a la vez. No hay cambios de permisos, se
 
 Para arrancar T1 solo hace falta la 2.
 
+Respuesta del 28/12/2026, «si a las tres, cerrá la app cuando haga falta»: se cierra la app para la medición final de T1, quedan los tonos nuevos del agua en todas las islas (0057) y se acepta el caso de dos equipos sin dirección, 413 mudanzas contra 403 (0062). Los topes no cambian.
+
 ## Qué quedó sin comprobar
 
 - El repertorio completo y su memoria: son estimaciones a partir de dos islas y el castillo.
