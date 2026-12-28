@@ -274,13 +274,15 @@ check("labels.asks", () => {
 
 // ---- AC26: signs that hold still ----
 const RING = ["taller", "estudio", "banco", "radar", "archivo", "puesto", "refugio", "taller", "estudio", "banco", "radar"];
-/** Main and eleven islands with the plazas of their teams, where the app puts them (the DEV fixture `lod`), all in the frame. */
+/** Main and eleven islands with the plazas of their teams, where the app puts them (the DEV fixture `lod`), all in the frame at 640. */
 const APP = (() => {
   const { buildFixture, FIXTURES } = worlds(L, recipes);
   const places = [...buildFixture(FIXTURES.d, (_, i) => RING[i]).values()].map(({ model, recipe, center: { x, z } }) => ({ id: model.agentId, recipe: recipe.id, x, z }));
   const middle = (axis) => (Math.min(...places.map((p) => p[axis])) + Math.max(...places.map((p) => p[axis]))) / 2;
   return { places, distance: 640, target: [middle("x"), 5, middle("z")] };
 })();
+/** From where the whole world is seen to up close, by the wheel: the closer, the more an island covers and the sooner it leaves. */
+const DISTANCES = [640, 485, 330].map((distance) => ({ ...APP, distance }));
 /** The same eleven in two tight rings around Main, closer than the app ever puts them (24 blocks of gap): only to time a crowd. */
 const CROWD = { distance: 330, target: [0, 5, 0], places: [{ id: "main", recipe: "observatorio", x: 0, z: 0 }, ...RING.map((recipe, i) => {
   const a = i * 2 * Math.PI / RING.length, d = i % 2 ? 120 : 95;
@@ -302,54 +304,75 @@ const slots = (result) => JSON.stringify([...result.signs].map(([id, p]) => [id,
 
 check("labels.float", () => {
   // the islands float ±0.3 blocks for 20 s: no sign changes its side or what it says
-  let previous = L.placeSigns(archipelago(0.6)), first = slots(previous), moved = 0;
-  for (let k = 0; k < 240; k++) {
-    const input = { ...archipelago(0.6, 0.3 * Math.sin(k / 12)), previous, mode: "still" };
-    previous = L.placeSigns(input);
-    clean(input, previous, `paso ${k}:`);
-    ok(slots(previous) === first, `en el paso ${k} un cartel cambió de lugar`);
-    // the camera stopped or a text changed in between: neither does it move for that
-    if (k % 40 === 39) moved += slots(L.placeSigns({ ...input, previous, mode: "settle" })) === first ? 0 : 1;
+  const notes = [];
+  for (const world of DISTANCES) {
+    let previous = L.placeSigns(archipelago(0.6, 0, world)), first = slots(previous), moved = 0;
+    for (let k = 0; k < 240; k++) {
+      const input = { ...archipelago(0.6, 0.3 * Math.sin(k / 12), world), previous, mode: "still" };
+      previous = L.placeSigns(input);
+      clean(input, previous, `a ${world.distance}, paso ${k}:`);
+      ok(slots(previous) === first, `a ${world.distance}, en el paso ${k} un cartel cambió de lugar`);
+      // the camera stopped or a text changed in between: neither does it move for that
+      if (k % 40 === 39) moved += slots(L.placeSigns({ ...input, previous, mode: "settle" })) === first ? 0 : 1;
+    }
+    ok(moved === 0, `a ${world.distance}, al asentarse, ${moved} de 6 veces cambió algo`);
+    ok(previous.signs.size >= 4, `a ${world.distance}, solo ${previous.signs.size} carteles`);
+    notes.push(`${previous.signs.size} a ${world.distance}`);
   }
-  ok(moved === 0, `al asentarse, ${moved} de 6 veces cambió algo`);
-  return `240 pasos, ${previous.signs.size} carteles quietos`;
+  return `240 pasos, carteles quietos: ${notes.join(", ")}`;
 });
 
 check("labels.turn", () => {
-  let previous = L.placeSigns(archipelago(0)), changes = 0, shown = 0;
-  for (let deg = 1; deg <= 360; deg++) {
-    const input = { ...archipelago(deg * Math.PI / 180), previous, mode: "moving" };
-    const result = L.placeSigns(input);
-    clean(input, result, `${deg}°:`);
-    const boxes = [...result.signs];
-    for (const s of input.signs) {
-      const now = result.signs.get(s.id), was = previous.signs.get(s.id);
-      const share = L.shareInSight(s.id, input.islands, input.panels, { left: 0, top: 0, right: 900, bottom: 600 });
-      if (share >= 0.3) { shown++; ok(now, `${deg}°: ${s.id} tiene ${(share * 100).toFixed(0)} % a la vista y no tiene cartel ni marca`); }
-      if (!now || !was || (now.slot === was.slot && now.slot >= 0)) continue;
-      changes++;
-      // alone, a sign keeps the place that serves: if it does, somebody else has to be there now
-      const alone = L.placeSigns({ ...input, signs: [s], previous: { signs: new Map([[s.id, was]]), hidden: new Set() } }).signs.get(s.id);
-      ok(!alone || alone.slot !== was.slot || boxes.some(([id, p]) => id !== s.id && p.box.left < alone.box.right + 8 && p.box.right + 8 > alone.box.left && p.box.top < alone.box.bottom + 8 && p.box.bottom + 8 > alone.box.top),
-        `${deg}°: ${s.id} cambió de lugar y el suyo servía`);
+  const notes = [];
+  for (const world of DISTANCES) {
+    const at = (deg) => `a ${world.distance}, ${deg}°:`;
+    let previous = L.placeSigns(archipelago(0, 0, world)), changes = 0, shown = 0;
+    for (let deg = 1; deg <= 360; deg++) {
+      const input = { ...archipelago(deg * Math.PI / 180, 0, world), previous, mode: "moving" };
+      const result = L.placeSigns(input);
+      clean(input, result, at(deg));
+      const boxes = [...result.signs];
+      for (const s of input.signs) {
+        const now = result.signs.get(s.id), was = previous.signs.get(s.id);
+        const share = L.shareInSight(s.id, input.islands, input.panels, { left: 0, top: 0, right: 900, bottom: 600 });
+        if (share >= 0.3) { shown++; ok(now, `${at(deg)} ${s.id} tiene ${(share * 100).toFixed(0)} % a la vista y no tiene cartel ni marca`); }
+        if (!now || !was || (now.slot === was.slot && now.slot >= 0)) continue;
+        changes++;
+        // alone, a sign keeps the place that serves: if it does, somebody else has to be there now
+        const alone = L.placeSigns({ ...input, signs: [s], previous: { signs: new Map([[s.id, was]]), hidden: new Set() } }).signs.get(s.id);
+        ok(!alone || alone.slot !== was.slot || boxes.some(([id, p]) => id !== s.id && p.box.left < alone.box.right + 8 && p.box.right + 8 > alone.box.left && p.box.top < alone.box.bottom + 8 && p.box.bottom + 8 > alone.box.top),
+          `${at(deg)} ${s.id} cambió de lugar y el suyo servía`);
+      }
+      previous = result;
     }
-    previous = result;
+    ok(changes >= 50 && shown >= 1000, `a ${world.distance}, solo ${changes} cambios de lugar y ${shown} veces una isla a la vista: la prueba no prueba nada`);
+    notes.push(`a ${world.distance}, ${changes} cambios de lugar con motivo y ${shown} veces una isla a la vista con cartel o marca`);
   }
-  return `360°: ${changes} cambios de lugar con motivo, ${shown} veces una isla a la vista con cartel o marca`;
+  return `360°: ${notes.join("; ")}`;
 });
 
 check("labels.settle", () => {
   // coming from a turn, the signs that lost words take them back once the camera stops
-  let previous = L.placeSigns(archipelago(0));
-  for (let deg = 3; deg <= 120; deg += 3) previous = L.placeSigns({ ...archipelago(deg * Math.PI / 180), previous, mode: "moving" });
-  const end = archipelago(120 * Math.PI / 180), sum = (r) => [...r.signs.values()].reduce((n, p) => n + RANK[p.level] + 1, 0);
-  const settled = L.placeSigns({ ...end, previous, mode: "settle" }), fresh = L.placeSigns(end);
-  clean(end, settled);
-  // a sign only loses words to a stronger one that wins some
-  const change = (s) => (RANK[settled.signs.get(s.id)?.level] ?? -1) - (RANK[previous.signs.get(s.id)?.level] ?? -1);
-  for (const s of end.signs) ok(change(s) >= 0 || end.signs.some((o) => o.group >= s.group && change(o) > 0), `${s.id} dice menos al parar y nadie gana`);
-  ok(sum(settled) >= sum(fresh) - 2, `parados dicen ${sum(settled)}, recién abiertos ${sum(fresh)}`);
-  return `girando ${sum(previous)}, parados ${sum(settled)}, recién abiertos ${sum(fresh)}`;
+  const notes = [], sum = (r) => [...r.signs.values()].reduce((n, p) => n + RANK[p.level] + 1, 0);
+  for (const world of DISTANCES) {
+    const at = `a ${world.distance}:`;
+    let previous = L.placeSigns(archipelago(0, 0, world)), changes = 0;
+    for (let deg = 3; deg <= 120; deg += 3) {
+      const next = L.placeSigns({ ...archipelago(deg * Math.PI / 180, 0, world), previous, mode: "moving" });
+      for (const [id, { slot, level }] of next.signs) if (previous.signs.get(id)?.slot !== slot || previous.signs.get(id)?.level !== level) changes++;
+      previous = next;
+    }
+    ok(changes >= 20, `${at} solo ${changes} cambios en el giro, la prueba no prueba nada`);
+    const end = archipelago(120 * Math.PI / 180, 0, world);
+    const settled = L.placeSigns({ ...end, previous, mode: "settle" }), fresh = L.placeSigns(end);
+    clean(end, settled, at);
+    // a sign only loses words to a stronger one that wins some
+    const change = (s) => (RANK[settled.signs.get(s.id)?.level] ?? -1) - (RANK[previous.signs.get(s.id)?.level] ?? -1);
+    for (const s of end.signs) ok(change(s) >= 0 || end.signs.some((o) => o.group >= s.group && change(o) > 0), `${at} ${s.id} dice menos al parar y nadie gana`);
+    ok(sum(settled) >= sum(fresh) - 2, `${at} parados dicen ${sum(settled)}, recién abiertos ${sum(fresh)}`);
+    notes.push(`${at} ${changes} cambios, girando ${sum(previous)}, parados ${sum(settled)}, recién abiertos ${sum(fresh)}`);
+  }
+  return notes.join("; ");
 });
 
 check("labels.line", () => {
