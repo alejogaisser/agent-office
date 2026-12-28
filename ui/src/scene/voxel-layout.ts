@@ -43,12 +43,19 @@ const compassTeam = (team: string) => (team === RELAY_HUB ? "game" : team);
 /** Free space between the edges of two islands along the line of their centres, by class of pair. */
 export const GAP = { mainHub: 60, link: 28, team: 24, other: 36 } as const;
 /**
- * The fan of a team around its hub: rings RING_STEP apart, and on each ring the headings (°) off the Main→hub axis every
+ * The fan of a team around its hub: rings `ringStep` apart, and on each ring the headings (°) off the Main→hub axis every
  * `step` in the order 0, +step, -step, +2·step…, first fit wins. Up to `limit` off the axis; the headings past `free`
  * only while the neighbouring compass direction has no hub ("borrowed").
  */
 export const FAN = { step: 8, limit: 104, free: 56, rings: 6 } as const;
+/** The least distance between two rings of a fan. */
 export const RING_STEP = 72;
+/**
+ * ADR 0057: how far apart the rings of a fan are for this island: its own size along the heading plus the gap of a team, so
+ * two big ones in rings that follow do not touch. The islands of up to 48 cells keep the step of always.
+ */
+export const ringStep = (recipe: Footprint, u: { x: number; z: number }): number =>
+  Math.max(RING_STEP, Math.ceil(2 * support(recipe, u) + GAP.team));
 const PUSHES = [0, 2, 4];
 const HUB_PUSHES = [0, 4, 8, 12, 16, 20];
 const FAN_LIMIT = 45;
@@ -226,9 +233,9 @@ type Test = ReturnType<typeof candidateTest>;
 
 /**
  * The search of always: a heading fan and a growing distance; after ATTEMPT_CAP tries the bridges stop being checked.
- * `crowded`: with the hub of the relay and that of the games, side by side, it first looks at more headings and farther.
+ * Before that it looks around at more headings and farther: with big islands the first look is not enough (ADR 0057).
  */
-function search(origin: Vector3, angle: number, distance: number, test: Test, crowded = false): Vector3 {
+function search(origin: Vector3, angle: number, distance: number, test: Test): Vector3 {
   for (let attempt = 0; ; attempt++) {
     const heading = angle + (attempt % 7 === 0 ? 0 : (attempt % 2 ? 1 : -1) * Math.ceil((attempt % 7) / 2) * 0.19);
     const headingVector = new Vector3(Math.cos(heading), 0, Math.sin(heading));
@@ -239,7 +246,7 @@ function search(origin: Vector3, angle: number, distance: number, test: Test, cr
     if (point.length() <= origin.length() + 14) continue;
     if (attempt === ATTEMPT_CAP) {
       // before giving up a bridge check: every heading around the origin at growing distances
-      for (const [rings, turns] of crowded ? [[9, 10], [24, 24]] : [[9, 10]]) for (let ring = 0; ring < rings; ring++) for (let turn = 0; turn <= turns; turn++) for (const sign of turn === 0 ? [1] : [1, -1]) {
+      for (const [rings, turns] of [[9, 10], [24, 24]]) for (let ring = 0; ring < rings; ring++) for (let turn = 0; turn <= turns; turn++) for (const sign of turn === 0 ? [1] : [1, -1]) {
         const around = angle + sign * turn * Math.PI / turns;
         const spot = new Vector3(Math.round(origin.x + Math.cos(around) * (distance + ring * 10)), 0,
           Math.round(origin.z + Math.sin(around) * (distance + ring * 10)));
@@ -317,7 +324,7 @@ function fanPosition(islands: Map<string, Island>, model: IslandModel, recipe: M
   const loose = candidateTest(islands, model, recipe, hub, undefined, true, shared);
   const place = (test: Test, heading: number, ring: number, borrowed: boolean): Vector3 | null => {
     const u = unit(axis + heading * DEG);
-    const base = Math.ceil(support(hub.recipe, u) + support(recipe, u) + GAP.link) + 1 + ring * RING_STEP;
+    const base = Math.ceil(support(hub.recipe, u) + support(recipe, u) + GAP.link) + 1 + ring * ringStep(recipe, u);
     for (const push of PUSHES) {
       const point = new Vector3(Math.round(hub.center.x + u.x * (base + push)), 0, Math.round(hub.center.z + u.z * (base + push)));
       if (!borrowed && angleBetween(angleOf(point), axis) > FAN_LIMIT * DEG + 1e-9) continue;
@@ -356,7 +363,7 @@ function branchPosition(islands: Map<string, Island>, model: IslandModel, recipe
   const siblingCount = [...islands.values()].filter((island) => island.model.parentId === model.parentId).length;
   const angle = Math.atan2(origin.z - from.z, origin.x - from.x) + (siblingCount % 2 ? 0.77 : -1.05);
   const distance = Math.ceil(support(parent.recipe, unit(angle)) + support(recipe, unit(angle)) + GAP.link) + 1 + 18 * Math.floor(siblingCount / 2);
-  return { center: search(origin, angle, distance, candidateTest(islands, model, recipe, parent), [RELAY_HUB, SHARED_WITH[RELAY_HUB]].every((team) => islands.has(hubId(team)))), anchor: parent.model.agentId };
+  return { center: search(origin, angle, distance, candidateTest(islands, model, recipe, parent)), anchor: parent.model.agentId };
 }
 
 /** The island a bridge to `model` starts from: Main for a hub, its team's hub for a direct child, its parent for the rest. */

@@ -96,6 +96,14 @@ jobs:
         if: success() || failure()
         working-directory: ui
         run: npm run test:scene
+      - name: test:mesh
+        if: success() || failure()
+        working-directory: ui
+        run: npm run test:mesh
+      - name: test:move
+        if: success() || failure()
+        working-directory: ui
+        run: npm run test:move
       - name: test:codex-presentation
         if: success() || failure()
         working-directory: ui

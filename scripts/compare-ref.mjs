@@ -27,7 +27,7 @@ const ROLE_FEATURES = {
   banco: ["molino con aspas", "campo de flores", "surcos de trigo"],
   archivo: ["anillo de arcos", "columnas rotas", "musgo y lianas", "piedra gris"],
   puesto: ["bosque denso", "atalaya de madera"],
-  refugio: ["anillo de coníferas", "setos", "fuente", "borde claro", "cabaña"],
+  refugio: ["cerezo gigante", "casas", "huerta", "fuente", "cascada"],
 };
 
 function usage(msg) {

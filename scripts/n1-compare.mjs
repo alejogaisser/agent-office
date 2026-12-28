@@ -11,7 +11,7 @@
 // island (agents and Main), the islands that end up cropped, the minimum screen distance between label anchors and the bridge
 // crossings. For the 200 seeds (F-e): the totals of crossings and waived bridges and the extremes of the rest.
 import { createRequire } from "node:module";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -32,7 +32,8 @@ const entry = join(dir, "entry.ts");
 writeFileSync(entry, [
   `export * from ${src("voxel-layout.ts")};`,
   `export { FIELD_OF_VIEW, OVERVIEW_DIRECTION, fitPerspective, islandBounds, islandBox, keepCameraClear } from ${src("voxel-camera.ts")};`,
-  `export { detailFor } from ${src("voxel-islands.ts")};`,
+  // ADR 0057: the level comes from the size of a block; the roots before it had `detailFor`, by the size of the whole island.
+  existsSync(join(root, "ui/src/scene/voxel-detail.ts")) ? `export { levelFor } from ${src("voxel-detail.ts")};` : `export { detailFor } from ${src("voxel-islands.ts")};`,
   `export { buildRoleBatch } from ${src("voxel-mesh-batch.ts")};`,
   `export { recipeIds } from ${src("voxel-recipes.ts")};`,
   `export { voxelKinds } from ${src("voxel-materials.ts")};`,
@@ -190,7 +191,8 @@ function measure(built, [width, height]) {
   const anchors = [];
   for (const [id, island] of islands) {
     const hub = isHub(island);
-    const level = scene.detailFor(focal * Math.max(...island.recipe.footprint) / Math.max(1, island.center.distanceTo(camera.position)), undefined);
+    const pixels = focal / Math.max(1, island.center.distanceTo(camera.position));
+    const level = scene.levelFor ? scene.levelFor(pixels) : scene.detailFor(pixels * Math.max(...island.recipe.footprint), undefined);
     if (!hub) {
       lod[id] = level;
       counts[["near", "mid", "far"][level]]++;

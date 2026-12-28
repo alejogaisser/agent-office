@@ -1,178 +1,112 @@
 #!/usr/bin/env node
-// fixes-a: fast Node tests of the pure parts of ui/src/scene/ (no browser): LOD choice, the cube mesher (faces, culling,
-// liquids, AO), the AOI1 RLE, the island layout and routes, the role batch the worker and the main-thread fallback
+// fixes-a: fast Node tests of the pure parts of ui/src/scene/ (no browser): LOD choice, the AOI1 RLE, the island layout and routes, the role batch the worker and the main-thread fallback
 // share, and the camera fit. Bundles voxel-mesh.ts, voxel-mesh-batch.ts, voxel-islands.ts, voxel-layout.ts,
 // voxel-camera.ts, voxel-recipes.ts and voxel-materials.ts (three included) with Vite's esbuild, as test-motion.mjs;
 // grid.mjs is imported directly and the baked grids are read from disk. Later sessions add their cases here
-// (fixes-b: lod.silhouette, lod.cost). Output: `CHECK <name> ok` or `FAIL <name>: <why>`; exit 1 if any fails.
+// (fixes-b: lod.silhouette, lod.cost). ADR 0057: the cube mesher is in test-mesh.mjs, the pan in test-move.mjs, and the bundle
+// and the invented worlds in scene-kit.mjs. Output: `CHECK <name> ok` or `FAIL <name>: <why>`; exit 1 if any fails.
 //
 //   node scripts/test-scene.mjs        (or `npm run test:scene` from ui/)
-import { createRequire } from "node:module";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { readFileSync } from "node:fs";
 import { decodeGrid, encodeGrid, materialKind } from "../ui/src/scene/baked/grid.mjs";
+import { check, finish, loadGrid, loadScene, ok, random, rlePath, throwsWith, worlds } from "./scene-kit.mjs";
 
-const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-let failed = false;
-const check = (name, fn) => {
-  try {
-    const note = fn();
-    console.log(`CHECK ${name} ok${note ? ` (${note})` : ""}`);
-  } catch (e) {
-    failed = true;
-    console.log(`FAIL ${name}: ${e.message}`);
-  }
-};
-const ok = (c, msg) => {
-  if (!c) throw new Error(msg);
-};
-const throwsWith = (fn, message) => {
-  try {
-    fn();
-  } catch (e) {
-    ok(e.message === message, `lanzó «${e.message}» (esperado «${message}»)`);
-    return;
-  }
-  throw new Error(`no lanzó «${message}»`);
-};
-
-let esbuild;
-try {
-  esbuild = createRequire(join(root, "ui", "package.json"))("esbuild");
-} catch (e) {
-  console.error("FAIL esbuild not found in ui/node_modules (Vite no longer brings it?).", e.message);
-  process.exit(1);
-}
-const src = (file) => JSON.stringify(join(root, "ui/src/scene", file));
-const dir = mkdtempSync(join(tmpdir(), "test-scene-"));
-const entry = join(dir, "entry.ts");
-writeFileSync(entry, [
-  `export { meshBlocks, meshRecipeData } from ${src("voxel-mesh.ts")};`,
-  `export { buildRoleBatch, isMeshBatch, meshRoleIsland, meshTransferables } from ${src("voxel-mesh-batch.ts")};`,
-  `export { detailFor, HUB_COARSEST, pickDetail } from ${src("voxel-islands.ts")};`,
-  `export { FAN, FRONT_ANGLE, GAP, HUB_PREFIX, RELAY_HUB, RING_STEP, SPARE_COMPASS, TEAM_COMPASS, anchorOf, chooseOverview, clearance, createIsland, gapOf, hubId, hubModels, isHub, layoutStats, legacyFitPoints, makeRoute, pathLegs, support } from ${src("voxel-layout.ts")};`,
-  `export { FIELD_OF_VIEW, OVERVIEW_DIRECTION, fitPerspective, hitIsland, islandBox, islandBounds, keepCameraClear } from ${src("voxel-camera.ts")};`,
-  `export { PAN_KEY_STEP, PAN_REACH, keyPanDelta, lateralAxis, lateralOnly, limitTarget, panExcess, panRects, panSegments, panZone } from ${src("voxel-pan.ts")};`,
-  `export { recipeIds } from ${src("voxel-recipes.ts")};`,
-  `export { voxelKinds } from ${src("voxel-materials.ts")};`,
-  `export { islandSurfaces } from ${src("voxel-surfaces.ts")};`,
-  `export { createVoxelSky } from ${src("voxel-sky.ts")};`,
-  `export { createLife } from ${src("voxel-life.ts")};`,
-  `export { WIND_AMPLITUDE, islandLift, quantize, worldClocks } from ${src("voxel-motion.ts")};`,
-  `export { STAGE_BYTES, stageTasks, takeStage } from ${src("voxel-islands.ts")};`,
-  `export { voxelMaterial } from ${src("voxel-materials.ts")};`,
-  `export { TRAVEL_HOLD_MAX_MS, TRAVEL_HOLD_MIN_MS, TRAVEL_IN_MS, TRAVEL_OUT_MS, TRAVEL_RISE, TRAVEL_SLIDE, tripHoldStart, tripOffset, tripPhase } from ${src("voxel-travel.ts")};`,
-  `export { createCloudVeil } from ${src("voxel-veil.ts")};`,
-  `export { layoutJob, layoutSession, worldSignature } from ${src("voxel-preload.ts")};`,
-  `export { BoxGeometry, Color, PerspectiveCamera, Ray, Scene, ShaderLib, Vector3 } from "three";`,
-].join("\n"));
-const out = join(dir, "scene.mjs");
-await esbuild.build({ entryPoints: [entry], bundle: true, format: "esm", platform: "neutral", outfile: out, logLevel: "error",
-  nodePaths: [join(root, "ui", "node_modules")], define: { "import.meta.env.DEV": "false" } });
-const scene = await import(pathToFileURL(out).href);
-rmSync(dir, { recursive: true, force: true });
+const scene = await loadScene({
+  "voxel-mesh.ts": "meshBlocks, meshRecipeData",
+  "voxel-mesh-batch.ts": "buildRoleBatch, isMeshBatch, meshRoleIsland, meshTransferables",
+  "voxel-islands.ts": "HUB_COARSEST, STAGE_BYTES, stageTasks, takeStage",
+  "voxel-layout.ts": "FAN, FRONT_ANGLE, GAP, HUB_PREFIX, RELAY_HUB, RING_STEP, SPARE_COMPASS, TEAM_COMPASS, anchorOf, chooseOverview, clearance, createIsland, gapOf, hubId, hubModels, isHub, layoutStats, legacyFitPoints, makeRoute, pathLegs, support, ringStep",
+  "voxel-camera.ts": "FIELD_OF_VIEW, OVERVIEW_DIRECTION, fitPerspective, hitIsland, islandBox, islandBounds, keepCameraClear",
+  "voxel-recipes.ts": "recipeIds",
+  "voxel-materials.ts": "voxelKinds, voxelMaterial",
+  "voxel-surfaces.ts": "islandSurfaces",
+  "voxel-sky.ts": "createVoxelSky",
+  "voxel-life.ts": "createLife",
+  "voxel-motion.ts": "WIND_AMPLITUDE, islandLift, quantize, worldClocks",
+  "voxel-travel.ts": "TRAVEL_HOLD_MAX_MS, TRAVEL_HOLD_MIN_MS, TRAVEL_IN_MS, TRAVEL_OUT_MS, TRAVEL_RISE, TRAVEL_SLIDE, tripHoldStart, tripOffset, tripPhase",
+  "voxel-veil.ts": "createCloudVeil",
+  "voxel-pan.ts": "lateralAxis",
+  "voxel-preload.ts": "layoutJob, layoutSession, worldSignature",
+  three: "BoxGeometry, Color, PerspectiveCamera, Ray, Scene, ShaderLib, Vector3",
+  "voxel-detail.ts": "KEEP, MID_PIXELS, NEAR_PIXELS, chooseLevels, levelFor",
+});
 const { Vector3, Ray, PerspectiveCamera, voxelKinds } = scene;
 const { BoxGeometry, Color, Scene, ShaderLib } = scene;
 
-const rlePath = (id) => join(root, `ui/src/scene/baked/roles/${id}.rle`);
-const loadGrid = (id) => decodeGrid(readFileSync(rlePath(id)));
-/** Deterministic [0, 1) numbers (mulberry32). */
-function random(seed) {
-  let a = seed >>> 0;
-  return () => {
-    a = (a + 0x6d2b79f5) >>> 0;
-    let t = a;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
+// --- LOD choice (voxel-detail.ts, ADR 0057) ---
+/** An island of a world: a block of `pixels` on screen; `size` scales the triangles of a real one. */
+const lodItem = (id, pixels, size = 1, priority = 0) => ({ id, pixelsPerBlock: pixels, tris: [74650, 17628, 4036].map((n) => Math.round(n * size)), priority });
+const lodCost = (items, levels) => items.reduce((sum, item) => sum + item.tris[levels.get(item.id)], 0);
 
-// --- LOD choice (voxel-islands.ts) ---
-check("lod.detail", () => {
-  const cases = [[325, undefined, 0], [324, undefined, 1], [280, 0, 0], [279, 0, 1], [112, undefined, 1],
-    [111, undefined, 2], [139, 2, 2], [140, 2, 1]];
+check("lod.size", () => {
+  // Without a tight budget, the size of a block decides, and an island keeps its level until the block is clearly smaller.
+  const { NEAR_PIXELS: near, MID_PIXELS: mid, KEEP: keep } = scene;
+  const cases = [[near, undefined, 0], [near - 0.01, undefined, 1], [near * keep, 0, 0], [near * keep - 0.01, 0, 1], [mid, undefined, 1],
+    [mid - 0.01, undefined, 2], [mid - 0.01, 2, 2], [mid, 2, 1], [mid * keep, 1, 1], [mid * keep - 0.01, 1, 2]];
   for (const [pixels, previous, level] of cases) {
-    const got = scene.detailFor(pixels, previous);
-    ok(got === level, `detailFor(${pixels}, ${previous}) = ${got} (esperado ${level})`);
+    const got = scene.levelFor(pixels, previous);
+    ok(got === level, `levelFor(${pixels}, ${previous}) = ${got} (esperado ${level})`);
+    const chosen = scene.chooseLevels([lodItem("a", pixels)], new Map(previous === undefined ? [] : [["a", previous]]), 1e9).get("a");
+    ok(chosen === level, `chooseLevels(${pixels}, ${previous}) = ${chosen} (esperado ${level})`);
   }
   return `${cases.length} casos`;
 });
 
-check("lod.pick", () => {
-  for (const previous of [undefined, 0, 1, 2]) {
-    for (let pixels = 0; pixels <= 600; pixels += 7) {
-      const loose = scene.pickDetail(pixels, previous, false);
-      ok(loose >= 1, `sin sombra pickDetail(${pixels}, ${previous}) = 0`);
-      ok(loose === Math.max(1, scene.detailFor(pixels, previous)), `sin sombra (${pixels}, ${previous}) = ${loose}`);
-      ok(scene.pickDetail(pixels, previous, true) === scene.detailFor(pixels, previous), `con sombra (${pixels}, ${previous})`);
-      // a team hub never drops to the 4-block cubes (a plain box), and otherwise follows the same rule as an island
-      ok(scene.pickDetail(pixels, previous, false, scene.HUB_COARSEST) === 1, `nudo (${pixels}, ${previous}) fuera de mid`);
-    }
+check("lod.budget", () => {
+  // Attack: 25 big islands and Main, the zoom in jumps back and forth, islands that come and go: the cap holds in every frame.
+  const next = random(57), budget = 1_500_000;
+  let previous = new Map(), most = 0, frames = 0;
+  for (let i = 0; i < 4000; i++) {
+    const zoom = i % 7 === 0 ? next() * 8 : 0.4 + 3 * Math.abs(Math.sin(i / 40)), count = 1 + Math.floor(next() * 25);
+    const items = [{ id: "main", pixelsPerBlock: zoom, tris: [167168, 40976, 9372], priority: 1 }];
+    for (let k = 0; k < count; k++) items.push(lodItem(`i${k}`, zoom * (0.5 + next()), 0.4 + next()));
+    const levels = scene.chooseLevels(items, previous, budget), cost = lodCost(items, levels);
+    ok(levels.size === items.length, `${levels.size} niveles para ${items.length} islas`);
+    ok(cost <= budget, `cuadro ${i}: ${cost} triángulos`);
+    // Main gives up detail after every other island: never coarser than asked while one of the others is at its finest.
+    const main = levels.get("main"), asked = scene.levelFor(zoom, previous.get("main"));
+    ok(main <= Math.max(asked, previous.get("main") ?? 0) || items.slice(1).every((item) => levels.get(item.id) === 2), `cuadro ${i}: Main cedió antes que otra`);
+    most = Math.max(most, cost);
+    previous = levels;
+    frames++;
   }
+  // A budget nothing fits in: everything at its coarsest, and no error.
+  ok([...scene.chooseLevels([lodItem("a", 9), lodItem("b", 9)], new Map(), 1).values()].every((level) => level === 2), "sin lugar no baja a lo mínimo");
+  ok(scene.chooseLevels([], new Map(), budget).size === 0, "sin islas");
+  return `${frames} cuadros, máximo ${most} de ${budget}`;
 });
 
-// --- the cube mesher (voxel-mesh.ts) ---
-const block = (x, y, z, kind = "slate") => ({ x, y, z, kind });
-const faces = (mesh) => mesh.indices.length / 6;
-
-check("mesh.cube", () => {
-  const { solid, liquid } = scene.meshBlocks([block(0, 0, 0)], voxelKinds, 1, 1);
-  ok(faces(solid) === 6 && faces(liquid) === 0, `caras ${faces(solid)}/${faces(liquid)}`);
-  ok(solid.positions.length / 3 === 24, `vértices ${solid.positions.length / 3}`);
-  ok(solid.indices.length === 36, `índices ${solid.indices.length}`);
-  ok(solid.occlusion.length === 24 && solid.occlusion.every((light) => light === 3), `AO ${[...solid.occlusion]}`);
-});
-
-check("mesh.cull", () => {
-  const pair = scene.meshBlocks([block(0, 0, 0), block(1, 0, 0)], voxelKinds, 2, 2).solid;
-  ok(faces(pair) === 10, `2 vecinos: ${faces(pair)} caras`);
-  const cube = [];
-  for (let x = -1; x <= 1; x++) for (let y = -1; y <= 1; y++) for (let z = -1; z <= 1; z++) cube.push(block(x, y, z));
-  const solid = scene.meshBlocks(cube, voxelKinds, 2, 2).solid;
-  ok(faces(solid) === 54, `3×3×3: ${faces(solid)} caras`);
-  return "2 vecinos 10 caras, 3×3×3 54";
-});
-
-check("mesh.liquid", () => {
-  const nextTo = scene.meshBlocks([block(0, 0, 0), block(1, 0, 0, "water")], voxelKinds, 2, 2);
-  ok(faces(nextTo.solid) === 6, `piedra junto al agua: ${faces(nextTo.solid)} caras (debe conservar la suya)`);
-  ok(faces(nextTo.liquid) === 5, `agua junto a la piedra: ${faces(nextTo.liquid)} caras`);
-  const pool = scene.meshBlocks([block(0, 0, 0, "water"), block(1, 0, 0, "water")], voxelKinds, 2, 2);
-  ok(faces(pool.liquid) === 10, `agua con agua: ${faces(pool.liquid)} caras`);
-  // Faces of one kind: every face has 4 vertices whose first `voxelSurface` value is the kind's layer.
-  const facesOf = (mesh, kind) => mesh.surfaces.filter((value, i) => i % 4 === 0 && value === voxelKinds.indexOf(kind)).length / 4;
-  for (const kind of ["slate", "water"]) {
-    const mist = scene.meshBlocks([block(0, 0, 0, kind), block(1, 0, 0, "mistWater")], voxelKinds, 2, 2);
-    const own = facesOf(kind === "water" ? mist.liquid : mist.solid, kind);
-    ok(own === 6, `${kind} junto a mistWater: ${own} caras`);
-  }
-});
-
-check("mesh.ao", () => {
-  // The floor's top face: the 4 vertices of block (0,0,0) with normal +y at y = 0.5.
-  const topLights = (blocks) => {
-    const { solid } = scene.meshBlocks(blocks, voxelKinds, 3, 3);
-    const lights = [];
-    for (let v = 0; v < solid.positions.length / 3; v++) {
-      const [x, y, z] = solid.positions.slice(v * 3, v * 3 + 3);
-      if (solid.normals[v * 3 + 1] === 1 && y === 0.5 && Math.abs(x) <= 0.5 && Math.abs(z) <= 0.5) {
-        lights.push({ x, z, light: solid.occlusion[v] });
-      }
+check("lod.flicker", () => {
+  // Attack: the zoom moved ±2 % for 200 frames around every size, with room to spare and with a tight budget.
+  let sizes = 0;
+  for (const budget of [1e9, 1_500_000, 700_000, 300_000]) for (let center = 0.5; center <= 2.6; center += 0.02) {
+    const base = Array.from({ length: 14 }, (_, k) => lodItem(`i${k}`, center * (0.8 + k * 0.03), 0.6 + (k % 5) * 0.1));
+    let previous = scene.chooseLevels(base, new Map(), budget);
+    const changes = new Map();
+    for (let frame = 0; frame < 200; frame++) {
+      const items = base.map((item) => ({ ...item, pixelsPerBlock: item.pixelsPerBlock * (1 + 0.02 * (frame % 2 ? 1 : -1) * Math.cos(frame / 9)) }));
+      const levels = scene.chooseLevels(items, previous, budget);
+      for (const [id, level] of levels) if (level !== previous.get(id)) changes.set(id, (changes.get(id) ?? 0) + 1);
+      previous = levels;
     }
-    ok(lights.length === 4, `${lights.length} vértices en la cara superior`);
-    return lights;
-  };
-  const wall = topLights([block(0, 0, 0), block(1, 1, 0)]);
-  const count = (lights, value) => lights.filter(({ light }) => light === value).length;
-  ok(count(wall, 2) === 2 && count(wall, 3) === 2, `pared: luces ${wall.map(({ light }) => light)}`);
-  ok(wall.every(({ x, light }) => light === (x > 0 ? 2 : 3)), "la sombra no cae del lado de la pared");
-  const corner = topLights([block(0, 0, 0), block(1, 1, 0), block(0, 1, 1)]);
-  const inner = corner.find(({ x, z }) => x > 0 && z > 0);
-  ok(inner.light === 0, `esquina: ${inner.light}`);
-  return `pared ${wall.map(({ light }) => light).join(",")}, esquina 0`;
+    const worst = Math.max(0, ...changes.values());
+    ok(worst <= 1, `presupuesto ${budget}, bloque ${center.toFixed(2)} px: una isla cambia ${worst} veces`);
+    sizes++;
+  }
+  return `${sizes} tamaños × 200 cuadros`;
+});
+
+check("lod.order", () => {
+  // The order the islands arrive in changes nothing, not even with ties; what one is drawn at does not depend on its name being first.
+  const next = random(5757);
+  for (let round = 0; round < 300; round++) {
+    const items = Array.from({ length: 12 }, (_, k) => lodItem(`i${k}`, Math.round(next() * 6) / 2, 1, k === 3 ? 2 : 0));
+    const previous = new Map(items.filter(() => next() < 0.5).map((item) => [item.id, Math.floor(next() * 3)]));
+    const flat = (list) => JSON.stringify([...scene.chooseLevels(list, previous, 400_000)].sort(([a], [b]) => (a < b ? -1 : 1)));
+    const shuffled = items.map((item) => [next(), item]).sort(([a], [b]) => a - b).map(([, item]) => item);
+    ok(flat(items) === flat(shuffled) && flat(items) === flat([...items].reverse()), `ronda ${round}: el orden cambia los niveles`);
+  }
+  return "300 rondas";
 });
 
 // --- AOI1 RLE (baked/grid.mjs) ---
@@ -307,68 +241,9 @@ check("lod.cost", () => {
 // N1: Main in the middle, one hub island per team with a direct child of Main, the team's islands around its hub.
 // Fixtures are [id, parent, team] in arrival order; each island takes the next role recipe in turn (the same as for the
 // constants measured on a44cc42 with `node scripts/n1-compare.mjs --root <worktree of a44cc42>`).
-const model = (agentId, parentId, team = "general", startedAt = 0, mark = "work") => ({ agentId, parentId, roleKey: "", name: agentId,
-  mark, statusText: "", timeText: "", tokensText: "", startedAt, team });
-const radius = ({ halfX, halfZ }) => Math.hypot(halfX, halfZ);
-const roleRecipes = scene.recipeIds.filter((id) => id !== "observatorio" && id !== "plaza");
-const mainModel = model("main", null, null);
-/** The arrival sequence of `spec`: every hub is created right before its team's first direct child, as the scene does. */
-const buildFixture = (spec, mapRecipe = (_, i) => roleRecipes[i % roleRecipes.length]) => {
-  const islands = new Map(), models = [];
-  islands.set("main", scene.createIsland(islands, mainModel, byId.get("observatorio"), 0));
-  spec.forEach(([id, parent, team], i) => {
-    const agent = model(id, parent, team, i + 1);
-    models.push(agent);
-    for (const hub of scene.hubModels(mainModel, models)) {
-      if (!islands.has(hub.agentId)) islands.set(hub.agentId, scene.createIsland(islands, hub, byId.get("plaza"), 0));
-    }
-    islands.set(id, scene.createIsland(islands, agent, byId.get(mapRecipe(id, i)), 0));
-  });
-  return islands;
-};
-function layout() {
-  const spec = roleRecipes.map((id, i) => [`hijo-${i}`, "main", "general"]);
-  roleRecipes.slice(0, 4).forEach((id, i) => spec.push([`nieto-${i}`, `hijo-${i}`, "general"]));
-  return buildFixture(spec, (id) => {
-    const [kind, n] = id.split("-");
-    return kind === "hijo" ? roleRecipes[Number(n)] : roleRecipes[(Number(n) + 3) % roleRecipes.length];
-  });
-}
-const FIXTURES = {
-  a: [["architect", "main", "software"], ["coder", "main", "software"], ["tester", "coder", "software"]],
-  b: [["architect", "main", "software"], ["coder", "main", "software"], ["tester", "main", "software"],
-    ["explore", "main", "general"], ["plan", "main", "general"]],
-  c: [["discovery", "main", "product"], ["spec", "main", "product"], ["ux", "main", "product"], ["reviewer", "main", "product"],
-    ["writer", "main", "content"]],
-  // the DEV fixture `lod` of ui/src/dev/island-preview.ts: 8 direct islands and 3 below the first three
-  d: [["software-architect", "main", "software"], ["software-engineer", "main", "software"],
-    ["software-test-engineer", "main", "software"], ["software-debugger", "main", "software"],
-    ["software-docs-writer", "main", "software"], ["Explore", "main", "general"], ["general-purpose", "main", "general"],
-    ["product-spec", "main", "product"], ["game-programmer", "software-architect", "game"],
-    ["software-security-reviewer", "software-engineer", "software"], ["content-writer", "software-test-engineer", "content"]],
-  // the DEV fixture `equipos`: software 3, general 2, product 3 and a content writer (4 hubs)
-  equipos: [["architect", "main", "software"], ["engineer", "main", "software"], ["tester", "main", "software"],
-    ["Explore", "main", "general"], ["general-purpose", "main", "general"],
-    ["discovery", "main", "product"], ["spec", "main", "product"], ["ux", "main", "product"],
-    ["content-writer", "main", "content"]],
-};
-/** Random sequences with a seed (F-e): up to 16 direct children and 6 grandchildren of up to 6 teams, every arrival in order. */
-const TEAMS = ["software", "general", "product", "content", "game", "finance"];
-function randomSpec(seed) {
-  const next = random(seed);
-  const direct = 1 + Math.floor(next() * 16), below = Math.floor(next() * 7);
-  const spec = [];
-  for (let i = 0; i < direct; i++) spec.push([`d${i}`, "main", TEAMS[Math.floor(next() * TEAMS.length)]]);
-  for (let i = 0; i < below; i++) spec.push([`g${i}`, `d${Math.floor(next() * direct)}`, TEAMS[Math.floor(next() * TEAMS.length)]]);
-  return spec;
-}
-const SEEDS = Array.from({ length: 200 }, (_, i) => i + 1);
+const { model, radius, roleRecipes, mainModel, buildFixture, layout, FIXTURES, randomSpec, SEEDS, routesOf } = worlds(scene, byId);
 const centersOf = (islands) => JSON.stringify([...islands].map(([id, i]) => [id, i.center.x, i.center.z]));
 const boxHit = (p, island) => Math.abs(p.x - island.center.x) <= island.recipe.halfX && Math.abs(p.z - island.center.z) <= island.recipe.halfZ;
-const routesOf = (islands) => [...islands.values()].flatMap((island) => {
-  const from = islands.get(island.anchor ?? "");
-  return from ? [scene.makeRoute(from, island)] : [];
-});
 /** Bridges (from the anchor) that go through an island that is not one of their ends, as «from→to through id». */
 function crossings(islands) {
   const found = [];
@@ -566,6 +441,22 @@ check("layout.spacing", () => {
     ok(!bad.length, `semilla ${seed}: ${bad.join(", ")}`);
   }
   return `holgura mínima del arnés ${tightest.toFixed(2)}; F-a…F-d, equipos y ${SEEDS.length} secuencias (bordes ≥16 y ≥26 entre equipos)`;
+});
+
+// ADR 0057: with islands of 72 cells two rings 72 apart would touch: the step follows the real size.
+check("layout.rings", () => {
+  const refugio = byId.get("refugio"), small = byId.get("radar");
+  for (let deg = 0; deg < 360; deg += 5) {
+    const u = unitOf(deg * Math.PI / 180);
+    ok(scene.ringStep(refugio, u) >= 2 * scene.support(refugio, u) + scene.GAP.team, `a ${deg}°: ${scene.ringStep(refugio, u)}`);
+    ok(scene.ringStep(small, u) === scene.RING_STEP, `a ${deg}°: una isla chica cambia de paso`);
+  }
+  // Attack: a team where every island is the biggest. The gaps hold with 25; the bridges, checked one by one, with 12. A
+  // more crowded single team runs out of free headings around its hub, as before with smaller islands: it is only counted.
+  const crowd = (n) => buildFixture(Array.from({ length: n }, (_, i) => [`r${i}`, "main", "general"]), () => "refugio");
+  const twelve = crowd(12), all = crowd(25), bad = [...spacingProblems(twelve), ...crossings(twelve), ...spacingProblems(all)];
+  ok(!bad.length, bad.slice(0, 4).join("; "));
+  return `12 refugios de un equipo sin cruces; 25 con todos sus huecos y ${crossings(all).length} cruces de puente`;
 });
 
 check("layout.bridges", () => {
@@ -861,125 +752,6 @@ check("camera.hit", () => {
   ok(cut === 100, `cut bajo el bloque: ${cut}`);
 });
 
-// N6: the pan limit (islands and bridges) and the keyboard step (voxel-pan.ts), pure.
-const panFixtures = () => [
-  ...["a", "b", "c", "d"].map((k) => buildFixture(FIXTURES[k])),
-  buildFixture(FIXTURES.equipos),
-  ...SEEDS.map((seed) => buildFixture(randomSpec(seed))),
-];
-check("pan.limit", () => {
-  const next = random(606), reach = scene.PAN_REACH;
-  const segDist = (s, x, z) => {
-    const dx = s.bx - s.ax, dz = s.bz - s.az, len2 = dx * dx + dz * dz;
-    const t = len2 > 0 ? Math.min(1, Math.max(0, ((x - s.ax) * dx + (z - s.az) * dz) / len2)) : 0;
-    return Math.hypot(x - (s.ax + dx * t), z - (s.az + dz * t));
-  };
-  const zoneDist = (zone, x, z) => Math.min(
-    ...zone.rects.map((r) => Math.hypot(x - Math.min(Math.max(x, r.minX), r.maxX), z - Math.min(Math.max(z, r.minZ), r.maxZ))),
-    ...zone.segments.map((seg) => segDist(seg, x, z)));
-  let cases = 0, outside = 0;
-  const empty = scene.panZone([]);
-  for (let i = 0; i < 200; i++) {
-    const p = new Vector3((next() - 0.5) * 200, 1 + next(), (next() - 0.5) * 200);
-    const q = scene.limitTarget(empty, new Vector3(), p);
-    ok(Math.abs(Math.hypot(q.x, q.z) - Math.min(reach, Math.hypot(p.x, p.z))) < 1e-6 && q.y === p.y, "sin islas el límite no es el disco de PAN_REACH");
-  }
-  panFixtures().forEach((islands, index) => {
-    const rects = scene.panZone(islands.values(), routesOf(islands)), start0 = new Vector3(rects.rects[0].minX, 0, rects.rects[0].minZ);
-    ok(rects.segments.length > 0 || islands.size < 2, "caso " + index + ": sin tramos de puente");
-    const xs = rects.rects.flatMap((r) => [r.minX, r.maxX]).concat(rects.segments.flatMap((q) => [q.ax, q.bx]));
-    const zs = rects.rects.flatMap((r) => [r.minZ, r.maxZ]).concat(rects.segments.flatMap((q) => [q.az, q.bz]));
-    const x0 = Math.min(...xs) - reach, x1 = Math.max(...xs) + reach, z0 = Math.min(...zs) - reach, z1 = Math.max(...zs) + reach;
-    const grid = [];
-    for (let i = 0; i <= 40; i++) for (let j = 0; j <= 40; j++) {
-      const x = x0 + (x1 - x0) * i / 40, z = z0 + (z1 - z0) * j / 40;
-      if (zoneDist(rects, x, z) <= reach) grid.push([x, z]);
-    }
-    const cell = Math.hypot((x1 - x0) / 40, (z1 - z0) / 40);
-    const point = () => new Vector3(x0 - 40 + next() * (x1 - x0 + 80), next() * 10, z0 - 40 + next() * (z1 - z0 + 80));
-    for (let n = 0; n < 6; n++) {
-      const p = point(), start = point(), at = (v) => scene.panExcess(rects, v);
-      cases++;
-      const got = scene.limitTarget(rects, start0, p);
-      ok(got.y === p.y, "y cambió");
-      if (at(p) === 0) {
-        ok(got === p || (got.x === p.x && got.z === p.z), `caso ${index}: un punto dentro cambió`);
-      } else {
-        outside++;
-        ok(Math.abs(zoneDist(rects, got.x, got.z) - reach) < 1e-6, `caso ${index}: sale a ${zoneDist(rects, got.x, got.z)} y no a ${reach}`);
-        const d = Math.hypot(got.x - p.x, got.z - p.z), best = Math.min(...grid.map(([x, z]) => Math.hypot(x - p.x, z - p.z)));
-        ok(best >= d - 1e-6 && best <= d + cell, `caso ${index}: fuerza bruta ${best} contra ${d}`);
-      }
-      const again = scene.limitTarget(rects, start0, got);
-      ok(Math.hypot(again.x - got.x, again.z - got.z) < 1e-6, "aplicarlo dos veces da otra cosa");
-      const e = at(start), moved = scene.limitTarget(rects, start, p);
-      ok(at(moved) <= e + 1e-6, `caso ${index}: el exceso subió de ${e} a ${at(moved)}`);
-      const twice = scene.limitTarget(rects, start, moved);
-      ok(Math.hypot(twice.x - moved.x, twice.z - moved.z) < 1e-6 && moved.y === p.y, "con prev afuera: no es idempotente");
-    }
-  });
-  return `${cases} puntos (${outside} fuera) sobre F-a…F-d, equipos y ${SEEDS.length} semillas, y el disco sin islas`;
-});
-
-// N6: the zone stays connected: from Main, steps of limitTarget towards the centre of each island along its chain of anchors reach it.
-check("pan.connected", () => {
-  const STEP = 10;
-  let islandsChecked = 0, worst = 0, worstId = "";
-  panFixtures().forEach((islands, index) => {
-    const zone = scene.panZone(islands.values(), routesOf(islands)), main = islands.get("main");
-    if (!main) return;
-    for (const island of islands.values()) {
-      if (island === main) continue;
-      const chain = [];
-      for (let at = island; at; at = islands.get(at.anchor ?? "")) chain.unshift(at);
-      ok(chain[0] === main, `caso ${index}: ${island.model.agentId} no cuelga de Main`);
-      let cur = new Vector3(main.center.x, 0, main.center.z), steps = 0, path = 0, last = main;
-      for (const hop of chain.slice(1)) {
-        path += Math.hypot(hop.center.x - last.center.x, hop.center.z - last.center.z);
-        last = hop;
-      }
-      const limit = Math.ceil(path / STEP) + 2 * chain.length;
-      for (const hop of chain.slice(1)) {
-        const goal = new Vector3(hop.center.x, 0, hop.center.z);
-        for (let guard = 0; guard < 400 && cur.distanceTo(goal) > 1e-6 && steps <= limit; guard++) {
-          const toward = goal.clone().sub(cur), len = toward.length();
-          const next = cur.clone().addScaledVector(toward, Math.min(STEP, len) / len);
-          const moved = scene.limitTarget(zone, cur, next);
-          ok(scene.panExcess(zone, moved) <= 1e-6, `caso ${index}: sale de la zona`);
-          cur = moved;
-          steps++;
-        }
-      }
-      ok(cur.distanceTo(new Vector3(island.center.x, 0, island.center.z)) < 1e-6 && steps <= limit,
-        `caso ${index}: ${island.model.agentId} sin llegar en ${limit} pasos (${steps}, a ${cur.x.toFixed(1)},${cur.z.toFixed(1)})`);
-      if (steps / limit > worst) { worst = steps / limit; worstId = `${island.model.agentId} ${steps}/${limit}`; }
-      islandsChecked++;
-    }
-  });
-  return `${islandsChecked} islas alcanzadas desde Main en pasos de ${STEP} celdas; peor ${worstId}`;
-});
-
-check("pan.keys", () => {
-  let cases = 0;
-  for (let a = 0; a < 8; a++) for (const d of [12, 70, 300]) {
-    const target = new Vector3(5, 2, -7), az = a * Math.PI / 4, el = 0.6;
-    const position = target.clone().add(new Vector3(Math.sin(az) * Math.cos(el), Math.sin(el), Math.cos(az) * Math.cos(el)).multiplyScalar(d));
-    const left = scene.keyPanDelta("ArrowLeft", position, target), right = scene.keyPanDelta("ArrowRight", position, target);
-    const cam = new PerspectiveCamera();
-    cam.position.copy(position);
-    cam.lookAt(target);
-    cam.updateMatrixWorld();
-    const screenRight = new Vector3().setFromMatrixColumn(cam.matrixWorld, 0);
-    ok(Math.abs(right.length() - scene.PAN_KEY_STEP * d) < 1e-9 && Math.abs(left.length() - scene.PAN_KEY_STEP * d) < 1e-9, "paso distinto de PAN_KEY_STEP · distancia");
-    ok(right.clone().add(left).length() < 1e-9, "izquierda y derecha no se anulan");
-    ok(Math.abs(right.y) < 1e-12 && Math.abs(left.y) < 1e-12, "el paso no es horizontal");
-    ok(right.clone().normalize().dot(screenRight.clone().setY(0).normalize()) > 1 - 1e-9, "Derecha no apunta a la derecha de pantalla");
-    for (const key of ["ArrowUp", "ArrowDown", "Home", "+", "a"]) ok(scene.keyPanDelta(key, position, target).length() === 0, `${key} da un paso`);
-    cases++;
-  }
-  return `${cases} combinaciones de azimut y distancia`;
-});
-
 // --- N7: the trip between sessions (voxel-travel.ts), its cloud veil (voxel-veil.ts) and the layouts prepared ahead (voxel-preload.ts) ---
 check("travel.timeline", () => {
   const { TRAVEL_OUT_MS: OUT, TRAVEL_HOLD_MIN_MS: MIN, TRAVEL_HOLD_MAX_MS: MAX, TRAVEL_IN_MS: IN } = scene;
@@ -1147,4 +919,4 @@ check("preload.same-layout", () => {
   return `${cases.length} sesiones (${islandsTotal} islas), ${steps} tramos de 0,2 ms; centros, anclas y puentes idénticos`;
 });
 
-process.exit(failed ? 1 : 0);
+finish();
