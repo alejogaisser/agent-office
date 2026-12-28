@@ -803,6 +803,36 @@ check("layout.floor", () => {
   return notes.join("; ");
 });
 
+// ADR 0063: the overview is chosen again when the active agent, the focus, the window or a panel changes, and it is made cheap for
+// that. Each choice of a run of changes is the one that code without a past makes: nothing is kept from the update before.
+const pasts = [];
+for (let i = 0; i < 13; i++) pasts.push(await loadScene({ "voxel-layout.ts": "chooseOverview" }));
+check("layout.fresh", () => {
+  const models = ROSTERS[4][1].map(([role, team], i) => ({ ...model(`r${i}`, "main", team, i + 1), roleKey: role })), islands = openWorld(models);
+  const corner = { left: -1, right: -0.4, top: 1, bottom: 0.2 }, edge = { left: 0.2, right: 1, top: 0.6, bottom: -0.7 };
+  const start = { active: null, focus: null, size: [1280, 800], panels: [], turn: 0 };
+  // with `r5` and with `r3` active the islands in frame are the same ones: only where the camera looks changes
+  const steps = [["el principio", {}], ["un panel", { panels: [edge] }], ["otro panel", { panels: [corner] }], ["el agente activo", { active: "r5" }], ["otro agente activo", { active: "r3" }],
+    ["el panel, a otro lado", { panels: [edge] }], ["el foco", { focus: "r5" }], ["otro foco", { focus: "r1" }], ["la ventana", { size: [900, 700] }],
+    ["la ventana, más ancha", { size: [1670, 940] }], ["el rumbo", { turn: 2.1 }], ["una isla que se fue", { gone: "r0" }], ["de nuevo el principio", start]];
+  let now = start, before = "";
+  steps.forEach(([name, change], i) => {
+    now = { ...now, ...change };
+    if (change.gone) islands.delete(change.gone);
+    const [width, height] = now.size, own = models.filter(({ agentId }) => islands.has(agentId));
+    const input = () => ({ islands, routes: routesOf(islands), legacy: scene.legacyFitPoints(islands.get("main"), own, recipeFor, { activeId: now.active, focusId: now.focus }),
+      activeId: now.active, focusId: now.focus, view: scene.OVERVIEW_DIRECTION.clone().applyAxisAngle(new Vector3(0, 1, 0), now.turn), aspect: width / height, tall: true,
+      speaker: islands.get(now.focus)?.center, panels: now.panels });
+    const told = ({ pose, rule, ids }) => JSON.stringify([rule, ids, pose.target.toArray(), pose.offset.toArray()]);
+    const choice = scene.chooseOverview(input()), got = told(choice), fresh = told(pasts[i].chooseOverview(input()));
+    ok(choice.rule === "subset", `${name}: entra todo (${choice.rule}), no elige hacia dónde mirar`);
+    ok(got === fresh, `${name}: quedó algo de antes, ${got} (de cero ${fresh})`);
+    ok(got !== before, `${name}: la cámara no cambia, no prueba nada`);
+    before = got;
+  });
+  return `${steps.length} cambios seguidos, cada uno igual que de cero`;
+});
+
 // ADR 0062: an island goes back to its place. On coming back to a session, on opening the app again and when one that left is
 // back, everybody is where it was; and when the world is another one, no more islands move than on df56ed1.
 check("layout.return", () => {

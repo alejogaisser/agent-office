@@ -784,49 +784,86 @@ export function chooseOverview(input: OverviewInput): OverviewChoice {
   const focusChains = [...chain(input.activeId), ...chain(input.focusId)];
   const unique = (list: (Island | undefined)[]) => [...new Set(list.filter((island): island is Island => !!island))];
   const everything = fit(everyone, "all");
-  /** The part (0 to 1) of the box of an island in sight: on the usable part of the frame and under no panel; the camera is already there. */
-  const inSight = (island: Island): number => {
-    let left = Infinity, right = -Infinity, low = Infinity, high = -Infinity;
-    for (const corner of islandBounds(island)) {
-      const { x, y } = corner.project(camera);
-      left = Math.min(left, x); right = Math.max(right, x); low = Math.min(low, y); high = Math.max(high, y);
-    }
-    const common = (from: number, to: number, least: number, most: number) => Math.max(0, Math.min(to, most) - Math.max(from, least));
-    const tallest = tall ? FRAME_TALL : FRAME_LOW, area = (right - left) * (high - low);
-    const covered = (input.panels ?? []).reduce((sum, p) => sum + common(left, right, p.left, p.right) * common(low, high, p.bottom, p.top), 0);
-    return common(left, right, -1, 1) * common(low, high, -tallest, tallest) / area * Math.max(0, 1 - covered / area);
-  };
   /**
    * ADR 0063: a subset leaves islands out, and centred on itself it may leave them out next to an empty side, or under a
    * notice. With Main as tall as it is, the camera looks a bit to a side, up or down, where most of the islands are in sight; the nearest to
    * the middle of the ones that are as good. Unless it takes a lot, the hand
    * keeps the room it has from the middle to go to either side: past the islands there is a limit (voxel-pan.ts).
+   *
+   * Every look has the heading of `from`, so on the axes of the camera a look only slides the points and changes the distance:
+   * the looks are compared there, and the pose of the best one comes from the camera itself.
    */
   const aimed = (from: CameraPose): CameraPose => {
-    const height = size(from);
-    const sideways = new Vector3().setFromMatrixColumn(camera.matrixWorld, 0);
-    const zone = panZone(everyone, routes), key = from.offset.length() * PAN_KEY_STEP;
-    /** How much of a step of the keyboard to either side the limit of the pan would take. */
-    const cut = (at: Vector3) => Math.max(...[-1, 0, 1].map((steps) => panExcess(zone, at.clone().addScaledVector(sideways, steps * key)))) - panExcess(zone, at);
-    const room = cut(from.target);
-    let best = { pose: from, x: 0, y: 0 }, most = -Infinity;
-    const look = (x: number, y: number): void => {
-      if (Math.abs(x) > AIM.wide || Math.abs(y) > AIM.high) return;
-      const pose = { target: from.target.clone().addScaledVector(sideways, x).add(new Vector3(0, y, 0)), offset: from.offset.clone() };
-      // Main seen from another side is a bit taller or shorter: its height goes with the inverse of the distance
-      for (let i = 0; i < 6; i++) pose.offset.multiplyScalar(size(pose) / height);
-      const slack = size(pose) / height;
-      if (Math.abs(slack - 1) > 1e-3) return;
-      if (slack < 1) pose.offset.multiplyScalar(slack);
-      size(pose); // leaves the camera there
-      const seen = everyone.reduce((sum, island) => sum + inSight(island) * (island === main || island.model.agentId === input.activeId ? FIRST_WEIGHT : island.hub !== null ? HUB_WEIGHT : 1), 0)
-        - (AIM_COST * Math.hypot(x, y) + ROOM_COST * Math.max(0, cut(pose.target) - room)) / 100;
-      if (seen > most + 1e-6) [most, best] = [seen, { pose, x, y }];
+    const height = size(from), distance = from.offset.length(); // `size` leaves the camera there
+    const sideways = new Vector3(), upward = new Vector3(), back = new Vector3();
+    camera.matrixWorld.extractBasis(sideways, upward, back);
+    const { 0: lensX, 5: lensY } = camera.projectionMatrix.elements;
+    const along = (points: Vector3[]) => points.map((point) => {
+      const away = point.clone().sub(from.target);
+      return { x: away.dot(sideways), y: away.dot(upward), z: away.dot(back) };
+    });
+    const mainPoints = along(corners);
+    const shown = everyone.map((island) => ({ points: along(islandBounds(island)),
+      weight: island === main || island.model.agentId === input.activeId ? FIRST_WEIGHT : island.hub !== null ? HUB_WEIGHT : 1 }));
+    const zone = panZone(everyone, routes), key = distance * PAN_KEY_STEP;
+    const beside = (x: number) => from.target.clone().addScaledVector(sideways, x);
+    /** How much of a step of the keyboard to either side the limit of the pan would take, `x` to a side. */
+    const cut = (x: number) => Math.max(...[-1, 0, 1].map((steps) => panExcess(zone, beside(x).addScaledVector(sideways, steps * key)))) - panExcess(zone, beside(x));
+    const room = cut(0);
+    /** Backs off (or in) until Main is as tall as from the middle: its height goes with the inverse of the distance. Whether it gets there. */
+    const settle = (tallNow: () => number, scale: (by: number) => void): boolean => {
+      for (let i = 0; i < 6; i++) scale(tallNow() / height);
+      const slack = tallNow() / height;
+      if (slack < 1) scale(slack);
+      return Math.abs(slack - 1) <= 1e-3;
     };
-    for (let x = -AIM.wide; x <= AIM.wide; x += AIM.step) for (let y = -AIM.high; y <= AIM.high; y += AIM.step) look(x, y);
-    const { x, y } = best;
-    for (const dx of [-AIM.fine, 0, AIM.fine]) for (const dy of [-AIM.fine, 0, AIM.fine]) if (dx || dy) look(x + dx, y + dy);
-    return best.pose;
+    /** The distance of a look `y` up or down; to a side Main is as tall. */
+    const distanceAt = (y: number): number | null => {
+      let far = distance;
+      return settle(() => {
+        let low = Infinity, top = -Infinity;
+        for (const point of mainPoints) {
+          const at = (point.y - y * upward.y) / (far - point.z + y * back.y);
+          low = Math.min(low, at); top = Math.max(top, at);
+        }
+        return (top - low) * lensY;
+      }, (by) => { far *= by; }) ? far : null;
+    };
+    const common = (from: number, to: number, least: number, most: number) => Math.max(0, Math.min(to, most) - Math.max(from, least));
+    const tallest = tall ? FRAME_TALL : FRAME_LOW, panels = input.panels ?? [];
+    /** The part (0 to 1) of the box of an island in sight: on the usable part of the frame and under no panel. */
+    const inSight = (points: { x: number; y: number; z: number }[], x: number, y: number, far: number): number => {
+      let left = Infinity, right = -Infinity, low = Infinity, high = -Infinity;
+      for (const point of points) {
+        const depth = far - point.z + y * back.y, atX = (point.x - x) * lensX / depth, atY = (point.y - y * upward.y) * lensY / depth;
+        left = Math.min(left, atX); right = Math.max(right, atX); low = Math.min(low, atY); high = Math.max(high, atY);
+      }
+      const area = (right - left) * (high - low);
+      let covered = 0;
+      for (const p of panels) covered += common(left, right, p.left, p.right) * common(low, high, p.bottom, p.top);
+      return common(left, right, -1, 1) * common(low, high, -tallest, tallest) / area * Math.max(0, 1 - covered / area);
+    };
+    let best = { x: 0, y: 0 }, most = -Infinity;
+    const compare = (xs: number[], ys: number[]): void => {
+      const rows = ys.filter((y) => Math.abs(y) <= AIM.high).map((y) => ({ y, far: distanceAt(y) }));
+      for (const x of xs) {
+        if (Math.abs(x) > AIM.wide) continue;
+        const lost = ROOM_COST * Math.max(0, cut(x) - room);
+        for (const { y, far } of rows) {
+          if (far === null) continue;
+          const seen = shown.reduce((sum, { points, weight }) => sum + inSight(points, x, y, far) * weight, 0) - (AIM_COST * Math.hypot(x, y) + lost) / 100;
+          if (seen > most + 1e-6) [most, best] = [seen, { x, y }];
+        }
+      }
+    };
+    const steps = (reach: number, step: number) => Array.from({ length: 2 * reach / step + 1 }, (_, i) => i * step - reach);
+    compare(steps(AIM.wide, AIM.step), steps(AIM.high, AIM.step));
+    const { x, y } = best, near = steps(AIM.fine, AIM.fine);
+    compare(near.map((dx) => x + dx), near.map((dy) => y + dy));
+    if (most === -Infinity) return from;
+    const pose = { target: beside(best.x).add(new Vector3(0, best.y, 0)), offset: from.offset.clone() };
+    settle(() => size(pose), (by) => { pose.offset.multiplyScalar(by); });
+    return pose;
   };
   /** A subset frame tighter than the old one backs off along its view until Main is exactly as tall as before: more islands in frame. */
   const done = (tried: ReturnType<typeof fit>): OverviewChoice => {
