@@ -485,6 +485,21 @@ check("layout.bridges", () => {
   return `F-a…F-d y equipos sin cruces; semillas: ${total} cruces (main ${MAIN_CROSSINGS}), ${waivedRuns} con puente exento`;
 });
 
+// Before giving up a bridge check, the search looks at every heading around the parent. In these short chains the try it had to
+// do it at is one that heads for Main, and it was skipped with it: the bridge of the last one went over another island.
+check("layout.around", () => {
+  const chains = {
+    "de cinco": [["a0", "main", "game"], ["a1", "a0", "software"], ["a2", "a1", "product"], ["a3", "a1", "product"], ["a4", "a1", "product"]],
+    "de seis": [["a0", "main", "general"], ["a1", "a0", "general"], ["a2", "a1", "product"], ["a3", "a1", "software"], ["a4", "a2", "general"], ["a5", "a1", "general"]],
+  };
+  for (const [name, spec] of Object.entries(chains)) {
+    const before = scene.layoutStats().bridgeWaived, islands = buildFixture(spec), cross = crossings(islands), gaps = spacingProblems(islands);
+    ok(scene.layoutStats().bridgeWaived === before, `cadena ${name}: se dejó de controlar un puente habiendo lugar`);
+    ok(!cross.length && !gaps.length, `cadena ${name}: ${[...cross, ...gaps].join("; ")}`);
+  }
+  return `${Object.keys(chains).length} cadenas sin cruces`;
+});
+
 check("layout.hub-models", () => {
   const kids = [model("a", "main", "software", 5, "done"), model("b", "main", "software", 3, "done"), model("c", "main", "general", 4, "work"),
     model("g", "a", "software", 1, "work")];

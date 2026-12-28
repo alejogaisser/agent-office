@@ -363,9 +363,9 @@ function search(origin: Vector3, angle: number, distance: number, test: Test): V
     const point = new Vector3(
       Math.round(origin.x + headingVector.x * spacing), 0, Math.round(origin.z + headingVector.z * spacing),
     );
-    if (point.length() <= origin.length() + 14) continue;
     if (attempt === ATTEMPT_CAP) {
-      // before giving up a bridge check: every heading around the origin at growing distances
+      // before giving up a bridge check: every heading around the origin at growing distances. It goes before the next line: this
+      // try may be one of those that head for Main, and the look around must not go with it.
       for (const [rings, turns] of [[9, 10], [24, 24]]) for (let ring = 0; ring < rings; ring++) for (let turn = 0; turn <= turns; turn++) for (const sign of turn === 0 ? [1] : [1, -1]) {
         const around = angle + sign * turn * Math.PI / turns;
         const spot = new Vector3(Math.round(origin.x + Math.cos(around) * (distance + ring * 10)), 0,
@@ -373,6 +373,7 @@ function search(origin: Vector3, angle: number, distance: number, test: Test): V
         if (test(spot, true)) return spot;
       }
     }
+    if (point.length() <= origin.length() + 14) continue;
     if (attempt < ATTEMPT_CAP) {
       if (test(point, true)) return point;
     } else if (test(point, false)) {
