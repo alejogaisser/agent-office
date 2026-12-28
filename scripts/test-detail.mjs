@@ -181,6 +181,21 @@ function facesInSight(s, size, island, part = "solid") {
   }
   return out;
 }
+/** The outlines on screen (0–1) of the faces of lanterns and windows of every island that look at the camera, hidden or not. */
+function lampsOnScreen(s, size) {
+  const camera = cameraOf(s, size), out = [];
+  for (const island of s.recipes) {
+    const { positions, normals, surfaces } = recipeOf(island.recipeId).recipe.solid, at = new scene.Vector3(island.x, s.lifts[island.agentId] ?? 0, island.z);
+    for (let v = 0; v < positions.length / 3; v += 4) {
+      if (!["lantern", "window"].includes(scene.voxelKinds[surfaces[v * 4]])) continue;
+      const corners = [0, 1, 2, 3].map((k) => new scene.Vector3(positions[(v + k) * 3], positions[(v + k) * 3 + 1], positions[(v + k) * 3 + 2]).add(at));
+      if (new scene.Vector3(normals[v * 3], normals[v * 3 + 1], normals[v * 3 + 2]).dot(camera.position.clone().sub(corners[0])) <= 0) continue;
+      const seen = corners.map((corner) => corner.project(camera));
+      if (seen.every((c) => c.z < 1 && Math.abs(c.x) < 1.1 && Math.abs(c.y) < 1.1)) out.push(seen.map((c) => [(c.x + 1) / 2, (1 - c.y) / 2]));
+    }
+  }
+  return out;
+}
 const spread = (list, n) => Array.from({ length: Math.min(n, list.length) }, (_, i) => list[Math.floor(i * list.length / Math.min(n, list.length))]);
 const mean = (list) => list.reduce((sum, v) => sum + v, 0) / list.length;
 const islandOf = (s, id) => s.recipes.find((r) => r.agentId === id);
@@ -528,28 +543,42 @@ const cases = {
         s = await stats(page);
         await page.clock.runFor(10000);
         const two = await picture(), later = await stats(page);
-        const away = await page.evaluate(async (pair) => {
+        const away = await page.evaluate(async ([pair, quads]) => {
+          let width = 0;
           const [a, b] = await Promise.all(pair.map(async (b64) => {
             const map = await createImageBitmap(await (await fetch(`data:image/png;base64,${b64}`)).blob()), c = new OffscreenCanvas(map.width, map.height).getContext("2d");
+            width = map.width;
             c.drawImage(map, 0, 0);
             return c.getImageData(0, 0, map.width, map.height).data;
           }));
-          // `lamps`: the ones as warm as a lantern or a window that change a little, and the smoothed edge around them
-          const warm = new Uint8Array(a.length / 4), rest = [], width = Math.round(Math.sqrt(a.length / 4 * innerWidth / innerHeight));
-          let n = 0, lamps = 0;
+          // where a lantern or a window is, by the grid and not by its color, with one more pixel around for the smoothed edge
+          const height = a.length / 4 / width, c = new OffscreenCanvas(width, height).getContext("2d");
+          c.lineWidth = 3;
+          for (const quad of quads) {
+            c.beginPath();
+            // around the middle: the corners of a face do not come in the order of its outline
+            const x = quad.reduce((sum, q) => sum + q[0], 0) / 4, y = quad.reduce((sum, q) => sum + q[1], 0) / 4;
+            quad.sort((p, q) => Math.atan2(p[1] - y, p[0] - x) - Math.atan2(q[1] - y, q[0] - x)).forEach(([u, v]) => c.lineTo(u * width, v * height));
+            c.closePath();
+            c.fill();
+            c.stroke();
+          }
+          const lamp = c.getImageData(0, 0, width, height).data;
+          let lamps = 0, most = 0, others = 0;
+          const where = [];
           for (let i = 0; i < a.length; i += 4) {
             const off = Math.max(Math.abs(a[i] - b[i]), Math.abs(a[i + 1] - b[i + 1]), Math.abs(a[i + 2] - b[i + 2]));
             if (!off) continue;
-            n++;
-            if (off <= 8 && a[i] > 90 && a[i] > a[i + 1] && a[i + 1] > a[i + 2]) { warm[i / 4] = 1; lamps++; } else if (off <= 8) rest.push(i / 4);
+            if (lamp[i + 3]) { lamps++; most = Math.max(most, off); } else { others++; if (where.length < 3) where.push([i / 4 % width, Math.floor(i / 4 / width), off]); }
           }
-          for (const at of rest) if ([-2, -1, 0, 1, 2].some((dy) => [-2, -1, 0, 1, 2].some((dx) => warm[at + dy * width + dx]))) lamps++;
-          return { n, lamps };
-        }, [one.toString("base64"), two.toString("base64")]);
+          return { lamps, most, others, where };
+        }, [[one.toString("base64"), two.toString("base64")], lampsOnScreen(s, size)]);
         expect(later.frames > s.frames, "la segunda captura no dibujó de nuevo");
-        if (name === "encendido") { expect(away.n > 1000, `encendido cambian solo ${away.n} píxeles: la comparación no prueba nada`); notes.push(`${name}: ${away.n} píxeles distintos`); continue; }
-        // The lanterns and the windows are not of «Mundo vivo»: they flicker with the ambient (0030), and only they may.
-        expect(away.n === (prefs ? away.lamps : 0), `${name}: ${away.n} píxeles distintos tras 10 s, ${away.lamps} de faroles y ventanas`);
+        if (name === "encendido") { expect(away.others > 1000, `encendido cambian solo ${away.others} píxeles: la comparación no prueba nada`); notes.push(`${name}: ${away.others} píxeles distintos`); continue; }
+        // Nothing else moves. The lanterns and the windows are measured apart: they are not of «Mundo vivo» and flicker with the
+        // ambient since 0030, a little (8 of 255 at most); with reduced motion they are still too.
+        expect(away.others === 0, `${name}: ${away.others} píxeles distintos tras 10 s fuera de faroles y ventanas (${away.where.map(([x, y, off]) => `${x},${y} por ${off}`).join("; ")})`);
+        expect(prefs ? away.most <= 8 : away.lamps === 0, `${name}: faroles y ventanas cambian ${away.lamps} píxeles, hasta ${away.most} de 255`);
         // the water, the foam, the blossom and the lanterns, face by face
         const seen = [...facesInSight(s, size, at, "liquid"), ...facesInSight(s, size, at)], shown = {};
         const is = { water: ([r, g, b]) => b > r + 25 && g > r, foam: ([r, g, b]) => b > r && g > 110, blossom: ([r, g, b]) => r > g + 8 && b > g - 12, lantern: ([r, g]) => r > 150 && g > 100 };
@@ -564,7 +593,7 @@ const cases = {
           shown[kind] = colors.filter(is[kind]).length / list.length;
           expect(shown[kind] >= 0.8, `${name}: solo ${(shown[kind] * 100).toFixed(0)} % de ${kind} a la vista`);
         }
-        notes.push(`${name}: ${away.n - away.lamps} píxeles distintos${away.lamps ? ` fuera de ${away.lamps} de faroles y ventanas` : ""}; a la vista ${Object.entries(shown).map(([k, v]) => `${k} ${(v * 100).toFixed(0)} %`).join(", ")}`);
+        notes.push(`${name}: 0 píxeles distintos${away.lamps ? `; aparte, faroles y ventanas: ${away.lamps} píxeles, hasta ${away.most} de 255` : ""}; a la vista ${Object.entries(shown).map(([k, v]) => `${k} ${(v * 100).toFixed(0)} %`).join(", ")}`);
       } finally { await context.close(); }
     }
     return notes.join("; ");
