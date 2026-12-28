@@ -43,7 +43,7 @@ const compassTeam = (team: string) => (team === RELAY_HUB ? "game" : team);
 /** Free space between the edges of two islands along the line of their centres, by class of pair. */
 export const GAP = { mainHub: 60, link: 28, team: 24, other: 36 } as const;
 /**
- * The fan of a team around its hub: rings `ringStep` apart, and on each ring the headings (°) off the Main→hub axis every
+ * The fan of a team around its hub: rings RING_STEP apart (closer for the big islands: `ringsFor`), and on each ring the headings (°) off the Main→hub axis every
  * `step` in the order 0, +step, -step, +2·step…, first fit wins. Up to `limit` off the axis; the headings past `free`
  * only while the neighbouring compass direction has no hub ("borrowed").
  */
@@ -51,11 +51,15 @@ export const FAN = { step: 8, limit: 104, free: 56, rings: 6 } as const;
 /** The least distance between two rings of a fan. */
 export const RING_STEP = 72;
 /**
- * ADR 0057: how far apart the rings of a fan are for this island: its own size along the heading plus the gap of a team, so
- * two big ones in rings that follow do not touch. The islands of up to 48 cells keep the step of always.
+ * ADR 0057: the rings of a fan for this island. Two big ones in rings 72 apart would touch, and the next free ring would be
+ * too far: when its size plus the gap of a team is more than that, it looks every part of that size (RING_PARTS) and takes
+ * the first place where it fits. The islands of up to 48 cells keep the rings of always.
  */
-export const ringStep = (recipe: Footprint, u: { x: number; z: number }): number =>
-  Math.max(RING_STEP, Math.ceil(2 * support(recipe, u) + GAP.team));
+export function ringsFor(recipe: Footprint, u: { x: number; z: number }): { step: number; count: number } {
+  const whole = Math.ceil(2 * support(recipe, u) + GAP.team);
+  return whole > RING_STEP ? { step: whole / RING_PARTS, count: FAN.rings * RING_PARTS } : { step: RING_STEP, count: FAN.rings };
+}
+const RING_PARTS = 3;
 const PUSHES = [0, 2, 4];
 const HUB_PUSHES = [0, 4, 8, 12, 16, 20];
 const FAN_LIMIT = 45;
@@ -323,8 +327,9 @@ function fanPosition(islands: Map<string, Island>, model: IslandModel, recipe: M
   const strict = candidateTest(islands, model, recipe, hub, hub, true, shared), middle = candidateTest(islands, model, recipe, hub, hub, false, shared);
   const loose = candidateTest(islands, model, recipe, hub, undefined, true, shared);
   const place = (test: Test, heading: number, ring: number, borrowed: boolean): Vector3 | null => {
-    const u = unit(axis + heading * DEG);
-    const base = Math.ceil(support(hub.recipe, u) + support(recipe, u) + GAP.link) + 1 + ring * ringStep(recipe, u);
+    const u = unit(axis + heading * DEG), rings = ringsFor(recipe, u);
+    if (ring >= rings.count) return null;
+    const base = Math.ceil(support(hub.recipe, u) + support(recipe, u) + GAP.link + ring * rings.step) + 1;
     for (const push of PUSHES) {
       const point = new Vector3(Math.round(hub.center.x + u.x * (base + push)), 0, Math.round(hub.center.z + u.z * (base + push)));
       if (!borrowed && angleBetween(angleOf(point), axis) > FAN_LIMIT * DEG + 1e-9) continue;
@@ -335,7 +340,7 @@ function fanPosition(islands: Map<string, Island>, model: IslandModel, recipe: M
   const headings = [0];
   for (let k = 1; k * FAN.step <= FAN.limit; k++) headings.push(k * FAN.step, -k * FAN.step);
   const slots: [number, number, boolean][] = [];
-  for (let ring = 0; ring < FAN.rings; ring++) {
+  for (let ring = 0; ring < FAN.rings * RING_PARTS; ring++) {
     for (const h of headings) {
       const borrowed = Math.abs(h) > FAN.free;
       slots.push([h, ring, borrowed]);

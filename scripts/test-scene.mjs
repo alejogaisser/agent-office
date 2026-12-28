@@ -15,7 +15,7 @@ const scene = await loadScene({
   "voxel-mesh.ts": "meshBlocks, meshRecipeData",
   "voxel-mesh-batch.ts": "buildRoleBatch, isMeshBatch, meshRoleIsland, meshTransferables",
   "voxel-islands.ts": "HUB_COARSEST, STAGE_BYTES, stageTasks, takeStage",
-  "voxel-layout.ts": "FAN, FRONT_ANGLE, GAP, HUB_PREFIX, RELAY_HUB, RING_STEP, SPARE_COMPASS, TEAM_COMPASS, anchorOf, chooseOverview, clearance, createIsland, gapOf, hubId, hubModels, isHub, layoutStats, legacyFitPoints, makeRoute, pathLegs, support, ringStep",
+  "voxel-layout.ts": "FAN, FRONT_ANGLE, GAP, HUB_PREFIX, RELAY_HUB, RING_STEP, SPARE_COMPASS, TEAM_COMPASS, anchorOf, chooseOverview, clearance, createIsland, gapOf, hubId, hubModels, isHub, layoutStats, legacyFitPoints, makeRoute, pathLegs, support, ringsFor",
   "voxel-camera.ts": "FIELD_OF_VIEW, OVERVIEW_DIRECTION, fitPerspective, hitIsland, islandBox, islandBounds, keepCameraClear",
   "voxel-recipes.ts": "recipeIds",
   "voxel-materials.ts": "voxelKinds, voxelMaterial",
@@ -443,13 +443,15 @@ check("layout.spacing", () => {
   return `holgura mínima del arnés ${tightest.toFixed(2)}; F-a…F-d, equipos y ${SEEDS.length} secuencias (bordes ≥16 y ≥26 entre equipos)`;
 });
 
-// ADR 0057: with islands of 72 cells two rings 72 apart would touch: the step follows the real size.
+// ADR 0057: two islands of 72 cells in rings 72 apart would touch: the rings follow the real size.
 check("layout.rings", () => {
   const refugio = byId.get("refugio"), small = byId.get("radar");
   for (let deg = 0; deg < 360; deg += 5) {
     const u = unitOf(deg * Math.PI / 180);
-    ok(scene.ringStep(refugio, u) >= 2 * scene.support(refugio, u) + scene.GAP.team, `a ${deg}°: ${scene.ringStep(refugio, u)}`);
-    ok(scene.ringStep(small, u) === scene.RING_STEP, `a ${deg}°: una isla chica cambia de paso`);
+    const big = scene.ringsFor(refugio, u), whole = 2 * scene.support(refugio, u) + scene.GAP.team, same = scene.ringsFor(small, u);
+    ok(whole > scene.RING_STEP && big.step < scene.RING_STEP, `a ${deg}°: paso ${big.step}`);
+    ok(Array.from({ length: big.count }, (_, k) => k * big.step).some((d) => d >= whole && d < whole + 1.01), `a ${deg}°: ningún anillo a ${whole.toFixed(1)}`);
+    ok(same.step === scene.RING_STEP && same.count === scene.FAN.rings, `a ${deg}°: una isla chica cambia de anillos`);
   }
   // Attack: a team where every island is the biggest. The gaps hold with 25; the bridges, checked one by one, with 12. A
   // more crowded single team runs out of free headings around its hub, as before with smaller islands: it is only counted.
