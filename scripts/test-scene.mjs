@@ -262,12 +262,13 @@ function crossings(islands) {
 // bridge crossings over the 200 seeds, and per size [distance from the camera to Main, Main's height in px] of the overview.
 const MAIN_BRIDGES = { a: 2, b: 5, c: 5, d: 8, equipos: 9 };
 const MAIN_CROSSINGS = 100;
+// ADR 0057: `d` and `equipos` have a `refugio`, now of 72 cells: the same old layout sits further to frame it (approved by Alejo, 28/12).
 const MAIN_VIEW = {
   a: { "1280x800": [435.52, 493.37], "1670x940": [435.52, 579.71] },
   b: { "1280x800": [445.44, 481.53], "1670x940": [445.44, 565.8] },
   c: { "1280x800": [445.44, 481.53], "1670x940": [445.44, 565.8] },
-  d: { "1280x800": [586.57, 368.11], "1670x940": [586.57, 432.53] },
-  equipos: { "1280x800": [563.27, 382.28], "1670x940": [563.27, 449.18] },
+  d: { "1280x800": [592.96, 364.4], "1670x940": [592.96, 428.17] },
+  equipos: { "1280x800": [575.93, 375.36], "1670x940": [575.93, 441.05] },
 };
 
 const unitOf = (angle) => ({ x: Math.cos(angle), z: Math.sin(angle) });
