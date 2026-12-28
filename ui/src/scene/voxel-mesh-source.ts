@@ -34,6 +34,8 @@ const RETRY_MAX_MS = 8000;
 export interface MeshSource {
   /** Meshes a design again and hands it to `deliver`; asking twice for one that is on its way does nothing. */
   ask(id: RecipeId): void;
+  /** The worker already failed the boot: the main thread does them all, and nobody waits for it again. */
+  skipWorker(): void;
   stats(): { asked: number; worker: number; main: number; waiting: number };
   dispose(): void;
 }
@@ -120,6 +122,7 @@ export function createMeshSource(request: () => MeshRequest, timeoutMs: number, 
       queue.push(id);
       next();
     },
+    skipWorker() { broken = true; },
     stats: () => ({ ...stats, waiting: queue.length }),
     dispose() {
       disposed = true;

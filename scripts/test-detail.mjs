@@ -100,7 +100,7 @@ function watchGl() {
   });
 }
 
-async function open(browser, query, { size = [1670, 940], density = 1.5, reducedMotion = "no-preference", watch = true, init } = {}) {
+async function open(browser, query, { size = [1670, 940], density = 1.5, reducedMotion = "no-preference", watch = true, init, boot = 0 } = {}) {
   const context = await browser.newContext({ viewport: { width: size[0], height: size[1] }, deviceScaleFactor: density, timezoneId: "UTC", locale: "es-AR", reducedMotion });
   const page = await context.newPage();
   const errors = [];
@@ -110,6 +110,10 @@ async function open(browser, query, { size = [1670, 940], density = 1.5, reduced
   if (watch) await page.addInitScript(watchGl);
   if (init) await page.addInitScript(init);
   await page.goto(`${base}/island-preview.html?${query}`);
+  if (boot) {
+    await page.waitForFunction(() => window.__aoScene);
+    await page.clock.runFor(boot);
+  }
   await ready(page);
   return { context, page, errors };
 }
@@ -584,6 +588,31 @@ const cases = {
       } finally { await context.close(); }
     }
     return notes.join("; ");
+  },
+  // ADR 0031 and 0061: whoever opened the app without the worker does not wait 15 s for it again with each design.
+  async "design.noworker"(browser) {
+    const { context, page, errors } = await open(browser, "fixture=mundo&labels=0&qa-worker=hang&qa-remesh=hang", { density: 1, reducedMotion: "reduce", boot: 15_100 });
+    try {
+      const some = [["software-architect", "software"], ["Explore", "general"]], all = [...some, ["general-purpose", "general"]], times = [];
+      expect((await stats(page)).boot.source === "main", "el arranque no cayó al hilo principal: la prueba no prueba nada");
+      await show(page, some);
+      await letGo(page);
+      for (let turn = 0; turn < 2; turn++) { // also the second time
+        const before = (await stats(page)).meshing;
+        await page.evaluate((list) => window.__ao.show(list), all);
+        let ms = 0;
+        for (; ms < 16_000 && (await stats(page)).staging.hidden.length; ms += 50) { await page.clock.runFor(50); await sleep(20); }
+        const now = (await stats(page)).meshing;
+        expect(now.main === before.main + 1 && now.worker === before.worker, `quién la preparó: ${JSON.stringify(now)}`);
+        expect(ms < 3000, `vuelta ${turn + 1}: la isla tardó ${ms} ms en aparecer`);
+        times.push(ms);
+        await show(page, some);
+        await page.clock.runFor(62_000);
+        expect(!(await stats(page)).staging.designs.includes("refugio"), "refugio sigue en la placa");
+      }
+      expect(!errors.length, errors.join("; "));
+      return `arranque sin worker: un diseño nuevo aparece en ${times.join(" y ")} ms`;
+    } finally { await context.close(); }
   },
   // ADR 0061: the card loses everything. The islands come back as they were, also when their state changes, one leaves, one
   // comes back or one of a new design arrives in the middle, and when it is lost again before they are back.

@@ -2326,6 +2326,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       const batch = buildRoleBatch(voxelKinds, loadRoleGrid);
       if ("error" in batch) throw new Error(batch.error);
       finishBoot(batch, "main", bootStart);
+      if (meshReady) source.skipWorker(); // if this failed too, «Reintentar» gives the worker another chance
     } catch (error) {
       failedMesh(error instanceof Error ? error.message : String(error));
     }
