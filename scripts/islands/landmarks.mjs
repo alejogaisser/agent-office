@@ -38,12 +38,13 @@ export function landmarks(b, hash, noise) {
   /**
    * A crown in loose clumps. It grows in chunks of 2×2×2 (they read as blocks of blossom from afar) out of `seeds`, the
    * tips of the branches, through the flat ellipsoids of `pads`; the noise eats their edge, so it has holes where the
-   * branches and the sky show, and every chunk touches another.
+   * branches and the sky show, and every chunk touches another. `gap(x, y, z)`: true where it leaves a window open.
    */
-  function crown(seeds, pads, code, { ragged = 0.5, salt = 0, fringe = 0.2, bite = 0.42, top = Infinity } = {}) {
+  function crown(seeds, pads, code, { ragged = 0.5, salt = 0, fringe = 0.2, bite = 0.42, top = Infinity, gap = () => false } = {}) {
     const key = (x, y, z) => `${x},${y},${z}`;
     const fill = (x, y, z) => {
       const wx = x * 2 + 0.5, wy = y * 2 + 0.5, wz = z * 2 + 0.5;
+      if (gap(wx, wy, wz)) return -1;
       let best = -Infinity;
       for (const p of pads) best = Math.max(best, 1 - Math.hypot((wx - p.x) / p.rx, (wy - p.y) / p.ry, (wz - p.z) / p.rz));
       const clump = noise(wx + wy * 1.7, wz - wy * 1.3, 4.5, 950 + salt) * 0.45 + hash(x * 31 + y, z * 17 - y, 951 + salt) * 0.55;
@@ -64,6 +65,7 @@ export function landmarks(b, hash, noise) {
       queue.push(at);
     }
     let cells = 0;
+    const loose = []; // blocks out of the chunks
     for (let i = 0; i < queue.length; i++) {
       const [x, y, z] = queue[i];
       for (let c = 0; c < 8; c++) if (paint(x * 2 + (c & 1), y * 2 + ((c >> 1) & 1), z * 2 + (c >> 2), code)) cells++;
@@ -83,13 +85,17 @@ export function landmarks(b, hash, noise) {
         const u = hash(x + i, z - y, 957 + salt) > 0.5 ? 1 : 0, v = hash(z + i, x + y, 958 + salt) > 0.5 ? 1 : 0;
         const out = (d, side) => (d > 0 ? 2 : d < 0 ? -1 : side);
         const px = x * 2 + out(dx, u), py = y * 2 + out(dy, dx ? v : u), pz = z * 2 + out(dz, v);
-        if (py <= top && paint(px, py, pz, code)) cells++;
+        if (py <= top && paint(px, py, pz, code)) { cells++; loose.push([px, py, pz]); }
       }
       if (chunks.get(key(x, y - 1, z)) || hash(x * 7 + y, z * 5, 952 + salt) > fringe) continue;
       const ax = x * 2 + (hash(x, z, 953 + y) > 0.5 ? 1 : 0), az = z * 2 + (hash(z, x, 954 + y) > 0.5 ? 1 : 0);
       if (get(ax, y * 2, az) !== code) continue;
       const drop = 1 + Math.floor(hash(x, z, 955 + y) * 3);
-      for (let k = 1; k <= drop && paint(ax, y * 2 - k, az, code); k++) cells++;
+      for (let k = 1; k <= drop && paint(ax, y * 2 - k, az, code); k++) { cells++; loose.push([ax, y * 2 - k, az]); }
+    }
+    // A block that lost what it held on to, by the bites, would float.
+    for (const [x, y, z] of loose) {
+      if (get(x, y, z) === code && SIX.every(([dx, dy, dz]) => !get(x + dx, y + dy, z + dz))) { set(x, y, z, m.air); cells--; }
     }
     return cells;
   }

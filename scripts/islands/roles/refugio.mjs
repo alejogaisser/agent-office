@@ -8,6 +8,8 @@ import { landmarks } from "../landmarks.mjs";
 import { roleTerrain } from "../terrain.mjs";
 
 export const TREE = Object.freeze({ x: -7, z: -13, h: 4 });
+/** How far down the overview looks, roughly (rad). */
+const OVERVIEW_TILT = 0.55;
 export const PLAZA = Object.freeze({ x: 4, z: 5, r: 7 });
 export const GARDEN = Object.freeze({ x0: -13, x1: 1, z0: 18, z1: 27 });
 
@@ -72,7 +74,8 @@ export function compose(seed, plant) {
     for (let zz = z - 1; zz > z - 6; zz--) if (topAt(x, zz) > 1) set(x, topAt(x, zz), zz, x === 3 && zz % 2 ? m.foam : m.water);
     for (let y = topAt(x, z - 1) - 1; y >= -1; y--) if (!get(x, y, z) || y <= topAt(x, z)) set(x, y, z, y === -1 ? m.foam : x === 3 ? m.foam : m.water);
   }
-  // The fall: every free column beside the lip, in strands of water and foam of different lengths.
+  // The fall: one sheet over every free column beside the lip. Foam where it breaks over the edge and where it opens into
+  // mist, both with a wavy border shared by neighbouring columns; between them only water, so it reads as a single flow.
   const lanes = new Map();
   for (const [x, z] of water) for (const [dx, dz] of neighbors) {
     const px = x + dx, pz = z + dz;
@@ -80,16 +83,13 @@ export function compose(seed, plant) {
   }
   const fall = [];
   for (const [x, z] of lanes.values()) {
-    const length = 16 + Math.floor(noise(x * 1.7, z * 1.7, 2, 706) * 8);
-    const strand = hash(x, z, 707);
+    const along = (x - z) * 0.7, length = 22 + Math.round(noise(along, 0, 3, 706) * 3);
+    const lip = 1 + Math.round(noise(along, 7, 2, 707) * 1.4), foot = 4 + Math.round(noise(along, 13, 2, 708) * 3);
     for (let k = 0; k < length; k++) {
       const y = -1 - k, now = get(x, y, z);
       if (now && !vegetation.has(now)) break;
       const left = length - 1 - k;
-      // Foam at the lip and at the foot, and streaks of two or three blocks that start at another height in each strand.
-      const streak = hash(x * 7 + z * 11, Math.floor((y + strand * 9) / (2 + Math.round(strand * 2))), 708);
-      const white = k < 1 || (k < 3 && strand > 0.4) || streak > 0.7 - 0.3 * (k / length);
-      set(x, y, z, left === 0 ? m.mistTail : left === 1 ? m.mistBlend : left <= 3 ? m.mistWater : white ? m.foam : m.water);
+      set(x, y, z, left === 0 ? m.mistTail : left === 1 ? m.mistBlend : k < lip || left < foot ? m.foam : m.water);
     }
     fall.push({ x, z, length });
   }
@@ -170,12 +170,17 @@ export function compose(seed, plant) {
     for (let k = 0; k < 3; k++) {
       const a = i * 1.3 + k * 2.1, reach = 0.62;
       const twig = [p.x + Math.cos(a) * p.rx * reach, p.y - 0.4 + hash(i, k, 751), p.z + Math.sin(a) * p.rz * reach];
-      L.limb([tip[0] * 0.7 + start[0] * 0.3, tip[1] * 0.7 + start[1] * 0.3, tip[2] * 0.7 + start[2] * 0.3], twig, 0.8, 0.5, L.bark, [0, -0.8, 0]);
+      L.limb([tip[0] * 0.7 + start[0] * 0.3, tip[1] * 0.7 + start[1] * 0.3, tip[2] * 0.7 + start[2] * 0.3], twig, 1, 0.87, L.bark, [0, -0.8, 0]);
       tips.push(twig);
     }
     tips.push(tip);
   });
-  const giant = L.crown(tips, pads, m.blossom, { top: 35 });
+  // Windows in the crown, slanted towards the overview: what is behind them (branches, sky, the garden) shows from there.
+  const window = (x, y, z) => {
+    const up = (y - 26) / Math.tan(OVERVIEW_TILT) * 0.7;
+    return noise(x - up, z - up, 6, 752) > 0.62;
+  };
+  const giant = L.crown(tips, pads, m.blossom, { top: 35, gap: window });
   features.trees.push({ kind: "cherry", giant: true, x: T.x, y: base, z: T.z, height: 36 - base, blossom: giant });
 
   // ---------- two smaller cherries ----------
