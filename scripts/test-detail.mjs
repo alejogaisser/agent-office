@@ -144,7 +144,7 @@ const look = (page, view) => page.evaluate((v) => window.__aoScene.look(v), view
 const step = (page, ms = 17) => page.clock.runFor(ms);
 
 /** `n` islands of the biggest design, in five teams, with `people` persons each. */
-const big = (n, people = 1) => Array.from({ length: n }, (_, i) => [`oficio-${i}`, ["software", "general", "product", "content", "game"][i % 5], people]);
+const big = (n, people = 1, mark) => Array.from({ length: n }, (_, i) => [`oficio-${i}`, ["software", "general", "product", "content", "game"][i % 5], people, mark]);
 const TEAMS = [["software-architect", "software"], ["software-engineer", "software"], ["software-test-engineer", "software"], ["software-debugger", "software"],
   ["software-docs-writer", "software"], ["Explore", "general"], ["general-purpose", "general"], ["oficio-raro", "general"],
   ["product-spec", "product"], ["product-discovery", "product"], ["content-writer", "content"], ["content-editor", "content"]];
@@ -339,6 +339,36 @@ const cases = {
       expect(!errors.length, errors.join("; "));
       return `máximo ${Math.round(most)} de ${FRAME_LIMIT} en ${frames} cuadros (${fades} lecturas en plena mezcla); ${Object.entries(where).map(([k, v]) => `${k} ${Math.round(v)}`).join(", ")}; con el pase de sombra ${Math.round(all)}; la escena contó hasta ${asked}`;
     } finally { await context.close(); }
+  },
+  // ADR 0063: a world that arrives whole, with its persons. The detail of a frame was decided with the persons of the frame before,
+  // and there were none: that one frame went over the cap (1,057,515 with 25 islands of 30). Every frame of the arrival counts,
+  // and the detail goes to its place once: no island takes a level it had left.
+  async "detail.arrive"(browser) {
+    const notes = [];
+    for (const [islands, people, mark, reducedMotion] of [[25, 30, "error"], [25, 30, "work"], [25, 20, "error"], [40, 8, "error"], [25, 30, "error", "reduce"]]) {
+      const name = `${islands} islas de ${people} (${mark}${reducedMotion ? ", movimiento reducido" : ""})`;
+      const { context, page, errors } = await open(browser, "fixture=mundo", { reducedMotion });
+      try {
+        await page.evaluate((list) => { window.__gl.frames.length = 0; window.__ao.show(list); }, big(islands, people, mark));
+        const levels = new Map();
+        for (let i = 0; i < 90; i++) {
+          await step(page, 34);
+          for (const { id, level } of (await stats(page)).details) {
+            const had = levels.get(id) ?? levels.set(id, []).get(id);
+            if (had.at(-1) !== level) had.push(level);
+          }
+        }
+        await settle(page);
+        const frames = await page.evaluate(() => window.__gl.frames.map(([canvas]) => canvas)), s = await stats(page), most = Math.max(...frames);
+        expect(s.recipes.filter((r) => r.recipeId === "refugio").length === islands, `${name}: no llegaron todas`);
+        expect(most >= FRAME_LIMIT * 0.8, `${name}: la prueba no aprieta, máximo ${most}`);
+        expect(most <= FRAME_LIMIT, `${name}: ${most} triángulos en el cuadro ${frames.indexOf(most)} de ${frames.length}`);
+        for (const [id, had] of levels) expect(new Set(had).size === had.length, `${name}: ${id} volvió a un detalle que había dejado (${had.join(", ")})`);
+        expect(!errors.length, errors.join("; "));
+        notes.push(`${name} ${Math.round(most)} en ${frames.length} cuadros`);
+      } finally { await context.close(); }
+    }
+    return `máximo de ${FRAME_LIMIT}: ${notes.join("; ")}`;
   },
   // The bigger world zooms out farther than before. All the way out, from any side, the camera has to come to rest: the
   // rounding of that distance kept it «moving», at 60 frames per second, for as long as the window was open.
