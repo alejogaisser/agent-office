@@ -43,23 +43,26 @@ const compassTeam = (team: string) => (team === RELAY_HUB ? "game" : team);
 /** Free space between the edges of two islands along the line of their centres, by class of pair. */
 export const GAP = { mainHub: 60, link: 28, team: 24, other: 36 } as const;
 /**
- * The fan of a team around its hub: rings RING_STEP apart (closer for the big islands: `ringsFor`), and on each ring the headings (°) off the Main→hub axis every
- * `step` in the order 0, +step, -step, +2·step…, first fit wins. Up to `limit` off the axis; the headings past `free`
- * only while the neighbouring compass direction has no hub ("borrowed").
+ * The fan of a team around its hub: rings RING_STEP apart (closer for the big islands: `ringsFor`), and on each ring the
+ * headings (°) off the Main→hub axis every `step`. Up to `limit` off the axis; the headings past `free` only while the
+ * neighbouring compass direction has no hub ("borrowed"). Of the places where it fits, an island takes the one that costs
+ * least: near the middle of the overview, hiding no other and leaving headings for the bridges of who comes next.
  */
 export const FAN = { step: 8, limit: 104, free: 56, rings: 6 } as const;
 /** The least distance between two rings of a fan. */
 export const RING_STEP = 72;
 /**
  * ADR 0057: the rings of a fan for this island. Two big ones in rings 72 apart would touch, and the next free ring would be
- * too far: when its size plus the gap of a team is more than that, it looks every part of that size (RING_PARTS) and takes
- * the first place where it fits. The islands of up to 48 cells keep the rings of always.
+ * too far: when its size plus the gap of a team is more than that, it looks every part of that size
+ * (RING_PARTS). The islands of up to 48 cells keep the rings of always.
  */
 export function ringsFor(recipe: Footprint, u: { x: number; z: number }): { step: number; count: number } {
   const whole = Math.ceil(2 * support(recipe, u) + GAP.team);
   return whole > RING_STEP ? { step: whole / RING_PARTS, count: FAN.rings * RING_PARTS } : { step: RING_STEP, count: FAN.rings };
 }
 const RING_PARTS = 3;
+/** The most a bridge leaves the line between its two islands (makeRoute). */
+const BRIDGE_BOW = 9;
 const PUSHES = [0, 2, 4];
 const HUB_PUSHES = [0, 4, 8, 12, 16, 20];
 const FAN_LIMIT = 45;
@@ -80,6 +83,75 @@ export const isHub = (id: string) => id.startsWith(HUB_PREFIX);
 export function support({ halfX, halfZ }: Footprint, u: { x: number; z: number }): number {
   const d = Math.hypot(halfZ * u.x, halfX * u.z);
   return d === 0 ? Math.max(halfX, halfZ) : (halfX * halfZ) / d;
+}
+
+// ADR 0057: how a place looks from the overview, to choose between the free ones. The camera is taken over Main, looking from
+// OVERVIEW_DIRECTION at VIEW_DISTANCE: close to where it is with many islands, and always the same, so what arrives later
+// moves nobody. Each recipe has the outline of its blocks from there, in squares of SQUARE blocks.
+const VIEW_DISTANCE = 380;
+const SQUARE = 3;
+/** Closer to that camera than this, an island is beside it: it is out of the frame. */
+const NEAREST = 60;
+/** What hiding (or being hidden by) a whole island is worth, in blocks away from the middle of the frame. */
+const HIDDEN_COST = 500;
+/** What each degree around its hub that an island takes is worth, in the same blocks: the bridges of who comes next go through there. */
+const HEADING_COST = 2.5;
+/** Width by height of the frame the places are compared with. */
+const VIEW_ASPECT = 16 / 9;
+const SIDEWAYS = new Vector3(0, 1, 0).cross(OVERVIEW_DIRECTION).normalize();
+const UPWARDS = new Vector3().crossVectors(OVERVIEW_DIRECTION, SIDEWAYS).normalize();
+type Spot = Pick<Island, "center" | "recipe">;
+interface Outline { left: number; low: number; width: number; height: number; filled: Uint8Array; count: number }
+const outlines = new WeakMap<object, Outline>();
+function outlineOf(recipe: MeshedRecipe): Outline {
+  let outline = outlines.get(recipe);
+  if (!outline) {
+    const { blocks } = recipe, squares = new Int32Array(blocks.length / 2);
+    let left = Infinity, right = -Infinity, low = Infinity, high = -Infinity;
+    for (let i = 0, k = 0; i < blocks.length; i += 4, k += 2) {
+      const u = squares[k] = Math.floor((blocks[i] * SIDEWAYS.x + blocks[i + 2] * SIDEWAYS.z) / SQUARE);
+      const v = squares[k + 1] = Math.floor((blocks[i] * UPWARDS.x + blocks[i + 1] * UPWARDS.y + blocks[i + 2] * UPWARDS.z) / SQUARE);
+      left = Math.min(left, u);
+      right = Math.max(right, u);
+      low = Math.min(low, v);
+      high = Math.max(high, v);
+    }
+    const width = right - left + 1, height = high - low + 1, filled = new Uint8Array(width * height);
+    for (let k = 0; k < squares.length; k += 2) filled[(squares[k + 1] - low) * width + squares[k] - left] = 1;
+    outline = { left, low, width, height, filled, count: filled.reduce((sum, x) => sum + x, 0) };
+    outlines.set(recipe, outline);
+  }
+  return outline;
+}
+
+/** The part (0 to 1) of the island behind that the one in front hides; the order of the two does not matter. */
+export function covered(a: Spot, b: Spot): number {
+  const seen = ({ center, recipe }: Spot) => {
+    const depth = VIEW_DISTANCE - center.dot(OVERVIEW_DIRECTION);
+    return { depth, x: center.dot(SIDEWAYS) / depth, y: center.dot(UPWARDS) / depth, outline: outlineOf(recipe) };
+  };
+  let front = seen(a), back = seen(b);
+  if (front.depth > back.depth) [front, back] = [back, front];
+  if (front.depth < NEAREST) return 0;
+  const near = front.outline, far = back.outline, scale = front.depth / back.depth;
+  const du = (back.x - front.x) * front.depth / SQUARE, dv = (back.y - front.y) * front.depth / SQUARE;
+  let hidden = 0;
+  for (let v = 0; v < far.height; v++) {
+    const row = Math.floor((v + far.low + 0.5) * scale + dv) - near.low;
+    if (row < 0 || row >= near.height) continue;
+    for (let u = 0; u < far.width; u++) {
+      const column = Math.floor((u + far.left + 0.5) * scale + du) - near.left;
+      if (column >= 0 && column < near.width) hidden += far.filled[v * far.width + u] & near.filled[row * near.width + column];
+    }
+  }
+  return hidden / far.count;
+}
+
+/** How far from the middle of the frame the farthest side of an island is, in blocks at the distance of Main. */
+function awayFromMiddle({ center, recipe }: Spot): number {
+  const { left, low, width, height } = outlineOf(recipe), x = center.dot(SIDEWAYS), y = center.dot(UPWARDS);
+  const size = VIEW_DISTANCE / Math.max(NEAREST, VIEW_DISTANCE - center.dot(OVERVIEW_DIRECTION));
+  return size * Math.max(Math.max(-x - left * SQUARE, x + (left + width) * SQUARE) / VIEW_ASPECT, -y - low * SQUARE, y + (low + height) * SQUARE);
 }
 
 type Placed = Pick<Island, "model" | "center" | "recipe" | "anchor">;
@@ -309,7 +381,7 @@ function hubPosition(islands: Map<string, Island>, model: IslandModel, recipe: M
   return { center: search(origin, angle, distance, test), anchor };
 }
 
-/** The fan around a hub: ring 1 and ring 2 at their headings, the borrowed headings only while the neighbouring direction has no hub. */
+/** The fan around a hub: the cheapest of its places (see FAN) that passes the strictest test any of them passes. */
 function fanPosition(islands: Map<string, Island>, model: IslandModel, recipe: MeshedRecipe, main: Island | undefined): Placement {
   const team = model.team ?? "general";
   const hub = islands.get(hubId(team));
@@ -326,12 +398,16 @@ function fanPosition(islands: Map<string, Island>, model: IslandModel, recipe: M
   const shared: RouteCache = {};
   const strict = candidateTest(islands, model, recipe, hub, hub, true, shared), middle = candidateTest(islands, model, recipe, hub, hub, false, shared);
   const loose = candidateTest(islands, model, recipe, hub, undefined, true, shared);
-  const place = (test: Test, heading: number, ring: number, borrowed: boolean): Vector3 | null => {
+  const slotPoint = (heading: number, ring: number, push: number): Vector3 | null => {
     const u = unit(axis + heading * DEG), rings = ringsFor(recipe, u);
     if (ring >= rings.count) return null;
-    const base = Math.ceil(support(hub.recipe, u) + support(recipe, u) + GAP.link + ring * rings.step) + 1;
+    const away = Math.ceil(support(hub.recipe, u) + support(recipe, u) + GAP.link + ring * rings.step) + 1 + push;
+    return new Vector3(Math.round(hub.center.x + u.x * away), 0, Math.round(hub.center.z + u.z * away));
+  };
+  const place = (test: Test, heading: number, ring: number, borrowed: boolean): Vector3 | null => {
     for (const push of PUSHES) {
-      const point = new Vector3(Math.round(hub.center.x + u.x * (base + push)), 0, Math.round(hub.center.z + u.z * (base + push)));
+      const point = slotPoint(heading, ring, push);
+      if (!point) return null;
       if (!borrowed && angleBetween(angleOf(point), axis) > FAN_LIMIT * DEG + 1e-9) continue;
       if (test(point, true)) return point;
     }
@@ -339,21 +415,31 @@ function fanPosition(islands: Map<string, Island>, model: IslandModel, recipe: M
   };
   const headings = [0];
   for (let k = 1; k * FAN.step <= FAN.limit; k++) headings.push(k * FAN.step, -k * FAN.step);
-  const slots: [number, number, boolean][] = [];
+  const slots: { heading: number; ring: number; borrowed: boolean; price: number }[] = [];
   for (let ring = 0; ring < FAN.rings * RING_PARTS; ring++) {
-    for (const h of headings) {
-      const borrowed = Math.abs(h) > FAN.free;
-      slots.push([h, ring, borrowed]);
+    for (const heading of headings) {
+      const point = slotPoint(heading, ring, 0);
+      if (!point) continue;
+      const side = support(recipe, unit(axis + heading * DEG)) + BRIDGE_BOW;
+      const taken = Math.asin(Math.min(1, side / Math.hypot(point.x - hub.center.x, point.z - hub.center.z))) / DEG;
+      slots.push({ heading, ring, borrowed: Math.abs(heading) > FAN.free, price: awayFromMiddle({ center: point, recipe }) + HEADING_COST * taken });
     }
   }
+  slots.sort((a, b) => a.price - b.price || a.ring - b.ring);
+  const others = [...islands.values()].filter((island) => island.model.agentId !== model.agentId);
   for (const test of [strict, middle, loose]) {
-    for (const [heading, ring, borrowed] of slots) {
+    let best: { point: Vector3; borrowed: boolean; cost: number } | undefined;
+    for (const { heading, ring, borrowed, price } of slots) {
+      if (best && price >= best.cost) break; // from here on, not even one that hides nothing is better
       const point = place(test, heading, ring, borrowed);
       if (!point) continue;
-      if (borrowed) stats.borrowed++;
-      if (test !== strict) stats.overflow++;
-      return { center: point, anchor: hub.model.agentId };
+      const cost = price + HIDDEN_COST * others.reduce((sum, island) => sum + covered(island, { center: point, recipe }), 0);
+      if (!best || cost < best.cost) best = { point, borrowed, cost };
     }
+    if (!best) continue;
+    if (best.borrowed) stats.borrowed++;
+    if (test !== strict) stats.overflow++;
+    return { center: best.point, anchor: hub.model.agentId };
   }
   stats.overflow++;
   const u = unit(axis);

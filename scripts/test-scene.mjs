@@ -17,7 +17,7 @@ const scene = await loadScene({
   "voxel-islands.ts": "HUB_COARSEST, STAGE_BYTES, stageTasks, takeStage",
   "voxel-layout.ts": "FAN, FRONT_ANGLE, GAP, HUB_PREFIX, RELAY_HUB, RING_STEP, SPARE_COMPASS, TEAM_COMPASS, anchorOf, chooseOverview, clearance, createIsland, gapOf, hubId, hubModels, isHub, layoutStats, legacyFitPoints, makeRoute, pathLegs, support, ringsFor",
   "voxel-camera.ts": "FIELD_OF_VIEW, OVERVIEW_DIRECTION, fitPerspective, hitIsland, islandBox, islandBounds, keepCameraClear",
-  "voxel-recipes.ts": "recipeIds",
+  "voxel-recipes.ts": "recipeId, recipeIds",
   "voxel-materials.ts": "voxelKinds, voxelMaterial",
   "voxel-surfaces.ts": "islandSurfaces",
   "voxel-sky.ts": "createVoxelSky",
@@ -584,6 +584,86 @@ check("layout.framing", () => {
     rules[got.choice.rule] = (rules[got.choice.rule] ?? 0) + 1;
   }
   return `${notes.join(", ")}; semillas ${JSON.stringify(rules)}`;
+});
+
+/** The blocks of a baked island that can be seen from the overview: [x, y, z, …], with air on one of the three sides that face it. */
+const shells = new Map();
+function shellOf(id) {
+  if (shells.has(id)) return shells.get(id);
+  const grid = loadGrid(id), out = [];
+  for (let y = grid.minY; y < grid.minY + grid.height; y++) for (let z = grid.minZ; z < grid.minZ + grid.depth; z++) for (let x = grid.minX; x < grid.minX + grid.width; x++) {
+    if (cellAt(grid, x, y, z) && !(cellAt(grid, x + 1, y, z) && cellAt(grid, x, y + 1, z) && cellAt(grid, x, y, z + 1))) out.push(x, y, z);
+  }
+  shells.set(id, out);
+  return out;
+}
+/**
+ * What the overview shows of each island at 1670x940, drawing its real blocks at half that size, with half a frame more on each
+ * side: the part of it that others hide, and the part that is seen. It uses nothing of what chooses the places.
+ */
+function drawn(agents, active) {
+  const spec = agents.map(([role, team]) => [role, "main", team]), recipeOf = (agent) => byId.get(scene.recipeId(agent.agentId, false));
+  const islands = buildFixture(spec, (id) => scene.recipeId(id, false)), models = spec.map(([id, parent, team], i) => model(id, parent, team, i + 1));
+  const legacy = scene.legacyFitPoints(islands.get("main"), models, recipeOf, { activeId: active, focusId: active });
+  const { pose } = scene.chooseOverview({ islands, routes: routesOf(islands), legacy, activeId: active, focusId: active, view: scene.OVERVIEW_DIRECTION,
+    aspect: 1670 / 940, tall: true, speaker: islands.get(active).center });
+  const camera = new PerspectiveCamera(scene.FIELD_OF_VIEW, 1670 / 940, 1, 5000), W = 835, H = 470, wide = W * 2, tall = H * 2;
+  camera.position.copy(pose.target).add(pose.offset);
+  camera.lookAt(pose.target);
+  camera.updateMatrixWorld();
+  const e = camera.matrixWorldInverse.elements, focal = H / 2 / Math.tan(scene.FIELD_OF_VIEW * Math.PI / 360);
+  const depth = new Float32Array(wide * tall).fill(Infinity), top = new Int16Array(wide * tall).fill(-1), all = [...islands.values()];
+  const masks = all.map(({ center, recipe }, n) => {
+    const shell = shellOf(recipe.id), mask = new Uint8Array(wide * tall);
+    for (let i = 0; i < shell.length; i += 3) {
+      const x = shell[i] + center.x, y = shell[i + 1], z = shell[i + 2] + center.z, far = -(e[2] * x + e[6] * y + e[10] * z + e[14]);
+      if (far < 5) continue;
+      const size = focal / far, u = (e[0] * x + e[4] * y + e[8] * z + e[12]) * size + W, v = H - (e[1] * x + e[5] * y + e[9] * z + e[13]) * size, half = size * 0.72;
+      for (let row = Math.max(0, Math.round(v - half)); row < Math.min(tall, Math.round(v + half)); row++) for (let col = Math.max(0, Math.round(u - half)); col < Math.min(wide, Math.round(u + half)); col++) {
+        const at = row * wide + col;
+        mask[at] = 1;
+        if (far < depth[at]) { depth[at] = far; top[at] = n; }
+      }
+    }
+    return mask;
+  });
+  return all.flatMap((island, n) => {
+    if (island.hub !== null || island.model.agentId === "main") return [];
+    let own = 0, hidden = 0, seen = 0;
+    masks[n].forEach((filled, at) => {
+      if (!filled) return;
+      const col = at % wide, row = (at - col) / wide;
+      own++;
+      if (top[at] !== n) hidden++;
+      else if (col >= W / 2 && col < W * 1.5 && row >= H / 2 && row < H * 1.5) seen++;
+    });
+    return [{ id: island.model.agentId, hidden: own ? hidden / own : 0, seen: own ? seen / own : 0 }];
+  });
+}
+
+// ADR 0057: with the islands of today and `refugio` at its size, one covers another no more than before it (df56ed1).
+check("layout.hidden", () => {
+  const team = (name, roles) => roles.split(" ").map((role) => [role, name]);
+  const software = team("software", "software-architect software-engineer software-test-engineer software-debugger software-docs-writer software-security-reviewer");
+  const worlds = {
+    // [agents, the active one, on df56ed1: hidden on average and at most, and what is seen on average (%)]
+    equipos: [[...software.slice(0, 3), ...team("general", "Explore general-purpose"), ...team("product", "product-discovery product-spec product-ux"), ...team("content", "content-writer")],
+      "software-engineer", 2.8, 17, 97.2],
+    ocho: [[...software.slice(0, 5), ...team("general", "Explore general-purpose")], "general-purpose", 3.9, 14, 77.4],
+    veinticinco: [[...software, ...team("product", "product-discovery product-spec product-ux product-research product-docs"),
+      ...team("game", "game-programmer game-designer game-tester game-artist game-docs"), ...team("content", "content-writer content-editor content-scout content-docs"),
+      ...team("general", "Explore general-purpose plan-helper general-memory")], "software-architect", 2.5, 20, 57.4],
+  };
+  const notes = [];
+  for (const [name, [agents, active, mean, most, seen]] of Object.entries(worlds)) {
+    const list = drawn(agents, active), average = (key) => 100 * list.reduce((sum, island) => sum + island[key], 0) / list.length;
+    const worst = list.reduce((a, b) => (b.hidden > a.hidden ? b : a)), at = 100 * worst.hidden;
+    ok(list.length === agents.length, `${name}: ${list.length} islas`);
+    ok(average("hidden") <= mean && at <= most, `${name}: tapado ${average("hidden").toFixed(1)} % en promedio y ${at.toFixed(0)} % en ${worst.id} (antes ${mean} y ${most})`);
+    ok(average("seen") >= seen, `${name}: se ve ${average("seen").toFixed(1)} % en promedio (antes ${seen})`);
+    notes.push(`${name}: tapado ${average("hidden").toFixed(1)} %, peor ${at.toFixed(0)} %, a la vista ${average("seen").toFixed(0)} %`);
+  }
+  return notes.join("; ");
 });
 
 check("route.ends", () => {
