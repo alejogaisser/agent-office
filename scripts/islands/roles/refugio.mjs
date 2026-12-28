@@ -94,6 +94,13 @@ export function compose(seed, plant) {
     fall.push({ x, z, length });
   }
   features.falls.push(...fall);
+  // A ford of flat stones across the mouth, one step before the lip. A bridge that comes from that side ends on it: with only
+  // water there, it went over the pond and ended 14 blocks inside the island.
+  const lip = new Set(water.filter(([x, z]) => neighbors.some(([dx, dz]) => lanes.has(`${x + dx},${z + dz}`))).map(([x, z]) => `${x},${z}`));
+  for (const [x, z] of water) {
+    if (lip.has(`${x},${z}`) || !neighbors.some(([dx, dz]) => lip.has(`${x + dx},${z + dz}`))) continue;
+    set(x, 0, z, hash(x, z, 713) > 0.6 ? m.mossy : hash(x, z, 714) > 0.5 ? m.cobble : m.smoothstone);
+  }
   // Lily pads, level with the water.
   for (const [x, z] of water) {
     const d = wetAt(x, z);

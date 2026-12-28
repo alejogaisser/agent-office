@@ -52,7 +52,7 @@ check("mesh.ao", () => {
     for (let v = 0; v < solid.positions.length / 3; v++) {
       const [x, y, z] = solid.positions.slice(v * 3, v * 3 + 3);
       if (solid.normals[v * 3 + 1] === 1 && y === 0.5 && Math.abs(x) <= 0.5 && Math.abs(z) <= 0.5) {
-        lights.push({ x, z, light: solid.occlusion[v] });
+        lights.push({ x, z, light: solid.occlusion[v] & 3 }); // the contact light; above it goes the sun (mesh.sun)
       }
     }
     ok(lights.length === 4, `${lights.length} vértices en la cara superior`);
@@ -104,6 +104,10 @@ check("mesh.sun", () => {
   const levels = new Set();
   for (let v = 0; v < covered.solid.occlusion.length; v++) levels.add(covered.solid.occlusion[v] >> 2);
   ok(levels.has(1) || levels.has(2) || levels.has(3), `borde sin degradé: ${[...levels]}`);
+  // A step of one block gives shade too: the floor behind it misses the sun.
+  const stepped = scene.meshBlocks([...floor, ...Array.from({ length: 9 }, (_, i) => block(i - 4, 1, 0))], voxelKinds, 13, 13);
+  ok(missing(stepped, [0, 0, -1], top).every((v) => v >= 2), `detrás de un escalón: ${missing(stepped, [0, 0, -1], top)}`);
+  ok(missing(stepped, [0, 0, 2], top).every((v) => v === 0), `delante de un escalón: ${missing(stepped, [0, 0, 2], top)}`);
   // Water lets the light through, and a face that looks away from the sun is not marked: its own angle darkens it.
   const wet = scene.meshBlocks([...floor, ...roof.map((b) => ({ ...b, kind: "water" }))], voxelKinds, 13, 13);
   ok(wet.solid.occlusion.every((v) => v >> 2 === 0), "el agua da sombra");

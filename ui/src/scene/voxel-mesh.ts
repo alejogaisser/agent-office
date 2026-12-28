@@ -41,10 +41,13 @@ const isLiquid = (kind: VoxelKind) => kind === "water" || kind === "foam" || isM
  */
 export const SUN = { x: -55, y: Math.hypot(55, 73), z: 73 } as const;
 
-/** The cells a ray to the sun goes through from the middle of a cell, in order: the same steps from every cell. */
-const sunPath = (() => {
+/**
+ * The cells a ray to the sun goes through, in order, from the middle of each of the faces that see it (along x, y and z):
+ * the same steps from every cell. From the face and not from the middle of its cell, or a step one block high gives no shade.
+ */
+const sunPaths = [0, 1, 2].map((face) => {
   const { x, y, z } = SUN;
-  const axes = [Math.abs(1 / x), Math.abs(1 / y), Math.abs(1 / z)], next = axes.map((step) => step / 2);
+  const axes = [Math.abs(1 / x), Math.abs(1 / y), Math.abs(1 / z)], next = axes.map((step, axis) => step * (axis === face ? 0.95 : 0.5));
   const at = [0, 0, 0], signs = [Math.sign(x), Math.sign(y), Math.sign(z)], path: number[] = [];
   while (at[1] < 192) {
     const axis = next[1] <= next[0] && next[1] <= next[2] ? 1 : next[0] <= next[2] ? 0 : 2;
@@ -53,7 +56,7 @@ const sunPath = (() => {
     path.push(at[0], at[1], at[2]);
   }
   return Int16Array.from(path);
-})();
+});
 
 function meshBuffer() {
   return { positions: [] as number[], normals: [] as number[], uvs: [] as number[],
@@ -91,9 +94,10 @@ export function meshBlocks(blocks: Block[], kinds: VoxelKind[], halfX: number, h
     if (!isLiquid(kind)) solidCells[at] = 1;
   }
   const occludes = (cell: number): boolean => solidCells[cell] === 1;
-  // Whether the sun reaches the middle of a cell: 0 not looked at yet, 1 yes, 2 no.
-  const sun = new Uint8Array(cells.length);
-  function shaded(cell: number): boolean {
+  // Whether the sun reaches the face along each axis at the back of a cell: 0 not looked at yet, 1 yes, 2 no.
+  const suns = sunPaths.map(() => new Uint8Array(cells.length));
+  function shaded(cell: number, axis: number): boolean {
+    const sun = suns[axis], sunPath = sunPaths[axis];
     if (sun[cell] === 0) {
       const x = cell % sizeX, z = Math.floor(cell / strideZ) % sizeZ, y = Math.floor(cell / strideY);
       sun[cell] = 1;
@@ -145,10 +149,11 @@ export function meshBlocks(blocks: Block[], kinds: VoxelKind[], halfX: number, h
           if (!flowing) light = sideA && sideB ? 0 : 3 - Number(sideA) - Number(sideB) - Number(hidden);
           if (sunny) {
             // The free cells around the vertex: their mean gives the shadow an edge one block wide instead of a saw.
-            let open = 1, dark = Number(shaded(exposedCell));
-            if (!sideA) { open++; dark += Number(shaded(cellA)); }
-            if (!sideB) { open++; dark += Number(shaded(cellB)); }
-            if (!hidden && !(sideA && sideB)) { open++; dark += Number(shaded(corner)); }
+            const axis = nx ? 0 : ny ? 1 : 2;
+            let open = 1, dark = Number(shaded(exposedCell, axis));
+            if (!sideA) { open++; dark += Number(shaded(cellA, axis)); }
+            if (!sideB) { open++; dark += Number(shaded(cellB, axis)); }
+            if (!hidden && !(sideA && sideB)) { open++; dark += Number(shaded(corner, axis)); }
             missing = Math.round(dark / open * 4);
           }
         }

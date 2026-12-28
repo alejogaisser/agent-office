@@ -178,4 +178,27 @@ if (query.get("island") === "role") {
   };
   (window as unknown as { __ao: typeof fixture }).__ao = fixture;
   world.setWorld(models[current]);
+} else if (query.get("fixture") === "mundo") {
+  // ADR 0057: the world is whatever the test asks for (test-detail.mjs). It starts with Main alone; `__ao.show(agents)` puts
+  // these islands, each [role, team, persons (1)], with the role as its id. A role without a design of its own is a `refugio`.
+  let model: WorldModel = { ...preview, sessionId: "mundo", title: "Mundo", elapsedText: "", main: { ...preview.main, name: "Main" } };
+  const fixture = {
+    world: () => model,
+    /** The islands picked by a click so far. */
+    picks: [] as string[],
+    show(agents: [role: string, team: string, people?: number][]) {
+      model = {
+        ...model,
+        islands: agents.map(([roleKey, team, people = 1], index) => ({
+          ...preview.main, roleKey, agentId: `role:${roleKey}`, parentId: "main", name: roleKey, timeText: "0 min", team, startedAt: index + 1,
+          people: Array.from({ length: people }, (_, i) => ({ id: `${roleKey}:${i}`, mark: "work" as const, statusText: "", name: `${roleKey} ${i}`,
+            title: null, model: null, startedAt: index + 1 + i / 100 })),
+        })),
+      };
+      world.setWorld(model);
+    },
+  };
+  world.onPick((id) => fixture.picks.push(id));
+  (window as unknown as { __ao: typeof fixture }).__ao = fixture;
+  world.setWorld(model);
 } else world.setWorld(preview);

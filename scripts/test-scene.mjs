@@ -8,7 +8,7 @@
 //
 //   node scripts/test-scene.mjs        (or `npm run test:scene` from ui/)
 import { readFileSync } from "node:fs";
-import { decodeGrid, encodeGrid, materialKind } from "../ui/src/scene/baked/grid.mjs";
+import { cellAt, decodeGrid, encodeGrid, materialKind } from "../ui/src/scene/baked/grid.mjs";
 import { check, finish, loadGrid, loadScene, ok, random, rlePath, throwsWith, worlds } from "./scene-kit.mjs";
 
 const scene = await loadScene({
@@ -599,6 +599,28 @@ check("route.ends", () => {
         `${from}→${to}: extremo fuera de ${island.model.agentId}`);
     }
   }
+});
+
+// ADR 0057: the same with an island of 72 cells, from every side: the bridge ends on its edge, on something solid of the
+// grid, and does not go into the island nor into Main or the hub it comes from.
+check("route.big", () => {
+  const big = loadGrid("refugio"), grids = { observatorio: loadGrid("observatorio"), plaza: loadGrid("plaza"), refugio: big };
+  const deepest = { observatorio: 0, plaza: 0, refugio: 0 };
+  let routes = 0;
+  for (const other of ["observatorio", "plaza"]) for (let deg = 0; deg < 360; deg += 5) {
+    const u = unitOf(deg * Math.PI / 180), far = scene.support(byId.get(other), u) + scene.support(byId.get("refugio"), u) + scene.GAP.link;
+    const at = (id, recipe, x, z) => ({ model: model(id, null), recipe: byId.get(recipe), center: new Vector3(Math.round(x), 0, Math.round(z)) });
+    const from = at("a", other, 0, 0), to = at("b", "refugio", u.x * far, u.z * far), { points } = scene.makeRoute(from, to);
+    routes++;
+    for (const [end, island] of [[points[0], from], [points.at(-1), to]]) {
+      const grid = grids[island.recipe.id], over = (p) => [0, -1].some((y) => cellAt(grid, Math.round(p.x - island.center.x), y, Math.round(p.z - island.center.z)));
+      const near = [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]].some(([dx, dz]) => over({ x: end.x + dx, z: end.z + dz }));
+      ok(near, `${other}→refugio a ${deg}°: el puente termina en el aire en ${island.model.agentId}`);
+      for (const p of points) if (over(p)) deepest[island.recipe.id] = Math.max(deepest[island.recipe.id], Math.hypot(p.x - end.x, p.z - end.z));
+    }
+  }
+  ok(deepest.refugio <= 4 && deepest.plaza <= 4, `el puente entra ${deepest.refugio.toFixed(1)} bloques en refugio y ${deepest.plaza.toFixed(1)} en el nudo`);
+  return `${routes} puentes desde Main y un nudo, cada 5°: terminan en el borde; pasan hasta ${deepest.refugio.toFixed(1)} bloques sobre refugio (Main, sin cambios: ${deepest.observatorio.toFixed(1)})`;
 });
 
 // --- fixes-e: the clocks of «Mundo vivo» and the staged upload ---

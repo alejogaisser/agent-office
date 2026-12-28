@@ -544,7 +544,9 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       if (t === 1) flight = null;
     } else if (orbitMoving) {
       updatingOrbit = true;
-      orbitMoving = orbit.update();
+      const was = camera.position.clone(), around = orbit.target.clone();
+      // At the farthest zoom the rounding of the distance makes `update` say that it moved in every frame, for ever.
+      orbitMoving = orbit.update() && camera.position.distanceToSquared(was) + orbit.target.distanceToSquared(around) > 1e-12;
       updatingOrbit = false;
       holdPan(); // the last, sub-threshold steps of the inertia do not fire `change`
       syncCamera();

@@ -1,0 +1,598 @@
+#!/usr/bin/env node
+// ADR 0057, in a real browser with the GPU: the detail of the islands, its cap, the shadow of the sun and the new `refugio`.
+// Each case tries to break one limit of the plan (AC1 to AC5, AC23, AC26 of T1) and reads what the page really drew: the
+// triangles come from the calls to WebGL, the light from the pixels, and what is a face, a floor or a wall from the baked
+// grid, never from the function under test.
+//
+//   node scripts/test-detail.mjs [case,case]     TEST_DETAIL_PORT (5173 by default) reuses a vite that answers there
+//
+// One fresh context per case with a fake clock. Output: `CHECK <name> ok` or `FAIL <name>: <why>`; exit 1 if any fails.
+import http from "node:http";
+import path from "node:path";
+import { createRequire } from "node:module";
+import { spawn } from "node:child_process";
+import { watchFrames } from "./frame-errors.mjs";
+import { loadGrid, loadScene, random, root as repo } from "./scene-kit.mjs";
+import { cellAt, material as m } from "../ui/src/scene/baked/grid.mjs";
+
+const PORT = Number(process.env.TEST_DETAIL_PORT) || 5173;
+const base = `http://localhost:${PORT}`;
+const T0 = Date.parse("2026-12-17T12:00:00Z");
+const GPU = { args: ["--use-angle=d3d11", "--enable-gpu", "--ignore-gpu-blocklist"] };
+const FRAME_LIMIT = 1_500_000;
+
+let playwright;
+for (const from of [path.join(repo, "ui", "package.json"), import.meta.url]) {
+  try { playwright ??= createRequire(from)("playwright"); } catch { /* the next one */ }
+}
+if (!playwright) {
+  process.stderr.write("Playwright no está instalado (no correr `playwright install`)\n");
+  process.exit(6);
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const answers = () => new Promise((resolve) => {
+  const req = http.get(`${base}/`, { timeout: 2000 }, (res) => {
+    let body = "";
+    res.setEncoding("utf8");
+    res.on("data", (c) => { body += c; });
+    res.on("end", () => resolve(res.statusCode === 200 && body.includes("/src/main.ts") ? "vite" : "other"));
+  });
+  req.on("error", () => resolve(null));
+  req.on("timeout", () => { req.destroy(); resolve(null); });
+});
+let vite = null;
+const stopVite = () => { if (vite && vite.exitCode === null) vite.kill(); vite = null; };
+async function ensureVite() {
+  const first = await answers();
+  if (first === "vite") return;
+  if (first) throw new Error(`el puerto ${PORT} responde otra cosa que vite`);
+  vite = spawn(process.execPath, [path.join(repo, "ui", "node_modules", "vite", "bin", "vite.js"), "--port", String(PORT), "--strictPort"], { cwd: path.join(repo, "ui"), stdio: "ignore" });
+  for (let i = 0; i < 150; i++) {
+    if (await answers() === "vite") return;
+    await sleep(200);
+  }
+  throw new Error("vite no respondió en 30 s");
+}
+
+class Check extends Error {}
+const expect = (cond, why) => { if (!cond) throw new Check(why); };
+
+/**
+ * Runs in the page before anything else: adds up the triangles of every call to WebGL, frame by frame, those that go to the
+ * canvas apart from those that go to a texture (the shadow map), and reads the pixels of `__gl.points` right after drawing.
+ */
+function watchGl() {
+  const T = window.__gl = { frames: [], points: null, light: [], canvas: 0, other: 0 };
+  const proto = WebGL2RenderingContext.prototype;
+  let target = null, inFrame = false;
+  const bind = proto.bindFramebuffer;
+  proto.bindFramebuffer = function (kind, buffer) {
+    if (kind !== this.READ_FRAMEBUFFER) target = buffer;
+    return bind.call(this, kind, buffer);
+  };
+  const add = (mode, triangles) => { if (mode === 4 && inFrame) T[target ? "other" : "canvas"] += triangles; };
+  for (const [name, count] of [["drawElements", (a) => a[1] / 3], ["drawArrays", (a) => a[2] / 3],
+    ["drawElementsInstanced", (a) => a[1] / 3 * a[4]], ["drawArraysInstanced", (a) => a[2] / 3 * a[3]]]) {
+    const call = proto[name];
+    proto[name] = function (...args) { add(args[0], count(args)); return call.apply(this, args); };
+  }
+  const linear = Float32Array.from({ length: 256 }, (_, v) => { const s = v / 255; return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4; });
+  const raf = window.requestAnimationFrame.bind(window);
+  window.requestAnimationFrame = (draw) => raf((t) => {
+    T.canvas = T.other = 0;
+    inFrame = true;
+    draw(t);
+    inFrame = false;
+    if (!T.canvas) return;
+    T.frames.push([T.canvas, T.other]);
+    if (!T.points) return;
+    const gl = document.querySelector("#scene").getContext("webgl2"), w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
+    T.buffer ??= new Uint8Array(w * h * 4);
+    bind.call(gl, gl.FRAMEBUFFER, null);
+    gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, T.buffer);
+    bind.call(gl, gl.FRAMEBUFFER, target);
+    T.light.push(T.points.map(([x, y]) => {
+      const i = ((h - 1 - Math.floor(y * h)) * w + Math.floor(x * w)) * 4;
+      return 0.2126 * linear[T.buffer[i]] + 0.7152 * linear[T.buffer[i + 1]] + 0.0722 * linear[T.buffer[i + 2]];
+    }));
+  });
+}
+
+async function open(browser, query, { size = [1670, 940], density = 1.5, reducedMotion = "no-preference", watch = true } = {}) {
+  const context = await browser.newContext({ viewport: { width: size[0], height: size[1] }, deviceScaleFactor: density, timezoneId: "UTC", locale: "es-AR", reducedMotion });
+  const page = await context.newPage();
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(String(e.message ?? e)));
+  await page.clock.install({ time: T0 });
+  await page.clock.pauseAt(T0 + 1000);
+  if (watch) await page.addInitScript(watchGl);
+  await page.goto(`${base}/island-preview.html?${query}`);
+  await ready(page);
+  return { context, page, errors };
+}
+const stats = (page) => page.evaluate(() => window.__aoScene.stats());
+async function ready(page) {
+  for (let i = 0; ; i++) {
+    if (await page.evaluate(() => !!window.__aoScene?.stats().meshReady).catch(() => false)) break;
+    if (i > 1200) throw new Check("la escena no cargó en 60 s");
+    await sleep(50);
+  }
+  await settle(page);
+}
+async function settle(page) {
+  for (let i = 0; i < 80; i++) {
+    await page.clock.runFor(250);
+    if ((await stats(page)).settled) return;
+    await sleep(10); // the programs are compiled in real time
+  }
+  const s = await stats(page);
+  throw new Check(`la escena no se asentó: ${JSON.stringify({ flying: s.camera.flying, coasting: s.camera.coasting, camera: s.camera.position, target: s.camera.target, distance: s.camera.distance, excess: s.camera.pan.excess, staging: s.staging, events: s.events, fading: s.details.filter((d) => d.from).length, routes: s.routes.length })}`);
+}
+async function show(page, agents) {
+  await page.evaluate((list) => window.__ao.show(list), agents);
+  await page.clock.runFor(1500);
+  await settle(page);
+}
+const look = (page, view) => page.evaluate((v) => window.__aoScene.look(v), view);
+const step = (page, ms = 17) => page.clock.runFor(ms);
+
+/** `n` islands of the biggest design, in five teams, with `people` persons each. */
+const big = (n, people = 1) => Array.from({ length: n }, (_, i) => [`oficio-${i}`, ["software", "general", "product", "content", "game"][i % 5], people]);
+const TEAMS = [["software-architect", "software"], ["software-engineer", "software"], ["software-test-engineer", "software"], ["software-debugger", "software"],
+  ["software-docs-writer", "software"], ["Explore", "general"], ["general-purpose", "general"], ["oficio-raro", "general"],
+  ["product-spec", "product"], ["product-discovery", "product"], ["content-writer", "content"], ["content-editor", "content"]];
+
+// ---- what the grid says: faces, the sun on them and which ones the camera sees ----
+const scene = await loadScene({ "voxel-mesh-batch.ts": "meshRoleIsland", "voxel-materials.ts": "voxelKinds", "voxel-camera.ts": "FIELD_OF_VIEW", three: "PerspectiveCamera, Vector3" });
+const meshes = new Map();
+const recipeOf = (id) => {
+  if (!meshes.has(id)) { const grid = loadGrid(id); meshes.set(id, { grid, recipe: scene.meshRoleIsland(id, grid, scene.voxelKinds) }); }
+  return meshes.get(id);
+};
+function cameraOf(s, [width, height]) {
+  const camera = new scene.PerspectiveCamera(scene.FIELD_OF_VIEW, width / height, 1, 10000);
+  camera.position.set(...s.camera.position);
+  camera.lookAt(...s.camera.target);
+  camera.updateMatrixWorld();
+  return camera;
+}
+/** The faces of an island that the camera sees whole: middle on screen (0–1), kind, normal and the four numbers of light. */
+function facesInSight(s, size, island, part = "solid") {
+  const { grid, recipe } = recipeOf(island.recipeId), camera = cameraOf(s, size), lift = s.lifts[island.agentId] ?? 0;
+  const { positions, normals, surfaces, occlusion } = recipe[part], out = [];
+  const eye = camera.position.clone().sub(new scene.Vector3(island.x, lift, island.z));
+  for (let v = 0; v < positions.length / 3; v += 4) {
+    const middle = new scene.Vector3();
+    for (let k = 0; k < 4; k++) middle.add(new scene.Vector3(positions[(v + k) * 3], positions[(v + k) * 3 + 1], positions[(v + k) * 3 + 2]).multiplyScalar(0.25));
+    const normal = new scene.Vector3(normals[v * 3], normals[v * 3 + 1], normals[v * 3 + 2]), towards = eye.clone().sub(middle), far = towards.length();
+    towards.normalize();
+    if (normal.dot(towards) < 0.3) continue;
+    const on = middle.clone().add(new scene.Vector3(island.x, lift, island.z)).project(camera);
+    if (Math.abs(on.x) > 0.98 || Math.abs(on.y) > 0.98 || on.z > 1) continue;
+    let free = true;
+    for (let d = 0.3; free && d < Math.min(far, 160); d += 0.3) {
+      const p = middle.clone().addScaledVector(normal, 0.05).addScaledVector(towards, d);
+      if (cellAt(grid, Math.round(p.x), Math.round(p.y), Math.round(p.z))) free = false;
+    }
+    if (!free) continue;
+    out.push({ at: [(on.x + 1) / 2, (1 - on.y) / 2], kind: scene.voxelKinds[surfaces[v * 4]], normal: normal.toArray(), middle: middle.toArray(),
+      contact: [0, 1, 2, 3].map((k) => occlusion[v + k] & 3), dark: [0, 1, 2, 3].map((k) => occlusion[v + k] >> 2) });
+  }
+  return out;
+}
+const spread = (list, n) => Array.from({ length: Math.min(n, list.length) }, (_, i) => list[Math.floor(i * list.length / Math.min(n, list.length))]);
+const mean = (list) => list.reduce((sum, v) => sum + v, 0) / list.length;
+const islandOf = (s, id) => s.recipes.find((r) => r.agentId === id);
+
+const cases = {
+  // AC1: with the density of the notebook, no island of `equipos` is drawn with the coarsest cubes.
+  async "detail.level"(browser) {
+    const { context, page, errors } = await open(browser, "fixture=equipos");
+    try {
+      const s = await stats(page);
+      expect(s.details.length === 14, `${s.details.length} islas (Main, 9 y 4 nudos)`);
+      expect(s.lod.far === 0, `far = ${s.lod.far}: ${s.details.filter((d) => d.level === "far").map((d) => d.id)}`);
+      expect(!errors.length, errors.join("; "));
+      return `near ${s.lod.near}, mid ${s.lod.mid}, far ${s.lod.far}; el bloque más chico mide ${Math.min(...s.details.map((d) => d.pixels)).toFixed(2)} px`;
+    } finally { await context.close(); }
+  },
+  // AC2: 25 big islands and Main, 200 persons: the whole zoom by wheel and by keyboard, jumps in the middle of a fade, trips
+  // of messages, islands that arrive. The triangles are the ones of the calls to WebGL.
+  async "detail.budget"(browser) {
+    const { context, page, errors } = await open(browser, "fixture=mundo");
+    try {
+      await show(page, big(25, 8));
+      let s = await stats(page);
+      expect(s.recipes.filter((r) => r.recipeId === "refugio").length === 25, "no son 25 refugios");
+      let most = 0, frames = 0, fades = 0, all = 0, asked = 0;
+      const where = {};
+      const read = async (stage) => {
+        const got = await page.evaluate(() => { const list = window.__gl.frames.splice(0), t = window.__aoScene.stats(); return { list, drawn: t.drawn, tris: t.tris, fading: t.details.filter((d) => d.from).length }; });
+        for (const [canvas] of got.list) { most = Math.max(most, canvas); where[stage] = Math.max(where[stage] ?? 0, canvas); }
+        frames += got.list.length;
+        if (got.fading) fades++;
+        const last = got.list.at(-1);
+        if (last) {
+          all = Math.max(all, last[0] + last[1]);
+          asked = Math.max(asked, got.drawn.islands + got.drawn.scenery);
+          expect(last[0] <= got.drawn.islands + got.drawn.scenery, `${stage}: WebGL dibujó ${last[0]} y la escena cuenta ${got.drawn.islands} + ${got.drawn.scenery}`);
+        }
+        expect(most <= FRAME_LIMIT, `${stage}: ${most} triángulos en un cuadro`);
+      };
+      await read("vista general");
+      await page.evaluate(() => document.querySelector("#scene").setAttribute("tabindex", "0"));
+      await page.focus("#scene");
+      for (const key of [..."-".repeat(22), ..."+".repeat(40), ..."-".repeat(40)]) { await page.keyboard.press(key); await step(page, 50); await read("teclado"); }
+      await page.mouse.move(835, 470);
+      for (const turn of [...Array(40).fill(-240), ...Array(40).fill(240)]) { await page.mouse.wheel(0, turn); await step(page, 34); await read("rueda"); }
+      await settle(page);
+      const next = random(57), ids = s.recipes.map((r) => r.agentId);
+      for (let i = 0; i < 260; i++) {
+        const at = s.recipes[Math.floor(next() * s.recipes.length)];
+        await look(page, { target: [at.x, 0, at.z], azimuth: next() * 360, elevation: 10 + next() * 69, distance: 20 * 120 ** next() });
+        if (i % 9 === 0) await page.evaluate(([from, to]) => window.__aoScene.relay({ fromAgentId: from, toAgentId: to, kind: "spawn", atMs: 0 }), [ids[0], ids[1 + i % (ids.length - 1)]]).catch(() => {});
+        for (let k = 0; k < 1 + i % 4; k++) await step(page, 17 + 40 * (i % 3));
+        await read("saltos");
+      }
+      // from far above everything is in the frame, and from there the target passes from island to island
+      for (let i = 0; i < 60; i++) {
+        const at = s.recipes[i % s.recipes.length];
+        await look(page, { target: [at.x * 0.5, 0, at.z * 0.5], azimuth: i * 13, elevation: 79, distance: 700 + 25 * (i % 8) });
+        await step(page, 34);
+        await read("todas a la vista");
+      }
+      await page.evaluate((list) => window.__ao.show(list), big(28, 8));
+      for (let i = 0; i < 60; i++) { await step(page, 34); await read("llegan tres"); }
+      expect((await stats(page)).events.total.messenger >= 10, "los mensajes no salieron");
+      expect(fades >= 20, `solo ${fades} lecturas con una mezcla en curso`);
+      expect(most >= FRAME_LIMIT * 0.8, `la prueba no aprieta: máximo ${most}`);
+      expect(!errors.length, errors.join("; "));
+      return `máximo ${Math.round(most)} de ${FRAME_LIMIT} en ${frames} cuadros (${fades} lecturas en plena mezcla); ${Object.entries(where).map(([k, v]) => `${k} ${Math.round(v)}`).join(", ")}; con el pase de sombra ${Math.round(all)}; la escena contó hasta ${asked}`;
+    } finally { await context.close(); }
+  },
+  // The bigger world zooms out farther than before. All the way out, from any side, the camera has to come to rest: the
+  // rounding of that distance kept it «moving», at 60 frames per second, for as long as the window was open.
+  async "detail.rest"(browser) {
+    const { context, page } = await open(browser, "fixture=viaje&session=1", { density: 1 });
+    try {
+      await page.evaluate(() => document.querySelector("#scene").setAttribute("tabindex", "0"));
+      await page.focus("#scene");
+      await page.mouse.move(835, 470);
+      let most = 0, far = 0;
+      for (let k = 0; k < 24; k++) {
+        await page.keyboard.press("ArrowLeft");
+        await page.keyboard.press(k % 2 ? "ArrowUp" : "ArrowDown");
+        for (let i = 0; i < 12; i++) { await page.keyboard.press("-"); await step(page); }
+        await page.mouse.wheel(0, 240);
+        await page.clock.runFor(4000);
+        const before = await stats(page);
+        await page.clock.runFor(1000);
+        const after = await stats(page);
+        most = Math.max(most, after.frames - before.frames);
+        far = Math.max(far, after.camera.distance);
+        expect(!after.camera.coasting && after.frames - before.frames <= 14, `lado ${k}, a ${after.camera.distance}: ${after.frames - before.frames} cuadros en 1 s, en movimiento: ${after.camera.coasting}`);
+      }
+      return `24 lados a ${far.toFixed(1)} bloques: hasta ${most} cuadros por segundo en reposo`;
+    } finally { await context.close(); }
+  },
+  // AC3: the zoom trembles ±2 % for 200 frames around every place where some island changes its level.
+  async "detail.flicker"(browser) {
+    const notes = [];
+    /** 200 frames around `distance`: how many times each island changed its level. */
+    const tremble = async (page, view, distance) => {
+      const changes = new Map(), was = new Map();
+      for (let k = -1; k < 200; k++) {
+        // slow, then from one end to the other every frame, then every six: the fades end, or never do
+        const swing = k < 0 ? 0 : k < 70 ? Math.sin(k / 5) : k < 130 ? (k % 2 ? 1 : -1) : (Math.floor(k / 14) % 2 ? 1 : -1);
+        await look(page, { ...view, distance: distance * (1 + 0.02 * swing) });
+        await step(page);
+        for (const { id, level } of await page.evaluate(() => window.__aoScene.stats().details)) {
+          if (k >= 0 && was.get(id) !== level) changes.set(id, (changes.get(id) ?? 0) + 1);
+          was.set(id, level);
+        }
+      }
+      return changes;
+    };
+    // by size: a small window, where the size of a block passes both thresholds and the 15 % of margin of each
+    {
+      const { context, page } = await open(browser, "fixture=mundo", { size: [640, 400], density: 1 });
+      try {
+        await show(page, TEAMS);
+        const s = await stats(page), focal = 400 / (2 * Math.tan(scene.FIELD_OF_VIEW * Math.PI / 360));
+        let worst = 0, moved = 0;
+        for (const id of ["main", "role:general-purpose", "role:software-debugger"]) {
+          const at = islandOf(s, id);
+          for (const pixels of [1.6, 1.6 * 0.85, 0.8, 0.8 * 0.85]) {
+            const changes = await tremble(page, { target: [at.x, 0, at.z], azimuth: 38, elevation: 28 }, focal / pixels);
+            for (const [other, n] of changes) expect(n <= 1, `${other} cambió ${n} veces con ${id} a ${pixels.toFixed(2)} px por bloque`);
+            worst = Math.max(worst, ...changes.values(), 0);
+            moved += changes.size;
+          }
+        }
+        expect(moved > 0, "ninguna isla cambió: la prueba no pasó por un umbral");
+        notes.push(`por tamaño, 12 umbrales: ${moved} islas cambiaron, ${worst} vez como mucho`);
+      } finally { await context.close(); }
+    }
+    // by the cap: 25 big islands that want more than there is
+    {
+      const { context, page } = await open(browser, "fixture=mundo");
+      try {
+        await show(page, big(25));
+        const s = await stats(page);
+        let worst = 0, moved = 0, places = 0;
+        for (const at of [islandOf(s, "main"), islandOf(s, "role:oficio-7")]) {
+          const view = { target: [at.x, 0, at.z], azimuth: 38, elevation: 28 }, found = [];
+          let was = "";
+          for (let distance = 60; distance < 2400; distance *= 1.03) {
+            await look(page, { ...view, distance });
+            await step(page);
+            const now = await page.evaluate(() => window.__aoScene.stats().details.map((d) => d.level).join());
+            if (was && now !== was) found.push(distance);
+            was = now;
+          }
+          expect(found.length >= 3, `${at.agentId}: solo ${found.length} cambios de nivel en todo el zoom`);
+          for (const distance of spread(found, 7)) {
+            const changes = await tremble(page, view, distance);
+            for (const [other, n] of changes) expect(n <= 1, `${other} cambió ${n} veces a ${distance.toFixed(0)} bloques de ${at.agentId}`);
+            worst = Math.max(worst, ...changes.values(), 0);
+            moved += changes.size;
+            places++;
+          }
+        }
+        notes.push(`por el tope, ${places} distancias: ${moved} islas cambiaron, ${worst} vez como mucho`);
+      } finally { await context.close(); }
+    }
+    return notes.join("; ");
+  },
+  // AC4: the same pixels of the same island, up close and not: only the point the camera turns around moves, along its line
+  // of sight. The faces in the sun and in the shade are the ones of the baked grid. Also in every frame of the change.
+  async "detail.sun"(browser) {
+    const notes = [];
+    for (const [id, theme] of [["role:general-purpose", "dia"], ["role:general-purpose", "atardecer"], ["role:software-debugger", "dia"], ["main", "dia"]]) {
+      const { context, page } = await open(browser, "fixture=mundo&labels=0");
+      try {
+        await page.evaluate((t) => { window.__aoScene.setMotion({ world: false, agents: false }); window.__aoScene.setMotionOverride({ lift: 0 }); window.__aoScene.setAtmosphere(t); }, theme);
+        await show(page, TEAMS);
+        let s = await stats(page);
+        const at = islandOf(s, id), size = [1670, 940], view = { azimuth: 20, elevation: 40 };
+        const near = { target: [at.x, 4, at.z], ...view, distance: id === "main" ? 260 : 150 };
+        await look(page, near);
+        await settle(page);
+        s = await stats(page);
+        expect(s.shadow.id === id, `la isla en foco es ${s.shadow.id}`);
+        const eye = s.camera.position, line = s.camera.target.map((v, k) => v - eye[k]), length = Math.hypot(...line);
+        // the point of the line of sight, farther or nearer, where another island is the nearest one
+        let away = null;
+        for (let far = length; far < 3000 && !away; far += 5) {
+          const p = eye.map((v, k) => v + line[k] / length * far);
+          const order = s.recipes.map((r) => [Math.hypot(r.x - p[0], p[1], r.z - p[2]), r.agentId]).sort((a, b) => a[0] - b[0]);
+          if (order[0][1] !== id && order[1][0] - order[0][0] > 2) away = { target: p, ...view, distance: far };
+        }
+        expect(away, "ningún punto de la mirada deja otra isla más cerca");
+        const every = facesInSight(s, size, at), faces = every.filter((f) => f.normal[0] * -55 + f.normal[1] * 91 + f.normal[2] * 73 > 0 && f.contact.every((c) => c === 3)
+          && !["leaves", "blossom", "cherry", "hedge", "flowers", "wheat", "lantern", "window"].includes(f.kind));
+        const sun = spread(faces.filter((f) => f.dark.every((d) => d === 0)), 500), shade = spread(faces.filter((f) => f.dark.every((d) => d === 4)), 500);
+        expect(sun.length >= 60 && shade.length >= 40, `${sun.length} caras al sol y ${shade.length} a la sombra`);
+        const any = spread(every, 1500); // and all of them alike, with their edges, corners and leaves
+        const take = async () => page.evaluate(() => window.__gl.light.splice(0));
+        await page.evaluate((points) => { window.__gl.points = points; }, [...sun, ...shade, ...any].map((f) => f.at));
+        const split = (light) => [mean(light.slice(0, sun.length)), mean(light.slice(sun.length, sun.length + shade.length)), mean(light.slice(sun.length + shade.length))];
+        const settled = async (v) => { await look(page, v); await settle(page); await page.evaluate(() => window.__aoScene.redraw()); await step(page); return split((await take()).at(-1)); };
+        const inFocus = await settled(near), level = (await stats(page)).details.find((d) => d.id === id).level;
+        const outFocus = await settled(away), after = await stats(page);
+        expect(after.shadow.id !== id, `sigue en foco ${id}`);
+        expect(after.details.find((d) => d.id === id).level === level, "cambió de nivel: no se compara lo mismo");
+        if (process.env.DETAIL_DEBUG) {
+          const light = {};
+          for (const [name, v] of [["en foco", near], ["fuera", away]]) { await look(page, v); await settle(page); await page.evaluate(() => window.__aoScene.redraw()); await step(page); light[name] = (await take()).at(-1).slice(sun.length + shade.length); }
+          const by = new Map();
+          any.forEach((f, i) => { const k = `${f.kind} ${f.normal} ${f.dark.join("")}`, g = by.get(k) ?? by.set(k, [0, 0, 0]).get(k); g[0]++; g[1] += light["en foco"][i]; g[2] += light["fuera"][i]; });
+          console.log(id, theme, [...by].sort((a, b) => Math.abs(b[1][1] - b[1][2]) - Math.abs(a[1][1] - a[1][2])).slice(0, 14).map(([k, g]) => `${k}: ${g[0]} caras ${(g[1] / g[0]).toFixed(3)} → ${(g[2] / g[0]).toFixed(3)}`).join("\n"));
+        }
+        const gap = (a, b) => Math.abs(a / b - 1) * 100, off = [gap(outFocus[0], inFocus[0]), gap(outFocus[1], inFocus[1]), gap(outFocus[2], inFocus[2])];
+        expect(shade.length && inFocus[1] < inFocus[0] * 0.75, `la sombra no se nota en foco: ${inFocus}`);
+        // the frames in between, both ways: none darker nor lighter than both ends by more than the margin
+        let jump = 0, frames = 0;
+        for (const [to, from, end] of [[near, outFocus, inFocus], [away, inFocus, outFocus], [near, outFocus, inFocus]]) {
+          await look(page, to);
+          for (let k = 0; k < 20; k++) await step(page);
+          for (const light of await take()) {
+            frames++;
+            split(light).forEach((v, k) => { jump = Math.max(jump, (v / Math.max(from[k], end[k]) - 1) * 100, (1 - v / Math.min(from[k], end[k])) * 100); });
+          }
+        }
+        const text = `${id} de ${theme} (${level}): al sol ${inFocus[0].toFixed(4)} en foco y ${outFocus[0].toFixed(4)} fuera, ${off[0].toFixed(1)} %; a la sombra ${inFocus[1].toFixed(4)} y ${outFocus[1].toFixed(4)}, ${off[1].toFixed(1)} %; toda la isla ${off[2].toFixed(1)} %; en el paso (${frames} cuadros) hasta ${jump.toFixed(1)} %; ${sun.length} y ${shade.length} caras`;
+        if (process.env.DETAIL_DEBUG) console.log(text);
+        expect(off[0] <= 5 && off[1] <= 5 && off[2] <= 5 && jump <= 5 && frames >= 3, text);
+        notes.push(text);
+      } finally { await context.close(); }
+    }
+    return notes.join(" | ");
+  },
+  // AC5: what an island looks like is its own: open again, arrive the other way around, without others, one after the other.
+  async "detail.same"(browser) {
+    const designs = async (page) => Object.fromEntries((await stats(page)).recipes.filter((r) => !r.agentId.startsWith("hub:")).map((r) => [r.agentId, r.recipeId]));
+    const { context, page } = await open(browser, "fixture=mundo&labels=0", { reducedMotion: "reduce" });
+    try {
+      await show(page, TEAMS);
+      const first = await designs(page), picture = async () => { await page.evaluate(() => window.__aoScene.redraw()); await step(page); return page.screenshot({ animations: "disabled" }); };
+      const was = await picture();
+      expect(Object.keys(first).length === TEAMS.length + 1 && new Set(Object.values(first)).size >= 7, `${JSON.stringify(first)}`);
+      const same = async (when, some = Object.keys(first)) => { const now = await designs(page); for (const id of some) expect(now[id] === first[id], `${when}: ${id} pasó de ${first[id]} a ${now[id]}`); expect(Object.keys(now).length === some.length, `${when}: ${Object.keys(now).length} islas`); };
+      for (let k = 1; k <= 3; k++) {
+        await page.reload();
+        await ready(page);
+        await show(page, TEAMS);
+        await same(`recarga ${k}`);
+        expect(was.equals(await picture()), `recarga ${k}: la imagen no es la misma`);
+      }
+      await page.reload();
+      await ready(page);
+      await show(page, [...TEAMS].reverse());
+      await same("al revés");
+      const kept = TEAMS.filter((_, i) => i % 3 === 0);
+      await show(page, kept);
+      await same("sin las otras", ["main", ...kept.map(([role]) => `role:${role}`)]);
+      await page.reload();
+      await ready(page);
+      for (let n = 1; n <= TEAMS.length; n++) { await page.evaluate((list) => window.__ao.show(list), TEAMS.slice(0, n).reverse()); await step(page, 200); }
+      await settle(page);
+      await same("de a una");
+      return `${TEAMS.length + 1} islas, ${new Set(Object.values(first)).size} diseños: iguales en 3 recargas (0 píxeles de diferencia), al revés, sin ${TEAMS.length - kept.length} de ellas y de a una`;
+    } finally { await context.close(); }
+  },
+  // AC23: eight persons on the refuge, at work and walking: apart, on ground and never inside a block, for 30 s.
+  async "refugio.people"(browser) {
+    const { context, page } = await open(browser, "fixture=mundo");
+    try {
+      await show(page, [["general-purpose", "general", 8], ["software-debugger", "software", 1]]);
+      const { grid } = recipeOf("refugio"), at = islandOf(await stats(page), "role:general-purpose"), liquid = new Set([m.water, m.foam, m.mistWater, m.mistBlend, m.mistTail]);
+      let apart = Infinity, walked = 0, looks = 0;
+      const start = new Map();
+      for (let k = 0; k < 360; k++) {
+        await step(page, 84);
+        const s = await stats(page), lift = s.lifts[at.agentId] ?? 0, all = s.agents.filter((a) => a.id === at.agentId);
+        expect(all.length === 8, `${all.length} cuerpos`);
+        all.forEach((a, i) => {
+          const [x, y, z] = [a.position[0] - at.x, a.position[1] - lift, a.position[2] - at.z];
+          // The cells its middle is over: two while it goes from one to the next.
+          const cells = [[Math.floor(x + 0.45), Math.floor(z + 0.45)], [Math.ceil(x - 0.45), Math.ceil(z - 0.45)]];
+          expect(cells.some(([cx, cz]) => [0, 1, 2].some((d) => { const v = cellAt(grid, cx, Math.round(y - 0.5) - d + 1, cz); return v && !liquid.has(v); })), `${a.person} sin suelo en ${x.toFixed(2)}, ${y.toFixed(2)}, ${z.toFixed(2)}`);
+          for (let up = 1.6; up <= 3.6; up++) expect(!cellAt(grid, Math.round(x), Math.round(y - 0.5 + up), Math.round(z)), `${a.person} dentro de un bloque en ${x.toFixed(2)}, ${(y + up).toFixed(2)}, ${z.toFixed(2)}`);
+          for (const b of all.slice(i + 1)) apart = Math.min(apart, Math.hypot(b.position[0] - a.position[0], b.position[2] - a.position[2]));
+          const from = start.get(a.person) ?? start.set(a.person, [x, z]).get(a.person);
+          walked = Math.max(walked, Math.hypot(x - from[0], z - from[1]));
+          looks++;
+        });
+      }
+      expect(apart > 0.9, `dos personas a ${apart.toFixed(2)} bloques`);
+      expect(walked >= 1, "nadie caminó");
+      return `8 cuerpos en ${looks} miradas (30 s): sobre suelo y fuera de los bloques, a ${apart.toFixed(2)} bloques o más entre sí; el que más se alejó, ${walked.toFixed(1)}`;
+    } finally { await context.close(); }
+  },
+  // The refuge answers to the mouse where its blocks are seen (the crown, the houses, the water) and on its sign.
+  async "refugio.click"(browser) {
+    const { context, page } = await open(browser, "fixture=mundo");
+    try {
+      const size = [1670, 940], id = "role:general-purpose";
+      await show(page, TEAMS);
+      await page.evaluate(() => { window.__aoScene.setMotion({ world: false, agents: false }); window.__aoScene.setMotionOverride({ lift: 0 }); });
+      await settle(page);
+      const click = async (x, y) => { await page.mouse.click(x, y); return page.evaluate(() => window.__ao.picks.splice(0)); };
+      const tried = async (where) => {
+        const s = await stats(page), hulls = await page.evaluate(() => window.__aoScene.silhouettes()), own = hulls.find((h) => h.id === id);
+        // an island behind the camera has no outline on screen
+        const eye = s.camera.position, sight = s.camera.target.map((v, k) => v - eye[k]);
+        const ahead = new Set(s.recipes.filter((r) => (r.x - eye[0]) * sight[0] + (0 - eye[1]) * sight[1] + (r.z - eye[2]) * sight[2] > 0).map((r) => r.agentId));
+        const inside = (hull, x, y) => { let last = 0; for (let i = 0; i < hull.length; i++) { const a = hull[i], b = hull[(i + 1) % hull.length], side = Math.sign((b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x)); if (side && last && side !== last) return false; if (side) last = side; } return true; };
+        const free = ({ at: [u, v] }) => { const x = u * size[0], y = v * size[1]; return !s.signs.some(({ box }) => x > box.left - 2 && x < box.right + 2 && y > box.top - 2 && y < box.bottom + 2) && !hulls.some((h) => h !== own && ahead.has(h.id) && h.depth < own.depth && inside(h.hull, x, y)); };
+        const kinds = new Map();
+        for (const part of ["solid", "liquid"]) for (const f of facesInSight(s, size, islandOf(s, id), part)) if (free(f)) kinds.set(f.kind, [...(kinds.get(f.kind) ?? []), f]);
+        let clicks = 0;
+        for (const [kind, list] of kinds) for (const f of spread(list, 3)) {
+          const [x, y] = [f.at[0] * size[0], f.at[1] * size[1]];
+          const got = await click(x, y);
+          expect(got.join() === id, `${where}: el clic en ${kind} (${x.toFixed(0)}, ${y.toFixed(0)}) dio «${got}»`);
+          clicks++;
+        }
+        expect(kinds.has("blossom") && kinds.has("water") && clicks >= 20, `${where}: ${clicks} clics en ${[...kinds.keys()]}`);
+        const sign = s.signs.find((x) => x.id === id);
+        expect(sign, `${where}: sin cartel`);
+        expect(sign.box.left >= 0 && sign.box.top >= 0 && sign.box.right <= size[0] && sign.box.bottom <= size[1], `${where}: el cartel se sale ${JSON.stringify(sign.box)}`);
+        const got = await click((sign.box.left + sign.box.right) / 2, (sign.box.top + sign.box.bottom) / 2);
+        expect(got.join() === id, `${where}: el clic en el cartel dio «${got}»`);
+        expect(!(await click(3, 937)).length, `${where}: el clic en el cielo eligió una isla`);
+        return `${where}: ${clicks} clics en ${kinds.size} materiales y el cartel (${sign.level})`;
+      };
+      const far = await tried("vista general");
+      const at = islandOf(await stats(page), id);
+      await look(page, { target: [at.x, 4, at.z], azimuth: 38, elevation: 28, distance: 150 });
+      await settle(page);
+      return `${far}; ${await tried("de cerca")}`;
+    } finally { await context.close(); }
+  },
+  // AC26 for the refuge: with reduced motion, or «Mundo vivo» off, ten seconds change nothing, and what moves is still there.
+  async "detail.still"(browser) {
+    const notes = [];
+    for (const [name, reducedMotion, prefs] of [["movimiento reducido", "reduce", null], ["«Mundo vivo» apagado", "no-preference", { world: false, agents: false }], ["encendido", "no-preference", null]]) {
+      const { context, page } = await open(browser, "fixture=equipos&labels=0", { reducedMotion });
+      try {
+        if (prefs) await page.evaluate((p) => window.__aoScene.setMotion(p), prefs);
+        let s = await stats(page);
+        const at = islandOf(s, "role:general-purpose"), size = [1670, 940];
+        await look(page, { target: [at.x, 4, at.z], azimuth: 38, elevation: 25, distance: 130 });
+        await settle(page);
+        const picture = async () => { await page.evaluate(() => window.__aoScene.redraw()); await step(page); return page.screenshot({ animations: "disabled" }); };
+        const one = await picture();
+        s = await stats(page);
+        await page.clock.runFor(10000);
+        const two = await picture(), later = await stats(page);
+        const away = await page.evaluate(async (pair) => {
+          const [a, b] = await Promise.all(pair.map(async (b64) => {
+            const map = await createImageBitmap(await (await fetch(`data:image/png;base64,${b64}`)).blob()), c = new OffscreenCanvas(map.width, map.height).getContext("2d");
+            c.drawImage(map, 0, 0);
+            return c.getImageData(0, 0, map.width, map.height).data;
+          }));
+          // `lamps`: the ones as warm as a lantern or a window that change a little, and the smoothed edge around them
+          const warm = new Uint8Array(a.length / 4), rest = [], width = Math.round(Math.sqrt(a.length / 4 * innerWidth / innerHeight));
+          let n = 0, lamps = 0;
+          for (let i = 0; i < a.length; i += 4) {
+            const off = Math.max(Math.abs(a[i] - b[i]), Math.abs(a[i + 1] - b[i + 1]), Math.abs(a[i + 2] - b[i + 2]));
+            if (!off) continue;
+            n++;
+            if (off <= 8 && a[i] > 90 && a[i] > a[i + 1] && a[i + 1] > a[i + 2]) { warm[i / 4] = 1; lamps++; } else if (off <= 8) rest.push(i / 4);
+          }
+          for (const at of rest) if ([-2, -1, 0, 1, 2].some((dy) => [-2, -1, 0, 1, 2].some((dx) => warm[at + dy * width + dx]))) lamps++;
+          return { n, lamps };
+        }, [one.toString("base64"), two.toString("base64")]);
+        expect(later.frames > s.frames, "la segunda captura no dibujó de nuevo");
+        if (name === "encendido") { expect(away.n > 1000, `encendido cambian solo ${away.n} píxeles: la comparación no prueba nada`); notes.push(`${name}: ${away.n} píxeles distintos`); continue; }
+        // The lanterns and the windows are not of «Mundo vivo»: they flicker with the ambient (0030), and only they may.
+        expect(away.n === (prefs ? away.lamps : 0), `${name}: ${away.n} píxeles distintos tras 10 s, ${away.lamps} de faroles y ventanas`);
+        // the water, the foam, the blossom and the lanterns, face by face
+        const seen = [...facesInSight(s, size, at, "liquid"), ...facesInSight(s, size, at)], shown = {};
+        const is = { water: ([r, g, b]) => b > r + 25 && g > r, foam: ([r, g, b]) => b > r && g > 110, blossom: ([r, g, b]) => r > g + 8 && b > g - 12, lantern: ([r, g]) => r > 150 && g > 100 };
+        for (const kind of Object.keys(is)) {
+          const list = spread(seen.filter((f) => f.kind === kind), 80);
+          expect(list.length >= 4, `${name}: ${list.length} caras de ${kind} a la vista`);
+          const colors = await page.evaluate(async ([b64, points]) => {
+            const map = await createImageBitmap(await (await fetch(`data:image/png;base64,${b64}`)).blob()), c = new OffscreenCanvas(map.width, map.height).getContext("2d");
+            c.drawImage(map, 0, 0);
+            return points.map(([x, y]) => [...c.getImageData(Math.floor(x * map.width), Math.floor(y * map.height), 1, 1).data]);
+          }, [two.toString("base64"), list.map((f) => f.at)]);
+          shown[kind] = colors.filter(is[kind]).length / list.length;
+          expect(shown[kind] >= 0.8, `${name}: solo ${(shown[kind] * 100).toFixed(0)} % de ${kind} a la vista`);
+        }
+        notes.push(`${name}: ${away.n - away.lamps} píxeles distintos${away.lamps ? ` fuera de ${away.lamps} de faroles y ventanas` : ""}; a la vista ${Object.entries(shown).map(([k, v]) => `${k} ${(v * 100).toFixed(0)} %`).join(", ")}`);
+      } finally { await context.close(); }
+    }
+    return notes.join("; ");
+  },
+};
+
+const only = process.argv[2]?.split(",");
+const unknown = only?.filter((name) => !cases[name]);
+if (unknown?.length) { process.stderr.write(`casos desconocidos: ${unknown.join(", ")}\n`); process.exit(2); }
+let failed = false;
+await ensureVite();
+const browser = await playwright.chromium.launch(GPU), broken = watchFrames(browser);
+try {
+  for (const [name, run] of Object.entries(cases)) {
+    if (only && !only.includes(name)) continue;
+    broken.length = 0;
+    const from = Date.now();
+    try {
+      const note = await run(browser);
+      expect(!broken.length, broken[0]);
+      console.log(`CHECK ${name} ok (${note}) ${Math.round((Date.now() - from) / 1000)} s`);
+    } catch (e) {
+      failed = true;
+      console.log(`FAIL ${name}: ${e instanceof Check ? e.message : e.stack}`);
+    }
+  }
+} finally {
+  await browser.close();
+  stopVite();
+}
+process.exit(failed ? 1 : 0);
