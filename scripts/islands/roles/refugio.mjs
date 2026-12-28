@@ -241,9 +241,8 @@ export function compose(seed, plant) {
   for (const [x, z, dir] of [[0, 15, [1, 0]], [12, 24, [-1, 0]], [13, -8, [0, 1]], [-14, 16, [1, 0]]]) {
     if (rockAt(x, z) && !get(x, floor(x, z) + 1, z)) L.lampPost(x, floor(x, z) + 1, z, dir);
   }
-  // By the shore, in front: a few stones with a bush; and the bales of the harvest beside the garden.
-  for (const [x, z, h, code] of [[19, 24, 2, m.cobble], [20, 24, 1, m.mossy], [19, 25, 1, m.smoothstone], [18, 24, 1, m.leaves], [20, 25, 1, m.hedge],
-    [3, 20, 1, m.hay], [3, 21, 2, m.hay], [4, 21, 1, m.hay]]) {
+  // The bales of the harvest, beside the garden.
+  for (const [x, z, h, code] of [[3, 20, 1, m.hay], [3, 21, 2, m.hay], [4, 21, 1, m.hay]]) {
     if (!isLawn(x, z)) continue;
     for (let k = 1; k <= h; k++) set(x, topAt(x, z) + k, z, code);
   }
@@ -283,6 +282,39 @@ export function compose(seed, plant) {
     else if (wetAt(x, z) < 2.6 && noise(x, z, 4, 783) > 0.55 && h > 0.6) for (let k = 1; k <= (h > 0.85 ? 2 : 1); k++) set(x, y + k, z, m.hedge);
   });
   features.petals = petals;
+
+  // ---------- the lawn: a few groups that read from the overview, each of flowers of one color, a rock and a bush ----------
+  const lawn = (x, z) => isLawn(x, z) && !paved.has(`${x},${z}`) && distanceAt(x, z) > 2.2;
+  const around = (cx, cz, rx, rz, visit) => {
+    for (let z = Math.floor(cz - rz - 1); z <= cz + rz + 1; z++) for (let x = Math.floor(cx - rx - 1); x <= cx + rx + 1; x++) {
+      if (lawn(x, z)) visit(x, z, topAt(x, z), Math.hypot((x - cx) / rx, (z - cz) / rz) + 0.5 * (noise(x, z, 2, 800) - 0.5));
+    }
+  };
+  /** Flowers of one color: thick in the middle, loose petals on the grass at the edge. */
+  const flowers = (cx, cz, rx, rz, code) => around(cx, cz, rx, rz, (x, z, y, d) => {
+    const h = hash(x, z, 801);
+    if (d < 0.8 && h > 0.22) set(x, y + 1, z, h > 0.86 ? m.hedge : code);
+    else if (d < 1.15 && h > 0.35) set(x, y, z, code);
+  });
+  const mound = (cx, cz, radius, high, codes) => around(cx, cz, radius, radius, (x, z, y, d) => {
+    for (let k = 1; k <= Math.round(high * (1.15 - d)); k++) set(x, y + k, z, codes[Math.floor(hash(x + k * 7, z, 802) * codes.length)]);
+  });
+  const rock = [m.cobble, m.cobble, m.smoothstone, m.mossy], bush = [m.hedge, m.hedge, m.leaves];
+  for (const [x, z] of [[11, 18], [13, 19], [15, 19], [17, 20], [19, 20]]) if (lawn(x, z)) { set(x, topAt(x, z), z, m.smoothstone); paved.add(`${x},${z}`); }
+  mound(18.5, 16, 1.8, 2, rock); // between the path and the pond
+  flowers(14, 14.5, 4, 3, m.cherry);
+  mound(21, 24, 2.4, 3, rock); // by the shore
+  flowers(16.5, 25, 3.8, 2.4, m.blossom);
+  mound(14.5, 22.5, 1.5, 2, bush);
+  mound(-5, 29, 1.7, 2, rock); // in front of the garden
+  flowers(-0.5, 29.5, 4.2, 2.2, m.cherry);
+  mound(5, 25, 1.7, 2, bush); // between the garden and the path
+  flowers(5.5, 28.5, 2.6, 1.9, m.blossom);
+  mound(-16.5, 22.5, 1.9, 2, bush); // on the left
+  flowers(-21, 21.5, 3.2, 2.2, m.blossom);
+  mound(29.5, -6, 2.3, 3, rock); // on the right, behind the pond
+  flowers(26.5, -9, 2.6, 3, m.cherry);
+  mound(27, -3, 1.6, 2, bush);
   // Moss and grass creep down the rock from the edge, and in a few patches lower: fields of noise, not stripes.
   for (const [x, z] of t.features.rock) for (let y = -24; y < topAt(x, z); y++) {
     const now = get(x, y, z);
