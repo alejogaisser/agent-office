@@ -163,6 +163,17 @@ async function finish(page) {
 
 const stats = (page) => page.evaluate(() => window.__aoScene.stats());
 
+/**
+ * The overview with nobody speaking, as the person gets it: with Home. Without the focus the camera stays where it is, leaning to
+ * whoever spoke last, and Home is what frames it again. ADR 0063: on df56ed1 that lean did not fit, so both were the same place.
+ */
+async function nobodySpeaks(page) {
+  await page.evaluate(() => window.__aoScene.focus(null));
+  await page.focus("canvas#scene");
+  await page.keyboard.press("Home");
+  await page.clock.runFor(4000);
+}
+
 async function settle(page) {
   for (let i = 0; i < 40; i++) {
     const s = await stats(page);
@@ -744,9 +755,7 @@ const cases = {
   async "n6.keys"(browser) {
     const { context, page } = await open(browser, { query: "&qa-ambient=0" });
     try {
-      await page.focus("canvas#scene");
-      await page.evaluate(() => window.__aoScene.focus(null));
-      await page.clock.runFor(4000);
+      await nobodySpeaks(page);
       const shiftKey = async (key) => {
         await page.keyboard.down("Shift");
         await page.keyboard.press(key);
@@ -1001,14 +1010,18 @@ const cases = {
     {
       const { context, page } = await open(browser, { query: "&qa-ambient=0" });
       try {
-        await page.evaluate(() => window.__aoScene.focus(null));
-        await page.clock.runFor(4000);
+        await nobodySpeaks(page);
         const home = (await stats(page)).camera.target;
         let t = await dragWith(page, { button: "right", px: 160 });
         await page.clock.runFor(2000 - t);
         const panned = (await stats(page)).camera.target;
         expect(Math.hypot(...sub3(panned, home)) > 0.1, "el paneo no movió el objetivo");
         await page.focus("canvas#scene");
+        // the same key without the scene hearing it: the check below has to tell a camera that did not come back
+        await page.evaluate(() => window.addEventListener("keydown", (e) => e.stopImmediatePropagation(), { capture: true, once: true }));
+        await page.keyboard.press("Home");
+        await page.clock.runFor(1000);
+        expect(Math.hypot(...sub3((await stats(page)).camera.target, home)) >= 0.05, "sin Inicio la cámara ya estaba en la vista general");
         await page.keyboard.press("Home");
         await page.clock.runFor(100);
         expect((await stats(page)).camera.flying, "Inicio no voló");
@@ -1080,6 +1093,44 @@ const cases = {
       } finally { await context.close(); }
     }
     return note;
+  },
+  async "n6.home"(browser) {
+    // What the person sees: wherever the camera was taken, Home ends in the same place, also with somebody speaking and whoever
+    // spoke before. Two different ways of leaving, one after the other.
+    const { context, page } = await open(browser, { query: "&qa-ambient=0" });
+    try {
+      const [one, other] = await page.evaluate(() => window.__ao.world().islands.map((i) => i.agentId));
+      const home = async () => {
+        await page.focus("canvas#scene");
+        await page.keyboard.press("Home");
+        await page.clock.runFor(2000);
+        await settle(page);
+        const { camera } = await stats(page);
+        expect(camera.mode === "overview" && !camera.flying, "Inicio no dejó la vista general quieta");
+        return camera;
+      };
+      const apart = (a, b) => Math.max(Math.hypot(...sub3(a.target, b.target)), turned(a.azimuth, b.azimuth), Math.abs(a.elevation - b.elevation), Math.abs(a.distance - b.distance));
+      const ends = {}, notes = [];
+      for (const [name, before, now] of [["nadie", null, null], ["después de Main", "main", null], ["después de otra isla", one, null], ["habla una isla", null, one], ["habla Main", other, "main"]]) {
+        await page.evaluate((id) => window.__aoScene.focus(id), before);
+        await page.clock.runFor(4000);
+        await page.evaluate((id) => window.__aoScene.focus(id), now);
+        await page.clock.runFor(4000);
+        await dragWith(page, { button: "right", px: 160 });
+        await page.clock.runFor(2000);
+        const left = (await stats(page)).camera, first = await home();
+        await dragWith(page, { px: -120 });
+        await page.keyboard.press("+");
+        await page.clock.runFor(2000);
+        const again = (await stats(page)).camera, second = await home();
+        expect(apart(left, first) > 0.1 && apart(again, first) > 0.1, `${name}: la cámara no se movió antes de Inicio`);
+        expect(apart(first, second) < 1e-3, `${name}: Inicio terminó a ${apart(first, second).toFixed(3)} de donde había terminado`);
+        ends[name] = first;
+        notes.push(`${name} ${apart(first, second).toFixed(4)}`);
+      }
+      for (const name of ["después de Main", "después de otra isla"]) expect(apart(ends[name], ends.nadie) < 1e-3, `${name}: sin nadie que hable, Inicio termina a ${apart(ends[name], ends.nadie).toFixed(3)} de otro lugar`);
+      return `diferencia entre las dos veces: ${notes.join(", ")}`;
+    } finally { await context.close(); }
   },
   async "n6.selection"(browser) {
     const { context, page } = await open(browser, { query: "&qa-ambient=0" });
