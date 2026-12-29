@@ -1066,7 +1066,10 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       [x, y] = [(at.x - pressed.x) * (1 - DRAG_SLOP / far), (at.y - pressed.y) * (1 - DRAG_SLOP / far)];
     }
     pointers.set(event.pointerId, at);
-    if (!carrying || trip) return;
+    if (trip) return;
+    // before OrbitControls turns it: around what is in the middle of the view, and not around a target that is over or under the ground
+    if (turning) byHand();
+    if (!carrying) return;
     // two fingers carry it with the point between them
     const by = { x: x / pointers.size, y: y / pointers.size };
     byHand();
