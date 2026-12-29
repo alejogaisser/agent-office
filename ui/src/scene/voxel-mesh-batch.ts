@@ -1,8 +1,9 @@
-import { materialKind, occupiedCells, type decodeGrid, type IslandMetrics } from "./baked/grid.mjs";
+import type { IslandGrid, IslandMetrics } from "./baked/grid.mjs";
 import { composedRoles } from "./baked/roles.mjs";
 import type { VoxelKind } from "./voxel-materials";
-import { meshRecipeData, type MeshedRecipe } from "./voxel-mesh";
-import { recipeFromBlocks, recipeIds, type Block, type RecipeId } from "./voxel-recipes";
+import { meshIsland, type MeshedRecipe } from "./voxel-mesh";
+import { recipeIds, type RecipeId } from "./voxel-recipes";
+import { FACE_WORDS } from "./voxel-vertex";
 import type { KitCatalogMetrics } from "../dev/kit-catalog";
 
 // Fixes-a: the role batch without `import.meta.glob`, shared by the worker, the main-thread fallback and test-scene.mjs.
@@ -26,23 +27,18 @@ export type MeshBatch = { error: string } | {
   kitMetrics?: KitCatalogMetrics;
 };
 
-type Grid = ReturnType<typeof decodeGrid>;
-
 // Recipes whose baked grid carries the architecture (F7 Main, F8 every role), never merged with the old recipes.
 const bakedArchitecture: ReadonlySet<RecipeId> = new Set<RecipeId>(["observatorio", ...composedRoles]);
 
-export const blocksOf = (grid: Grid): Block[] => occupiedCells(grid)
-  .map(({ x, y, z, value }) => ({ x, y, z, kind: materialKind[value] as VoxelKind }));
-
-export function meshRoleIsland(id: RecipeId, grid: Grid, layers: VoxelKind[]): MeshedRecipe {
+export function meshRoleIsland(id: RecipeId, grid: IslandGrid, layers: VoxelKind[]): MeshedRecipe {
   if (!bakedArchitecture.has(id)) throw new Error(`Falta la arquitectura horneada de ${id}`);
-  const recipe = meshRecipeData(recipeFromBlocks(id, blocksOf(grid)), layers);
+  const recipe = meshIsland(id, grid, layers);
   recipe.footprint = [grid.width, grid.depth];
   return recipe;
 }
 
 /** The role recipes of `ids`, all of them in `recipeIds` order without it, or `{ error }` with the message of whatever threw. */
-export function buildRoleBatch(kinds: VoxelKind[], loadGrid: (id: RecipeId) => Grid, ids: readonly RecipeId[] = recipeIds): MeshBatch {
+export function buildRoleBatch(kinds: VoxelKind[], loadGrid: (id: RecipeId) => IslandGrid, ids: readonly RecipeId[] = recipeIds): MeshBatch {
   const start = performance.now();
   try {
     const recipes = ids.map((id) => meshRoleIsland(id, loadGrid(id), kinds));
@@ -70,11 +66,15 @@ export function meshTransferables(batch: MeshBatch): ArrayBuffer[] {
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
 
-/** Guards the worker's answer: `{ error: string }` or recipes with `id`, `solid`, `liquid` and two `detail` levels. */
+const isMesh = (value: unknown) => isObject(value) && value.vertices instanceof Int16Array && value.vertices.length % FACE_WORDS === 0
+  && value.middle instanceof Float32Array && value.middle.length === 3;
+const isLevel = (value: unknown) => isObject(value) && isMesh(value.solid) && isMesh(value.liquid);
+
+/** Guards the worker's answer: `{ error: string }` or recipes with `id`, `blocks` and the meshes of the three levels, whole faces each. */
 export function isMeshBatch(data: unknown): data is MeshBatch {
   if (!isObject(data)) return false;
   if (typeof data.error === "string") return true;
   return Array.isArray(data.recipes) && data.recipes.every((recipe) => isObject(recipe)
-    && typeof recipe.id === "string" && isObject(recipe.solid) && isObject(recipe.liquid)
-    && Array.isArray(recipe.detail) && recipe.detail.length === 2);
+    && typeof recipe.id === "string" && (recipe.blocks instanceof Int8Array || recipe.blocks instanceof Int16Array) && isLevel(recipe)
+    && Array.isArray(recipe.detail) && recipe.detail.length === 2 && recipe.detail.every(isLevel));
 }

@@ -9,10 +9,9 @@ import type { RecipeId } from "./voxel-recipes";
 
 export const createMeshWorker = () => new Worker(new URL("./voxel-mesh.worker.ts", import.meta.url), { type: "module" });
 
-/** The vertices of a recipe: every array of every level. */
+/** The vertices of a recipe: one array for each mesh of each level. */
 export const meshArrays = ({ solid, liquid, detail }: MeshedRecipe): ArrayBufferView[] =>
-  [{ solid, liquid }, ...detail].flatMap((level) => [level.solid, level.liquid])
-    .flatMap(({ positions, normals, uvs, surfaces, occlusion, indices }) => [positions, normals, uvs, surfaces, occlusion, indices]);
+  [{ solid, liquid }, ...detail].flatMap((level) => [level.solid.vertices, level.liquid.vertices]);
 
 const dropped = new WeakSet<MeshedRecipe>();
 /** Whether the recipe still has its vertices: they last until everything that reads them is worked out (`dropMeshes`). */

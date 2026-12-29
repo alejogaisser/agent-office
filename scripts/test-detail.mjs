@@ -156,7 +156,8 @@ const TEAMS = [["software-architect", "software"], ["software-engineer", "softwa
   ["product-spec", "product"], ["product-discovery", "product"], ["content-writer", "content"], ["content-editor", "content"]];
 
 // ---- what the grid says: faces, the sun on them and which ones the camera sees ----
-const scene = await loadScene({ "voxel-mesh-batch.ts": "meshRoleIsland", "voxel-materials.ts": "voxelKinds", "voxel-camera.ts": "FIELD_OF_VIEW", three: "PerspectiveCamera, Vector3" });
+const scene = await loadScene({ "voxel-mesh-batch.ts": "meshRoleIsland", "voxel-materials.ts": "voxelKinds", "voxel-camera.ts": "FIELD_OF_VIEW",
+  "voxel-vertex.ts": "facesOf, readCorners, readFace", three: "PerspectiveCamera, Vector3" });
 const meshes = new Map();
 const recipeOf = (id) => {
   if (!meshes.has(id)) { const grid = loadGrid(id); meshes.set(id, { grid, recipe: scene.meshRoleIsland(id, grid, scene.voxelKinds) }); }
@@ -172,12 +173,11 @@ function cameraOf(s, [width, height]) {
 /** The faces of an island that the camera sees whole: middle on screen (0–1), kind, normal and the four numbers of light. */
 function facesInSight(s, size, island, part = "solid") {
   const { grid, recipe } = recipeOf(island.recipeId), camera = cameraOf(s, size), lift = s.lifts[island.agentId] ?? 0;
-  const { positions, normals, surfaces, occlusion } = recipe[part], out = [];
+  const mesh = recipe[part], out = [];
   const eye = camera.position.clone().sub(new scene.Vector3(island.x, lift, island.z));
-  for (let v = 0; v < positions.length / 3; v += 4) {
-    const middle = new scene.Vector3();
-    for (let k = 0; k < 4; k++) middle.add(new scene.Vector3(positions[(v + k) * 3], positions[(v + k) * 3 + 1], positions[(v + k) * 3 + 2]).multiplyScalar(0.25));
-    const normal = new scene.Vector3(normals[v * 3], normals[v * 3 + 1], normals[v * 3 + 2]), towards = eye.clone().sub(middle), far = towards.length();
+  for (let i = 0; i < scene.facesOf(mesh); i++) {
+    const face = scene.readFace(mesh, i), middle = new scene.Vector3(face.x, face.y, face.z);
+    const normal = new scene.Vector3(face.nx, face.ny, face.nz), towards = eye.clone().sub(middle), far = towards.length();
     towards.normalize();
     if (normal.dot(towards) < 0.3) continue;
     const on = middle.clone().add(new scene.Vector3(island.x, lift, island.z)).project(camera);
@@ -188,8 +188,9 @@ function facesInSight(s, size, island, part = "solid") {
       if (cellAt(grid, Math.round(p.x), Math.round(p.y), Math.round(p.z))) free = false;
     }
     if (!free) continue;
-    out.push({ at: [(on.x + 1) / 2, (1 - on.y) / 2], kind: scene.voxelKinds[surfaces[v * 4]], normal: normal.toArray(), middle: middle.toArray(),
-      contact: [0, 1, 2, 3].map((k) => occlusion[v + k] & 3), dark: [0, 1, 2, 3].map((k) => occlusion[v + k] >> 2) });
+    const corners = scene.readCorners(mesh, i);
+    out.push({ at: [(on.x + 1) / 2, (1 - on.y) / 2], kind: scene.voxelKinds[face.layer], normal: normal.toArray(), middle: middle.toArray(),
+      contact: corners.map(({ contact }) => contact), dark: corners.map(({ dark }) => dark) });
   }
   return out;
 }
@@ -197,11 +198,12 @@ function facesInSight(s, size, island, part = "solid") {
 function lampsOnScreen(s, size) {
   const camera = cameraOf(s, size), out = [];
   for (const island of s.recipes) {
-    const { positions, normals, surfaces } = recipeOf(island.recipeId).recipe.solid, at = new scene.Vector3(island.x, s.lifts[island.agentId] ?? 0, island.z);
-    for (let v = 0; v < positions.length / 3; v += 4) {
-      if (!["lantern", "window"].includes(scene.voxelKinds[surfaces[v * 4]])) continue;
-      const corners = [0, 1, 2, 3].map((k) => new scene.Vector3(positions[(v + k) * 3], positions[(v + k) * 3 + 1], positions[(v + k) * 3 + 2]).add(at));
-      if (new scene.Vector3(normals[v * 3], normals[v * 3 + 1], normals[v * 3 + 2]).dot(camera.position.clone().sub(corners[0])) <= 0) continue;
+    const { solid } = recipeOf(island.recipeId).recipe, at = new scene.Vector3(island.x, s.lifts[island.agentId] ?? 0, island.z);
+    for (let i = 0; i < scene.facesOf(solid); i++) {
+      const face = scene.readFace(solid, i);
+      if (!["lantern", "window"].includes(scene.voxelKinds[face.layer])) continue;
+      const corners = scene.readCorners(solid, i).map(({ x, y, z }) => new scene.Vector3(x, y, z).add(at));
+      if (new scene.Vector3(face.nx, face.ny, face.nz).dot(camera.position.clone().sub(corners[0])) <= 0) continue;
       const seen = corners.map((corner) => corner.project(camera));
       if (seen.every((c) => c.z < 1 && Math.abs(c.x) < 1.1 && Math.abs(c.y) < 1.1)) out.push(seen.map((c) => [(c.x + 1) / 2, (1 - c.y) / 2]));
     }

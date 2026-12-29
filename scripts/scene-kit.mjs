@@ -18,6 +18,17 @@ export const check = (name, fn) => {
     console.log(`FAIL ${name}: ${e.message}`);
   }
 };
+/** The same for what takes its time. */
+export const checkLater = async (name, fn) => {
+  let done;
+  try {
+    const note = await fn();
+    done = () => note;
+  } catch (e) {
+    done = () => { throw e; };
+  }
+  check(name, done);
+};
 export const ok = (c, msg) => {
   if (!c) throw new Error(msg);
 };
@@ -41,15 +52,15 @@ try {
   console.error("FAIL esbuild not found in ui/node_modules (Vite no longer brings it?).", e.message);
   process.exit(1);
 }
-/** Bundles the exports asked for (`{ "voxel-layout.ts": "GAP, support", three: "Vector3" }`; an array of pairs repeats a file) and loads them. */
-export async function loadScene(entries) {
+/** Bundles the exports asked for (`{ "voxel-layout.ts": "GAP, support", three: "Vector3" }`; an array of pairs repeats a file; without names it only runs it) and loads them. `define`: more of esbuild's. */
+export async function loadScene(entries, define = {}) {
   const dir = mkdtempSync(join(tmpdir(), "test-scene-"));
   try {
     const entry = join(dir, "entry.ts"), out = join(dir, "scene.mjs");
     writeFileSync(entry, Object.entries(entries).map(([file, names]) =>
-      `export { ${names} } from ${JSON.stringify(file.endsWith(".ts") ? join(root, "ui/src/scene", file) : file)};`).join("\n"));
+      `${names ? `export { ${names} } from` : "import"} ${JSON.stringify(file.endsWith(".ts") ? join(root, "ui/src/scene", file) : file)};`).join("\n"));
     await esbuild.build({ entryPoints: [entry], bundle: true, format: "esm", platform: "neutral", outfile: out, logLevel: "error",
-      nodePaths: [join(root, "ui", "node_modules")], define: { "import.meta.env.DEV": "false" } });
+      nodePaths: [join(root, "ui", "node_modules")], define: { "import.meta.env.DEV": "false", ...define } });
     return await import(pathToFileURL(out).href);
   } finally {
     rmSync(dir, { recursive: true, force: true });

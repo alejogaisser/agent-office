@@ -42,6 +42,7 @@ writeFileSync(entry, [
   `export { recipeIds } from ${JSON.stringify(join(root, "ui/src/scene/voxel-recipes.ts"))};`,
   `export { voxelKinds, voxelTile } from ${JSON.stringify(join(root, "ui/src/scene/voxel-materials.ts"))};`,
   `export { meshRoleIsland } from ${JSON.stringify(join(root, "ui/src/scene/voxel-mesh-batch.ts"))};`,
+  `export { trianglesOf } from ${JSON.stringify(join(root, "ui/src/scene/voxel-vertex.ts"))};`,
   `export { peoplePlaces } from ${JSON.stringify(join(root, "ui/src/scene/voxel-people.ts"))};`,
 ].join("\n"));
 const out = join(dir, "scene.mjs");
@@ -217,7 +218,7 @@ for (const role of composedRoles) {
     check("refugio.flat", () => ok(r.flat.pct <= 10, `suelo llano sin nada a 3 celdas: ${r.flat.pct.toFixed(1)} %`));
     const recipe = scene.meshRoleIsland(role, grid, scene.voxelKinds);
     check("refugio.triangles", () => {
-      const n = (recipe.solid.indices.length + recipe.liquid.indices.length) / 3;
+      const n = scene.trianglesOf(recipe.solid) + scene.trianglesOf(recipe.liquid);
       ok(n <= 110000, `${n} triángulos`);
     });
     // AC23: eight persons, each on its own place, on ground, with free cells for the body.

@@ -8,19 +8,21 @@
 //
 //   node scripts/test-scene.mjs        (or `npm run test:scene` from ui/)
 import { readFileSync } from "node:fs";
-import { cellAt, decodeGrid, encodeGrid, materialKind } from "../ui/src/scene/baked/grid.mjs";
+import { cellAt, decodeGrid, encodeGrid, material, materialKind, MAX_CELLS } from "../ui/src/scene/baked/grid.mjs";
+import { roleTerrain } from "./islands/terrain.mjs";
 import { check, finish, loadGrid, loadScene, ok, random, rlePath, throwsWith, worlds } from "./scene-kit.mjs";
 
 const scene = await loadScene({
-  "voxel-mesh.ts": "meshBlocks, meshRecipeData",
+  "voxel-mesh.ts": "meshIsland",
   "voxel-frame.ts": "closestSamples",
   "voxel-mesh-batch.ts": "buildRoleBatch, isMeshBatch, meshRoleIsland, meshTransferables",
   "voxel-islands.ts": "HUB_COARSEST, STAGE_BYTES, stageTasks, takeStage",
   "voxel-layout.ts": "FAN, FRONT_ANGLE, GAP, HUB_PREFIX, RELAY_HUB, RING_STEP, SPARE_COMPASS, TEAM_COMPASS, anchorOf, chooseOverview, clearance, covered, createIsland, gapOf, hubId, hubModels, isHub, layoutStats, legacyFitPoints, makeRoute, pathLegs, support, ringsFor",
   "voxel-camera.ts": "FIELD_OF_VIEW, OVERVIEW_DIRECTION, fitPerspective, hitIsland, islandBox, islandBounds, keepCameraClear",
   "voxel-recipes.ts": "recipeId, recipeIds",
-  "voxel-materials.ts": "voxelKinds, voxelMaterial",
-  "voxel-surfaces.ts": "islandSurfaces",
+  "voxel-materials.ts": "voxelKinds, voxelMaterial, voxelTile",
+  "voxel-surfaces.ts": "islandDepthMaterial, islandSurfaces",
+  "voxel-vertex.ts": "facesOf, readFace, trianglesOf",
   "voxel-sky.ts": "createVoxelSky",
   "voxel-life.ts": "createLife",
   "voxel-motion.ts": "WIND_AMPLITUDE, islandLift, quantize, worldClocks",
@@ -158,6 +160,44 @@ check("rle.errors", () => {
   throwsWith(() => decodeGrid(outOfRange), "Tramo RLE inválido");
 });
 
+// ADR 0059: the limit of a grid is in one place, and it is looked at when it is baked and when it is read.
+check("rle.limit", () => {
+  const grid = (width, height, depth) => ({ seed: 1, width, height, depth, minX: -(width >> 1), minY: -40, minZ: -(depth >> 1), cells: new Uint8Array(width * height * depth).fill(1, 0, 9) });
+  ok(MAX_CELLS === 6_000_000, `el límite es ${MAX_CELLS}`);
+  const last = grid(200, 150, 200), bytes = encodeGrid(last), back = decodeGrid(bytes);
+  ok(back.cells.length === MAX_CELLS && Buffer.from(back.cells).equals(Buffer.from(last.cells)), "la grilla justo en el límite no vuelve igual");
+  ok(scene.meshIsland("refugio", last, voxelKinds).blocks.length === 9 * 4, "la grilla justo en el límite no se convierte en malla");
+  const message = "La grilla de 200×151×200 tiene 6.040.000 celdas y el límite es 6.000.000";
+  throwsWith(() => encodeGrid(grid(200, 151, 200)), message);
+  // one that was written by something else: the same, before asking for its memory
+  const header = bytes.slice();
+  new DataView(header.buffer).setUint16(10, 151, true);
+  throwsWith(() => decodeGrid(header), message);
+  new DataView(header.buffer).setUint16(10, 0, true);
+  throwsWith(() => decodeGrid(header), "Dimensiones de grilla inválidas");
+  new DataView(header.buffer).setUint32(8, 0xffffffff, true);
+  new DataView(header.buffer).setUint16(12, 0xffff, true);
+  throwsWith(() => decodeGrid(header), "La grilla de 65535×65535×65535 tiene 281.462.092.005.375 celdas y el límite es 6.000.000");
+  // and an island that is composed over it stops before it starts
+  throwsWith(() => roleTerrain(1, { width: 300, depth: 300, maxY: 40 }), "La grilla de 300×81×300 tiene 7.290.000 celdas y el límite es 6.000.000");
+  return "200×150×200 pasa, una fila más no";
+});
+
+check("rle.codes", () => {
+  // The codes for the islands to come go at the end: the ones there were did not move.
+  const { orangeleaf, goldleaf, crystal } = material;
+  ok([orangeleaf, goldleaf, crystal].join() === "49,50,51" && materialKind.length === 52 && Object.keys(material).length === 52, `${orangeleaf}, ${goldleaf}, ${crystal} de ${materialKind.length}`);
+  ok(Object.values(material).every((code, i) => code === i) && material.blossom === 48 && materialKind[48] === "blossom", "un código se movió");
+  ok([49, 50, 51].map((code) => materialKind[code]).join() === "orangeleaf,goldleaf,amethyst", `${materialKind.slice(49)}`);
+  ok(voxelKinds.at(-1) === "orangeleaf" && voxelKinds.at(-2) === "blossom", `la paleta termina en ${voxelKinds.slice(-2)}`);
+  // Red is the color of the state: every tone of the new leaves is orange, between 20 and 45 degrees.
+  const { color } = scene.voxelTile("orangeleaf", 0);
+  for (let i = 0; i < color.length; i += 4) {
+    const [r, g, b] = color.slice(i, i + 3), hue = 60 * (g - b) / (r - b);
+    ok(r > g && g > b && hue >= 20 && hue <= 45, `rgb(${r}, ${g}, ${b}) no es naranja: ${hue.toFixed(0)}°`);
+  }
+});
+
 // --- the role batch (voxel-mesh-batch.ts), shared by the worker and the main-thread fallback ---
 const batchStart = performance.now();
 const batch = scene.buildRoleBatch(voxelKinds, loadGrid);
@@ -168,7 +208,7 @@ check("batch.roles", () => {
   ok(!("error" in batch), `error: ${batch.error}`);
   ok(batch.recipes.length === 9, `${batch.recipes.length} recetas`);
   ok(JSON.stringify(batch.recipes.map(({ id }) => id)) === JSON.stringify(scene.recipeIds), `orden ${batch.recipes.map(({ id }) => id)}`);
-  ok(batch.recipes.every((recipe) => recipe.detail.length === 2 && recipe.solid.indices.length > 0), "receta sin mallas");
+  ok(batch.recipes.every((recipe) => recipe.detail.length === 2 && scene.facesOf(recipe.solid) > 0), "receta sin mallas");
   return `9 recetas en ${batchMs.toFixed(0)} ms`;
 });
 
@@ -183,20 +223,20 @@ check("batch.guard", () => {
   const [first] = batch.recipes;
   const { detail: _detail, ...noDetail } = first;
   for (const [label, value] of [["null", null], ["{}", {}], ['{recipes:"x"}', { recipes: "x" }],
-    ["receta sin detail", { recipes: [noDetail] }], ["{ nope: 1 }", { nope: 1 }]]) {
+    ["receta sin detail", { recipes: [noDetail] }], ["{ nope: 1 }", { nope: 1 }], ["una receta null", { recipes: [null] }],
+    ["un nivel sin mallas", { recipes: [{ ...first, detail: [first.detail[0], {}] }] }], ["receta sin bloques", { recipes: [{ ...first, blocks: [] }] }],
+    ["vértices en una lista", { recipes: [{ ...first, solid: { ...first.solid, vertices: [0] } }] }],
+    ["media cara", { recipes: [{ ...first, liquid: { ...first.liquid, vertices: new Int16Array(12) } }] }]]) {
     ok(!scene.isMeshBatch(value), `acepta ${label}`);
   }
 });
 
 // --- fixes-b: thin pieces survive the coarse levels (meshCoarse, decision 4) ---
-/** Integer cells a mesh covers, rebuilt from its quads: face center − normal·scale/2, scale = surfaces[3]. */
+/** Integer cells a mesh covers, rebuilt from its faces: the middle of the face − normal · size / 2. */
 function meshCells(mesh, visit) {
-  const { positions, normals, surfaces } = mesh;
-  for (let first = 0; first < positions.length / 3; first += 4) {
-    const center = [0, 1, 2].map((axis) => (positions[first * 3 + axis] + positions[first * 3 + 3 + axis]
-      + positions[first * 3 + 6 + axis] + positions[first * 3 + 9 + axis]) / 4);
-    const scale = surfaces[first * 4 + 3];
-    const [x, y, z] = center.map((c, axis) => c - normals[first * 3 + axis] * scale / 2);
+  for (let i = 0; i < scene.facesOf(mesh); i++) {
+    const face = scene.readFace(mesh, i), scale = face.size;
+    const [x, y, z] = [face.x - face.nx * scale / 2, face.y - face.ny * scale / 2, face.z - face.nz * scale / 2];
     const lo = (c) => Math.round(c - (scale - 1) / 2);
     for (let dy = 0; dy < scale; dy++) for (let dz = 0; dz < scale; dz++) for (let dx = 0; dx < scale; dx++) {
       visit(lo(x) + dx, lo(y) + dy, lo(z) + dz);
@@ -219,7 +259,7 @@ const lost = (near, level) => [...near].filter((key) => {
   const [u, y] = key.split(",").map(Number);
   return !(level.has(`${u - 1},${y}`) || level.has(`${u},${y}`) || level.has(`${u + 1},${y}`));
 }).length;
-const triangles = ({ solid, liquid }) => (solid.indices.length + liquid.indices.length) / 3;
+const triangles = ({ solid, liquid }) => scene.trianglesOf(solid) + scene.trianglesOf(liquid);
 
 check("lod.silhouette", () => {
   const notes = [], problems = [];
@@ -1030,6 +1070,25 @@ check("water.surfaces", () => {
   }
 });
 
+// ADR 0059: the shaders take nothing from the attributes of a common mesh but `position`, and only through `readVoxel`.
+check("shader.vertices", () => {
+  const state = { cut: { value: 0 }, tint: { value: new Color() }, dormant: { value: false }, flat: { value: false },
+    fade: { value: 1 }, outgoing: { value: false }, islandLift: { value: 0 }, bakedSun: { value: 1 } };
+  const materials = { sólido: surfaces.create(state, false), líquido: surfaces.create(state, true), sombra: scene.islandDepthMaterial(state) };
+  for (const [name, made] of Object.entries(materials)) {
+    const { vertexShader, fragmentShader } = ShaderLib[name === "sombra" ? "depth" : "standard"], stub = { uniforms: {}, vertexShader, fragmentShader };
+    made.onBeforeCompile(stub);
+    const text = stub.vertexShader.replace(/\/\/.*$/gm, ""), main = text.slice(text.indexOf("void main()"));
+    ok(text.match(/\breadVoxel\(\)/g)?.length === 2 && main.indexOf("readVoxel()") < main.indexOf("voxelNormal"), `${name}: no lee el vértice al empezar`);
+    ok(main.includes("vec3 transformed = voxelPosition;") && main.includes("vec3 objectNormal = voxelNormal;"), `${name}: no usa la posición o la normal del vértice`);
+    const chunks = [...main.matchAll(/#include <(\w+)>/g)].map(([, chunk]) => chunk);
+    for (const chunk of ["uv_vertex", "begin_vertex", "beginnormal_vertex"]) ok(!chunks.includes(chunk), `${name}: queda ${chunk}`);
+    ok(!/\b(?:position|normal|uv)\b/.test(main), `${name}: usa un atributo suelto: ${main.match(/.*\b(?:position|normal|uv)\b.*/)?.[0]}`);
+    ok([...text.matchAll(/attribute \w+ (\w+)/g)].map(([, one]) => one).join() === "voxelData", `${name}: atributos`);
+    for (const [open, close] of ["{}", "()"]) ok(text.split(open).length === text.split(close).length, `${name}: ${open}${close} sin cerrar`);
+  }
+});
+
 check("water.sky", () => {
   const sky = scene.createVoxelSky(new Vector3(0, 1, 0), flow);
   ok(sky.mesh.material.uniforms.skyTime === flow, "skyTime no sigue flow");
@@ -1059,18 +1118,13 @@ check("stage.plan", () => {
     ok(arrays.size === tasks.length, `${recipe.id}: arrays repetidos`);
     let total = 0;
     for (const level of [recipe, ...recipe.detail]) for (const mesh of [level.solid, level.liquid]) {
-      if (!mesh.indices.length) continue;
-      for (const array of [mesh.positions, mesh.normals, mesh.uvs, mesh.surfaces, mesh.occlusion, mesh.indices]) {
-        total += array.byteLength;
-        ok(arrays.has(array), `${recipe.id}: falta un array`);
-      }
+      if (!scene.facesOf(mesh)) continue;
+      total += mesh.vertices.byteLength;
+      ok(arrays.has(mesh.vertices), `${recipe.id}: falta un array`);
     }
     ok(tasks.reduce((n, t) => n + t.bytes, 0) === total, `${recipe.id}: bytes`);
-    for (const [i, t] of tasks.entries()) {
-      if (t.name === "position") continue;
-      const first = tasks.findIndex((o) => o.level === t.level && o.part === t.part);
-      ok(tasks[first].name === "position" && first < i, `${recipe.id}: position no va primero`);
-    }
+    const order = tasks.map(({ level, part }) => 2 * level + part);
+    ok(order.every((at, i) => i === 0 || at > order[i - 1]), `${recipe.id}: van en el orden ${order}`);
     const queue = [...tasks];
     while (queue.length) {
       const taken = scene.takeStage(queue, scene.STAGE_BYTES);
@@ -1098,7 +1152,7 @@ check("batch.transfer", () => {
   ok(buffers.length > 0 && scene.meshTransferables({ error: "x" }).length === 0, `${buffers.length} buffers`);
   const copy = structuredClone(batch, { transfer: buffers });
   ok(buffers.every((buffer) => buffer.byteLength === 0), "quedaron buffers con datos");
-  ok(copy.recipes.length === 9 && copy.recipes[0].solid.positions.length > 0, "la copia llegó vacía");
+  ok(copy.recipes.length === 9 && copy.recipes[0].solid.vertices.length > 0, "la copia llegó vacía");
   return `${buffers.length} buffers`;
 });
 
@@ -1240,7 +1294,7 @@ check("veil.noise", () => {
 
 check("stage.compiles", () => {
   const compile = (id) => ({ kind: "compile", id });
-  const upload = (bytes) => ({ kind: "upload", recipe: "estudio", level: 0, part: 0, name: "position", array: new Float32Array(bytes / 4), bytes });
+  const upload = (bytes) => ({ kind: "upload", recipe: "estudio", level: 0, part: 0, array: new Int16Array(bytes / 2), bytes });
   const queue = () => [compile("a"), upload(100), compile("b"), compile("c"), upload(100), compile("d")];
   const names = (tasks) => tasks.map((t) => (t.kind === "compile" ? t.id : "up")).join();
   ok(names(scene.takeStage(queue(), Infinity)) === "a,up,b,c,up,d", "sin tope cambió");

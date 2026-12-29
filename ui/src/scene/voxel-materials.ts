@@ -56,6 +56,8 @@ const palette = {
   hedge: ["#3f7a34", "#5d9a42", "#2a5424", "#7fb456"], // seto de hojas chicas densas
   // ADR 0057: flor de cerezo. Al final, para no mover capas ni semillas; `cherry` (lavanda) queda como estaba.
   blossom: ["#efa3be", "#f8c4d5", "#d27d9f", "#ffe3ec"],
+  // ADR 0059: hoja de otoño naranja, lejos del rojo, que es del estado. `goldleaf` y `amethyst` ya son la dorada y el cristal.
+  orangeleaf: ["#d9782a", "#f0993f", "#a8561c", "#ffbf6b"],
 } as const;
 
 export const voxelKinds = Object.keys(palette) as (keyof typeof palette)[];
@@ -274,7 +276,7 @@ function texel(kind: VoxelKind, x: number, y: number, seed: number, variant: num
     if (crest < 5 && [2, 8, 13].includes(y)) return x % 3 ? 1 : 3;
     return cluster > 52 ? 0 : 2;
   }
-  if (kind === "grass" || kind === "leaves" || kind === "cherry" || kind === "goldleaf" || kind === "pine" || kind === "moss") {
+  if (kind === "grass" || kind === "leaves" || kind === "cherry" || kind === "goldleaf" || kind === "orangeleaf" || kind === "pine" || kind === "moss") {
     const vein = (x + (y % 4)) % 5;
     if (vein === 1 && fleck > 78 && cluster > 60) return 3;
     return cluster > 66 || (vein === 0 && cluster > 40) ? 1 : cluster < 24 ? 2 : 0;

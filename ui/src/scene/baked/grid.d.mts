@@ -7,6 +7,7 @@ export const material: Readonly<{
   snow: 35; ice: 36; sandstone: 37;
   tile: 38; brick: 39; timber: 40; hay: 41; wheat: 42; flowers: 43; sail: 44; log: 45;
   books: 46; hedge: 47; blossom: 48;
+  orangeleaf: 49; goldleaf: 50; crystal: 51;
 }>;
 export const materialKind: readonly (string | null)[];
 export const architecture: ReadonlySet<number>;
@@ -36,9 +37,11 @@ export interface IslandMetrics {
   spills: number[];
 }
 
+export const MAX_CELLS: number;
 export const neighbors: number[][];
 export function gridIndex(grid: IslandGrid, x: number, y: number, z: number): number;
 export function cellAt(grid: IslandGrid, x: number, y: number, z: number): number;
+export function checkGridSize(width: number, height: number, depth: number): void;
 export function encodeGrid(grid: IslandGrid): Uint8Array;
 export function decodeGrid(bytes: Uint8Array): IslandGrid;
 export function occupiedCells(grid: IslandGrid): { x: number; y: number; z: number; value: number }[];

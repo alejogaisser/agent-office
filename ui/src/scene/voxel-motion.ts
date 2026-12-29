@@ -78,7 +78,7 @@ export function routeLift(i: number, n: number, liftFrom: number, liftTo: number
 }
 
 /** Blocks that sway in the wind (vertex shader, near and mid detail). Not the moss: it lies on the rock, and moving it opened cracks. */
-export const WIND_KINDS = ["leaves", "cherry", "goldleaf", "blossom", "hedge", "flowers", "wheat"] as const;
+export const WIND_KINDS = ["leaves", "cherry", "goldleaf", "orangeleaf", "blossom", "hedge", "flowers", "wheat"] as const;
 
 /** Sway amplitude in blocks with «Mundo vivo» on. */
 export const WIND_AMPLITUDE = 0.08;

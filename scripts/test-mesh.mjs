@@ -1,48 +1,58 @@
 #!/usr/bin/env node
 // Fast Node tests of the cube mesher (ui/src/scene/voxel-mesh.ts), without a browser: faces, culling, liquids, the contact
-// shadow and the shadow of the sun (ADR 0057). Output: `CHECK <name> ok` or `FAIL <name>: <why>`; exit 1 if any fails.
+// shadow and the shadow of the sun (ADR 0057), and the format and the limits of a mesh (ADR 0059), against the mesher of before
+// (mesh-before.ts). Output: `CHECK <name> ok` or `FAIL <name>: <why>`; exit 1 if any fails.
 //
 //   node scripts/test-mesh.mjs        (or `npm run test:mesh` from ui/)
-import { check, finish, loadGrid, loadScene, ok, random, throwsWith } from "./scene-kit.mjs";
+import { readFileSync } from "node:fs";
+import { material as m, materialKind } from "../ui/src/scene/baked/grid.mjs";
+import { check, checkLater, finish, loadGrid, loadScene, ok, random, rlePath, throwsWith } from "./scene-kit.mjs";
 
-const scene = await loadScene({ "voxel-mesh.ts": "SUN, meshBlocks, meshRecipeData, packBlocks", "voxel-materials.ts": "voxelKinds",
-  "voxel-mesh-batch.ts": "blocksOf, buildRoleBatch", "voxel-recipes.ts": "recipeFromBlocks", "voxel-people.ts": "peoplePlaces, peopleZones, topAt",
-  "voxel-agents.ts": "agentSpots, walkableCells", "voxel-labels.ts": "outlineOf", "voxel-camera.ts": "hitIsland",
+const scene = await loadScene({ "voxel-mesh.ts": "SUN, meshBlocks, meshGrid, meshIsland, meshRecipeData, packBlocks", "voxel-materials.ts": "voxelKinds",
+  "voxel-mesh-batch.ts": "buildRoleBatch, isMeshBatch", "voxel-recipes.ts": "recipeFromBlocks, recipeIds", "voxel-people.ts": "peoplePlaces, peopleZones, topAt",
+  "voxel-agents.ts": "agentSpots, coarseRaise, walkableCells", "voxel-labels.ts": "outlineOf", "voxel-camera.ts": "hitIsland",
   "voxel-layout.ts": "covered, makeRoute", "voxel-buffers.ts": "freeBuffer, holdBuffer", "voxel-islands.ts": "DESIGN_KEEP_MS, islandMeshes",
-  "voxel-mesh-source.ts": "dropMeshes, hasMeshes, meshArrays", three: "MeshBasicMaterial, Ray, Scene, Vector3" });
+  "voxel-mesh-source.ts": "createMeshSource, dropMeshes, hasMeshes, meshArrays", "voxel-columns.ts": "heightAt",
+  "voxel-vertex.ts": "CORNERS, FACES, FACE_WORDS, VERTEX_WORDS, VOXEL_VERTEX, facesOf, quadIndex, readCorners, readFace, trianglesOf",
+  "../../../scripts/mesh-before.ts": "blocksOf, meshBlocks as blocksBefore, meshCoarse as coarseBefore, meshRecipeData as recipeBefore", three: "BoxGeometry, MeshBasicMaterial, Ray, Scene, Vector3" },
+{ "import.meta.glob": "globalThis.roleAssets" });
 const { SUN, voxelKinds } = scene;
 
 const block = (x, y, z, kind = "slate") => ({ x, y, z, kind });
-const faces = (mesh) => mesh.indices.length / 6;
+const faces = scene.facesOf;
+/** Every face of a mesh, with its four vertices. */
+const facesIn = (mesh) => Array.from({ length: faces(mesh) }, (_, i) => ({ ...scene.readFace(mesh, i), corners: scene.readCorners(mesh, i) }));
+/** The light of every vertex: contact and missing sun. */
+const lightsIn = (mesh) => facesIn(mesh).flatMap(({ corners }) => corners);
 
 check("mesh.cube", () => {
-  const { solid, liquid } = scene.meshBlocks([block(0, 0, 0)], voxelKinds, 1, 1);
+  const { solid, liquid } = scene.meshBlocks([block(0, 0, 0)], voxelKinds);
   ok(faces(solid) === 6 && faces(liquid) === 0, `caras ${faces(solid)}/${faces(liquid)}`);
-  ok(solid.positions.length / 3 === 24, `vértices ${solid.positions.length / 3}`);
-  ok(solid.indices.length === 36, `índices ${solid.indices.length}`);
-  ok(solid.occlusion.length === 24 && solid.occlusion.every((light) => light === 3), `AO ${[...solid.occlusion]}`);
+  ok(solid.vertices.length / scene.VERTEX_WORDS === 24, `vértices ${solid.vertices.length / scene.VERTEX_WORDS}`);
+  ok(scene.trianglesOf(solid) === 12 && scene.quadIndex(faces(solid)).length === 36, `triángulos ${scene.trianglesOf(solid)}`);
+  const lights = lightsIn(solid);
+  ok(lights.length === 24 && lights.every(({ contact, dark }) => contact === 3 && dark === 0), `AO ${JSON.stringify(lights)}`);
 });
 
 check("mesh.cull", () => {
-  const pair = scene.meshBlocks([block(0, 0, 0), block(1, 0, 0)], voxelKinds, 2, 2).solid;
+  const pair = scene.meshBlocks([block(0, 0, 0), block(1, 0, 0)], voxelKinds).solid;
   ok(faces(pair) === 10, `2 vecinos: ${faces(pair)} caras`);
   const cube = [];
   for (let x = -1; x <= 1; x++) for (let y = -1; y <= 1; y++) for (let z = -1; z <= 1; z++) cube.push(block(x, y, z));
-  const solid = scene.meshBlocks(cube, voxelKinds, 2, 2).solid;
+  const solid = scene.meshBlocks(cube, voxelKinds).solid;
   ok(faces(solid) === 54, `3×3×3: ${faces(solid)} caras`);
   return "2 vecinos 10 caras, 3×3×3 54";
 });
 
 check("mesh.liquid", () => {
-  const nextTo = scene.meshBlocks([block(0, 0, 0), block(1, 0, 0, "water")], voxelKinds, 2, 2);
+  const nextTo = scene.meshBlocks([block(0, 0, 0), block(1, 0, 0, "water")], voxelKinds);
   ok(faces(nextTo.solid) === 6, `piedra junto al agua: ${faces(nextTo.solid)} caras (debe conservar la suya)`);
   ok(faces(nextTo.liquid) === 5, `agua junto a la piedra: ${faces(nextTo.liquid)} caras`);
-  const pool = scene.meshBlocks([block(0, 0, 0, "water"), block(1, 0, 0, "water")], voxelKinds, 2, 2);
+  const pool = scene.meshBlocks([block(0, 0, 0, "water"), block(1, 0, 0, "water")], voxelKinds);
   ok(faces(pool.liquid) === 10, `agua con agua: ${faces(pool.liquid)} caras`);
-  // Faces of one kind: every face has 4 vertices whose first `voxelSurface` value is the kind's layer.
-  const facesOf = (mesh, kind) => mesh.surfaces.filter((value, i) => i % 4 === 0 && value === voxelKinds.indexOf(kind)).length / 4;
+  const facesOf = (mesh, kind) => facesIn(mesh).filter(({ layer }) => layer === voxelKinds.indexOf(kind)).length;
   for (const kind of ["slate", "water"]) {
-    const mist = scene.meshBlocks([block(0, 0, 0, kind), block(1, 0, 0, "mistWater")], voxelKinds, 2, 2);
+    const mist = scene.meshBlocks([block(0, 0, 0, kind), block(1, 0, 0, "mistWater")], voxelKinds);
     const own = facesOf(kind === "water" ? mist.liquid : mist.solid, kind);
     ok(own === 6, `${kind} junto a mistWater: ${own} caras`);
   }
@@ -51,14 +61,9 @@ check("mesh.liquid", () => {
 check("mesh.ao", () => {
   // The floor's top face: the 4 vertices of block (0,0,0) with normal +y at y = 0.5.
   const topLights = (blocks) => {
-    const { solid } = scene.meshBlocks(blocks, voxelKinds, 3, 3);
-    const lights = [];
-    for (let v = 0; v < solid.positions.length / 3; v++) {
-      const [x, y, z] = solid.positions.slice(v * 3, v * 3 + 3);
-      if (solid.normals[v * 3 + 1] === 1 && y === 0.5 && Math.abs(x) <= 0.5 && Math.abs(z) <= 0.5) {
-        lights.push({ x, z, light: solid.occlusion[v] & 3 }); // the contact light; above it goes the sun (mesh.sun)
-      }
-    }
+    const { solid } = scene.meshBlocks(blocks, voxelKinds);
+    const lights = facesIn(solid).filter(({ x, y, z, ny }) => ny === 1 && x === 0 && y === 0.5 && z === 0)
+      .flatMap(({ corners }) => corners.map(({ x, z, contact }) => ({ x, z, light: contact })));
     ok(lights.length === 4, `${lights.length} vértices en la cara superior`);
     return lights;
   };
@@ -74,22 +79,17 @@ check("mesh.ao", () => {
 
 check("mesh.wind", () => {
   // Leaves sway away from what they touch: the block behind keeps the face they hide, and two leaves hide theirs.
-  const against = scene.meshBlocks([block(0, 0, 0), block(1, 0, 0, "leaves")], voxelKinds, 2, 2).solid;
+  const against = scene.meshBlocks([block(0, 0, 0), block(1, 0, 0, "leaves")], voxelKinds).solid;
   ok(faces(against) === 11, `piedra y hojas: ${faces(against)} caras`);
-  const both = scene.meshBlocks([block(0, 0, 0, "leaves"), block(1, 0, 0, "blossom")], voxelKinds, 2, 2).solid;
+  const both = scene.meshBlocks([block(0, 0, 0, "leaves"), block(1, 0, 0, "blossom")], voxelKinds).solid;
   ok(faces(both) === 10, `hojas y flores: ${faces(both)} caras`);
 });
 
 /** Quarters of missing sun (0–4) at the vertices of the faces of one block that look to `normal`. */
 const missing = ({ solid }, [bx, by, bz], normal) => {
-  const out = [];
-  const { positions, normals, occlusion } = solid;
-  for (let first = 0; first < positions.length / 3; first += 4) {
-    // The middle of a face is half a block from the middle of its block, along its normal.
-    const middle = [0, 1, 2].map((i) => (positions[first * 3 + i] + positions[first * 3 + 9 + i]) / 2 - normal[i] / 2);
-    if (!normal.every((c, i) => normals[first * 3 + i] === c) || ![bx, by, bz].every((c, i) => Math.abs(middle[i] - c) < 1e-6)) continue;
-    for (let v = first; v < first + 4; v++) out.push(occlusion[v] >> 2);
-  }
+  // The middle of a face is half a block from the middle of its block, along its normal.
+  const out = facesIn(solid).filter(({ x, y, z, nx, ny, nz }) => nx === normal[0] && ny === normal[1] && nz === normal[2]
+    && x - nx / 2 === bx && y - ny / 2 === by && z - nz / 2 === bz).flatMap(({ corners }) => corners.map(({ dark }) => dark));
   ok(out.length === 4, `${out.length} vértices en la cara`);
   return out;
 };
@@ -98,48 +98,69 @@ check("mesh.sun", () => {
   for (let x = -12; x <= 12; x++) for (let z = -12; z <= 12; z++) floor.push(block(x, 0, z));
   const roof = [];
   for (let x = -3; x <= 3; x++) for (let z = -3; z <= 3; z++) roof.push(block(x, 6, z));
-  const top = [0, 1, 0], open = scene.meshBlocks(floor, voxelKinds, 13, 13);
-  ok(open.solid.occlusion.every((v) => v >> 2 === 0), "un piso solo tiene sombra");
-  const covered = scene.meshBlocks([...floor, ...roof], voxelKinds, 13, 13);
+  const top = [0, 1, 0], open = scene.meshBlocks(floor, voxelKinds);
+  ok(lightsIn(open.solid).every(({ dark }) => dark === 0), "un piso solo tiene sombra");
+  const covered = scene.meshBlocks([...floor, ...roof], voxelKinds);
   // The shadow falls away from the sun: 6 up is about 3.6 cells towards +x and 4.8 towards −z.
   const [dx, dz] = [-SUN.x / SUN.y * 6, -SUN.z / SUN.y * 6].map(Math.round);
   ok(missing(covered, [dx, 0, dz], top).every((v) => v === 4), `el centro de la sombra: ${missing(covered, [dx, 0, dz], top)}`);
   ok(missing(covered, [-dx - 2, 0, -dz - 2], top).every((v) => v === 0), "hay sombra del lado del sol");
-  const levels = new Set();
-  for (let v = 0; v < covered.solid.occlusion.length; v++) levels.add(covered.solid.occlusion[v] >> 2);
+  const levels = new Set(lightsIn(covered.solid).map(({ dark }) => dark));
   ok(levels.has(1) || levels.has(2) || levels.has(3), `borde sin degradé: ${[...levels]}`);
   // A step of one block gives shade too: the floor behind it misses the sun.
-  const stepped = scene.meshBlocks([...floor, ...Array.from({ length: 9 }, (_, i) => block(i - 4, 1, 0))], voxelKinds, 13, 13);
+  const stepped = scene.meshBlocks([...floor, ...Array.from({ length: 9 }, (_, i) => block(i - 4, 1, 0))], voxelKinds);
   ok(missing(stepped, [0, 0, -1], top).every((v) => v >= 2), `detrás de un escalón: ${missing(stepped, [0, 0, -1], top)}`);
   ok(missing(stepped, [0, 0, 2], top).every((v) => v === 0), `delante de un escalón: ${missing(stepped, [0, 0, 2], top)}`);
   // Water lets the light through, and a face that looks away from the sun is not marked: its own angle darkens it.
-  const wet = scene.meshBlocks([...floor, ...roof.map((b) => ({ ...b, kind: "water" }))], voxelKinds, 13, 13);
-  ok(wet.solid.occlusion.every((v) => v >> 2 === 0), "el agua da sombra");
+  const wet = scene.meshBlocks([...floor, ...roof.map((b) => ({ ...b, kind: "water" }))], voxelKinds);
+  ok(lightsIn(wet.solid).every(({ dark }) => dark === 0), "el agua da sombra");
   ok(missing(covered, [0, 6, 0], [0, -1, 0]).every((v) => v === 0), "la cara de abajo lleva sombra del sol");
-  // The contact light does not change with it: the two lowest bits are what they were.
-  const again = scene.meshBlocks([...floor, ...roof], voxelKinds, 13, 13);
-  ok(Buffer.from(again.solid.occlusion).equals(Buffer.from(covered.solid.occlusion)), "dos mallas distintas");
+  // The contact light does not change with it, and the same blocks give the same mesh.
+  const contacts = (mesh) => facesIn(mesh).filter(({ x, y, z, ny }) => ny === 1 && y === 0.5 && Math.abs(x) < 12 && Math.abs(z) < 12).flatMap(({ corners }) => corners.map(({ contact }) => contact)).join();
+  ok(contacts(covered.solid) === contacts(open.solid), "la sombra cambió la luz de contacto");
+  const again = scene.meshBlocks([...floor, ...roof], voxelKinds);
+  ok(Buffer.from(again.solid.vertices.buffer).equals(Buffer.from(covered.solid.vertices.buffer)), "dos mallas distintas");
   return `sombra corrida ${dx},${dz}; niveles ${[...levels].sort().join(",")}`;
 });
 
 check("mesh.pack", () => {
-  // 160 a side around the middle, and the last value of each side that fits
-  const edges = [[-80, -80, -80], [79, 79, 79], [80, 80, 80], [-128, -128, -128], [127, 127, 127], [-1, 0, -127]];
-  const packed = scene.packBlocks(edges.map((at) => block(...at)));
-  ok(packed.BYTES_PER_ELEMENT === 1 && packed.join() === edges.map((at) => [...at, 1].join()).join(), `guardado: ${packed.join()}`);
-  const wide = [];
-  for (let x = -80; x < 80; x++) for (let z = -80; z < 80; z++) wide.push(block(x, 0, z));
-  const island = scene.meshRecipeData(scene.recipeFromBlocks("refugio", wide), voxelKinds);
-  ok(island.blocks.length === 160 * 160 * 4 && Math.min(...island.blocks) === -80 && island.halfX === 80.5, "la isla de 160 de lado");
-  const wrong = [[128, 0, 0], [0, 128, 0], [0, 0, 128], [-129, 0, 0], [0, -129, 0], [0, 0, -129], [0.5, 0, 0], [0, -0.5, 0], [256, 0, 0], [NaN, 0, 0], [Infinity, 0, 0]];
-  const says = ({ x, y, z, kind, size = 1 }) => `El bloque (${x}, ${y}, ${z}) de ${kind}, de tamaño ${size}, no entra en los datos de la isla: cada número es un entero de −128 a 127`;
+  // One byte each number while the island fits in −128 to 127, two in one that does not, and the last value of each side
+  const narrow = [[-80, -80, -80], [79, 79, 79], [80, 80, 80], [-128, -128, -128], [127, 127, 127], [-1, 0, -127]];
+  const edges = [[128, 0, 0], [0, 128, 0], [0, 0, 128], [-129, 0, 0], [0, -129, 0], [0, 0, -129], [256, 0, 0], [-16000, -16000, -16000], [16000, 16000, 16000]];
+  const same = (packed, list) => packed.join() === list.map((at) => [...at, 1].join()).join();
+  const packed = scene.packBlocks(narrow.map((at) => block(...at)));
+  ok(packed.BYTES_PER_ELEMENT === 1 && same(packed, narrow), `guardado: ${packed.join()}`);
+  for (const at of edges) {
+    const wide = scene.packBlocks([...narrow, at].map((one) => block(...one)));
+    ok(wide.BYTES_PER_ELEMENT === 2 && same(wide, [...narrow, at]), `guardado con (${at}): ${wide.join()}`);
+  }
+  const floor = [];
+  for (let x = -80; x < 80; x++) for (let z = -80; z < 80; z++) floor.push(block(x, 0, z));
+  const island = scene.meshRecipeData(scene.recipeFromBlocks("refugio", floor), voxelKinds);
+  ok(island.blocks.length === 160 * 160 * 4 && island.blocks.BYTES_PER_ELEMENT === 1 && Math.min(...island.blocks) === -80 && island.halfX === 80.5, "la isla de 160 de lado");
+  // the corners of the last blocks are where they have to be, on every side
+  for (const at of [[16000, 0, 0], [0, 16000, 0], [0, 0, 16000], [-16000, 0, 0], [0, -16000, 0], [0, 0, -16000]]) {
+    const { solid } = scene.meshBlocks([{ ...block(...at), size: 127 }], voxelKinds);
+    for (let axis = 0; axis < 3; axis++) {
+      const all = lightsIn(solid).map((c) => [c.x, c.y, c.z][axis]);
+      ok(Math.min(...all) === at[axis] - 63.5 && Math.max(...all) === at[axis] + 63.5, `las esquinas de (${at}): ${Math.min(...all)} a ${Math.max(...all)}`);
+    }
+  }
+  const wrong = [[16001, 0, 0], [0, 16001, 0], [0, 0, 16001], [-16001, 0, 0], [0, -16001, 0], [0, 0, -16001], [0.5, 0, 0], [0, -0.5, 0], [65536, 0, 0], [NaN, 0, 0], [Infinity, 0, 0]];
+  const says = ({ x, y, z, kind, size = 1 }) => `El bloque (${x}, ${y}, ${z}) de ${kind}, de tamaño ${size}, no entra en los datos de la isla: son números enteros, de −16000 a 16000 y el tamaño de 1 a 127`;
   for (const at of wrong) {
     throwsWith(() => scene.packBlocks([block(0, 0, 0), block(...at)]), says(block(...at)));
     // and through the whole way of an island: nothing is cut on the way
     if (at.every(Number.isInteger)) throwsWith(() => scene.meshRecipeData(scene.recipeFromBlocks("refugio", [block(0, 0, 0), block(...at)]), voxelKinds), says(block(...at)));
   }
-  for (const size of [0.5, 128]) throwsWith(() => scene.packBlocks([{ ...block(1, 2, 3), size }]), says({ ...block(1, 2, 3), size }));
-  return `de −128 a 127, una isla de 160 de lado, ${wrong.length + 2} que no entran avisan`;
+  const sizes = [0.5, 0, -1, 128];
+  for (const size of sizes) throwsWith(() => scene.packBlocks([{ ...block(1, 2, 3), size }]), says({ ...block(1, 2, 3), size }));
+  // and a baked grid, that is not a list of blocks
+  const far = { seed: 1, width: 2, height: 1, depth: 1, minX: 16000, minY: 0, minZ: 0, cells: Uint8Array.of(1, 1) };
+  throwsWith(() => scene.meshIsland("refugio", far, voxelKinds), "La grilla va de (16000, 0, 0) a (16001, 0, 0) y no entra en los datos de la isla: llegan de −16000 a 16000");
+  const last = scene.meshIsland("refugio", { ...far, minX: 15999 }, voxelKinds);
+  ok(last.blocks.join() === "15999,0,0,1,16000,0,0,1", `guardado: ${last.blocks.join()}`);
+  return `1 byte de −128 a 127, 2 hasta ±16000, una isla de 160 de lado, ${wrong.length + sizes.length + 1} que no entran avisan`;
 });
 
 check("mesh.pack-same", () => {
@@ -181,36 +202,60 @@ check("mesh.pack-same", () => {
   return `9 diseños: personas, suelo, caminos, carteles, puentes y ${clicks} clics (${hits} en una isla) iguales; ${(bytes / 1048576).toFixed(1)} MB en vez de ${(bytes / 131072).toFixed(1)}`;
 });
 
+const bytesOf = (array) => Buffer.from(array.buffer, array.byteOffset, array.byteLength);
+/**
+ * A scene with a card of its own, that does what three does with the buffers: one goes up the first time it is drawn, with what the
+ * page has then, and leaves with the first geometry that is disposed with it. `asked`: the designs it is waiting for.
+ */
+const world = () => {
+  const asked = [], surfaces = { create: () => new scene.MeshBasicMaterial(), dispose() {} }, meshes = scene.islandMeshes(new scene.Scene(), surfaces, (id) => asked.push(id));
+  let card = new Map(), indexes = new Map(), seen = new Set();
+  const parts = (geometry) => new Set(Object.values(geometry.attributes).map((attribute) => attribute.data ?? attribute));
+  const up = (where, data) => {
+    if (where.has(data)) return;
+    ok(data.array.length, "se dibuja con un buffer que ya no está en ningún lado");
+    where.set(data, Buffer.from(bytesOf(data.array)));
+    data.onUploadCallback();
+  };
+  const render = (stage) => {
+    const { geometry } = stage.children[0], { count } = geometry.drawRange;
+    if (!seen.has(geometry)) {
+      seen.add(geometry);
+      const gone = () => {
+        geometry.removeEventListener("dispose", gone);
+        seen.delete(geometry);
+        for (const data of parts(geometry)) card.delete(data);
+        if (geometry.index) indexes.delete(geometry.index);
+      };
+      geometry.addEventListener("dispose", gone);
+    }
+    for (const data of parts(geometry)) up(card, data);
+    if (geometry.index) up(indexes, geometry.index);
+    ok(count === 3, `una subida dibuja ${count} vértices`);
+  };
+  const frame = (budget = 1) => meshes.stage(budget, { render, compile: () => null });
+  return { asked, meshes, frame, all() { while (meshes.stageStats().pending) frame(); },
+    lose() { card = new Map(); indexes = new Map(); seen = new Set(); meshes.restore(() => {}); },
+    card: () => [...card].filter(([data]) => data.isInterleavedBuffer).map(([, bytes]) => bytes), indexes: () => [...indexes.values()] };
+};
+
 // ADR 0061: the bytes of a mesh go at once and never before the last one that needs them. The card here is a list of what it
 // was given; what it ends up with has to be the mesh, whatever happens on the way, with and without `ArrayBuffer.transfer`.
 check("mesh.free", () => {
   const { transfer } = ArrayBuffer.prototype, notes = [];
   ok(transfer, "este Node no tiene ArrayBuffer.transfer: la prueba no prueba nada");
   const fresh = (id) => scene.buildRoleBatch(voxelKinds, loadGrid, [id]).recipes[0];
-  const bytesOf = (array) => Buffer.from(array.buffer, array.byteOffset, array.byteLength);
-  const wanted = scene.meshArrays(fresh("refugio")).map((array) => Buffer.from(bytesOf(array)));
+    const wanted = scene.meshArrays(fresh("refugio")).map((array) => Buffer.from(bytesOf(array)));
   const total = wanted.reduce((sum, { length }) => sum + length, 0), left = (list) => list.reduce((sum, { byteLength }) => sum + byteLength, 0);
-  /** A scene with a card of its own. `asked`: the designs it is waiting for. */
-  const world = () => {
-    const asked = [], surfaces = { create: () => new scene.MeshBasicMaterial() }, meshes = scene.islandMeshes(new scene.Scene(), surfaces, (id) => asked.push(id));
-    let card = new Map();
-    const render = (stage) => {
-      const { geometry } = stage.children[0];
-      for (const attribute of [...Object.values(geometry.attributes), geometry.index]) {
-        if (!attribute || card.has(attribute)) continue;
-        card.set(attribute, Buffer.from(bytesOf(attribute.array)));
-        attribute.onUploadCallback();
-      }
-    };
-    const frame = (budget = 1) => meshes.stage(budget, { render, compile: () => null });
-    return { asked, meshes, frame, all() { while (meshes.stageStats().pending) frame(); }, lose() { card = new Map(); meshes.restore(() => {}); }, card: () => [...card.values()] };
-  };
   const island = (recipe) => new Map([["a", { model: { agentId: "a" }, recipe, center: new scene.Vector3() }]]);
   /** The card has every array of the mesh, whole, `times` times. */
   const whole = (given, where, times = 1) => {
     const count = (list) => list.filter(({ length }) => length).map((b) => b.toString("base64")).sort();
     ok(count(given).join() === count(Array(times).fill(wanted).flat()).join(), `${where}: en la placa hay ${given.length} bloques que no son los de la malla`);
   };
+  const { solid } = fresh("refugio"), wantedIndex = Buffer.from(scene.quadIndex(scene.facesOf(solid)).buffer);
+  /** And one index, whole, for all of them. */
+  const indexed = (w, where) => ok(w.indexes().length === 1 && w.indexes()[0].equals(wantedIndex), `${where}: hay ${w.indexes().length} índices en la placa`);
   for (const engine of ["con transfer", "sin transfer"]) {
     const instant = engine === "con transfer";
     if (!instant) delete ArrayBuffer.prototype.transfer;
@@ -225,6 +270,7 @@ check("mesh.free", () => {
         ok(left(buffers) === total, `${engine}: a mitad de camino se soltaron ${total - left(buffers)} bytes que otra geometría necesitaba`);
         w.all();
         whole(w.card(), `${engine}, dos geometrías`, 2);
+        indexed(w, `${engine}, dos geometrías`);
         gone(buffers, "dos geometrías");
       }
       { // two views of one buffer: the bytes go with the last one
@@ -252,18 +298,21 @@ check("mesh.free", () => {
         scene.dropMeshes(recipe); // in the middle of the second load
         w.all();
         whole(w.card(), `${engine}, contexto perdido`);
+        indexed(w, `${engine}, contexto perdido`);
         // nobody uses it for a minute, its bytes are gone, and the island comes back
         w.meshes.reconcile(new Map());
         w.meshes.sweep(1);
         w.meshes.sweep(2 + scene.DESIGN_KEEP_MS);
         ok(!w.meshes.stageStats().designs.length, `${engine}: el diseño sigue en la placa`);
-        const asked = w.asked.length, again = fresh("refugio"), next = buffersOf(again), before = w.card().length;
+        const asked = w.asked.length, again = fresh("refugio"), next = buffersOf(again);
+        ok(!w.card().length, `${engine}: quedaron ${w.card().length} buffers del diseño que se fue`);
         w.meshes.reconcile(island(recipe));
         ok(w.asked.length === asked + 1 && !scene.hasMeshes(recipe), `${engine}: la isla volvió y nadie pidió su malla`);
         w.meshes.load(again);
         w.all();
         while (w.meshes.pending()) w.frame();
-        whole(w.card().slice(before), `${engine}, la isla que vuelve`);
+        whole(w.card(), `${engine}, la isla que vuelve`);
+        indexed(w, `${engine}, la isla que vuelve`);
         gone(next, "la isla que vuelve");
         ok(w.meshes.ready("a"), `${engine}: la isla no volvió a la escena`);
       }
@@ -273,6 +322,446 @@ check("mesh.free", () => {
     }
   }
   return `refugio, ${total} bytes; ${notes.join(", ")}; la placa recibe lo mismo`;
+});
+
+// --- ADR 0059: the format of a vertex, and the same picture as the mesher of before (mesh-before.ts) ---
+
+/** `readVoxel` of the shader, run here: it is what the card does with the numbers of a vertex. */
+const shaderReads = (() => {
+  const js = scene.VOXEL_VERTEX.replace(/\/\/.*$/gm, "").replace("attribute vec4 voxelData;", "").replace(/^\s*vec[234] (\w+);/gm, "let $1;")
+    .replace("vec3 localCubePoint(vec3 normal, vec2 uv)", "function localCubePoint(normal, uv)").replace("vec2 face = uv - 0.5;", "const face = vec2(uv.x - 0.5, uv.y - 0.5);")
+    .replace("void readVoxel()", "function readVoxel(position, voxelData)").replace("position * 0.5", "vec3(position.x * 0.5, position.y * 0.5, position.z * 0.5)")
+    .replace(/\b(?:int|float) (\w+) =/g, "const $1 =").replace(/\bint\(/g, "Math.trunc(").replace(/\bfloat\(/g, "Number(");
+  ok(!/\b(?:float|int|void|vec[234] \w)/.test(js), `queda GLSL sin traducir: ${js}`);
+  const vectors = ["vec2", "vec3", "vec4"].map((name, i) => `const ${name} = (...n) => { if (n.length !== ${i + 2}) throw new Error("${name}"); const [x, y, z, w] = n; return { x, y, z, w }; };`).join("\n");
+  return new Function(`${vectors}\n${js}\nreturn (position, data) => { readVoxel(position, data); return { position: voxelPosition, normal: voxelNormal, uv: voxelCorner, surface: voxelSurface, light: voxelLight }; };`)();
+})();
+/** The vertex `v` of a mesh as the shader has it: `position` are the first numbers and `voxelData` the last four. */
+const vertexOf = ({ vertices }, v) => {
+  const [x, y, z, ...rest] = vertices.subarray(v * scene.VERTEX_WORDS, (v + 1) * scene.VERTEX_WORDS);
+  return shaderReads({ x, y, z }, { x: z, y: rest[0], z: rest[1], w: rest[2] });
+};
+
+const NUMBERS = 13; // per corner: x, y, z, u, v, layer, shade, height in the block, size, contact, missing sun, and then the cut and the turn of the face
+/** Each face of a mesh by its middle and where it looks → everything the picture depends on, corner by corner in the order of a BoxGeometry. */
+function facesByPlace(count, vertex, triangles) {
+  const out = new Map(), corners = new Float64Array(4 * NUMBERS);
+  for (let i = 0; i < count; i++) {
+    let x = 0, y = 0, z = 0, normal;
+    const order = [];
+    for (let k = 0; k < 4; k++) {
+      const { position, normal: n, uv, surface, light } = vertex(4 * i + k), corner = uv.x + 2 * (1 - uv.y);
+      order.push(corner);
+      corners.set([position.x, position.y, position.z, uv.x, uv.y, surface.x, surface.y, surface.z, surface.w, light.x, light.y], corner * NUMBERS);
+      x += position.x / 4; y += position.y / 4; z += position.z / 4;
+      ok(!normal || (normal.x === n.x && normal.y === n.y && normal.z === n.z), "una cara con dos normales");
+      normal = n;
+    }
+    ok([...order].sort().join() === "0,1,2,3", `una cara con las esquinas ${order}`);
+    // The two corners both triangles have, and to which side each triangle turns: the card does not draw the one that turns its back.
+    const [one, two] = [0, 3].map((from) => [0, 1, 2].map((k) => order[triangles(i, from + k)]));
+    const cut = one.filter((corner) => two.includes(corner)).sort().join(""), turn = [one, two].map((triangle) => {
+      const [a, b, c] = triangle.map((corner) => corners.subarray(corner * NUMBERS, corner * NUMBERS + 3)), u = b.map((v, k) => v - a[k]), w = c.map((v, k) => v - a[k]);
+      return Math.sign((u[1] * w[2] - u[2] * w[1]) * normal.x + (u[2] * w[0] - u[0] * w[2]) * normal.y + (u[0] * w[1] - u[1] * w[0]) * normal.z);
+    });
+    corners[11] = Number(cut);
+    corners[12] = turn[0] + 2 * turn[1];
+    const key = `${x},${y},${z},${normal.x},${normal.y},${normal.z}`;
+    ok(!out.has(key), `dos caras en ${key}`);
+    out.set(key, Float32Array.from(corners));
+  }
+  return out;
+}
+const index = scene.quadIndex(120_000);
+const facesNow = (mesh) => facesByPlace(faces(mesh), (v) => vertexOf(mesh, v), (i, k) => index[6 * i + k] - 4 * i);
+const facesBefore = ({ positions: p, normals: n, uvs, surfaces: s, occlusion, indices }) => facesByPlace(indices.length / 6, (v) => ({
+  position: { x: p[v * 3], y: p[v * 3 + 1], z: p[v * 3 + 2] }, normal: { x: n[v * 3], y: n[v * 3 + 1], z: n[v * 3 + 2] }, uv: { x: uvs[v * 2], y: uvs[v * 2 + 1] },
+  surface: { x: s[v * 4], y: s[v * 4 + 1], z: s[v * 4 + 2], w: s[v * 4 + 3] }, light: { x: occlusion[v] & 3, y: occlusion[v] >> 2 },
+}), (i, k) => indices[6 * i + k] - 4 * i);
+const WHAT = ["x", "y", "z", "u", "v", "material", "tono", "alto en el bloque", "tamaño", "luz de contacto", "sol", "diagonal", "vuelta"];
+/** What differs between two meshes, face by face: the faces only one has, and the numbers that are not the same. */
+function differences(now, before) {
+  const out = [];
+  for (const [key, was] of before) {
+    const is = now.get(key);
+    if (!is) { out.push(`falta la cara ${key}`); continue; }
+    const at = was.findIndex((value, i) => value !== is[i]);
+    if (at >= 0) out.push(`${WHAT[at % NUMBERS]} de ${key}: ${is[at]} y antes ${was[at]}`);
+  }
+  for (const key of now.keys()) if (!before.has(key)) out.push(`sobra la cara ${key}`);
+  return out;
+}
+const levelsOf = ({ solid, liquid, detail }) => [{ solid, liquid }, ...detail].flatMap((level, i) => ["solid", "liquid"].map((part) => [`${["cerca", "medio", "lejos"][i]} ${part === "solid" ? "sólido" : "líquido"}`, level[part]]));
+/** Compares an island with the one of before in the three levels, solid and liquid. The number of faces it has. */
+function sameIsland(name, now, before) {
+  let count = 0;
+  const old = levelsOf(before);
+  levelsOf(now).forEach(([level, mesh], i) => {
+    const found = differences(facesNow(mesh), facesBefore(old[i][1]));
+    ok(!found.length, `${name}, ${level}: ${found.length} diferencias; ${found.slice(0, 3).join("; ")}`);
+    ok(scene.trianglesOf(mesh) === old[i][1].indices.length / 3, `${name}, ${level}: ${scene.trianglesOf(mesh)} triángulos y antes ${old[i][1].indices.length / 3}`);
+    ok([...mesh.middle].join() === [...old[i][1].middle].join(), `${name}, ${level}: el medio es ${mesh.middle} y antes ${old[i][1].middle}`);
+    count += faces(mesh);
+  });
+  for (const key of ["id", "radius", "top", "bottom", "halfX", "halfZ", "terraceStart", "terraceEnd"]) ok(now[key] === before[key], `${name}: ${key} es ${now[key]} y antes ${before[key]}`);
+  ok(now.blocks.length === before.blocks.length && now.blocks.every((value, i) => value === before.blocks[i]), `${name}: cambió un bloque`);
+  return count;
+}
+const beforeOf = (id, grid) => scene.recipeBefore(scene.recipeFromBlocks(id, scene.blocksOf(grid)), voxelKinds);
+const bytesBefore = (recipe) => levelsOf(recipe).reduce((sum, [, mesh]) => sum + ["positions", "normals", "uvs", "surfaces", "occlusion", "indices"].reduce((n, name) => n + mesh[name].byteLength, 0), 0);
+const baked = scene.recipeIds.map((id) => ({ id, grid: loadGrid(id) }));
+
+check("mesh.format", () => {
+  // The corners are the ones of three's cube, in its order, and the shader gets back every number that was written.
+  const cube = new scene.BoxGeometry(1, 1, 1), at = (name, v) => [...cube.getAttribute(name).array.slice(v * cube.getAttribute(name).itemSize, (v + 1) * cube.getAttribute(name).itemSize)];
+  const { solid } = scene.meshBlocks([{ ...block(0, 0, 0, "blossom"), shade: 0.85, size: 3 }], voxelKinds);
+  ok(faces(solid) === 6, `${faces(solid)} caras`);
+  for (let v = 0; v < 24; v++) {
+    const { position: p, normal: n, uv, surface, light } = vertexOf(solid, v), from = 4 * (v >> 2) + uv.x + 2 * (1 - uv.y);
+    ok([p.x, p.y, p.z].every((value, i) => value === 3 * at("position", from)[i]) && [n.x, n.y, n.z].every((value, i) => value === at("normal", from)[i]) && uv.x === at("uv", from)[0] && uv.y === at("uv", from)[1],
+      `el vértice ${v} no es el ${from} del cubo`);
+    ok(surface.x === voxelKinds.indexOf("blossom") && Math.abs(surface.y - 0.85) < 1e-6 && surface.z === at("position", from)[1] && surface.w === 3 && light.x === 3 && light.y === 0, `el vértice ${v}: ${JSON.stringify({ surface, light })}`);
+  }
+  ok(vertexOf(scene.meshBlocks([block(0, 0, 0)], voxelKinds).solid, 0).surface.y === 1, "el tono normal no es 1 exacto");
+  throwsWith(() => scene.meshBlocks([{ ...block(0, 0, 0), shade: 9 }], voxelKinds), "El tono 9 no entra en los datos de la isla");
+  return `${scene.VERTEX_WORDS * 2} bytes; el shader lee los 24 vértices del cubo de three`;
+});
+
+const totals = { before: 0, now: 0, vertices: 0 };
+check("mesh.same", () => {
+  let count = 0;
+  for (const { id, grid } of baked) {
+    const now = scene.meshIsland(id, grid, voxelKinds), before = beforeOf(id, grid);
+    count += sameIsland(id, now, before);
+    const { levels, tris, bytes } = scene.meshGrid(grid, voxelKinds);
+    ok(levels.length === 3 && bytes === scene.meshArrays(now).reduce((sum, { byteLength }) => sum + byteLength, 0), `${id}: meshGrid dice ${bytes} bytes`);
+    const was = [before, ...before.detail].map(({ solid, liquid }) => (solid.indices.length + liquid.indices.length) / 3);
+    ok(tris.join() === was.join(), `${id}: triángulos por nivel ${tris} y antes ${was}`);
+    totals.before += bytesBefore(before);
+    totals.now += bytes;
+    totals.vertices += levelsOf(now).reduce((sum, [, mesh]) => sum + 4 * faces(mesh), 0);
+  }
+  return `9 diseños, 3 niveles, sólido y líquido: ${count} caras iguales, con su material, luces, sol, tono, tamaño, diagonal y viento`;
+});
+
+check("mesh.same-list", () => {
+  // Small grids of every material, air among them, crowded and sparse; and lists of blocks with sizes and shades of their own.
+  const next = random(59), codes = materialKind.length, wet = [m.water, m.foam, m.mistWater, m.mistBlend, m.mistTail], leafy = [m.leaves, m.cherry, m.blossom, m.goldleaf, m.orangeleaf, m.wheat, m.flowers, m.hedge];
+  const used = new Set();
+  let count = 0;
+  for (let round = 0; round < 240; round++) {
+    const [width, height, depth] = [0, 0, 0].map(() => 1 + Math.floor(next() * 11)), min = () => -Math.floor(next() * 14) + 3, few = next(), some = round % 3;
+    const cells = Uint8Array.from({ length: width * height * depth }, () => {
+      if (next() < few) return 0;
+      const pool = some === 1 ? wet : some === 2 && next() < 0.6 ? leafy : null;
+      return pool ? pool[Math.floor(next() * pool.length)] : 1 + Math.floor(next() * (codes - 1));
+    });
+    if (!cells.some(Boolean)) cells[0] = 1;
+    cells.forEach((code) => used.add(code));
+    const grid = { seed: round, width, height, depth, minX: min(), minY: min(), minZ: min(), cells };
+    count += sameIsland(`grilla ${round}`, scene.meshIsland("refugio", grid, voxelKinds), beforeOf("refugio", grid));
+  }
+  ok(used.size === codes, `solo ${used.size} de ${codes} materiales`);
+  let sized = 0;
+  for (let round = 0; round < 60; round++) {
+    const cells = new Map();
+    for (let i = 0; i < 60; i++) {
+      const [x, y, z] = [0, 0, 0].map(() => Math.floor(next() * 7) - 3), kind = voxelKinds[Math.floor(next() * voxelKinds.length)];
+      const one = { ...block(x, y, z, kind), ...next() < 0.3 && { shade: [0.78, 0.79, 0.85, 1][Math.floor(next() * 4)] }, ...next() < 0.2 && { size: 1 + Math.floor(next() * 4) } };
+      sized += Number("size" in one);
+      cells.set(`${x},${y},${z}`, one);
+    }
+    const list = () => scene.recipeFromBlocks("refugio", [...cells.values()].map((one) => ({ ...one })));
+    // two blocks of a size of their own can have a face in the same place: only the ones of the grid are looked up by place
+    const alone = new Map([...cells].filter(([, one]) => !("size" in one) || one.size === 1)), narrow = () => scene.recipeFromBlocks("refugio", [...alone.values()].map((one) => ({ ...one })));
+    const [now, before] = [scene.meshRecipeData(list(), voxelKinds), scene.recipeBefore(list(), voxelKinds)];
+    const all = (mesh, one) => Array.from({ length: one(mesh) }, (_, i) => i);
+    const tell = (mesh) => all(mesh, faces).map((i) => { const f = scene.readFace(mesh, i); return [f.x, f.y, f.z, f.nx, f.ny, f.nz, f.layer, f.size, Math.fround(f.shade)].join(); }).sort().join(";");
+    const told = ({ positions: p, normals: n, surfaces: s, indices }) => all(null, () => indices.length / 6).map((i) => [...[0, 1, 2].map((a) => (p[i * 12 + a] + p[i * 12 + 9 + a]) / 2), ...n.slice(i * 12, i * 12 + 3), s[i * 16], s[i * 16 + 3], s[i * 16 + 1]].join()).sort().join(";");
+    for (const part of ["solid", "liquid"]) ok(tell(now[part]) === told(before[part]), `lista ${round}: ${part} distinto`);
+    count += sameIsland(`lista ${round}`, scene.meshRecipeData(narrow(), voxelKinds), scene.recipeBefore(narrow(), voxelKinds));
+  }
+  return `240 grillas con los ${codes} códigos y 60 listas con ${sized} bloques de tamaño propio: ${count} caras iguales`;
+});
+
+check("mesh.same-breaks", () => {
+  // The comparison finds each thing it looks at: one number of one vertex, or one face, and it says so.
+  const { grid } = baked.find(({ id }) => id === "estudio"), now = scene.meshIsland("estudio", grid, voxelKinds), before = facesBefore(beforeOf("estudio", grid).solid);
+  const found = (change) => {
+    const vertices = now.solid.vertices.slice();
+    return differences(facesNow({ vertices: change(vertices) ?? vertices, middle: now.solid.middle }), before);
+  };
+  ok(!found(() => {}).length, "sin tocar nada hay diferencias");
+  const W = scene.VERTEX_WORDS, face = 1234 * scene.FACE_WORDS;
+  const onAll = (word, change) => (v) => { for (let k = 0; k < 4; k++) v[face + k * W + word] = change(v[face + k * W + word]); };
+  const swap = (v) => { const kept = v.slice(face, face + 4 * W); [1, 3, 0, 2].forEach((from, k) => v.set(kept.subarray(from * W, (from + 1) * W), face + k * W)); };
+  const cases = {
+    "falta la cara": (v) => Int16Array.from([...v.subarray(0, face), ...v.subarray(face + scene.FACE_WORDS)]),
+    "sobra la cara": (v) => { v[face] += 0; return Int16Array.from([...v, ...v.subarray(face, face + scene.FACE_WORDS).map((value, i) => value + (i % W === 1 ? 400 : 0))]); },
+    material: onAll(4, (value) => value + 1),
+    "luz de contacto": (v) => { v[face + 3] ^= 1 << 5; },
+    sol: (v) => { v[face + 3] ^= 1 << 7; },
+    diagonal: swap,
+    tono: onAll(5, () => 1),
+    tamaño: onAll(4, (value) => value + 256),
+  };
+  for (const [what, change] of Object.entries(cases)) {
+    const list = found(change);
+    ok(list.length === 1 && list[0].startsWith(what), `al cambiar «${what}» encontró ${list.length}: ${list.slice(0, 2)}`);
+  }
+  // and a block that changes in the grid, not in the mesh
+  const cells = grid.cells.slice(), at = cells.findIndex((code) => code === m.grass);
+  cells[at] = m.moss;
+  const other = differences(facesNow(scene.meshIsland("estudio", { ...grid, cells }, voxelKinds).solid), before);
+  ok(other.length > 0 && other.every((text) => text.startsWith("material")), `un bloque cambiado: ${other.slice(0, 2)}`);
+  return `encuentra ${Object.keys(cases).join(", ")} de una sola cara`;
+});
+
+check("mesh.wind-same", () => {
+  // What sways is said by the material and the size of the block: the shader asks for `voxelSurface.x` and `.w`, compared above.
+  for (const kind of ["orangeleaf", "goldleaf", "leaves"]) {
+    const beside = scene.meshBlocks([block(0, 0, 0), block(1, 0, 0, kind)], voxelKinds).solid;
+    ok(faces(beside) === 11, `piedra y ${kind}: ${faces(beside)} caras`);
+  }
+  ok(faces(scene.meshBlocks([block(0, 0, 0), block(1, 0, 0, "amethyst")], voxelKinds).solid) === 10, "el cristal se mece");
+});
+
+check("mesh.bytes", () => {
+  // AC14, on the buffers the card is given: all the attributes of a mesh are one buffer.
+  const w = world();
+  const recipe = scene.meshIsland("refugio", loadGrid("refugio"), voxelKinds), vertices = levelsOf(recipe).reduce((sum, [, mesh]) => sum + 4 * faces(mesh), 0), shared = 6 * 4 * faces(recipe.solid);
+  w.meshes.describe(recipe);
+  w.meshes.load(recipe);
+  w.all();
+  const sent = w.card().reduce((sum, { length }) => sum + length, 0), { cardBytes, heldBytes, uploadedBytes } = w.meshes.stageStats();
+  const each = sent / vertices;
+  ok(each <= 16, `${each} bytes por vértice`);
+  ok(cardBytes === sent + shared && uploadedBytes === cardBytes && heldBytes === 0, `la escena cuenta ${cardBytes} en la placa, ${uploadedBytes} subidos y ${heldBytes} en la página; fueron ${sent} y ${shared} del índice`);
+  ok(totals.now / totals.vertices === each, `las 9 recetas: ${totals.now / totals.vertices} bytes por vértice`);
+  const biggest = Math.max(...baked.flatMap(({ grid }) => scene.meshGrid(grid, voxelKinds).levels.flatMap(({ solid, liquid }) => [faces(solid), faces(liquid)])));
+  const all = totals.now + 24 * biggest, mb = (n) => (n / 1048576).toFixed(1);
+  return `${each} bytes por vértice; con el índice compartido ${(all / totals.vertices).toFixed(1)}, antes ${(totals.before / totals.vertices).toFixed(1)}; las 9: ${mb(totals.now)} MB + ${mb(24 * biggest)} de índice, antes ${mb(totals.before)}`;
+});
+
+check("mesh.index", () => {
+  // The index is one for every design: it stays when one of them leaves, comes back with the context, and is counted once.
+  const w = world(), recipes = ["refugio", "plaza", "estudio"].map((id) => scene.meshIsland(id, loadGrid(id), voxelKinds));
+  const most = Math.max(...recipes.map(({ solid }) => faces(solid))), wanted = Buffer.from(scene.quadIndex(most).buffer), one = (where) => {
+    ok(w.indexes().length === 1 && w.indexes()[0].equals(wanted), `${where}: ${w.indexes().length} índices, de ${w.indexes().map(({ length }) => length)} bytes`);
+    const { cardBytes, heldBytes } = w.meshes.stageStats();
+    ok(cardBytes === w.card().reduce((sum, { length }) => sum + length, wanted.length) && heldBytes === 0, `${where}: cuenta ${cardBytes} bytes en la placa y ${heldBytes} en la página`);
+  };
+  const island = (list) => new Map(list.map((recipe) => [recipe.id, { model: { agentId: recipe.id }, recipe, center: new scene.Vector3() }]));
+  const again = (id) => scene.meshIsland(id, loadGrid(id), voxelKinds);
+  recipes.forEach((recipe) => w.meshes.describe(recipe));
+  w.meshes.reconcile(island(recipes));
+  w.meshes.load(recipes[1]); // the smallest first: the index is the one of the biggest
+  ok(w.meshes.stageStats().heldBytes === w.meshes.stageStats().cardBytes, "antes de subir no cuenta lo que hay en la página");
+  const steps = [];
+  while (w.meshes.stageStats().pending) steps.push(w.frame().bytes);
+  ok(steps.includes(wanted.length), `el índice no tuvo su cuadro: ${steps}`);
+  one("un diseño");
+  w.meshes.load(recipes[0]);
+  w.meshes.load(recipes[2]);
+  w.all();
+  one("tres diseños");
+  // two of them leave the card, the biggest one too, and what stays is drawn with the index that is there
+  w.meshes.reconcile(island([recipes[1]]));
+  w.meshes.sweep(1);
+  w.meshes.sweep(2 + scene.DESIGN_KEEP_MS);
+  ok(w.meshes.stageStats().designs.join() === "plaza", `quedan ${w.meshes.stageStats().designs}`);
+  one("sin los otros dos");
+  w.meshes.reconcile(island(recipes));
+  w.meshes.load(again("refugio"));
+  w.all();
+  one("uno que vuelve");
+  // the context goes in the middle of a load, twice
+  w.meshes.load(again("estudio"));
+  for (let round = 0; round < 2; round++) {
+    w.frame();
+    w.lose();
+    ok(!w.card().length && !w.indexes().length, "la placa nueva no está vacía");
+    for (const id of ["refugio", "plaza", "estudio"]) w.meshes.load(again(id));
+  }
+  w.all();
+  while (w.meshes.pending()) w.frame();
+  one("contexto nuevo");
+  ok(["refugio", "plaza", "estudio"].every((id) => w.meshes.ready(id)), "falta una isla");
+  w.meshes.dispose();
+  ok(!w.card().length && !w.indexes().length, `al cerrar quedan ${w.card().length} buffers y ${w.indexes().length} índices`);
+  // one that is described late and does not fit says so, instead of drawing past the end
+  const late = world(), [refugio, plaza] = recipes.map(({ id }) => again(id));
+  late.meshes.describe(plaza);
+  late.meshes.load(plaza);
+  late.meshes.describe(refugio);
+  throwsWith(() => late.meshes.load(refugio), "El índice de las mallas se hizo antes de describir refugio y no le alcanza");
+  return `${wanted.length} bytes para 3 diseños, una sola vez en la placa y ninguna en la página`;
+});
+
+// --- AC15: islands wider than any of today, with a mark of its own height in each corner and in the middle of each side ---
+const SIZE = 5;
+/** A flat island of leaves, where nobody stands, and eight towers of grass: `lone` leaves only that one of grass. */
+function marked({ width, depth, minX, minZ, minY = -40, heights }, lone = -1) {
+  const height = Math.max(...heights) - minY + 1, cells = new Uint8Array(width * height * depth);
+  const xs = [minX, minX + Math.floor(width / 8) * 4, minX + width - SIZE], zs = [minZ, minZ + Math.floor(depth / 8) * 4, minZ + depth - SIZE];
+  const marks = [[0, 0], [2, 0], [0, 2], [2, 2], [1, 0], [0, 1], [2, 1], [1, 2]].map(([i, k], n) => ({ x: xs[i], z: zs[k], y: heights[n],
+    corner: { x: i === 2 ? minX + width - 1 : xs[i], z: k === 2 ? minZ + depth - 1 : zs[k] }, sides: [i, k] }));
+  const put = (x, y, z, code) => { cells[((y - minY) * depth + z - minZ) * width + x - minX] = code; };
+  for (let x = minX; x < minX + width; x++) for (let z = minZ; z < minZ + depth; z++) for (let y = -2; y <= 0; y++) put(x, y, z, m.leaves);
+  put(minX + (width >> 1), minY, minZ + (depth >> 1), m.slate); // down to the bottom, or the box would end before
+  marks.forEach(({ x, z, y: top }, n) => {
+    for (let dx = 0; dx < SIZE; dx++) for (let dz = 0; dz < SIZE; dz++) for (let y = -2; y <= top; y++) put(x + dx, y, z + dz, lone < 0 || lone === n ? m.grass : m.leaves);
+  });
+  return { grid: { seed: 1, width, height, depth, minX, minY, minZ, cells }, marks };
+}
+/** The island of before for one its blocks did not fit in: the mesh, that never had that limit, and the blocks as they are. */
+const bigBefore = (grid) => {
+  const { blocks, ...bounds } = scene.recipeFromBlocks("refugio", scene.blocksOf(grid)), near = scene.blocksBefore(blocks, voxelKinds, bounds.halfX, bounds.halfZ);
+  return { ...bounds, ...near, detail: [2, 4].map((step) => scene.coarseBefore(blocks, voxelKinds, bounds, step)), blocks: blocks.flatMap(({ x, y, z }) => [x, y, z, 1]) };
+};
+const WIDE = {
+  "160×160": { width: 160, depth: 160, minX: -80, minZ: -80, heights: [3, 8, 14, 21, 5, 11, 17, 30] },
+  "152×128 y 184 de alto": { width: 152, depth: 128, minX: -76, minZ: -64, heights: [143, 4, 9, 88, 6, 13, 127, 40] },
+  "descentrada, 152×128": { width: 152, depth: 128, minX: 8, minZ: -148, heights: [12, 3, 143, 7, 20, 5, 129, 34] },
+};
+for (const [name, plan] of Object.entries(WIDE)) check(`mesh.wide ${name}`, () => {
+  const { grid, marks } = marked(plan), recipe = scene.meshIsland("refugio", grid, voxelKinds), center = new scene.Vector3(200, 0, -300);
+  const { minX, minZ, width, depth } = plan, bottom = grid.minY - 0.5, roof = Math.max(...plan.heights) + 0.5;
+  ok(recipe.top === roof && recipe.bottom === bottom && recipe.halfX === Math.max(-minX, minX + width - 1) + 0.5 && recipe.halfZ === Math.max(-minZ, minZ + depth - 1) + 0.5, `la caja: ${recipe.halfX}, ${recipe.halfZ}, ${recipe.bottom} a ${recipe.top}`);
+  const wide = Math.max(recipe.halfX, recipe.halfZ, recipe.top) > 128;
+  ok(recipe.blocks.BYTES_PER_ELEMENT === (wide ? 2 : 1), `${recipe.blocks.BYTES_PER_ELEMENT} bytes por número`);
+  sameIsland(name, recipe, bigBefore(grid));
+  const down = new scene.Vector3(0, -1, 0), places = scene.peoplePlaces(recipe), { points, parts } = scene.outlineOf(recipe.blocks);
+  const columnTop = (x, z) => { for (let y = grid.height - 1; y >= 0; y--) if (grid.cells[(y * depth + z - minZ) * width + x - minX]) return y + grid.minY + 0.5; return -Infinity; };
+  for (let x = minX - 2; x < minX + width + 2; x++) for (let z = minZ - 2; z < minZ + depth + 2; z++) {
+    const inside = x >= minX && x < minX + width && z >= minZ && z < minZ + depth, wanted = inside ? columnTop(x, z) : -Infinity;
+    ok(scene.topAt(recipe, x, z) === wanted && scene.heightAt(recipe, x, z) === wanted, `la columna ${x},${z}: ${scene.topAt(recipe, x, z)} y es ${wanted}`);
+  }
+  for (const [n, { corner: { x, z }, x: fromX, z: fromZ, y }] of marks.entries()) {
+    const top = y + 0.5, where = `la marca ${n} en ${x},${z}`;
+    // a click, straight down and from the side, on the last block of the island and past it
+    const hit = (from, to) => scene.hitIsland(new scene.Ray(from.clone().add(center), to.clone().normalize()), { center, recipe }, Infinity, recipe.top);
+    ok(Math.abs(hit(new scene.Vector3(x, 500, z), down) - (500 - top)) < 1e-9, `${where}: el clic dio a ${hit(new scene.Vector3(x, 500, z), down)}`);
+    const outX = x === minX ? -1 : x === minX + width - 1 ? 1 : 0, outZ = z === minZ ? -1 : z === minZ + depth - 1 ? 1 : 0;
+    ok(hit(new scene.Vector3(x + outX * 0.6, 500, z + outZ * 0.6), down) === Infinity, `${where}: un clic al lado dio en la isla`);
+    const eye = new scene.Vector3(x + outX * 300, y, z + outZ * 300);
+    ok(Math.abs(hit(eye, new scene.Vector3(-outX, 0, -outZ)) - (299.5) * Math.hypot(outX, outZ)) < 1e-6, `${where}: el clic de costado dio a ${hit(eye, new scene.Vector3(-outX, 0, -outZ))}`);
+    // persons on it, at its height
+    const own = places.filter((p) => p.x >= fromX && p.x < fromX + SIZE && p.z >= fromZ && p.z < fromZ + SIZE);
+    ok(own.length > 0 && own.every((p) => p.y === top), `${where}: ${own.length} personas a ${own.map((p) => p.y)}`);
+    // the ground one walks on, when it is the only one: all of the mark and nothing else
+    const alone = scene.meshIsland("refugio", marked(plan, n).grid, voxelKinds), cells = [...scene.walkableCells(alone).values()];
+    ok(cells.length === SIZE * SIZE && cells.every((c) => c.y === top && c.x >= fromX && c.x < fromX + SIZE && c.z >= fromZ && c.z < fromZ + SIZE), `${where}: ${cells.length} celdas para caminar`);
+    // where its people stand at a coarser detail: on the cube of 2 or 4 that has the top of the mark
+    for (const [level, size] of [["mid", 2], ["far", 4]]) {
+      const wanted = (Math.floor(y / size) + 1) * size - 0.5 - top, raise = scene.coarseRaise(recipe, level, { x: fromX + 1, z: fromZ + 1, y: top });
+      const last = scene.coarseRaise(recipe, level, { x: Math.floor(x / size) * size, z: Math.floor(z / size) * size, y: top });
+      ok(raise === wanted, `${where}, ${level}: sube ${raise} y es ${wanted}`);
+      ok(last === wanted || last === 0, `${where}, ${level}: en el borde sube ${last}`);
+    }
+    // the outline the sign goes by has the corners of the box
+    if (outX && outZ) ok(Array.from({ length: points.length / 3 }, (_, i) => points.slice(i * 3, i * 3 + 3)).some(([px, , pz]) => px === x + outX * 0.5 && pz === z + outZ * 0.5), `${where}: el contorno no llega`);
+  }
+  ok(places.every((p) => p.y === scene.topAt(recipe, p.x, p.z) && marks.some((k) => p.x >= k.x && p.x < k.x + SIZE && p.z >= k.z && p.z < k.z + SIZE)), "alguien está fuera del suelo");
+  const box = [[minX - 0.5, minX + width - 0.5], [bottom, roof], [minZ - 0.5, minZ + depth - 0.5]];
+  ok(parts.length > 1 && [points, ...parts].every((part) => part.every((value, i) => value >= box[i % 3][0] && value <= box[i % 3][1])), "el contorno sale de la caja");
+  for (const level of ["mid", "far"]) ok(scene.coarseRaise(recipe, level, { x: minX - 9, z: minZ - 9, y: 0 }) === 0 && scene.coarseRaise(recipe, level, { x: 9000, z: 0, y: 0 }) === 0, "fuera de la isla sube a alguien");
+  return `${grid.width}×${grid.height}×${grid.depth}, ${places.length} lugares, ${recipe.blocks.BYTES_PER_ELEMENT} byte(s) por número; clic, suelo, personas, caminos, carteles y caras bien en las 8 marcas`;
+});
+
+check("mesh.sun-far", () => {
+  // Taller than the 192 cells the rays of before went up: a roof 200 up still gives shade.
+  const floor = [];
+  for (let x = -4; x <= 4; x++) for (let z = -4; z <= 4; z++) floor.push(block(x, 0, z));
+  const up = 200, [dx, dz] = [SUN.x / SUN.y * up, SUN.z / SUN.y * up].map(Math.round), roof = [];
+  for (let x = -8; x <= 8; x++) for (let z = -8; z <= 8; z++) roof.push(block(dx + x, up, dz + z));
+  const covered = scene.meshBlocks([...floor, ...roof], voxelKinds);
+  ok(missing(covered, [0, 0, 0], [0, 1, 0]).every((v) => v === 4), `la sombra de un techo a ${up}: ${missing(covered, [0, 0, 0], [0, 1, 0])}`);
+});
+
+// --- AC16: the worker and the main thread ---
+await checkLater("mesh.worker", async () => {
+  const said = [console.warn, console.error], ids = scene.recipeIds;
+  const timers = new Map();
+  let clock = 0, next = 0;
+  /** Time goes by only when the test says so. */
+  const pass = (ms) => {
+    clock += ms;
+    for (const [id, timer] of [...timers]) if (timer.at <= clock && timers.delete(id)) timer.run();
+  };
+  globalThis.window = { setTimeout: (run, ms) => { timers.set(++next, { run, at: clock + ms }); return next; }, clearTimeout: (id) => { timers.delete(id); } };
+  globalThis.roleAssets = () => Object.fromEntries(ids.map((id) => [`./baked/roles/${id}.rle`, `data:application/octet-stream;base64,${readFileSync(rlePath(id)).toString("base64")}`]));
+  // the real code of the worker, that answers here
+  let answer;
+  globalThis.self = { postMessage: (data, options) => { answer = structuredClone(data, options); } };
+  await loadScene({ "voxel-mesh.worker.ts": "" }, { "import.meta.glob": "globalThis.roleAssets" });
+  const work = globalThis.self.onmessage;
+  const meshed = async (request) => { await work({ data: structuredClone(request) }); return answer; };
+  try {
+    console.warn = console.error = () => {};
+    const bytesIn = ({ blocks, ...recipe }) => [blocks, ...levelsOf(recipe).flatMap(([, { vertices, middle }]) => [vertices, middle])].map((array) => [array.constructor.name, bytesOf(array)]);
+    const same = (now, wanted, where) => {
+      ok(now?.id === wanted.id, `${where}: llegó ${now?.id}`);
+      const [a, b] = [bytesIn(now), bytesIn(wanted)];
+      b.forEach(([type, bytes], i) => ok(a[i][0] === type && a[i][1].equals(bytes), `${where}: el bloque de datos ${i} es distinto`));
+      const rest = ({ blocks, solid, liquid, detail, ...plain }) => JSON.stringify(plain, Object.keys(plain).sort());
+      ok(rest(now) === rest(wanted), `${where}: ${rest(now)} y es ${rest(wanted)}`);
+    };
+    const wanted = new Map(scene.buildRoleBatch(voxelKinds, loadGrid).recipes.map((recipe) => [recipe.id, recipe]));
+    const boot = await meshed({ kinds: voxelKinds });
+    ok(scene.isMeshBatch(boot) && boot.recipes.length === 9, "el worker no contestó un lote");
+    for (const recipe of boot.recipes) same(recipe, wanted.get(recipe.id), `el arranque, ${recipe.id}`);
+    const good = await meshed({ kinds: voxelKinds, only: ["plaza"] }), [plaza] = good.recipes;
+    const batch = (change) => ({ ...good, recipes: [{ ...plaza, ...change }] }), solid = (change) => batch({ solid: { ...plaza.solid, ...change } });
+    const says = (data) => (worker) => worker.onmessage({ data });
+    const faults = {
+      "avisa un error": says({ error: "se rompió" }), "se cae": (worker) => worker.onerror({ preventDefault() {}, message: "se cayó" }), "manda algo ilegible": (worker) => worker.onmessageerror(),
+      "no arranca": null,
+      "contesta nada": says(null), "contesta un número": says(42), "contesta otra cosa": says({ nope: 1 }), "ninguna receta": says({ ...good, recipes: [] }), "una receta vacía": says({ ...good, recipes: [null] }),
+      "otra receta": says(batch({ id: "taller" })), "sin niveles": says(batch({ detail: [] })), "un nivel vacío": says(batch({ detail: [plaza.detail[0], {}] })), "sin bloques": says(batch({ blocks: undefined })),
+      "sin vértices": says(solid({ vertices: undefined })), "vértices en una lista": says(solid({ vertices: [...plaza.solid.vertices] })), "media cara": says(solid({ vertices: plaza.solid.vertices.slice(0, 30) })), "sin medio": says(solid({ middle: new Float32Array(2) })),
+      "no contesta": "hang",
+    };
+    for (const [what, fault] of Object.entries(faults)) {
+      let workers = 0, closed = 0;
+      globalThis.Worker = class {
+        constructor() { workers++; if (fault === null) throw new Error("no arranca"); }
+        postMessage() { if (typeof fault === "function") fault(this); }
+        terminate() { closed++; }
+      };
+      const got = [], arrivals = [], source = scene.createMeshSource(() => ({ kinds: voxelKinds }), 15_000, (recipe) => { got.push(recipe); arrivals.shift()?.(); });
+      const arrives = () => new Promise((done, late) => { arrivals.push(done); setTimeout(() => late(new Error(`${what}: la isla no apareció`)), 20_000).unref(); });
+      const first = arrives();
+      source.ask("plaza");
+      source.ask("plaza");
+      if (fault === "hang") {
+        pass(14_999);
+        await new Promise((done) => setTimeout(done, 20));
+        ok(!got.length && source.stats().waiting === 1 && !closed, "no esperó los 15 segundos");
+        pass(1);
+      }
+      await first;
+      same(got[0], wanted.get("plaza"), what);
+      const second = arrives();
+      source.ask("estudio"); // nobody waits for the worker again
+      await second;
+      same(got[1], wanted.get("estudio"), `${what}, el siguiente`);
+      const { asked, worker, main, waiting } = source.stats();
+      ok(asked === 2 && worker === 0 && main === 2 && waiting === 0 && got.length === 2 && workers === 1 && closed === (fault === null ? 0 : 1), `${what}: ${JSON.stringify({ asked, worker, main, waiting, got: got.length, workers, closed })}`);
+      ok(!timers.size, `${what}: quedó un reloj andando`);
+      source.dispose();
+    }
+    // and one that works: the main thread does nothing, and it gives the same
+    globalThis.Worker = class { postMessage(request) { void meshed(request).then((data) => this.onmessage({ data })); } terminate() {} };
+    let arrived;
+    const done = new Promise((resolve) => { arrived = resolve; }), source = scene.createMeshSource(() => ({ kinds: voxelKinds }), 15_000, arrived);
+    source.ask("refugio");
+    same(await done, wanted.get("refugio"), "con el worker");
+    ok(source.stats().worker === 1 && source.stats().main === 0, JSON.stringify(source.stats()));
+    return `${Object.keys(faults).length} fallas: la isla aparece igual por el hilo principal; las 9 mallas del worker, byte a byte las mismas`;
+  } finally {
+    [console.warn, console.error] = said;
+  }
 });
 
 finish();

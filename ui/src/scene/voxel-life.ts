@@ -3,6 +3,7 @@ import {
 } from "three";
 import type { MeshedRecipe } from "./voxel-mesh";
 import { hash01 } from "./voxel-motion";
+import { facesOf, readFace } from "./voxel-vertex";
 
 // F10b · Living world: waterfall spray falling into the void and low cube clouds drifting under the islands, two
 // instanced meshes of unit cubes (V-AC1). Everything is a pure function of the quantized phase `t`, so two captures on
@@ -37,19 +38,11 @@ interface Puff { x: number; z: number; y: number; speed: number; cubes: { dx: nu
  * SPRAY_EMITTERS, lowest first and at least 3 blocks apart, in the recipe's local coordinates.
  */
 export function sprayEmitters(recipe: Pick<MeshedRecipe, "liquid">): Emitter[] {
-  const { positions, normals, surfaces } = recipe.liquid;
   const cells = new Set<string>();
   const bottoms: Emitter[] = [];
   const key = (x: number, y: number, z: number) => `${Math.round(x * 2)},${Math.round(y * 2)},${Math.round(z * 2)}`;
-  for (let v = 0; v + 3 < positions.length / 3; v += 4) {
-    let x = 0, y = 0, z = 0;
-    for (let k = 0; k < 4; k++) {
-      x += positions[(v + k) * 3] / 4;
-      y += positions[(v + k) * 3 + 1] / 4;
-      z += positions[(v + k) * 3 + 2] / 4;
-    }
-    const half = surfaces[v * 4 + 3] / 2;
-    const [nx, ny, nz] = [normals[v * 3], normals[v * 3 + 1], normals[v * 3 + 2]];
+  for (let i = 0, faces = facesOf(recipe.liquid); i < faces; i++) {
+    const { x, y, z, nx, ny, nz, size } = readFace(recipe.liquid, i), half = size / 2;
     cells.add(key(x - nx * half, y - ny * half, z - nz * half));
     if (ny === -1 && half === 0.5) bottoms.push({ x, y, z });
   }

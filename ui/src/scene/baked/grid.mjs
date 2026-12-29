@@ -12,6 +12,8 @@ export const material = Object.freeze({
   books: 46, hedge: 47,
   // ADR 0057: the cherry blossom of the refuge.
   blossom: 48,
+  // ADR 0059: for the islands to come. Red stays for the state: the leaves are orange and gold.
+  orangeleaf: 49, goldleaf: 50, crystal: 51,
 });
 // Code -> VoxelKind, shared by the bake, the worker and the tests. The index is the AOI1 code.
 export const materialKind = Object.freeze([
@@ -21,12 +23,15 @@ export const materialKind = Object.freeze([
   "snow", "ice", "sandstone",
   "terracotta", "brick", "timber", "hay", "wheat", "flowers", "sail", "log",
   "books", "hedge", "blossom",
+  "orangeleaf", "goldleaf", "amethyst",
 ]);
 export const architecture = new Set([12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 33, 34, 37, 38, 39, 40, 44, 45, 46]);
 export const vegetation = new Set([material.grass, material.moss, material.vine, material.leaves, material.pine, material.cherry,
-  material.wheat, material.flowers, material.hedge, material.blossom]);
+  material.wheat, material.flowers, material.hedge, material.blossom, material.orangeleaf, material.goldleaf]);
 const headerBytes = 20;
 const magic = 0x414f4931; // AOI1
+/** ADR 0059: the most cells of a grid. The castle takes about 3.6 million. */
+export const MAX_CELLS = 6_000_000;
 export const neighbors = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 const terrain = new Set([material.slate, material.shale, material.earth, material.grass, material.moss, material.limestone]);
 
@@ -40,8 +45,15 @@ export function cellAt(grid, x, y, z) {
   return grid.cells[gridIndex(grid, x, y, z)] ?? material.air;
 }
 
+/** Stops a grid over the limit: when it is baked, when it is read and when it is meshed. */
+export function checkGridSize(width, height, depth) {
+  const size = width * height * depth, count = (n) => n.toLocaleString("es-AR");
+  if (size > MAX_CELLS) throw new Error(`La grilla de ${width}×${height}×${depth} tiene ${count(size)} celdas y el límite es ${count(MAX_CELLS)}`);
+}
+
 export function encodeGrid(grid) {
   const { seed, width, height, depth, minX, minY, minZ, cells } = grid;
+  checkGridSize(width, height, depth);
   const output = new Uint8Array(headerBytes + cells.length * 3);
   const view = new DataView(output.buffer);
   view.setUint32(0, magic);
@@ -71,7 +83,8 @@ export function decodeGrid(bytes) {
   if (view.getUint32(0) !== magic) throw new Error("Firma de grilla inválida");
   const width = view.getUint16(8, true), height = view.getUint16(10, true), depth = view.getUint16(12, true);
   const size = width * height * depth;
-  if (size === 0 || size > 4_000_000) throw new Error("Dimensiones de grilla inválidas");
+  if (size === 0) throw new Error("Dimensiones de grilla inválidas");
+  checkGridSize(width, height, depth);
   const cells = new Uint8Array(size);
   let written = 0;
   for (let i = headerBytes; i < bytes.length; i += 3) {
