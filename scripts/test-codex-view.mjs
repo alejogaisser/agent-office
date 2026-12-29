@@ -256,7 +256,7 @@ async function privacy(page, where) {
   expect(!CX_UUID.test(text), `${where}: un uuid en pantalla`);
   const outside = await page.evaluate(() => [
     ...[...document.querySelectorAll(".voxel-corner, #edges, .voxel-sessions, .voxel-slot, .voxel-paused")].map((e) => e.outerHTML),
-    ...[...document.querySelectorAll("[title], [aria-label]")].filter((e) => !e.closest(".voxel-label, .voxel-away")).flatMap((e) => [e.getAttribute("title"), e.getAttribute("aria-label")]),
+    ...[...document.querySelectorAll("[title], [aria-label]")].filter((e) => !e.closest(".voxel-label") && !e.matches(".voxel-away")).flatMap((e) => [e.getAttribute("title"), e.getAttribute("aria-label")]),
   ].join("\n"));
   expect(!AGENT_TITLES.some((t) => outside.includes(t)), `${where}: el título de un agente fuera del cartel, el aviso de borde, el chat o la ficha`);
   return awayNotices(page, where);
