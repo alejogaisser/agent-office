@@ -61,18 +61,23 @@ const expect = (cond, why) => { if (!cond) throw new Check(why); };
 
 /**
  * Runs in the page before anything else: adds up the triangles of every call to WebGL, frame by frame, those that go to the
- * canvas apart from those that go to a texture (the shadow map), and reads the pixels of `__gl.points` right after drawing.
+ * frame (ADR 0064: a buffer with samples, copied to the canvas) apart from those that go to a texture (the shadow map), and reads the pixels of `__gl.points` right after drawing.
  */
 function watchGl() {
   const T = window.__gl = { frames: [], points: null, light: [], canvas: 0, other: 0 };
-  const proto = WebGL2RenderingContext.prototype;
+  const proto = WebGL2RenderingContext.prototype, frames = new WeakSet();
   let target = null, inFrame = false;
+  const attach = proto.framebufferRenderbuffer;
+  proto.framebufferRenderbuffer = function (kind, point, ...rest) {
+    if (point === this.COLOR_ATTACHMENT0) frames.add(target); // the shadow map has a texture there
+    return attach.call(this, kind, point, ...rest);
+  };
   const bind = proto.bindFramebuffer;
   proto.bindFramebuffer = function (kind, buffer) {
     if (kind !== this.READ_FRAMEBUFFER) target = buffer;
     return bind.call(this, kind, buffer);
   };
-  const add = (mode, triangles) => { if (mode === 4 && inFrame) T[target ? "other" : "canvas"] += triangles; };
+  const add = (mode, triangles) => { if (mode === 4 && inFrame) T[target && !frames.has(target) ? "other" : "canvas"] += triangles; };
   for (const [name, count] of [["drawElements", (a) => a[1] / 3], ["drawArrays", (a) => a[2] / 3],
     ["drawElementsInstanced", (a) => a[1] / 3 * a[4]], ["drawArraysInstanced", (a) => a[2] / 3 * a[3]]]) {
     const call = proto[name];
@@ -100,7 +105,7 @@ function watchGl() {
   });
 }
 
-async function open(browser, query, { size = [1670, 940], density = 1.5, reducedMotion = "no-preference", watch = true, init, boot = 0 } = {}) {
+async function open(browser, query, { size = [1670, 940], density = 1.5, reducedMotion = "no-preference", watch = true, init, boot = 0, before } = {}) {
   const context = await browser.newContext({ viewport: { width: size[0], height: size[1] }, deviceScaleFactor: density, timezoneId: "UTC", locale: "es-AR", reducedMotion });
   const page = await context.newPage();
   const errors = [];
@@ -109,6 +114,7 @@ async function open(browser, query, { size = [1670, 940], density = 1.5, reduced
   await page.clock.pauseAt(T0 + 1000);
   if (watch) await page.addInitScript(watchGl);
   if (init) await page.addInitScript(init);
+  await before?.(page);
   await page.goto(`${base}/island-preview.html?${query}`);
   if (boot) {
     await page.waitForFunction(() => window.__aoScene);
@@ -268,13 +274,180 @@ const context3d = (page, what) => page.evaluate((name) => {
   const gl = document.querySelector("#scene").getContext("webgl2");
   (window.__lose ??= gl.getExtension("WEBGL_lose_context"))[name]();
 }, what);
+/** What the card says of what the frame is drawn on, and of the canvas it is copied to. */
+const samplesOf = (page) => page.evaluate(() => {
+  const gl = document.querySelector("#scene").getContext("webgl2"), read = () => ({ samples: gl.getParameter(gl.SAMPLES), depth: gl.getParameter(gl.DEPTH_BITS), complete: gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE });
+  const own = gl.getParameter(gl.FRAMEBUFFER_BINDING), frame = read(), size = own && [gl.COLOR_ATTACHMENT0, gl.DEPTH_ATTACHMENT].map((at) => {
+    gl.bindRenderbuffer(gl.RENDERBUFFER, gl.getFramebufferAttachmentParameter(gl.FRAMEBUFFER, at, gl.FRAMEBUFFER_ATTACHMENT_OBJECT_NAME));
+    return [gl.RENDERBUFFER_SAMPLES, gl.RENDERBUFFER_WIDTH, gl.RENDERBUFFER_HEIGHT].map((n) => gl.getRenderbufferParameter(gl.RENDERBUFFER, n)).join();
+  });
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  const canvas = read();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, own);
+  return { own: !!own, frame, size, canvas, wide: gl.drawingBufferWidth, high: gl.drawingBufferHeight, error: gl.getError() };
+});
+/** In the page, before anything else: `__grab()` gives the bytes of the canvas, alpha and all, right after the next frame. */
+function watchCanvas() {
+  const raf = window.requestAnimationFrame.bind(window), bind = WebGL2RenderingContext.prototype.bindFramebuffer;
+  window.requestAnimationFrame = (draw) => raf((t) => {
+    draw(t);
+    if (!window.__want) return;
+    const gl = document.querySelector("#scene").getContext("webgl2"), own = gl.getParameter(gl.FRAMEBUFFER_BINDING), bytes = new Uint8Array(gl.drawingBufferWidth * gl.drawingBufferHeight * 4);
+    bind.call(gl, gl.FRAMEBUFFER, null);
+    gl.readPixels(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight, gl.RGBA, gl.UNSIGNED_BYTE, bytes);
+    bind.call(gl, gl.FRAMEBUFFER, own);
+    window.__bytes = bytes;
+    window.__want = false;
+  });
+}
+async function canvasBytes(page) {
+  await page.evaluate(() => { window.__want = true; window.__aoScene.redraw(); });
+  await page.clock.runFor(100);
+  const url = await page.evaluate(() => new Promise((done) => { const read = new FileReader(); read.onload = () => done(read.result); read.readAsDataURL(new Blob([window.__bytes])); }));
+  return Buffer.from(url.slice(url.indexOf(",") + 1), "base64");
+}
+/**
+ * Changes what the page loads: `plain`, as if the browser smoothed the edges (the canvas with `antialias` and no buffer of its
+ * own); `bare`, without the sky, so that what is behind the canvas shows. Gives whether it found everything to change.
+ */
+const rewired = async (page, { plain, bare }) => {
+  const left = new Set([...plain ? ["antialias: false, depth: false", "voxel-frame"] : [], ...bare ? ["scene.add(sky.mesh);"] : []]);
+  const swap = (text, from, to) => { if (text.includes(from)) left.delete(from); return text.replace(from, to); };
+  await page.route((url) => /\/scene\/(index|voxel-frame)\.ts$/.test(url.pathname), async (route) => {
+    const response = await route.fetch();
+    let body = await response.text();
+    if (new URL(route.request().url()).pathname.endsWith("index.ts")) {
+      if (plain) body = swap(body, "antialias: false, depth: false", "antialias: true");
+      if (bare) body = swap(body, "scene.add(sky.mesh);", "");
+    } else if (plain) {
+      left.delete("voxel-frame");
+      body = "export const createFrame = () => ({ resize() {}, use() {}, clip() {}, present() {} });";
+    }
+    await route.fulfill({ response, body });
+  });
+  return () => !left.size;
+};
 const MB = (bytes) => `${(bytes / 2 ** 20).toFixed(1)} MB`;
 
 const spread = (list, n) => Array.from({ length: Math.min(n, list.length) }, (_, i) => list[Math.floor(i * list.length / Math.min(n, list.length))]);
 const mean = (list) => list.reduce((sum, v) => sum + v, 0) / list.length;
 const islandOf = (s, id) => s.recipes.find((r) => r.agentId === id);
 
+/** What the islands of each scene drew on 1258665, before the edges and the pace of the rest changed (ADR 0064): triangles of the islands, and how many are near, mid and far. Whoever changes the detail on purpose changes it here. */
+const DETAIL_WAS = {
+  "doce islas": ["fixture=lod", "1670x940", 647106, 15, 0, 0],
+  "cuatro equipos": ["fixture=equipos", "1670x940", 604004, 13, 1, 0],
+  "cuatro equipos, ventana chica": ["fixture=equipos", "900x600", 228214, 3, 11, 0],
+  "cuatro equipos, ventana grande": ["fixture=equipos", "1920x1080", 662990, 14, 0, 0],
+  "veinticinco islas": ["fixture=viaje&session=3", "1670x940", 882924, 19, 11, 0],
+  "veinticinco islas, ventana mínima": ["fixture=viaje&session=3", "640x400", 738824, 12, 18, 0],
+};
+
 const cases = {
+  // ADR 0064: the edges have the two samples asked for, read from the card, also after everything that makes the buffers again.
+  // The canvas has none, nor depth: it would be memory for nothing.
+  async "edges.samples"(browser) {
+    const { context, page, errors } = await open(browser, "fixture=equipos", { density: 1 }), notes = [];
+    try {
+      const look2 = async (when, samples = 2) => {
+        await settle(page);
+        const { own, frame, size, canvas, wide, high, error } = await samplesOf(page), box = `${samples},${wide},${high}`;
+        expect(own && frame.complete && frame.samples === samples && frame.depth >= 24, `${when}: ${JSON.stringify(frame)} (se piden ${samples} muestras)`);
+        expect(size.every((x) => x === box), `${when}: los búferes son ${size.join(" y ")}, el lienzo ${box}`);
+        expect(canvas.samples === 0 && canvas.depth === 0, `${when}: el lienzo reserva ${JSON.stringify(canvas)}`);
+        expect(!error && !errors.length, `${when}: WebGL ${error}, ${errors.join("; ")}`);
+        notes.push(`${when} ${wide}x${high}`);
+      };
+      await look2("al abrir");
+      await page.setViewportSize({ width: 1101, height: 703 });
+      await look2("otra ventana");
+      const cdp = await context.newCDPSession(page);
+      const resized = async (width, height, deviceScaleFactor) => {
+        const wide = () => page.evaluate(() => document.querySelector("#scene").width), was = await wide();
+        await cdp.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor, mobile: false });
+        await cdp.send("Page.captureScreenshot"); // the media queries are looked at with a real frame (ambient.scale)
+        for (let i = 0; i < 100 && await wide() === was; i++) { await sleep(20); await page.clock.runFor(50); }
+      };
+      await resized(1101, 703, 1.5);
+      await look2("otra densidad");
+      const back = async () => { await context3d(page, "restoreContext"); for (let i = 0; i < 50 && await page.evaluate(() => document.querySelector("#scene").getContext("webgl2").isContextLost()); i++) await sleep(20); };
+      await context3d(page, "loseContext");
+      await sleep(30);
+      await back();
+      await look2("contexto recuperado");
+      await context3d(page, "loseContext");
+      await sleep(30);
+      await resized(1303, 811, 1.2);
+      await back();
+      await look2("otra ventana con el contexto perdido");
+      expect(new Set(notes.map((x) => x.split(" ").at(-1))).size === 4, `los tamaños no cambiaron: ${notes.join("; ")}`);
+    } finally { await context.close(); }
+    // cards that do not offer two: the closest there is, and without any the scene is drawn all the same
+    for (const [offered, wanted] of [[[8, 4, 1], 4], [[], 0]]) {
+      const got = await open(browser, "fixture=equipos", { density: 1, init: `(() => { const proto = WebGL2RenderingContext.prototype, ask = proto.getInternalformatParameter; proto.getInternalformatParameter = function (...a) { return a[2] === this.SAMPLES ? Int32Array.from(${JSON.stringify(offered)}) : ask.apply(this, a); }; })()` });
+      try {
+        const { frame, error } = await samplesOf(got.page), shot = await got.page.screenshot(), where = `si la placa ofrece ${offered.join(", ") || "nada"}`;
+        expect(frame.samples === wanted && frame.complete && !error && !got.errors.length, `${where}: ${JSON.stringify(frame)}, WebGL ${error}, ${got.errors.join("; ")}`);
+        const lit = await got.page.evaluate(async (b64) => { const map = await createImageBitmap(await (await fetch(`data:image/png;base64,${b64}`)).blob()), c = new OffscreenCanvas(map.width, map.height).getContext("2d"); c.drawImage(map, 0, 0); return new Set(new Uint32Array(c.getImageData(0, 0, map.width, map.height).data.buffer)).size; }, shot.toString("base64"));
+        expect(lit > 5000, `${where}: la escena tiene ${lit} colores`);
+        notes.push(`${where}, ${wanted}`);
+      } finally { await got.context.close(); }
+    }
+    return notes.join("; ");
+  },
+  // ADR 0064: with its own buffer the scene is the one the browser gives with two samples, byte by byte of the canvas: tones,
+  // color, alpha, shadow map, clouds of a trip, and after another window and a lost context.
+  async "edges.same"(browser) {
+    const plain = await playwright.chromium.launch({ args: [...GPU.args, "--webgl-msaa-sample-count=2"] }), notes = [];
+    try {
+      const scenes = {
+        "8 islas": { query: "fixture=lod", run: (page) => page.evaluate(() => window.__ao.setCount(8)) },
+        "una de cerca, con su sombra": { query: "fixture=equipos", async run(page) { const at = islandOf(await stats(page), "role:general-purpose"); await look(page, { target: [at.x, 4, at.z], azimuth: 38, elevation: 25, distance: 130 }); } },
+        "al atardecer": { query: "fixture=equipos", run: (page) => page.evaluate(() => window.__aoScene.setAtmosphere("atardecer")) },
+        "un viaje": { query: "fixture=viaje&session=1", trip: true, async run(page) { await page.evaluate(() => window.__ao.travel(2)); } },
+        "otra ventana, densidad 1": { query: "fixture=equipos", density: 1, run: (page) => page.setViewportSize({ width: 1101, height: 703 }) },
+        "sin cielo, con lo de atrás a la vista": { query: "fixture=equipos", bare: true, run: () => {} },
+        "contexto recuperado": { query: "fixture=equipos", async run(page) { await context3d(page, "loseContext"); await sleep(30); await page.clock.runFor(200); await context3d(page, "restoreContext"); await sleep(300); } },
+      };
+      for (const [name, { query, run, density, trip, bare }] of Object.entries(scenes)) {
+        const seen = [];
+        for (const side of [browser, plain]) {
+          let changed;
+          const { context, page, errors } = await open(side, `${query}&qa-ambient=0`, { density, init: watchCanvas, watch: false, reducedMotion: trip ? "no-preference" : "reduce", before: async (p) => { changed = await rewired(p, { plain: side === plain, bare }); } });
+          try {
+            await run(page);
+            if (trip) await page.clock.runFor(700); else { await page.clock.runFor(500); await settle(page); }
+            expect(changed(), "no se pudo volver al suavizado del navegador");
+            const { own, frame, canvas } = await samplesOf(page);
+            expect(side === plain ? !own && canvas.samples === 2 : own && frame.samples === 2, `${name}: se comparan ${JSON.stringify({ own, frame, canvas })}`);
+            seen.push(await canvasBytes(page));
+            expect(!errors.length, errors.join("; "));
+          } finally { await context.close(); }
+        }
+        const [a, b] = seen;
+        let other = 0, most = 0, clear = 0;
+        expect(a.length === b.length, `${name}: ${a.length} y ${b.length} bytes`);
+        for (let i = 0; i < a.length; i++) { const off = Math.abs(a[i] - b[i]); if (off) other++; if (off > most) most = off; if (i % 4 === 3 && b[i] < 255) clear++; }
+        expect(!!clear === !!bare, `${name}: ${clear} píxeles con transparencia`);
+        expect(most <= 1, `${name}: ${other} bytes distintos, hasta ${most} de 255`);
+        notes.push(`${name}: ${other} bytes distintos de ${a.length}${clear ? `, ${clear} píxeles con transparencia` : ""}`);
+      }
+    } finally { await plain.close(); }
+    return notes.join("; ");
+  },
+  // The detail is not what pays for the memory nor for the rest: the same triangles and levels as before.
+  async "edges.levels"(browser) {
+    const notes = [];
+    for (const [name, [query, size, triangles, near, mid, far]] of Object.entries(DETAIL_WAS)) {
+      const { context, page } = await open(browser, `${query}&qa-ambient=0`, { size: size.split("x").map(Number), reducedMotion: "reduce" });
+      try {
+        const { drawn, lod } = await stats(page), got = [drawn.islands, lod.near, lod.mid, lod.far];
+        expect(got.join() === [triangles, near, mid, far].join(), `${name}: ${got} (en 1258665, ${[triangles, near, mid, far]})`);
+        notes.push(`${name} ${got[0]}`);
+      } finally { await context.close(); }
+    }
+    return notes.join("; ");
+  },
   // AC1: with the density of the notebook, no island of `equipos` is drawn with the coarsest cubes.
   async "detail.level"(browser) {
     const { context, page, errors } = await open(browser, "fixture=equipos");

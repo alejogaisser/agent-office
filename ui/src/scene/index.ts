@@ -1,7 +1,7 @@
 import {
   ACESFilmicToneMapping, BoxGeometry, type BufferGeometry, Color, DirectionalLight, DynamicDrawUsage, FogExp2,
   HemisphereLight, InstancedMesh, Matrix4, MathUtils, Mesh, MeshBasicMaterial, PerspectiveCamera, Raycaster, Scene, Spherical, SRGBColorSpace,
-  Vector2, Vector3, Vector4, WebGLRenderer,
+  Vector2, Vector3, WebGLRenderer,
 } from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import {
@@ -15,6 +15,7 @@ import { createDrawGuard } from "./draw-guard";
 import { createVoxelBeam, type VoxelBeamStrip } from "./voxel-beam";
 import { holdBuffer } from "./voxel-buffers";
 import { initVoxelDebug } from "./voxel-debug";
+import { createFrame } from "./voxel-frame";
 import { islandMeshes, STAGE_BYTES, TINTS, type StageStats } from "./voxel-islands";
 import { SUN, type MeshedRecipe } from "./voxel-mesh";
 import { buildRoleBatch, isMeshBatch, type MeshBatch, type MeshRequest } from "./voxel-mesh-batch";
@@ -177,7 +178,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   const debug = overlay.parentElement?.querySelector<HTMLElement>("#debug");
   let renderer: WebGLRenderer;
   try {
-    renderer = new WebGLRenderer({ canvas, alpha: true, antialias: true, powerPreference: "low-power" });
+    renderer = new WebGLRenderer({ canvas, alpha: true, antialias: false, depth: false, powerPreference: "low-power" }); // the edges: `frame`
   } catch {
     const unavailable = fallBack();
     const message = document.createElement("p");
@@ -194,6 +195,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   renderer.shadowMap.autoUpdate = false;
   renderer.info.autoReset = false;
   const graphics = renderer.getContext();
+  const frame = createFrame(renderer);
 
   const scene = new Scene();
   // F9: fog, lights, exposure and sky come from the theme (voxel-atmosphere.ts), applied below.
@@ -1379,7 +1381,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       cancelFrame();
       worldDirty = treeDirty = labelsDirty = true; // what the frame took as done may not be on screen
       schedule();
-      renderer.setRenderTarget(null); // the pass of the shadows draws in its map, and does not come back from it if it breaks
+      frame.use(); // the pass of the shadows draws in its map, and does not come back from it if it breaks
     }
   }
 
@@ -1497,6 +1499,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     renderer.info.reset();
     const beforeSubmit = measuring ? performance.now() : 0;
     renderer.render(scene, camera);
+    frame.present();
     presentedPhase = t;
     if (measuring) {
       const submitMs = performance.now() - beforeSubmit;
@@ -2020,6 +2023,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     signsSettle = true;
     renderer.setPixelRatio(ratio);
     renderer.setSize(width, height, false);
+    frame.resize();
     if (!sized) { // only sharper or less sharp: the camera stays
       schedule();
       return;
@@ -2431,21 +2435,17 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   }
 
   /**
-   * Runs `run` with the real framebuffer cut down to one pixel, so the production program variants and the buffers
-   * can be exercised without painting. A render target would use a different color-space/tone-mapping variant.
+   * Runs `run` with the frame cut down to one pixel, so the production program variants and the buffers can be exercised
+   * without painting. Another render target would use a different color-space/tone-mapping variant.
    */
   function withPixel(run: () => void): void {
-    const scissor = renderer.getScissor(new Vector4());
-    const scissorTest = renderer.getScissorTest();
     const oldShadowUpdate = renderer.shadowMap.needsUpdate;
     try {
-      renderer.setScissor(0, 0, 1, 1);
-      renderer.setScissorTest(true);
+      frame.clip(true);
       renderer.shadowMap.needsUpdate = true;
       run();
     } finally {
-      renderer.setScissor(scissor);
-      renderer.setScissorTest(scissorTest);
+      frame.clip(false);
       renderer.shadowMap.needsUpdate = oldShadowUpdate;
     }
   }

@@ -13,6 +13,7 @@ import { check, finish, loadGrid, loadScene, ok, random, rlePath, throwsWith, wo
 
 const scene = await loadScene({
   "voxel-mesh.ts": "meshBlocks, meshRecipeData",
+  "voxel-frame.ts": "closestSamples",
   "voxel-mesh-batch.ts": "buildRoleBatch, isMeshBatch, meshRoleIsland, meshTransferables",
   "voxel-islands.ts": "HUB_COARSEST, STAGE_BYTES, stageTasks, takeStage",
   "voxel-layout.ts": "FAN, FRONT_ANGLE, GAP, HUB_PREFIX, RELAY_HUB, RING_STEP, SPARE_COMPASS, TEAM_COMPASS, anchorOf, chooseOverview, clearance, covered, createIsland, gapOf, hubId, hubModels, isHub, layoutStats, legacyFitPoints, makeRoute, pathLegs, support, ringsFor",
@@ -32,6 +33,16 @@ const scene = await loadScene({
 });
 const { Vector3, Ray, PerspectiveCamera, voxelKinds } = scene;
 const { BoxGeometry, Color, Scene, ShaderLib } = scene;
+
+// ADR 0064: the samples of the edges when the card does not offer two for both the color and the depth.
+check("edges.closest", () => {
+  const cases = [[[8, 4, 2, 1], [8, 4, 2, 1], 2], [[8, 4, 1], [8, 4, 1], 4], [[8, 4], [8, 4], 4], [[16, 8, 4, 2], [8, 4], 4], [[8, 3], [3, 8], 3], [[1], [1], 0], [[], [4], 0], [[2], [4], 0]];
+  for (const [color, depth, wanted] of cases) for (const list of [color, [...color].reverse()]) {
+    const got = scene.closestSamples(Int32Array.from(list), Int32Array.from(depth));
+    ok(got === wanted, `color ${list}, profundidad ${depth}: ${got} (esperado ${wanted})`);
+  }
+  return `${cases.length} placas`;
+});
 
 // --- LOD choice (voxel-detail.ts, ADR 0057) ---
 /** An island of a world: a block of `pixels` on screen; `size` scales the triangles of a real one. */
