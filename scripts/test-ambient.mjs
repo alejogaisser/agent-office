@@ -415,7 +415,7 @@ const cases = {
       expect(s.settled, "sin asentar");
       const d = await delta(page, 30000);
       const after = await stats(page);
-      expect(d >= 359 && d <= 361, `frames +${d} en 30 s (esperado 360 ± 1)`);
+      expect(d >= 299 && d <= 301, `frames +${d} en 30 s (esperado 300 ± 1)`);
       expect(after.ambientLive === true, `ambientLive=${after.ambientLive}`);
       expect(after.settled === true, "dejó de estar asentada con el ambiente");
       expect(!errors.length, errors.join("; "));
@@ -431,7 +431,7 @@ const cases = {
       const shot = async (p, at) => {
         await alignTo(p, T0 + at);
         await p.evaluate(() => window.__aoScene.redraw());
-        await p.clock.runFor(200);
+        await p.clock.runFor(250); // the middle of a step of the rest, not the edge of one
         return crypto.createHash("sha256").update(await p.screenshot({ animations: "disabled" })).digest("hex").slice(0, 12);
       };
       const told = [];
@@ -468,9 +468,9 @@ const cases = {
       await page.evaluate(() => { window.__broken = false; window.__aoScene.setMinimized(false); });
       await page.clock.runFor(9000);
       const rate = await delta(page, 10000);
-      expect(rate >= 119 && rate <= 121, `al arreglarse: ${rate} cuadros en 10 s (esperado 120 ± 1)`);
+      expect(rate >= 99 && rate <= 101, `al arreglarse: ${rate} cuadros en 10 s (esperado 100 ± 1)`);
       // frames that are counted may still be drawn where nobody sees them
-      const later = (await page.evaluate(() => Date.now())) - T0 + 60000;
+      const later = Math.ceil(((await page.evaluate(() => Date.now())) - T0) / 1000) * 1000 + 60000;
       const [one, two] = [await shot(whole.page, later), await shot(whole.page, later + 5000)];
       expect(one !== two, "la escena sana no cambia en 5 s: no hay qué comparar");
       const seen = [await shot(page, later), await shot(page, later + 5000)];
@@ -518,7 +518,7 @@ const cases = {
       await page.evaluate(() => window.__aoScene.setAmbient(24, true));
       await page.clock.runFor(16000);
       const idle = await delta(page, 1000);
-      expect(idle >= 11 && idle <= 13, "reposo: " + idle + " cuadros/s");
+      expect(idle >= 9 && idle <= 11, "reposo: " + idle + " cuadros/s");
       // Model a rAF timestamp older than the timer clock and record only actual draws.
       await page.evaluate(() => {
         const raf = window.requestAnimationFrame;
@@ -531,7 +531,7 @@ const cases = {
           const s = window.__aoScene.stats();
           if (s.frames === frames) return;
           frames = s.frames;
-          steps.push(Math.round(s.clocks.phase * 12));
+          steps.push(Math.round(s.clocks.phase * 10));
         });
         window.__aoIdleTrace = {
           reset: () => { steps.length = 0; },
@@ -546,7 +546,7 @@ const cases = {
       await page.evaluate(() => window.__aoIdleTrace.reset());
       await page.clock.runFor(2000);
       const steps = await page.evaluate(() => window.__aoIdleTrace.finish());
-      expect(steps.length >= 23 && steps.length <= 25, "rAF temprano: " + steps.length + " cuadros en 2 s");
+      expect(steps.length >= 19 && steps.length <= 21, "rAF temprano: " + steps.length + " cuadros en 2 s");
       expect(steps.slice(1).every((step, i) => step - steps[i] === 1),
         "pasos repetidos o salteados con rAF temprano: " + steps.join(","));
       const beforeLabels = (await stats(page)).frames;
@@ -555,7 +555,7 @@ const cases = {
       expect((await stats(page)).frames > beforeLabels, "la invalidación de etiquetas esperó al próximo paso");
       const labels = await delta(page, 1000);
       await page.keyboard.press("F4");
-      expect(labels >= 11 && labels <= 13, "las etiquetas despertaron el ambiente: " + labels + " cuadros/s");
+      expect(labels >= 9 && labels <= 12, "las etiquetas despertaron el ambiente: " + labels + " cuadros/s");
 
       await page.focus("canvas#scene");
       const before = (await stats(page)).frames;
@@ -567,7 +567,7 @@ const cases = {
       expect(active >= 22 && active <= 26, "actividad reciente: " + active + " cuadros/s");
       await page.clock.runFor(1100);
       const after = await delta(page, 1000);
-      expect(after >= 11 && after <= 13, "después de 15 s: " + after + " cuadros/s");
+      expect(after >= 9 && after <= 11, "después de 15 s: " + after + " cuadros/s");
 
       await page.evaluate(() => window.__aoScene.setAmbient(6, true));
       const low = await delta(page, 2000);
@@ -937,6 +937,59 @@ const cases = {
     }
     return notes.join("; ");
   },
+  // ADR 0065: at rest ten even steps a second; the fifteen seconds before it as always; the phase neither jumps nor goes back.
+  async "rest.pace"(browser) {
+    const { context, page } = await open(browser);
+    try {
+      await page.evaluate(() => {
+        const raf = window.requestAnimationFrame, log = [];
+        let frames = window.__aoScene.stats().frames;
+        window.requestAnimationFrame = (callback) => raf.call(window, (at) => {
+          callback(at);
+          const s = window.__aoScene.stats();
+          if (s.frames !== frames) log.push([performance.now() / 1000, s.clocks.phase]);
+          frames = s.frames;
+        });
+        window.__aoTake = () => log.splice(0);
+        window.__aoScene.setAmbient(24, true);
+      });
+      const take = async (ms) => { await page.clock.runFor(ms); return page.evaluate(() => window.__aoTake()); };
+      const whole = (list, name, most = 0.1) => {
+        for (const [i, [at, phase]] of list.entries()) {
+          expect(at - phase > -0.02 && at - phase < most + 0.03, `${name}: a los ${at} s se ve la fase ${phase}`);
+          const jump = i ? phase - list[i - 1][1] : 0;
+          expect(jump > -1e-9 && jump < most + 1e-6, `${name}: la fase salta ${jump} s`);
+        }
+        return list;
+      };
+      await page.focus("canvas#scene");
+      const notes = [];
+      for (const late of [0, 37, 71]) { // the rest starts at other points of a step
+        await take(late);
+        await page.keyboard.press("ArrowLeft");
+        await take(8000);
+        const before = await take(6500), into = await take(2000), rest = await take(10000);
+        await page.keyboard.press("ArrowRight");
+        const out = await take(2000);
+        whole([...before, ...into, ...rest, ...out], `reposo ${late}`);
+        expect(before.length >= 150 && before.length <= 160, `antes de los 15 s: ${before.length} cuadros en 6,5 s`);
+        expect(rest.length >= 99 && rest.length <= 101, `en reposo: ${rest.length} cuadros en 10 s`);
+        const odd = rest.slice(1).map((x, i) => x[1] - rest[i][1]).filter((d) => Math.abs(d - 0.1) > 1e-6);
+        expect(!odd.length, `pasos desparejos en reposo: ${odd}`);
+        notes.push(`${before.length}/${rest.length}`);
+      }
+      // the person's own limit, and nothing at 0
+      const own = [];
+      for (const [fps, low, high] of [[6, 58, 62], [9, 88, 92], [10, 99, 101], [11, 99, 101], [60, 99, 101], [0, 0, 0]]) {
+        await page.evaluate((n) => window.__aoScene.setAmbient(n, true), fps);
+        await take(17000);
+        const seen = whole(await take(10000), `a ${fps}`, fps < 10 ? 2 / 12 : 0.1).length;
+        expect(seen >= low && seen <= high, `con ${fps} elegidos: ${seen} cuadros en 10 s`);
+        own.push(`${fps}: ${seen}`);
+      }
+      return `cuadros en 6,5 s antes y en 10 s de reposo ${notes.join(", ")}; en 10 s según lo elegido ${own.join(", ")}`;
+    } finally { await context.close(); }
+  },
   async "n6.cadence"(browser) {
     const { context, page } = await open(browser);
     try {
@@ -944,7 +997,7 @@ const cases = {
       await overMain(page);
       await page.clock.runFor(16000);
       const idle = await delta(page, 1000);
-      expect(idle >= 11 && idle <= 13, `reposo: ${idle} cuadros/s`);
+      expect(idle >= 9 && idle <= 11, `reposo: ${idle} cuadros/s`);
       const before = (await stats(page)).frames;
       await dragWith(page, { button: "right", px: 300, steps: 30 });
       const during = (await stats(page)).frames - before;
@@ -953,7 +1006,7 @@ const cases = {
       expect(glide >= 16, `inercia: ${glide} cuadros en 300 ms (esperado ≥16)`);
       await page.clock.runFor(14800);
       const after = await delta(page, 1000);
-      expect(after >= 11 && after <= 13, `a los 15,1 s: ${after} cuadros/s`);
+      expect(after >= 9 && after <= 11, `a los 15,1 s: ${after} cuadros/s`);
       return `reposo ${idle}, arrastre ${during}/480 ms, inercia ${glide}/300 ms, +15 s ${after}`;
     } finally { await context.close(); }
   },
@@ -2480,7 +2533,7 @@ const cases = {
         await fly(page);
         await page.clock.runFor(15100);
         const rate = await delta(page, 1000);
-        expect(rate >= 11 && rate <= 13, `con el ambiente, 15,1 s después: ${rate} cuadros/s`);
+        expect(rate >= 9 && rate <= 11, `con el ambiente, 15,1 s después: ${rate} cuadros/s`);
         note += `; ambiente ${rate} cuadros/s`;
       } finally { await context.close(); }
     }

@@ -346,4 +346,36 @@ check("draw.guard", () => {
   return `${tries} intentos en 10 minutos`;
 });
 
+// ADR 0065: ten even steps a second at rest, twelve otherwise, and the phase never jumps nor goes back between the two.
+check("rest.steps", () => {
+  const { PHASE_HZ, REST_HZ, nextStep, phaseAt, worldClocks } = motion, on = { world: true, agents: true };
+  ok(PHASE_HZ === 12 && REST_HZ === 10, `${PHASE_HZ} y ${REST_HZ} pasos por segundo`);
+  for (const t of [0, 0.05, 1 / 12, 45.04, 1e6 + 1 / 3]) ok(worldClocks(t * 1000, true, on).phase === motion.quantize(t), `a los ${t} s la fase en movimiento no es la de siempre`);
+  ok(worldClocks(5000, false, on, REST_HZ, 3).phase === 0, "sin animación la fase no es 0");
+  // at any moment, hours later too: from either pace into the other, drawn when the step is due, up to 8 ms before or 30 after
+  let shown = 0, seed = 7, changes = 0;
+  const random = () => (seed = seed * 48271 % 2147483647) / 2147483647;
+  for (const from of [0, 59.95, 86_400]) {
+    shown = phaseAt(from, PHASE_HZ);
+    for (let round = 0; round < 400; round++) {
+      const hz = round % 2 ? PHASE_HZ : REST_HZ, count = 1 + Math.floor(random() * 15);
+      for (let i = 0; i < count; i++) {
+        const due = nextStep(shown, hz), gap = due - shown;
+        ok(gap > 1e-7 && gap <= 1 / hz + 1e-6, `de ${shown} a ${due}: ${gap} s a ${hz} por segundo`);
+        if (i) ok(Math.abs(gap - 1 / hz) < 1e-6, `paso desparejo a ${hz}: ${gap} s desde ${shown}`);
+        else changes++;
+        const early = phaseAt(due - 0.008, hz, shown);
+        ok(early >= shown, `la fase vuelve de ${shown} a ${early}`);
+        const next = phaseAt(due + 1e-7 + random() * 0.03, hz, shown);
+        ok(Math.abs(next - due) < 1e-6, `tocaba ${due} y dibuja ${next}`);
+        shown = next;
+      }
+    }
+  }
+  // the shaders keep each step of the two paces apart, and give the ones of twelve what they gave
+  for (let k = 0; k < 12 * 3600; k += 7) ok(Math.floor(Math.fround(k / 12) * 60 + 0.5) === k * 5, `paso ${k} de 12`);
+  for (let k = 0; k < 10 * 3600; k += 7) ok(Math.floor(Math.fround(k / 10) * 60 + 0.5) === k * 6, `paso ${k} de 10`);
+  return `${changes} cambios de ritmo`;
+});
+
 process.exit(failed ? 1 : 0);

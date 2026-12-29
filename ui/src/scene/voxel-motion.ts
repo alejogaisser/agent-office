@@ -6,6 +6,20 @@ export function quantize(t: number): number {
   return Math.floor(t * 12) / 12;
 }
 
+/** Steps per second of the world's phase: while something happens, and at rest with nobody walking (ADR 0065). */
+export const PHASE_HZ = 12;
+export const REST_HZ = 10;
+
+/** The phase at `t` seconds in steps of `hz`; never before `shown`, the one on screen: the steps of the two paces do not match. */
+export function phaseAt(t: number, hz: number, shown = 0): number {
+  return Math.max(shown, Math.floor(t * hz) / hz);
+}
+
+/** The first step of `hz` after the phase on screen, in seconds, whatever the pace that one came from. */
+export function nextStep(shown: number, hz: number): number {
+  return (Math.floor(shown * hz + 1e-6) + 1) / hz;
+}
+
 /** Degrees per second of the automatic turn. */
 export const AUTO_ORBIT_DEG_S = 3;
 
@@ -49,11 +63,11 @@ export function islandLift(id: string, t: number, live: boolean, event = 0): num
  * fixes-e: the clocks of one frame, the single place that says what «Mundo vivo» and «Personajes» stop. `phase` is the
  * ambient clock (lanterns, windows, amethyst, the work cube); `world` the clock of the water and the sky's clouds
  * (0 with the world off, so the falls stand in one pose); `wind` the leaves' sway; `live` the float, the spray and the
- * wind; `agents` the characters.
+ * wind; `agents` the characters. `hz` is the pace of the steps and `shown` the phase on screen, which never goes back.
  */
-export function worldClocks(now: number, animated: boolean, prefs: { world: boolean; agents: boolean }):
+export function worldClocks(now: number, animated: boolean, prefs: { world: boolean; agents: boolean }, hz = PHASE_HZ, shown = 0):
   { phase: number; world: number; wind: number; live: boolean; agents: boolean } {
-  const phase = animated ? quantize(now / 1000) : 0;
+  const phase = animated ? phaseAt(now / 1000, hz, shown) : 0;
   const live = animated && prefs.world;
   return { phase, world: live ? phase : 0, wind: live ? WIND_AMPLITUDE : 0, live, agents: animated && prefs.agents };
 }

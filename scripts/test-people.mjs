@@ -738,6 +738,80 @@ const cases = {
     expect(still.frames === alone.frames && still.frames <= 3, `con movimiento reducido, ${still.frames} cuadros en 12 s con 30 y ${alone.frames} con 3`);
     return `${one.frames} y ${many.frames} cuadros en 12 s con 3 y con 30; ${one.calls} draw calls con 3, 30 y 200; con movimiento reducido, ${still.frames} cuadros con 3 y con 30`;
   },
+  // ADR 0065: who walks keeps the twelve of always; with nobody walking, or the characters still, the rest goes at ten.
+  async "rest.walk"(browser) {
+    const { context, page } = await open(browser, "fixture=islas&proyecto=lista", { at: 76000 });
+    try {
+      const work = (activity) => change(page, "fx-islas", helpers(2, () => ({ key: "software-engineer", label: "Engineer", team: "software", activity })));
+      const rate = async (name, want, walking) => {
+        await page.clock.runFor(20000);
+        const a = await stats(page), steps = [];
+        for (let i = 0, last = a; i < 625; i++) {
+          await page.clock.runFor(16);
+          const s = await stats(page);
+          if (s.frames !== last.frames) steps.push(s.clocks.phase - last.clocks.phase);
+          last = s;
+        }
+        const walk = a.agents.filter((x) => x.state === "walk").length, odd = steps.filter((d) => d !== 0 && Math.abs(d - 1 / want) > 1e-6); // 0: a sign asked for the same step again
+        expect(walk > 0 === walking, `${name}: caminan ${walk}`);
+        expect(Math.abs(steps.filter(Boolean).length - want * 10) <= 1 && steps.length <= want * 10 + 3 && !odd.length, `${name}: ${steps.length} cuadros en 10 s, pasos desparejos ${odd.slice(0, 5)}`);
+        return `${name} ${steps.length}`;
+      };
+      await work("running");
+      await page.clock.runFor(4000);
+      await near(page, ENGINEER);
+      // 24 is what is drawn while something happens, so a 12 is the rest; the invented story takes a while to end
+      await page.evaluate(() => window.__aoScene.setAmbient(24, true));
+      await page.clock.runFor(60000);
+      const notes = [await rate("caminando", 12, true)];
+      const key = (agents) => page.evaluate((v) => window.__aoScene.setMotion(v), { agents });
+      await key(false);
+      notes.push(await rate("con Personajes apagado", 10, true));
+      await key(true);
+      notes.push(await rate("otra vez caminando", 12, true));
+      await work("completed");
+      notes.push(await rate("ya nadie camina", 10, false));
+      return `cuadros en 10 s: ${notes.join(", ")}`;
+    } finally { await context.close(); }
+  },
+  // ADR 0065: whatever happens right after a frame of the rest is on screen at the next refresh, not at the next step.
+  async "rest.wake"(browser) {
+    const { context, page } = await open(browser, "fixture=islas&proyecto=lista", { at: 76000 });
+    try {
+      const own = (id, more) => ({ id, key: "general-purpose", label: "General purpose", team: "general", activity: "writing", ...more });
+      const size = page.viewportSize(), middle = [Math.round(size.width / 2), Math.round(size.height / 2)];
+      const sign = async () => page.evaluate(() => { const e = [...document.querySelectorAll(".voxel-label")].map((x) => x.getBoundingClientRect()).find((r) => r.width && r.left > 300 && r.right < innerWidth - 300 && r.top > 150 && r.bottom < innerHeight - 250); return e && [e.left + e.width / 2, e.top + e.height / 2]; });
+      const cases = {
+        clic: { ready: async () => { const p = await sign(); expect(p, "ningún cartel para tocar"); await page.mouse.move(...p); }, act: async () => { await page.mouse.down(); await page.mouse.up(); } },
+        arrastre: { ready: async () => { await page.keyboard.press("Escape"); await page.mouse.move(...middle); }, act: async () => { await page.mouse.down({ button: "right" }); await page.mouse.move(middle[0] + 40, middle[1]); }, end: () => page.mouse.up({ button: "right" }) },
+        llegada: { act: () => change(page, "fx-islas", [own("nuevo-1", { key: "rol-nuevo", label: "Rol nuevo" })], { spawned: [{ sessionId: "fx-islas", agentId: "nuevo-1", fromAgentId: "main" }] }) },
+        "quién habla": { act: () => change(page, "fx-islas", [own("nuevo-2", { key: "software-engineer", label: "Engineer", team: "software" })]) },
+      };
+      const notes = [];
+      for (const [name, { ready, act, end }] of Object.entries(cases)) {
+        await ready?.();
+        await page.clock.runFor(26000);
+        // a frame of the rest was just drawn: the one before is far, and so is the next
+        let last = (await stats(page)).frames, quiet = 0, tries = 0;
+        for (;; tries++) {
+          expect(tries < 2000, `${name}: no llegó al reposo`);
+          await page.clock.runFor(4);
+          const { frames } = await stats(page);
+          if (frames !== last && quiet >= 76) break;
+          quiet = frames === last ? quiet + 4 : 0;
+          last = frames;
+        }
+        const before = (await stats(page)).frames;
+        await act();
+        await page.clock.runFor(16);
+        const now = (await stats(page)).frames;
+        notes.push(`${name} ${now - before}`);
+        await end?.();
+        expect(now > before, `${name}: sin cuadro en el siguiente refresco (${notes.join(", ")})`);
+      }
+      return `cuadros en los 16 ms siguientes: ${notes.join(", ")}`;
+    } finally { await context.close(); }
+  },
   // AC10 and AC20 (scene): a message is a packet with a bird that ends at the person it is for, whoever wrote it.
   async "message.lands"(browser) {
     const { context, page, errors } = await open(browser, "fixture=islas&personas=12", { at: 76000 });

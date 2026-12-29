@@ -41,7 +41,7 @@ import { getAtmosphere, onAtmosphere, setAtmosphere, type AtmosphereId } from ".
 import { islandSurfaces } from "./voxel-surfaces";
 import { getMotion, onMotion, setMotion, type MotionPrefs } from "../motion-prefs";
 import {
-  autoOrbitAngle, eventProgress, islandLift, markDim, markEvent, markLift, markMoving, quantize, routeLift, TRAVEL_MS,
+  autoOrbitAngle, eventProgress, islandLift, markDim, markEvent, markLift, markMoving, nextStep, PHASE_HZ, quantize, REST_HZ, routeLift, TRAVEL_MS,
   worldClocks, type MarkState,
 } from "./voxel-motion";
 import {
@@ -71,8 +71,6 @@ const FLIGHT_MS = 800;
 const MANUAL_MS = 8000;
 // F10a: the automatic turn starts after this long without input (when «Giro automático» is on).
 const AUTO_IDLE_MS = 15000;
-// Keep the rest wake-up on the same 12 Hz grid as worldClocks.
-const WORLD_PHASE_HZ = 12;
 // Let rAF pick the closest upcoming refresh. The deadline stays on the original cadence grid.
 const FRAME_LEAD_MS = 8;
 /** ADR 0057: the most triangles a frame draws, the shadow map aside, and what is kept free for what moves between two frames. */
@@ -372,6 +370,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   let lastSceneActivityAt = performance.now();
   let cadence = 0, nextFrameAt = 0;
   let presentedPhase = 0;
+  /** ADR 0065: the steps per second of the next frame of the rest. */
+  let idleHz = PHASE_HZ;
   let scheduledSlot: number | "idle" | undefined;
   const guard = createDrawGuard((error) => console.error("Falló un cuadro del mundo; lo vuelvo a intentar", error));
   let labelsVisible = !(import.meta.env.DEV && captureParams?.get("labels") === "0");
@@ -1343,9 +1343,10 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     else schedule(delay, nextFrameAt);
   }
 
-  function scheduleIdlePhase(): void {
+  function scheduleIdlePhase(hz: number): void {
     cadence = 0;
-    const boundary = (Math.round(presentedPhase * WORLD_PHASE_HZ) + 1) * 1000 / WORLD_PHASE_HZ;
+    idleHz = hz;
+    const boundary = nextStep(presentedPhase, hz) * 1000;
     schedule(Math.max(0, boundary - performance.now() - FRAME_LEAD_MS), "idle");
   }
 
@@ -1395,7 +1396,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       return;
     }
     const animated = ambient && fps > 0 && !reduced.matches;
-    const nextClocks = worldClocks(now, animated, motion);
+    const nextClocks = worldClocks(now, animated, motion, slot === "idle" ? idleHz : PHASE_HZ, presentedPhase);
     if (slot === "idle" && animated && nextClocks.phase <= presentedPhase) {
       schedule(0, "idle");
       return;
@@ -1535,7 +1536,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
         schedule(Math.min(EVENT_WAIT, pulseWait));
       } else if (ambientLive || (animated && shouldAnimate)) {
         const active = shouldAnimate || autoOrbitEligible(now) || started - lastSceneActivityAt < AUTO_IDLE_MS;
-        if (!active && fps >= WORLD_PHASE_HZ) scheduleIdlePhase();
+        const idle = clocks.agents && crowd.some(({ state }) => state === "walk") ? PHASE_HZ : REST_HZ;
+        if (!active && fps >= idle) scheduleIdlePhase(idle);
         else scheduleCadence(fps, pulseWait);
       } else {
         cadence = 0;

@@ -133,7 +133,7 @@ export function islandSurfaces(sources: Map<VoxelKind, MeshStandardMaterial>, ti
     }
   `;
   const water = `
-    float waterStep = floor(voxelTime * 12.0) / 16.0;
+    float waterStep = floor(voxelTime * 60.0 + 0.5) / 80.0; // 60: the steps of 12 and of 10 per second (ADR 0065)
     float waterTop = step(0.5, voxelFace.y);
     float waterSpan = mix(voxelWorld.x, voxelWorld.z, step(0.5, voxelFace.x));
     vec2 waterFall = vec2(waterSpan * 1.35, voxelWorld.y + waterStep * 1.3);
@@ -260,7 +260,7 @@ export function islandSurfaces(sources: Map<VoxelKind, MeshStandardMaterial>, ti
           `)
           .replace("#include <emissivemap_fragment>", liquid ? waterEmission : `
             // Stepped at 12 per second like the water, so a capture clock 1 ms off draws the same pixels.
-            float glow = layer == ${index("amethyst")}.0 ? 0.88 + 0.16 * sin(floor(voxelTime * 12.0) / 12.0 * 2.2) : 1.0;
+            float glow = layer == ${index("amethyst")}.0 ? 0.88 + 0.16 * sin(floor(voxelTime * 60.0 + 0.5) / 60.0 * 2.2) : 1.0;
             // F9: lanterns and windows flicker in steps, each block on its own beat; still at voxelTime 0.
             float flicker = float((voxelHash >> 3u) % 97u) / 97.0;
             float beat = fract(sin(floor(voxelTime * 6.0) * 12.9898 + flicker * 78.233) * 43758.5453);
