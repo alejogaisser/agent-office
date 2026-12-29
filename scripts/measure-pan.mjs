@@ -122,10 +122,10 @@ const result = { pan: [], orbit: [], panAdd: [], orbitAdd: [] };
 let ok = true;
 try {
   for (let r = 0; r < runs; r++) {
-    for (const [name, button, add] of [["pan", "right", false], ["orbit", "left", false], ["panAdd", "right", true], ["orbitAdd", "left", true]]) {
+    for (const [name, button, add] of [["pan", "left", false], ["orbit", "right", false], ["panAdd", "left", true], ["orbitAdd", "right", true]]) {
       const { context, page, errors } = await openScene(browser);
       try {
-        if (button === "right") await toLeftLimit(page);
+        if (button === "left") await toLeftLimit(page);
         const iv = await sweep(page, button, add);
         result[name].push({ p95: p95(iv), max: Math.max(...iv), frames: iv.length });
         console.log(`run ${r + 1} ${name.padEnd(8)} p95=${f1(p95(iv))} max=${f1(Math.max(...iv))} frames=${iv.length}${errors.length ? ` errores: ${errors.join("; ")}` : ""}`);
@@ -138,7 +138,7 @@ try {
   try {
     await toLeftLimit(page);
     let focus = null, lod = null, focusChanges = 0, lodChanges = 0;
-    await sweep(page, "right", false, async () => {
+    await sweep(page, "left", false, async () => {
       const s = await page.evaluate(() => { const x = window.__aoScene.stats(); return { shadow: x.shadow.id, lod: JSON.stringify(x.lod) }; });
       if (focus !== null && s.shadow !== focus) focusChanges++;
       if (lod !== null && s.lod !== lod) lodChanges++;
