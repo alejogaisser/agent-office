@@ -602,7 +602,9 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     const order = signOrder(signShapes), at = order.findIndex(({ id }) => id === pickedIsland);
     const own = order[at] ?? { id: pickedIsland, group: SIGN_KEEP, x: 0 };
     const chosen = [...order.slice(0, Math.max(0, at)), own].map((sign) => { const short = shortSize(sign.id); return { ...sign, sizes: { full: short, short } }; });
-    const to = uncover({ pose: flight?.to ?? poseNow(), islands: subjects(), id: pickedIsland, screen: { width, height, panels }, area: areaNow(), signs: chosen, others: hudBoxes(BESIDES), byHand: mode !== "overview" });
+    const { placed, noRoom } = signs.stats();
+    const to = uncover({ pose: flight?.to ?? poseNow(), islands: subjects(), id: pickedIsland, screen: { width, height, panels }, area: areaNow(), signs: chosen,
+      previous: { signs: placed, hidden: noRoom }, others: hudBoxes(BESIDES), byHand: mode !== "overview" });
     if (!to) return;
     orbit.maxDistance = Math.max(orbit.maxDistance, to.offset.length());
     flyTo(to, false);

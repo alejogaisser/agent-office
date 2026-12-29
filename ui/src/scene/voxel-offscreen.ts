@@ -66,17 +66,21 @@ const PAN = { coarse: 48, fine: 16 }, ZOOMS = [1, 1.2, 1.45, 1.75, 2.1, 2.6];
 /** How far apart (px) the signs are tried: next to a place without room there is none. */
 const SIGN_STEP = 40;
 /**
- * The most a search may do, in outlines worked out: to see what is in sight, and to place signs, where each sign counts as many. It
- * all happens in one frame, so whatever the world and the window it has to end. With no more to spend it takes the best it has.
+ * The most a search may do, in outlines worked out: to see what is in sight, and to place signs. It all happens in one frame, so
+ * whatever the world and the window it has to end. With no more to spend it takes the best it has.
  */
 export const LOOKS_MAX = 800, SIGNS_MAX = 500;
-const SIGN_COST = 80;
-/** What a search did; `LOOKS_MAX` and `SIGNS_MAX` are its limits. */
-export interface Work { looks: number; signs: number }
-const noWork = (): Work => ({ looks: 0, signs: 0 });
+/** Looking at this many places for the signs takes as long as working out an outline. */
+const PLACES = 25;
+/** What one try of the signs may take of `SIGNS_MAX`, and how many there are at least, also when the view as it is took it all. */
+const TRY_MAX = 125, TRIES_MIN = 2;
+/** What a search did, in how many places it tried the signs too; `LOOKS_MAX` and `SIGNS_MAX` are its limits. */
+export interface Work { looks: number; signs: number; tries: number }
+const noWork = (): Work => ({ looks: 0, signs: 0, tries: 0 });
 
 /** The view of a pose and the islands seen from it; `by` moves the camera, which is the same as moving every island the other way. */
-function viewOf({ target, offset }: CameraPose, { width, height }: Screen) {
+function viewOf({ target, offset }: CameraPose, screen: Screen) {
+  const { width, height } = screen;
   const lens = new PerspectiveCamera(FIELD_OF_VIEW, width / height, 0.5, 5000);
   lens.position.copy(target).add(offset);
   lens.lookAt(target);
@@ -85,6 +89,11 @@ function viewOf({ target, offset }: CameraPose, { width, height }: Screen) {
   const project = (points: Float64Array, { center }: Subject, by: Shift3) =>
     projectPoints(points, { x: center.x - by.x, y: center.y - by.y, z: center.z - by.z }, matrix, width, height);
   const hull = (island: Subject, by: Shift3) => convexHull(project(island.outline.points, island, by));
+  /** What part of the slices of an island is in sight: nearer to its blocks than the outline, that has a lot of sky in it. */
+  const slices = (island: Subject): number => {
+    const all = island.outline.parts.map((part) => sightOf(convexHull(project(part, island, STILL)), screen)), sum = (of: "whole" | "free") => all.reduce((total, sight) => total + sight[of], 0);
+    return sum("free") / Math.max(1, sum("whole"));
+  };
   /** The islands as the signs see them. The ones out of the frame, and the ones that hide none of `signed`, are not worked out: they change nothing. */
   const shapes = (islands: readonly Subject[], by: Shift3, signed: ReadonlySet<string>, work: Work): IslandShape[] => {
     const all = islands.map((island) => {
@@ -102,7 +111,7 @@ function viewOf({ target, offset }: CameraPose, { width, height }: Screen) {
       } };
     });
   };
-  return { hull, shapes };
+  return { hull, slices, shapes };
 }
 interface Shift3 { x: number; y: number; z: number }
 const STILL: Shift3 = { x: 0, y: 0, z: 0 };
@@ -154,19 +163,30 @@ function searchFrom({ pose, islands, show, screen, area, signs = [] }: Showing, 
     };
     const crowded: Point[] = [];
     const signed = (pan: Point): boolean => {
-      if (work.signs >= SIGNS_MAX || crowded.some(({ x, y }) => Math.hypot(pan.x - x, pan.y - y) < SIGN_STEP)) return false;
-      if (signFits(view.shapes(islands, move(pan), names, work), show[0], screen, signs, work)) return true;
+      if (crowded.some(({ x, y }) => Math.hypot(pan.x - x, pan.y - y) < SIGN_STEP)) return false;
+      work.tries++;
+      if (signFits(view.shapes(islands, move(pan), names, work), show[0], screen, signs, work, { most: TRY_MAX })) return true;
       crowded.push(pan);
       return false;
     };
     const step = Math.max(PAN.coarse, width / 24) * (zoom > 1 ? 1.5 : 1), known = pansOf(width, height, step).map((pan) => ({ pan, share: NaN }));
+    const over = () => work.signs >= SIGNS_MAX && work.tries >= TRIES_MIN;
+    /** The first that serves. With nothing left to try signs it looks no further: what is left to look with is for the search without them. */
+    const first = (pans: { pan: Point; share: number }[], share: number, withSign: boolean): Point | null => {
+      for (const at of pans) {
+        if (withSign && over()) return null;
+        if (Number.isNaN(at.share)) at.share = look(at.pan);
+        if (at.share >= share && (!withSign || signed(at.pan))) return at.pan;
+      }
+      return null;
+    };
     return (share: number, withSign: boolean): CameraPose | null => {
-      const serves = (pan: Point, seen: number) => seen >= share && (!withSign || signed(pan));
-      const found = known.find((at) => serves(at.pan, Number.isNaN(at.share) ? (at.share = look(at.pan)) : at.share))?.pan;
+      const found = first(known, share, withSign);
       if (!found) return null;
       const far = Math.hypot(found.x, found.y), near: Point[] = [];
       for (let x = -step; x <= step; x += PAN.fine) for (let y = -step; y <= step; y += PAN.fine) near.push({ x: found.x + x, y: found.y + y });
-      const best = near.filter(({ x, y }) => Math.hypot(x, y) < far).sort((a, b) => Math.hypot(a.x, a.y) - Math.hypot(b.x, b.y)).find((pan) => serves(pan, look(pan))) ?? found;
+      const nearer = near.filter(({ x, y }) => Math.hypot(x, y) < far).sort((a, b) => Math.hypot(a.x, a.y) - Math.hypot(b.x, b.y)).map((pan) => ({ pan, share: NaN }));
+      const best = first(nearer, share, withSign) ?? found;
       const { x, z } = shift(best);
       return { target: pose.target.clone().add(new Vector3(x, 0, z)), offset };
     };
@@ -180,22 +200,35 @@ function searchFrom({ pose, islands, show, screen, area, signs = [] }: Showing, 
   };
 }
 
-/** Whether the sign of an island finds a place among the ones that choose before it. `spare`: a bit more in sight than the 0.2 that `placeSigns` asks for. */
-function signFits(shapes: readonly IslandShape[], id: string, { width, height, panels }: Screen, signs: readonly Sign[], work: Work, spare = true): boolean {
+type Placed = SignsInput["previous"];
+const NONE_PLACED: Placed = { signs: new Map(), hidden: new Set() };
+/**
+ * Whether the sign of an island finds a place among the ones that choose before it, looking for it with `most` of the work at most.
+ * When that is not enough to place them all: true if it has one alone, since the others take little room, and null if not even that is
+ * known. `spare`: a bit more in sight than the 0.2 that `placeSigns` asks for. `previous`: the signs on screen, that keep theirs with less.
+ */
+function signFits(shapes: readonly IslandShape[], id: string, { width, height, panels }: Screen, signs: readonly Sign[], work: Work,
+  { most, spare = true, previous = NONE_PLACED }: { most: number; spare?: boolean; previous?: Placed }): boolean | null {
   if (spare && shareInSight(id, shapes, panels, { left: 0, top: 0, right: width, bottom: height }) < 0.22) return false;
-  work.signs += signs.length * SIGN_COST;
   const at = new Map(shapes.map((shape) => [shape.id, shape]));
   const own = signs.flatMap((sign) => {
     const hull = at.get(sign.id)?.hull;
     return hull?.length ? [{ ...sign, x: (boundsOf(hull).left + boundsOf(hull).right) / 2 }] : [];
   });
-  return placeSigns({ width, height, panels, islands: shapes, signs: own, previous: { signs: new Map(), hidden: new Set() }, mode: "settle" }).signs.has(id);
+  const all = Math.max(0, most) * PLACES, places = { left: all };
+  const placed = (some: Sign[]) => placeSigns({ width, height, panels, islands: shapes, signs: some, previous, mode: "settle", places }).signs.has(id);
+  // the others only take places from it: if it has none alone, there is no need to place them, and that is what takes long
+  const alone = placed(own.filter((sign) => sign.id === id)), known = places.left > 0, fits = alone && (own.length < 2 || placed(own) || places.left <= 0);
+  work.signs += Math.ceil((all - Math.max(0, places.left)) / PLACES);
+  return fits || (known ? false : null);
 }
 
 export interface Uncovering extends Omit<Showing, "show" | "signs"> {
   /** The island of the card. */
   id: string;
   signs: readonly Sign[];
+  /** The signs that are on screen now, before the card takes any away. */
+  previous?: Placed;
   /** The panels that were there before the card. */
   others: readonly Rect[];
   /** The person put the camera where it is, and not the overview. */
@@ -208,12 +241,16 @@ export interface Uncovering extends Omit<Showing, "show" | "signs"> {
  * camera it goes farther away only when the island cannot be seen otherwise. In the overview, that nobody chose, the island comes out
  * whole and with its sign, whatever takes them away (AC30).
  */
-export function uncover({ pose, islands, id, screen, area, signs, others, byHand }: Uncovering, work = noWork()): CameraPose | null {
+export function uncover({ pose, islands, id, screen, area, signs, previous = NONE_PLACED, others, byHand }: Uncovering, work = noWork()): CameraPose | null {
   const own = islands.find((island) => island.id === id);
   if (!own) return null;
   const view = viewOf(pose, screen), { whole, framed, free } = sightOf(view.hull(own, STILL), screen), room = roomOf(screen);
-  const shapes = view.shapes(islands, STILL, new Set(signs.map((sign) => sign.id)), work), fits = (panels: readonly Rect[]) => signFits(shapes, id, { ...screen, panels }, signs, work, !byHand);
-  const hidden = free < COVERED * Math.min(framed, room), signed = fits(screen.panels);
+  const shapes = view.shapes(islands, STILL, new Set(signs.map((sign) => sign.id)), work), had = previous.signs.has(id);
+  // as the scene will place it: a sign that is there stays with less than what a new one asks for, and then nothing has to move; nor
+  // when there are so many signs that it cannot be told
+  const fits = (panels: readonly Rect[]) => signFits(shapes, id, { ...screen, panels }, signs, work, { most: SIGNS_MAX - work.signs, spare: !byHand && !had, previous }) ?? had;
+  // by the outline and, from the hand's camera, by the slices too: with a lot of sky in its outline an island can be in sight all the same
+  const hidden = free < COVERED * Math.min(framed, room) && !(byHand && view.slices(own) >= COVERED), signed = fits(screen.panels);
   if (!hidden && signed && (byHand || free >= SOME * whole)) return null;
   const input: Showing = { pose, islands, show: [id], screen, area, signs };
   if (!byHand) {
@@ -227,13 +264,18 @@ export function uncover({ pose, islands, id, screen, area, signs, others, byHand
     return null;
   }
   // so near that it had no sign before either, the card does not take it
-  const sign = signed || fits(others);
+  const sign = signed || had || fits(others);
   if (!hidden && !sign) return null;
   const most = Math.min(room, Math.max(framed, SOME * whole)), find = searchFrom(input, most, Math.min(SOME, free / most), work);
   const aside = sign ? find(1, WHOLE, true) ?? find(1, COVERED, true) : null;
   if (!signed && (aside || !hidden)) return aside;
-  // of an island as big as the room that is left, another place may show as much and no more
-  const clearer = (to: CameraPose | null) => (to && sightOf(viewOf(to, screen).hull(own, STILL), screen).free > free * 1.15 ? to : null);
+  // of an island as big as the room that is left, another place may show as much and no more; and from nearer it is bigger, and less of it may be in sight
+  const clearer = (to: CameraPose | null) => {
+    if (!to) return null;
+    const there = viewOf(to, screen), sight = sightOf(there.hull(own, STILL), screen);
+    if (sight.free / sight.whole < free / whole) return null;
+    return sight.free / Math.min(sight.whole, room) > free / Math.min(whole, room) * 1.15 && there.slices(own) > view.slices(own) * 1.05 ? to : null;
+  };
   const over = clearer(aside) ?? clearer(find(1, WHOLE)) ?? clearer(find(1, COVERED)) ?? clearer(find(1, free / most + 0.15));
   if (over || free >= SOME * Math.min(framed, room)) return over;
   for (const share of [COVERED, SOME]) for (const zoom of ZOOMS) {
