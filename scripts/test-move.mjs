@@ -10,9 +10,10 @@ const scene = await loadScene({
   "voxel-camera.ts": "FIELD_OF_VIEW, fitPerspective, islandBounds, islandBox, keepCameraClear, OVERVIEW_DIRECTION",
   "voxel-layout.ts": "chooseOverview, createIsland, hubId, hubModels, isHub, legacyFitPoints, makeRoute",
   "voxel-preload.ts": "layoutSession",
-  "voxel-offscreen.ts": "noticeText, offscreenGroups, openShare, placeNotices, poseOver, uncover",
+  "voxel-offscreen.ts": "awayStates, holdsOverview, inTurn, LOOKS_MAX, mayUncover, noticeText, offscreenGroups, openShare, placeNotices, poseOver, SIGNS_MAX, uncover",
   "voxel-labels.ts": "convexHull, outlineOf, placeSigns, projectPoints, SIGN_KEEP, SIGN_WORK",
   "voxel-mesh-batch.ts": "buildRoleBatch",
+  "voxel-motion.ts": "floatLift",
   "voxel-recipes.ts": "recipeId, recipeIds",
   "voxel-materials.ts": "voxelKinds",
   three: "PerspectiveCamera, Vector3",
@@ -717,12 +718,18 @@ function signsOf(list, islands, away, id, size, boxes, asking = [], previous = {
   }).sort((a, b) => turn(a) - turn(b));
   return scene.placeSigns({ width: size[0], height: size[1], panels: boxes, islands: away.list, signs: all, previous, mode });
 }
-const noticesOf = (away, signs, before = []) => scene.placeNotices(["left", "right", "top", "bottom"].flatMap((side) => away.groups.filter((g) => g.side === side))
-  .map(({ side, ids }) => ({ side, sizes: noticeSize(ids) })), away.screen, [...signs.signs.values()].map(({ box }) => box), before);
+const noticesOf = (away, signs, before = [], mode = "settle") => scene.placeNotices(["left", "right", "top", "bottom"].flatMap((side) => away.groups.filter((g) => g.side === side))
+  .map(({ side, ids }) => ({ side, sizes: noticeSize(ids) })), away.screen, [...signs.signs.values()].map(({ box }) => box), before, mode);
+
+/** What the search did is under its limits; a try of the signs may be under way when it gets there. */
+function spent({ looks, signs }, where) {
+  ok(looks <= scene.LOOKS_MAX && signs <= scene.SIGNS_MAX + 400, `${where}: la búsqueda hizo ${looks} contornos y ${signs} de carteles (tope ${scene.LOOKS_MAX} y ${scene.SIGNS_MAX})`);
+}
 
 // AC30: the island whose card opens is in sight and with its sign, and the camera moves only when the card would hide it.
 check("card.uncover", () => {
-  const still = [], shifted = [], over = [];
+  const still = [], shifted = [], over = [], times = [];
+  let looks = 0, tries = 0;
   for (const [name, list] of Object.entries(SESSIONS)) for (const size of [[1670, 940], [1280, 800], [900, 600], [640, 400]]) for (const arrows of [{}, { left: 1, right: 1 }]) {
     const islands = openWorld(list), subjects = subjectsOf(islands), [width, height] = size, trail = name !== "islas", dialog = name === "permisos";
     const { pose } = overviewOf(list, islands, size, null, hud(...size, { ...arrows, trail }));
@@ -731,7 +738,12 @@ check("card.uncover", () => {
     const signs = [mainModel, ...list].map((agent) => signOf(agent, width, asking.includes(agent.agentId)));
     for (const { agentId: id } of [mainModel, ...list]) {
       const before = [...signs.filter((sign) => sign.asks || sign.id === "main").filter((sign) => sign.id !== id), { ...signs.find((sign) => sign.id === id), group: scene.SIGN_KEEP }];
-      const to = scene.uncover(pose, subjects, id, { width, height, panels }, scene.panArea(islands.values()), before) ?? pose;
+      const work = { looks: 0, signs: 0 }, started = performance.now();
+      const to = scene.uncover({ pose, islands: subjects, id, screen: { width, height, panels }, area: scene.panArea(islands.values()), signs: before, others: [], byHand: false }, work) ?? pose;
+      times.push(performance.now() - started);
+      spent(work, `${id} en ${name} a ${size.join("x")}`);
+      looks = Math.max(looks, work.looks);
+      tries = Math.max(tries, work.signs);
       const where = `${id} en ${name} a ${size.join("x")}${arrows.left ? " con flechas" : ""}`, eye = { target: to.target, position: to.target.clone().add(to.offset) };
       const seen = shares(islands, eye, size, panels).get(id);
       ok(seen >= 0.25, `${where}: con la ficha se ve ${(100 * seen).toFixed(0)} %`);
@@ -751,7 +763,70 @@ check("card.uncover", () => {
   ok(!over.length, `avisos sobre carteles: ${over.join("; ")}`);
   ok(still.length > 20 && shifted.length > 20, `quieta ${still.length} veces y corrida ${shifted.length}`);
   shifted.sort((a, b) => a[0] - b[0]);
-  return `${still.length + shifted.length} fichas; la cámara no se mueve en ${still.length}; en las otras, ${shifted[shifted.length >> 1][0]} bloques en la del medio y ${shifted.at(-1)} en la peor`;
+  return `${still.length + shifted.length} fichas; la cámara no se mueve en ${still.length}; en las otras, ${shifted[shifted.length >> 1][0]} bloques en la del medio y ${shifted.at(-1)} en la peor; como mucho ${looks} contornos y ${tries} de carteles, ${Math.max(...times).toFixed(0)} ms`;
+});
+
+// From where the person put the camera, a card moves it only if the panels cover the island or take its sign, over the plan and no more
+// than it takes. What each view shows is told by the blocks, one by one, and not by the outlines that the search looks at.
+check("card.near", () => {
+  const next = random(913), times = [], count = { quietas: 0, "de ellas a 100 bloques o menos": 0, corridas: 0, "con la mitad alcanzaba": 0 };
+  let looks = 0, tries = 0;
+  for (const [name, spec, sizes] of [["4 islas", FIXTURES.a, [[1670, 940], [1280, 800], [900, 600], [640, 400]]], ["25 islas", CROWD, [[1670, 940], [640, 400]]]]) for (const size of sizes) {
+    const cam = cameraOver(spec, ...size), { islands, area, eye } = cam, subjects = subjectsOf(islands), [width, height] = size;
+    const list = spec.map(([id, parent, team], i) => model(id, parent, team, i + 1)), others = hud(...size, { left: 1, right: 1, trail: true }), panels = hud(...size, { left: 1, right: 1, trail: true, card: true });
+    for (const id of ["main", spec[0][0], spec.at(-1)[0]]) for (const distance of [15, 30, 60, 100, 170, 300]) for (const [azimuth, elevation] of [[38, 35], [200, 15], [290, 65]]) for (const aside of [0, 0.3]) {
+      const own = new Map([[id, islands.get(id)]]), { center } = islands.get(id), way = next() * 2 * Math.PI, share = (view, boxes) => shares(own, view, size, boxes).get(id);
+      eye.target.set(center.x + Math.sin(way) * aside * distance, 0, center.z + Math.cos(way) * aside * distance);
+      cam.place(azimuth, elevation, distance);
+      const pose = { target: eye.target.clone(), offset: eye.position.clone().sub(eye.target) }, bare = share(eye, []), seen = share(eye, panels);
+      if (bare < 0.02) continue; // hardly in the frame: there is nothing to click on
+      const where = `${name} a ${size.join("x")}, ${id} desde ${distance}, azimut ${azimuth}, altura ${elevation}, corrida ${aside}`, all = [mainModel, ...list].map((agent) => signOf(agent, width, false));
+      const signs = [...all.filter((sign) => sign.id === "main" && sign.id !== id), { ...all.find((sign) => sign.id === id), group: scene.SIGN_KEEP }], work = { looks: 0, signs: 0 };
+      const signed = (view, boxes) => signsOf(list, islands, awayOf(islands, view, size, boxes), id, size, boxes).signs.has(id);
+      const started = performance.now(), to = scene.uncover({ pose, islands: subjects, id, screen: { width, height, panels }, area, signs, others, byHand: true }, work);
+      times.push(performance.now() - started);
+      spent(work, where);
+      looks = Math.max(looks, work.looks);
+      tries = Math.max(tries, work.signs);
+      // the panels hide little of what the frame has of it, and its sign is there or was not there without the card either
+      if (seen >= 0.85 * bare && (signed(eye, panels) || !signed(eye, others))) {
+        ok(!to, `${where}: se ve ${(100 * seen).toFixed(0)} de ${(100 * bare).toFixed(0)} % y la cámara se mueve ${to?.target.distanceTo(pose.target).toFixed(0)} bloques, ×${(to?.offset.length() / pose.offset.length()).toFixed(2)}`);
+        count.quietas++;
+        if (distance <= 100) count["de ellas a 100 bloques o menos"]++;
+      }
+      ok(to || bare < 0.97 || seen > 0.35, `${where}: se ve ${(100 * seen).toFixed(0)} de ${(100 * bare).toFixed(0)} % y la cámara no se mueve`);
+      if (!to) continue;
+      count.corridas++;
+      const end = eyeOf(to), after = share(end, panels), { x, z } = scene.keepInSight(area, end, width / height);
+      ok(after > seen * 1.05 || (signed(end, panels) && !signed(eye, panels)), `${where}: se movió para nada: de ${(100 * seen).toFixed(0)} a ${(100 * after).toFixed(0)} %`);
+      ok(to.offset.length() < pose.offset.length() * 1.001, `${where}: se aleja ×${(to.offset.length() / pose.offset.length()).toFixed(2)}`);
+      ok(Math.hypot(x, z) < 0.02, `${where}: el gesto siguiente salta ${Math.hypot(x, z).toFixed(1)} bloques`);
+      const half = eyeOf({ target: to.target.clone().lerp(pose.target, 0.5), offset: to.offset });
+      if (share(half, panels) > after - 0.02 && (signed(half, panels) || !signed(end, panels))) count["con la mitad alcanzaba"]++;
+    }
+  }
+  times.sort((a, b) => a - b);
+  ok(count["de ellas a 100 bloques o menos"] > 60 && count.corridas > 60, `${JSON.stringify(count)}: no prueba nada`);
+  ok(count["con la mitad alcanzaba"] < count.corridas * 0.12, `se mueve de más: ${JSON.stringify(count)}`); // the outline and the blocks do not agree to the pixel
+  return `${JSON.stringify(count)}; como mucho ${looks} contornos y ${tries} de carteles, ${times[times.length >> 1].toFixed(1)} ms la del medio y ${times.at(-1).toFixed(0)} la peor`;
+});
+
+// However many islands there are and though there is no place that serves, the search ends: it is all done in one frame.
+check("card.cap", () => {
+  const { islands, area, eye } = cameraOver(CROWD), subjects = subjectsOf(islands), pose = { target: eye.target, offset: eye.position.clone().sub(eye.target) }, notes = [];
+  const signs = [...islands.keys()].filter((id) => !id.startsWith("hub:")).map((id) => signOf(model(id, id === "main" ? null : "main"), WIDTH, false));
+  const all = [{ left: 0, top: 0, right: WIDTH, bottom: HEIGHT }], slits = Array.from({ length: 60 }, (_, i) => ({ left: i * 28, top: 0, right: i * 28 + 24, bottom: HEIGHT }));
+  for (const [what, panels] of [["todo tapado", all], ["rendijas de 4 px", slits], ["nada tapado y sin lugar para carteles", []]]) for (const byHand of [true, false]) {
+    const work = { looks: 0, signs: 0 }, started = performance.now(), crowd = panels.length ? signs : signs.map((sign) => ({ ...sign, sizes: { short: { width: WIDTH, height: 400 }, full: { width: WIDTH, height: 400 } } }));
+    scene.uncover({ pose, islands: subjects, id: "a5", screen: { width: WIDTH, height: HEIGHT, panels }, area, signs: crowd.slice(-3), others: [], byHand }, work);
+    spent(work, `${what}, ${byHand ? "a mano" : "vista general"}`);
+    notes.push(`${work.looks}/${work.signs} en ${(performance.now() - started).toFixed(0)} ms`);
+  }
+  const work = { looks: 0, signs: 0 }, started = performance.now();
+  scene.poseOver({ pose, islands: subjects, show: [...islands.keys()], screen: { width: WIDTH, height: HEIGHT, panels: all }, area }, work);
+  spent(work, "aviso de 30 islas");
+  ok(notes.some((note) => note.startsWith(`${scene.LOOKS_MAX}/`)), `ninguna llega al tope (${notes}): no prueba nada`);
+  return `contornos y carteles: ${notes.join(", ")}; aviso de ${islands.size} islas, ${work.looks} en ${(performance.now() - started).toFixed(0)} ms`;
 });
 
 // The notices take no sign away: once the camera stops the signs are the ones there would be without them, and no notice is over one.
@@ -779,6 +854,75 @@ check("away.signs", () => {
     for (const { box, side } of places) for (const [id, { box: sign }] of placed.signs) ok(!hits(box, sign), `${size.join("x")}, ${JSON.stringify(open)}: el aviso de ${side} tapa el cartel de ${id}`);
   }
   return `${views} vistas generales y ${crowded} con 25 islas: ${notices} avisos sin pisar ninguno de ${signs} carteles`;
+});
+
+// Once it all settles, no sign leaves its place because of a notice, though the islands float: three seconds of it, step by step, as the
+// scene does it (`inTurn`), and the camera arriving from the side, that is when the notices are left next to a sign.
+check("away.float", () => {
+  const next = random(914), seen = { vistas: 0, carteles: 0, avisos: 0, "avisos que se corrieron": 0, "saltos sin avisos de por medio": 0 }, jumped = [];
+  let nearest = Infinity;
+  for (const [spec, size, views] of [[FIXTURES.d, [1280, 800], 14], [CROWD, [900, 600], 10], [CROWD, [640, 400], 14]]) {
+    const list = spec.map(([id, parent, team], i) => model(id, parent, team, i + 1)), panels = hud(...size, { left: 1, right: 1 });
+    for (const { islands, eye } of eyesOver(spec, size, next, views)) {
+      const floating = (t) => new Map([...islands].map(([id, island]) => [id, { ...island, center: island.center.clone().setY(island.center.y + scene.floatLift(id, t)) }]));
+      let signs = { signs: new Map(), hidden: new Set() }, places = [], away;
+      const frame = (t, mode, view = eye) => {
+        const world = floating(t);
+        away = awayOf(world, view, size, panels, away?.groups);
+        scene.inTurn(mode, (taken) => { signs = signsOf(list, world, away, null, size, [...panels, ...taken], [], signs, mode); }, () => {
+          places = noticesOf(away, signs, places, mode);
+          return places.map(({ box }) => box);
+        });
+      };
+      for (let k = 6; k > 0; k--) frame(0, "moving", { target: eye.target.clone().setX(eye.target.x + k * 4), position: eye.position.clone().setX(eye.position.x + k * 4) });
+      frame(0, "settle");
+      seen.vistas++; seen.carteles += signs.signs.size; seen.avisos += places.length;
+      for (let i = 1; i <= 24; i++) {
+        const { signs: was, hidden } = signs, notices = places;
+        frame(i / 8, "still");
+        for (const [id, { slot, level, box }] of signs.signs) {
+          const old = was.get(id), step = old ? Math.hypot(box.left - old.box.left, box.top - old.box.top) : Infinity;
+          if (old && old.slot === slot && old.level === level && step <= 12) continue;
+          // an island may take the place of a sign as it floats (ADR 0044): then it would leave it with no notices either
+          const alone = signsOf(list, floating(i / 8), away, null, size, panels, [], { signs: was, hidden }, "still").signs.get(id);
+          if (alone && Math.hypot(box.left - alone.box.left, box.top - alone.box.top) < 1) seen["saltos sin avisos de por medio"]++;
+          else jumped.push(`${id} a ${size.join("x")}, vista ${seen.vistas}, ${i / 8} s: ${step.toFixed(0)} px`);
+        }
+        for (const { box } of signs.signs.values()) for (const { box: other } of places) if (!hits(box, other)) nearest = Math.min(nearest, Math.max(other.left - box.right, box.left - other.right, other.top - box.bottom, box.top - other.bottom));
+        for (const { side, box } of places) { const old = notices.find((n) => n.side === side); if (old && Math.hypot(old.box.left - box.left, old.box.top - box.top) > 1) seen["avisos que se corrieron"]++; }
+      }
+    }
+  }
+  ok(seen.carteles > 60 && seen.avisos > 60, `${JSON.stringify(seen)}: no prueba nada`);
+  ok(!jumped.length, `${jumped.length} saltos de cartel: ${jumped.slice(0, 5).join("; ")}`);
+  ok(nearest >= 4, `un aviso queda a ${nearest} px de un cartel`);
+  return `${JSON.stringify(seen)}; el aviso más cercano a un cartel, a ${nearest} px`;
+});
+
+// The notice of a hub says the most urgent of the islands that hang from it, also from another island, and nothing of the others.
+check("away.states", () => {
+  const states = (...list) => Object.fromEntries(scene.awayStates(list.map(([id, anchor, state]) => ({ id, anchor, state, hub: id.startsWith("hub:") }))));
+  const all = states(["main", null, "ask"], ["hub:a", "main", "wait"], ["a1", "hub:a", "done"], ["a2", "hub:a", "wait"], ["a3", "a2", "work"], ["hub:b", "main", "wait"], ["b1", "hub:b", "done"], ["hub:c", "main", "wait"], ["c1", "hub:c", "ask"], ["c2", "c1", "work"]);
+  ok(all["hub:a"] === "work" && all["hub:b"] === "done" && all["hub:c"] === "ask", `nudos: ${JSON.stringify(all)}`);
+  ok(all.main === "ask" && all.a1 === "done" && all.a2 === "wait" && all.a3 === "work" && all.c2 === "work", `islas: ${JSON.stringify(all)}`);
+  // with the worlds of the scene, where the hubs come with their own mark
+  for (const mark of ["work", "wait", "done"]) {
+    const islands = buildFixture(FIXTURES.equipos), told = scene.awayStates([...islands].map(([id, { anchor, hub }]) => ({ id, anchor, hub: hub !== null, state: hub !== null ? "wait" : mark })));
+    for (const [id, { hub }] of islands) if (hub !== null) ok(told.get(id) === mark, `${id}, con todas en ${mark}: ${told.get(id)}`);
+  }
+  ok(scene.noticeText({ side: "left", ids: ["hub:a"], names: ["Nudo a"], state: all["hub:a"] }).label.endsWith("trabaja"), "el aviso del nudo no dice que trabajan");
+  return "nudos con islas propias y de más abajo";
+});
+
+// When the camera may move by itself: not the one that was put by hand, and not over the empty place of an island that left.
+check("card.rules", () => {
+  const holds = (card, history, changed, ids = ["a", "b"]) => scene.holdsOverview({ card, islands: new Set(ids), history, changed });
+  ok(holds("a", false, true) && holds("a", false, false), "con la ficha abierta la vista general se corre");
+  ok(!holds("c", false, true) && !holds("c", true, true), "se fue la isla de la ficha y la vista general no se reencuadra");
+  ok(holds(null, true, false) && holds("c", true, false) && !holds(null, true, true) && !holds(null, false, false), "el historial no hace lo que dice 0066");
+  ok(["overview", "manual", "island"].map((mode) => +scene.mayUncover("resize", mode)).join() === "1,0,1", "cambiar el tamaño mueve la cámara puesta a mano, o deja tapada la isla de la vista general");
+  ok(["overview", "manual", "island"].every((mode) => scene.mayUncover("click", mode)), "un clic no puede mover la cámara");
+  return "ficha, historial y cambio de tamaño";
 });
 
 // AC9: following the notices gets to any island, whatever the group it is in, and one click is nearly always enough.

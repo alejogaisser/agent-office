@@ -25,9 +25,9 @@ export const OWN_COVER = 0.095;
 /** What a sign asks of a place it did not have before. */
 const NEW_OTHER_COVER = 0.008;
 const NEW_OWN_COVER = 0.075;
-const NEW_ROOM = 4;
+export const NEW_ROOM = 4;
 /** Free pixels between two signs, and between a sign and the edge of the screen. */
-const ROOM = 4;
+export const ROOM = 4;
 const EDGE = 6;
 /** Farther than this from its island, a line joins them. */
 export const LINE_FROM = 24;
