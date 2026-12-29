@@ -13,8 +13,7 @@ import { cellAt, decodeGrid, encodeGrid, material, materialKind, MAX_CELLS } fro
 import { roleTerrain } from "./islands/terrain.mjs";
 import { check, checkEach, finish, inParts, loadGrid, loadScene, loadScenes, ok, random, rlePath, throwsWith, worlds } from "./scene-kit.mjs";
 
-// the first one empties the recipes the second one reads
-await inParts([["batch.transfer", "preload.same-layout"]]);
+await inParts();
 
 const scene = await loadScene({
   "voxel-mesh.ts": "meshIsland",
@@ -1147,12 +1146,12 @@ check("stage.cost", () => {
   }).join(", ");
 });
 
-// Last of the batch: the transfer empties the original buffers.
+// The transfer empties the buffers it takes: it is done on a copy, because the checks that follow read the recipes.
 check("batch.transfer", () => {
-  const buffers = scene.meshTransferables(batch);
+  const sent = structuredClone(batch), buffers = scene.meshTransferables(sent);
   ok(new Set(buffers).size === buffers.length, "buffers repetidos");
   ok(buffers.length > 0 && scene.meshTransferables({ error: "x" }).length === 0, `${buffers.length} buffers`);
-  const copy = structuredClone(batch, { transfer: buffers });
+  const copy = structuredClone(sent, { transfer: buffers });
   ok(buffers.every((buffer) => buffer.byteLength === 0), "quedaron buffers con datos");
   ok(copy.recipes.length === 9 && copy.recipes[0].solid.vertices.length > 0, "la copia llegó vacía");
   return `${buffers.length} buffers`;
@@ -1356,6 +1355,11 @@ check("preload.same-layout", () => {
         ok(mine.from === route.from && mine.to === route.to && mine.points.length === route.points.length
           && mine.points.every((p, i) => p.x === route.points[i].x && p.y === route.points[i].y && p.z === route.points[i].z), `${name}: puente ${key} (${label})`);
       }
+    }
+    // with the blocks of the islands at hand a bridge goes from edge to edge; without them it would go from middle to middle
+    for (const { from, to, points } of reference.routes.values()) for (const [end, id] of [[points[0], from], [points.at(-1), to]]) {
+      const { center, recipe } = reference.islands.get(id), away = Math.hypot(end.x - center.x, end.z - center.z);
+      ok(away > Math.min(recipe.halfX, recipe.halfZ) / 2, `${name}: el puente ${from}→${to} toca ${id} a ${away.toFixed(1)} de su centro`);
     }
     islandsTotal += reference.islands.size;
     ok(whole.sig === scene.worldSignature(world) && whole.sessionId === "n7", `${name}: firma o sesión`);
