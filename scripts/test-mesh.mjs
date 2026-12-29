@@ -4,9 +4,12 @@
 // (mesh-before.ts). Output: `CHECK <name> ok` or `FAIL <name>: <why>`; exit 1 if any fails.
 //
 //   node scripts/test-mesh.mjs        (or `npm run test:mesh` from ui/)
-import { readFileSync } from "node:fs";
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { material as m, materialKind } from "../ui/src/scene/baked/grid.mjs";
-import { check, checkLater, finish, loadGrid, loadScene, ok, random, rlePath, throwsWith } from "./scene-kit.mjs";
+import { changed, DAMAGE, meshBytes, SLOW, sumOf } from "./mesh-bytes.mjs";
+import { check, checkLater, finish, loadGrid, loadScene, ok, random, rlePath, root, throwsWith } from "./scene-kit.mjs";
 
 const scene = await loadScene({ "voxel-mesh.ts": "SUN, meshBlocks, meshGrid, meshIsland, meshRecipeData, packBlocks", "voxel-materials.ts": "voxelKinds",
   "voxel-mesh-batch.ts": "buildRoleBatch, isMeshBatch", "voxel-recipes.ts": "recipeFromBlocks, recipeIds", "voxel-people.ts": "peoplePlaces, peopleZones, topAt",
@@ -207,8 +210,8 @@ const bytesOf = (array) => Buffer.from(array.buffer, array.byteOffset, array.byt
  * A scene with a card of its own, that does what three does with the buffers: one goes up the first time it is drawn, with what the
  * page has then, and leaves with the first geometry that is disposed with it. `asked`: the designs it is waiting for.
  */
-const world = () => {
-  const asked = [], surfaces = { create: () => new scene.MeshBasicMaterial(), dispose() {} }, meshes = scene.islandMeshes(new scene.Scene(), surfaces, (id) => asked.push(id));
+const world = (code = scene) => {
+  const asked = [], surfaces = { create: () => new scene.MeshBasicMaterial(), dispose() {} }, meshes = code.islandMeshes(new code.Scene(), surfaces, (id) => asked.push(id));
   let card = new Map(), indexes = new Map(), seen = new Set();
   const parts = (geometry) => new Set(Object.values(geometry.attributes).map((attribute) => attribute.data ?? attribute));
   const up = (where, data) => {
@@ -546,6 +549,69 @@ check("mesh.bytes", () => {
   const biggest = Math.max(...baked.flatMap(({ grid }) => scene.meshGrid(grid, voxelKinds).levels.flatMap(({ solid, liquid }) => [faces(solid), faces(liquid)])));
   const all = totals.now + 24 * biggest, mb = (n) => (n / 1048576).toFixed(1);
   return `${each} bytes por vértice; con el índice compartido ${(all / totals.vertices).toFixed(1)}, antes ${(totals.before / totals.vertices).toFixed(1)}; las 9: ${mb(totals.now)} MB + ${mb(24 * biggest)} de índice, antes ${mb(totals.before)}`;
+});
+
+// The browser tests compare the card with what mesh-bytes.mjs says, and break the scene on purpose: here, without a browser, that it says
+// what the meshes weigh and that each thing it breaks is seen. The code is a copy of ui/src with the same changes the page gets.
+await checkLater("mesh.expected", async () => {
+  const { of, index } = await meshBytes(), all = [...of.values()].flat(), sizes = [...all.map(({ bytes }) => bytes), index];
+  ok([...of.keys()].join() === scene.recipeIds.join(), `son ${[...of.keys()]}`);
+  ok(sumOf(all) === totals.now, `dice ${sumOf(all)} y las 9 recetas son ${totals.now}`);
+  ok(new Set(sizes).size === sizes.length, "dos mallas pesan lo mismo: en la placa no se distinguen");
+  const names = (meshes) => meshes.map(({ name }) => name).join(", "), dir = mkdtempSync(join(tmpdir(), "mesh-damage-")), { transfer } = ArrayBuffer.prototype;
+  /** Loads the nine designs one frame at a time, drops them from the page, and an hour later has only Main: what the card had at each point. */
+  async function run(changes) {
+    cpSync(join(root, "ui/src"), join(dir, "ui/src"), { recursive: true });
+    for (const file of new Set(changes.map((change) => change.file))) {
+      const path = join(dir, "ui/src/scene", file);
+      writeFileSync(path, changed(readFileSync(path, "utf8"), changes.filter((change) => change.file === file)));
+    }
+    const code = await loadScene({ "voxel-islands.ts": "DESIGN_KEEP_MS, STAGE_BYTES, islandMeshes", "voxel-mesh-source.ts": "dropMeshes, meshArrays", "voxel-buffers.ts": "holdBuffer",
+      "voxel-mesh-batch.ts": "buildRoleBatch", "voxel-materials.ts": "voxelKinds", three: "MeshBasicMaterial, Scene, Vector3" }, {}, dir);
+    let freed = 0;
+    ArrayBuffer.prototype.transfer = function (...args) { freed += this.byteLength; return transfer.apply(this, args); };
+    try {
+      const w = world(code), { recipes } = code.buildRoleBatch(code.voxelKinds, loadGrid), island = (recipe) => [recipe.id, { model: { agentId: recipe.id }, recipe, center: new code.Vector3() }];
+      const there = (id = "") => all.filter(({ name, bytes }) => name.startsWith(id) && w.card().filter(({ length }) => length === bytes).length === 1);
+      for (const recipe of recipes) { code.meshArrays(recipe).forEach(code.holdBuffer); w.meshes.describe(recipe); }
+      w.meshes.reconcile(new Map(recipes.map(island)));
+      let half = 0;
+      for (const recipe of recipes) {
+        w.meshes.load(recipe);
+        while (w.meshes.stageStats().pending) {
+          w.frame(code.STAGE_BYTES);
+          if (recipe.id === "refugio" && !half) half = there("refugio").length;
+        }
+      }
+      const up = there(), { uploadedBytes, cardBytes } = w.meshes.stageStats(), [one] = w.indexes();
+      for (const recipe of recipes) code.dropMeshes(recipe);
+      w.meshes.reconcile(new Map([island(recipes[0])]));
+      w.meshes.sweep(1);
+      w.meshes.sweep(2 + code.DESIGN_KEEP_MS);
+      return { half, uploadedBytes, cardBytes, freed, index: one.length, absent: names(all.filter((mesh) => !up.includes(mesh))), left: names(there().filter(({ name }) => !name.startsWith(recipes[0].id))) };
+    } finally {
+      ArrayBuffer.prototype.transfer = transfer;
+    }
+  }
+  try {
+    const whole = sumOf(all) + index, good = await run([]), n = of.get("refugio").length;
+    ok(good.uploadedBytes === whole && good.cardBytes === whole && good.freed === whole && good.index === index && !good.absent && !good.left, `sin romper nada: ${JSON.stringify(good)}, y son ${whole}`);
+    ok(good.half === n, `sin frenar, refugio se ve a medias: ${good.half} de ${n}`);
+    const slow = await run(SLOW), notes = [`refugio, frenado, se ve con ${slow.half} de ${n} mallas; sin frenar, con ${good.half}`];
+    ok(slow.half > 0 && slow.half < n && slow.freed === whole && !slow.absent && !slow.left, `frenado: ${JSON.stringify(slow)}`);
+    const load = await run(DAMAGE["no-carga"]), [plaza] = of.get("plaza").filter(({ name }) => name === "plaza far solid");
+    ok(load.absent === plaza.name && load.uploadedBytes === whole - plaza.bytes, `no-carga: ${JSON.stringify(load)}`);
+    notes.push(`no-carga: faltan ${whole - load.uploadedBytes} bytes, ${load.absent}`);
+    const card = await run(DAMAGE["no-suelta-placa"]);
+    ok(card.left.includes("refugio far solid") && !card.left.includes("near") && !card.absent, `no-suelta-placa: ${JSON.stringify(card)}`);
+    notes.push(`no-suelta-placa: queda refugio far solid`);
+    const page = await run(DAMAGE["no-suelta-pagina"]), [near] = of.get("refugio");
+    ok(page.freed === whole - near.bytes, `no-suelta-pagina: ${JSON.stringify(page)}`);
+    notes.push(`no-suelta-pagina: la página suelta ${whole - page.freed} bytes menos, ${near.name}`);
+    return `${all.length} mallas, ${sumOf(all)} bytes, y ${index} de índice, como en la placa; ${notes.join("; ")}`;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 check("mesh.index", () => {

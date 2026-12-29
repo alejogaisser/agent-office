@@ -13,6 +13,7 @@ import path from "node:path";
 import { createRequire } from "node:module";
 import { spawn } from "node:child_process";
 import { watchFrames } from "./frame-errors.mjs";
+import { meshBytes, serveChanged, SLOW, sumOf } from "./mesh-bytes.mjs";
 import { loadGrid, loadScene, random, root as repo } from "./scene-kit.mjs";
 import { cellAt, material as m } from "../ui/src/scene/baked/grid.mjs";
 
@@ -259,10 +260,13 @@ function lampsOnScreen(s, size) {
 }
 /**
  * Runs in the page before anything else: the bytes of the buffers that are on the card, from the calls to WebGL, and whether a
- * frame ever drew an island whose buffers were not all there (the card says it with an error, or the indices are short).
+ * frame ever drew an island whose buffers were not all there (the card says it with an error, or the indices are short). `on`: how
+ * many buffers the card has of each kind of number and size. Only the meshes of the islands are of Int16Array.
  */
 function watchBuffers() {
-  const T = window.__buffers = { live: 0, short: [], errors: [], sent: [], most: [0, 0] }, proto = WebGL2RenderingContext.prototype;
+  const T = window.__buffers = { live: 0, short: [], errors: [], sent: [], most: [0, 0], on: {} }, proto = WebGL2RenderingContext.prototype;
+  let ours = new WeakMap();
+  const count = (buffer, by) => { const key = ours.get(buffer); if (key) T.on[key] = (T.on[key] ?? 0) + by; };
   let sizes = new WeakMap(), bound = new Map(), arrays = new WeakMap(), vertices = null;
   const wrap = (name, before) => { const call = proto[name]; proto[name] = function (...args) { before.call(this, args); return call.apply(this, args); }; };
   // the index buffer is of the vertex array that is bound, the other one is of the context
@@ -273,15 +277,18 @@ function watchBuffers() {
     if (!buffer || this.isContextLost()) return;
     T.live += bytes - (sizes.get(buffer) ?? 0);
     T.sent.push(bytes);
+    count(buffer, -1);
+    ours.set(buffer, typeof data === "number" ? "" : `${data.constructor.name} ${bytes}`);
+    count(buffer, 1);
     sizes.set(buffer, bytes);
   });
-  wrap("deleteBuffer", ([buffer]) => { if (buffer) { T.live -= sizes.get(buffer) ?? 0; sizes.delete(buffer); } });
+  wrap("deleteBuffer", ([buffer]) => { if (buffer) { T.live -= sizes.get(buffer) ?? 0; count(buffer, -1); ours.delete(buffer); sizes.delete(buffer); } });
   wrap("drawElements", function ([, count]) {
     if (this.isContextLost()) return;
     const buffer = vertices ? arrays.get(vertices) : bound.get(34963);
     if ((sizes.get(buffer) ?? 0) < count * 2) T.short.push(count);
   });
-  window.addEventListener("webglcontextlost", () => { sizes = new WeakMap(); bound = new Map(); arrays = new WeakMap(); vertices = null; T.live = 0; }, true);
+  window.addEventListener("webglcontextlost", () => { sizes = new WeakMap(); bound = new Map(); arrays = new WeakMap(); vertices = null; T.live = 0; T.on = {}; ours = new WeakMap(); }, true);
   const raf = window.requestAnimationFrame.bind(window);
   window.requestAnimationFrame = (draw) => raf((t) => {
     T.sent = [];
@@ -293,6 +300,15 @@ function watchBuffers() {
   });
 }
 const buffers = (page) => page.evaluate(() => ({ live: window.__buffers.live, short: window.__buffers.short.length, errors: window.__buffers.errors }));
+/** The meshes of `meshes` (mesh-bytes.mjs) that are on the card: no two of them weigh the same. */
+const onCard = async (page, meshes) => { const on = await page.evaluate(() => window.__buffers.on); return meshes.filter(({ bytes }) => on[`Int16Array ${bytes}`] === 1); };
+/** The card has every mesh of the designs in use and the index, each one once, and none of the other designs. */
+async function exactly(page, used, where) {
+  const { of, index } = await meshBytes(), on = await page.evaluate(() => window.__buffers.on);
+  const wanted = [["índice", `Uint32Array ${index}`, 1], ...[...of].flatMap(([id, meshes]) => meshes.map(({ name, bytes }) => [name, `Int16Array ${bytes}`, used.includes(id) ? 1 : 0]))];
+  const wrong = wanted.filter(([, key, times]) => (on[key] ?? 0) !== times).map(([name, key, times]) => `${name}, ${key}, está ${on[key] ?? 0} veces y va ${times}`);
+  expect(!wrong.length, `${where}: ${wrong.join("; ")}`);
+}
 /** The most a frame sent to the card in several buffers, from here on. */
 const sentFrom = (page) => page.evaluate(() => { window.__buffers.most = [0, 0]; });
 const mostSent = (page) => page.evaluate(() => window.__buffers.most);
@@ -876,11 +892,14 @@ const cases = {
   // the persons, the shadow of the one up close, the ground at every detail) does not miss them. A design that comes and goes
   // is not freed and loaded each time; one that nobody uses for a minute leaves the card.
   async "design.use"(browser) {
-    const { context, page, errors } = await open(browser, "fixture=mundo", { init: watchBuffers });
+    let served;
+    const { context, page, errors } = await open(browser, "fixture=mundo", { init: watchBuffers, before: async (one) => { served = await serveChanged(one); } });
     try {
+      served();
       // the persons have their own buffers, that grow: the world with the most of them goes first
       const some = [["software-architect", "software", 3], ["Explore", "general", 1, "done"], ["general-purpose", "general", 2]];
       await show(page, some);
+      await exactly(page, (await stats(page)).staging.designs, "al llegar");
       await letGo(page);
       let s = await stats(page);
       const used = (now) => [...new Set(now.recipes.map((r) => r.recipeId))].sort().join();
@@ -917,7 +936,9 @@ const cases = {
       s = await stats(page);
       const less = (await buffers(page)).live;
       expect(!s.staging.designs.includes("refugio") && [...s.staging.designs].sort().join() === used(s), `en la placa: ${s.staging.designs}`);
-      expect(still - less > 7 * 2 ** 20 && still - less < 9 * 2 ** 20, `la placa soltó ${still - less} bytes; refugio ocupa 7,6 MB`);
+      const refugio = (await meshBytes()).of.get("refugio"), stays = await onCard(page, refugio);
+      expect(still - less === sumOf(refugio), `la placa soltó ${still - less} bytes y las mallas de refugio son ${sumOf(refugio)}; quedan ${stays.map(({ name }) => name).join(", ") || "todas afuera"}`);
+      await exactly(page, s.staging.designs, "sin refugio");
       const after = await buffers(page);
       expect(!after.short && !after.errors.length && !errors.length, `${after.short} dibujos cortos, WebGL ${after.errors}, ${errors.join("; ")}`);
       return `con 5 diseños: ${MB(some3)} en la placa y 0 bytes de vértices en la página; 45 idas y vueltas sin cargar nada; sin refugio, ${MB(less)}`;
@@ -1099,21 +1120,24 @@ const cases = {
   // ADR 0061: the page gives back the bytes of the vertices at once, without the garbage collector. An engine that cannot do it
   // shows the same: a design that was let go comes back, also when the context is lost with a part of it on the card.
   async "design.free"(browser) {
-    const notes = [];
+    const notes = [], { of, index } = await meshBytes(), refugio = of.get("refugio");
     for (const instant of [true, false]) {
+      let served;
       const { context, page, errors } = await open(browser, "fixture=mundo&labels=0", { watch: false, reducedMotion: "reduce", init: instant ? () => {
         const { transfer } = ArrayBuffer.prototype;
         window.__freed = 0;
         ArrayBuffer.prototype.transfer = function (...args) { window.__freed += this.byteLength; return transfer.apply(this, args); };
-      } : () => { delete ArrayBuffer.prototype.transfer; } });
+      } : () => { delete ArrayBuffer.prototype.transfer; }, before: async (one) => { await one.addInitScript(watchBuffers); served = await serveChanged(one, SLOW); } });
       try {
         const where = instant ? "con transfer" : "sin transfer", id = "role:general-purpose";
         const some = [["software-architect", "software"], ["Explore", "general"]], all = [...some, ["general-purpose", "general"]];
         const freed = () => page.evaluate(() => (ArrayBuffer.prototype.transfer ? window.__freed : -1));
-        await show(page, all);
+        served();
+        // before another island comes: one whose vertices went already is meshed, and let go, again
         await letGo(page);
-        const boot = await freed(); // the nine designs, 44.8 MB
-        expect(instant ? boot > 40 * 2 ** 20 : boot === -1, `${where}: la página soltó ${boot} bytes`);
+        const boot = await freed(), whole = sumOf([...of.values()].flat()) + index;
+        expect(boot === (instant ? whole : -1), `${where}: la página soltó ${boot} bytes; las mallas de los ${of.size} diseños y el índice son ${whole}`);
+        await show(page, all);
         const at = islandOf(await stats(page), id);
         await look(page, { target: [at.x, 0, at.z], azimuth: 38, elevation: 30, distance: 170 });
         const shot = async () => { await settle(page); await page.clock.runFor(3000); await settle(page); return page.screenshot(); };
@@ -1128,14 +1152,17 @@ const cases = {
         const back = await differ(page, wanted, await shot());
         await leave();
         const before = (await stats(page)).staging.uploadedBytes;
-        let half = false;
-        for (let i = 0; i < 4000 && !half; i++) {
+        expect(!(await onCard(page, refugio)).length, `${where}: refugio ya estaba en la placa: la prueba no prueba nada`);
+        // the first frame that has something of it on the card has to have only a part: with all of it, nothing was half loaded
+        let part = [];
+        for (let i = 0; i < 4000 && !part.length; i++) {
           await step(page);
-          const { staging } = await stats(page);
-          half = staging.uploadedBytes > before && staging.pending > 0;
-          if (!half) await sleep(2);
+          part = await onCard(page, refugio);
+          if (!part.length) await sleep(2);
         }
-        expect(half, `${where}: no se perdió a mitad de la carga`);
+        expect(part.length > 0 && part.length < refugio.length, `${where}: refugio no se vio a medias: ${part.length} de sus ${refugio.length} mallas en la placa`);
+        const { staging } = await stats(page);
+        expect(staging.uploadedBytes - before === sumOf(part) && staging.pending > 0, `${where}: con ${sumOf(part)} bytes de refugio en la placa, la escena cuenta ${staging.uploadedBytes - before} y ${staging.pending} pendientes`);
         await context3d(page, "loseContext");
         await page.clock.runFor(200);
         await context3d(page, "restoreContext");
@@ -1145,7 +1172,7 @@ const cases = {
           expect(pixels < total * 0.0005, `${where}, ${what}: ${pixels} píxeles distintos`);
         const now = await stats(page);
         expect(now.meshing.heldBytes === 0 && !now.staging.hidden.length && !errors.length, `${where}: quedan ${now.meshing.heldBytes} bytes, sin volver ${now.staging.hidden}, ${errors.join("; ")}`);
-        notes.push(`${where}: ${instant ? `${MB(boot)} devueltos al abrir, ` : ""}${back.pixels} y ${lost.pixels} píxeles distintos`);
+        notes.push(`${where}: ${instant ? `${boot} bytes devueltos al abrir, ` : ""}perdido con ${part.length} de ${refugio.length} mallas, ${back.pixels} y ${lost.pixels} píxeles distintos`);
       } finally { await context.close(); }
     }
     return notes.join("; ");

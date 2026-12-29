@@ -2185,8 +2185,23 @@ const cases = {
       } finally { await context.close(); }
     }
     // The add at 10 s is hidden ≤2 frames, with the vertices of the boot; after settling nothing is pending.
-    const { context, page, errors: errs2 } = await open(browser, { at: 9000 });
+    const { meshBytes, serveChanged, sumOf } = await import("./mesh-bytes.mjs"), { of, index } = await meshBytes();
+    let served;
+    const { context, page, errors: errs2 } = await open({ newContext: async (options) => {
+      const made = await browser.newContext(options);
+      served = await serveChanged(made);
+      return made;
+    } }, { at: 9000, init: () => {
+      const { bufferData } = WebGL2RenderingContext.prototype;
+      window.__sent = {}; // how many buffers of each kind of number and size went to the card; only the meshes are of Int16Array
+      WebGL2RenderingContext.prototype.bufferData = function (...args) {
+        const key = `${args[1]?.constructor.name} ${args[1]?.byteLength}`;
+        window.__sent[key] = (window.__sent[key] ?? 0) + 1;
+        return bufferData.apply(this, args);
+      };
+    } });
     try {
+      served();
       const list = await samples(page, 2500, 16, () => { const x = window.__aoScene.stats(); return { hidden: x.staging.hidden, frames: x.frames }; });
       let hiddenFrames = 0, run = 0;
       for (const { v } of list) { run = v.hidden.length ? run + 1 : 0; hiddenFrames = Math.max(hiddenFrames, run); }
@@ -2198,7 +2213,11 @@ const cases = {
       // ADR 0061: the designs in use are up, whole and sent once, and no other.
       const mb = s.staging.uploadedBytes / 1048576, used = [...new Set(s.recipes.map((r) => r.recipeId))].sort().join();
       expect([...s.staging.designs].sort().join() === used, `en la placa ${s.staging.designs}; en uso ${used}`);
-      expect(s.staging.uploadedBytes === s.staging.cardBytes && mb > 16, `subido ${mb.toFixed(1)} MB, en la placa ${(s.staging.cardBytes / 1048576).toFixed(1)}`);
+      // ADR 0059: what they weigh is worked out apart (mesh-bytes.mjs), and no two meshes weigh the same.
+      const whole = used.split(",").reduce((sum, id) => sum + sumOf(of.get(id)), index), sent = await page.evaluate(() => window.__sent);
+      const wrong = [["índice", `Uint32Array ${index}`, 1], ...[...of].flatMap(([id, meshes]) => meshes.map(({ name, bytes }) => [name, `Int16Array ${bytes}`, s.staging.designs.includes(id) ? 1 : 0]))].filter(([, key, times]) => (sent[key] ?? 0) !== times);
+      expect(s.staging.uploadedBytes === whole && s.staging.cardBytes === whole, `subido ${s.staging.uploadedBytes} bytes, en la placa ${s.staging.cardBytes}; las mallas en uso y el índice son ${whole}`);
+      expect(!wrong.length, wrong.map(([name, key, times]) => `${name}, ${key}, subió ${sent[key] ?? 0} veces y va ${times}`).join("; "));
       expect(!errs2.length, errs2.join("; "));
       return `alta oculta ${hiddenFrames} cuadros, subido ${mb.toFixed(1)} MB, pendiente 0`;
     } finally { await context.close(); }
