@@ -1,9 +1,9 @@
 import type { IslandGrid, IslandMetrics } from "./baked/grid.mjs";
 import { composedRoles } from "./baked/roles.mjs";
 import type { VoxelKind } from "./voxel-materials";
-import { meshIsland, type MeshedRecipe } from "./voxel-mesh";
+import { meshIsland, type BlockData, type MeshedRecipe } from "./voxel-mesh";
 import { recipeIds, type RecipeId } from "./voxel-recipes";
-import { FACE_WORDS } from "./voxel-vertex";
+import { FACE_WORDS, type RecipeMesh } from "./voxel-vertex";
 import type { KitCatalogMetrics } from "../dev/kit-catalog";
 
 // Fixes-a: the role batch without `import.meta.glob`, shared by the worker, the main-thread fallback and test-scene.mjs.
@@ -66,15 +66,30 @@ export function meshTransferables(batch: MeshBatch): ArrayBuffer[] {
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
 
-const isMesh = (value: unknown) => isObject(value) && value.vertices instanceof Int16Array && value.vertices.length % FACE_WORDS === 0
-  && value.middle instanceof Float32Array && value.middle.length === 3;
+/** An array that was sent somewhere else is as long as one of a mesh without faces: only its buffer tells them apart. */
+const isHere = ({ buffer }: ArrayBufferView) => (buffer as { detached?: boolean }).detached !== true;
+const isMesh = (value: unknown) => isObject(value) && value.vertices instanceof Int16Array && value.vertices.length % FACE_WORDS === 0 && isHere(value.vertices)
+  && value.middle instanceof Float32Array && value.middle.length === 3 && value.middle.every(Number.isFinite);
 const isLevel = (value: unknown) => isObject(value) && isMesh(value.solid) && isMesh(value.liquid);
 
-/** Guards the worker's answer: `{ error: string }` or recipes with `id`, `blocks` and the meshes of the three levels, whole faces each. */
+/** Any block shows some face up close. The other levels may be empty, and so may the solid or the liquid. */
+const hasFaces = ({ solid, liquid }: Record<string, unknown>) => (solid as RecipeMesh).vertices.length + (liquid as RecipeMesh).vertices.length > 0;
+const isBlocks = (value: unknown): value is BlockData => (value instanceof Int8Array || value instanceof Int16Array) && value.length > 0 && value.length % 4 === 0;
+/** What the camera, the signs and the persons go by. */
+const isPlaced = ({ blocks, radius, top, bottom, halfX, halfZ, footprint, terraceStart, terraceEnd }: Record<string, unknown>) =>
+  [radius, top, bottom, halfX, halfZ].every(Number.isFinite) && (top as number) > (bottom as number) && Math.min(radius as number, halfX as number, halfZ as number) > 0
+  && Array.isArray(footprint) && footprint.length === 2 && footprint.every(Number.isFinite)
+  && Number.isInteger(terraceStart) && Number.isInteger(terraceEnd) && 0 <= (terraceStart as number)
+  && (terraceStart as number) <= (terraceEnd as number) && (terraceEnd as number) <= (blocks as BlockData).length;
+
+/**
+ * Guards the worker's answer: `{ error: string }`, or recipes with `id`, `blocks`, where the island is and the meshes of the three levels,
+ * whole faces each. It does not go over the vertices or the blocks: what it cannot tell is in ADR 0059.
+ */
 export function isMeshBatch(data: unknown): data is MeshBatch {
   if (!isObject(data)) return false;
   if (typeof data.error === "string") return true;
   return Array.isArray(data.recipes) && data.recipes.every((recipe) => isObject(recipe)
-    && typeof recipe.id === "string" && (recipe.blocks instanceof Int8Array || recipe.blocks instanceof Int16Array) && isLevel(recipe)
+    && typeof recipe.id === "string" && isBlocks(recipe.blocks) && isPlaced(recipe) && isLevel(recipe) && hasFaces(recipe)
     && Array.isArray(recipe.detail) && recipe.detail.length === 2 && recipe.detail.every(isLevel));
 }

@@ -296,6 +296,28 @@ check("batch.guard", () => {
   ok(scene.isMeshBatch(batch), "rechaza el lote real");
   const [first] = batch.recipes;
   const { detail: _detail, ...noDetail } = first;
+  const none = new Int16Array(0), empty = (level) => ({ ...level, solid: { ...level.solid, vertices: none }, liquid: { ...level.liquid, vertices: none } });
+  /** The first recipe with something else in it. */
+  const lie = (change) => ({ recipes: [{ ...first, ...change }] });
+  // what an island may be without: its liquid, its solid, or what is seen from afar
+  const flowing = { ...first.liquid, vertices: first.solid.vertices };
+  for (const [label, value] of [["sin líquido", lie({ liquid: { ...first.liquid, vertices: none } })], ["sin sólido", lie({ solid: { ...first.solid, vertices: none }, liquid: flowing })],
+    ["sin detalle lejano", lie({ detail: [first.detail[0], empty(first.detail[1])] })], ["sin detalle", lie({ detail: first.detail.map(empty) })],
+    ["un solo bloque", { recipes: [scene.meshIsland("refugio", { seed: 1, width: 1, height: 1, depth: 1, minX: 0, minY: 0, minZ: 0, cells: new Uint8Array([1]) }, voxelKinds)] }]]) {
+    ok(scene.isMeshBatch(value), `rechaza una isla ${label}`);
+  }
+  // what has the shape of a mesh and is none
+  const taken = (array) => { const copy = array.slice(); structuredClone(copy, { transfer: [copy.buffer] }); return copy; }, all = (change) => { const level = (one) => ({ ...one, solid: change(one.solid), liquid: change(one.liquid) }); return lie({ ...level(first), detail: first.detail.map(level) }); };
+  ok(first.liquid.vertices.length && taken(first.blocks).length === 0, "la isla de la prueba no sirve");
+  const lies = [["todas las mallas vacías", all((mesh) => ({ ...mesh, vertices: none }))], ["la malla de cerca vacía", lie(empty(first))],
+    ["buffers transferidos", all((mesh) => ({ ...mesh, vertices: taken(mesh.vertices) }))], ["el sólido transferido", lie({ solid: { ...first.solid, vertices: taken(first.solid.vertices) } })],
+    ["el líquido lejano transferido", lie({ detail: [first.detail[0], { ...first.detail[1], liquid: { ...first.liquid, vertices: taken(first.liquid.vertices) } }] })], ["los bloques transferidos", lie({ blocks: taken(first.blocks) })],
+    ["cero bloques", lie({ blocks: first.blocks.slice(0, 0) })], ["bloque y medio", lie({ blocks: first.blocks.slice(0, 6) })], ["un medio que no es un número", lie({ solid: { ...first.solid, middle: new Float32Array([0, NaN, 0]) } })],
+    ["la planta de un número", lie({ footprint: [first.footprint[0]] })], ["la planta en NaN", lie({ footprint: [NaN, 1] })], ["la terraza fuera de los bloques", lie({ terraceEnd: first.blocks.length + 4 })],
+    ["al revés", lie({ top: first.bottom, bottom: first.top })], ["sin ancho", lie({ halfX: 0 })],
+    ...["top", "bottom", "halfX", "halfZ", "radius", "footprint", "terraceStart", "terraceEnd"].flatMap((name) => [undefined, NaN, Infinity, "1"].map((value) => [`${name} ${value}`, lie({ [name]: value })]))];
+  const passed = lies.filter(([, value]) => scene.isMeshBatch(value)).map(([label]) => label);
+  ok(!passed.length, `acepta ${passed.length} de ${lies.length}: ${passed.join(", ")}`);
   for (const [label, value] of [["null", null], ["{}", {}], ['{recipes:"x"}', { recipes: "x" }],
     ["receta sin detail", { recipes: [noDetail] }], ["{ nope: 1 }", { nope: 1 }], ["una receta null", { recipes: [null] }],
     ["un nivel sin mallas", { recipes: [{ ...first, detail: [first.detail[0], {}] }] }], ["receta sin bloques", { recipes: [{ ...first, blocks: [] }] }],

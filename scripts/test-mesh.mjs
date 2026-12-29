@@ -884,6 +884,7 @@ await checkLater("mesh.worker", async () => {
     for (const recipe of boot.recipes) same(recipe, wanted.get(recipe.id), `el arranque, ${recipe.id}`);
     const good = await meshed({ kinds: voxelKinds, only: ["plaza"] }), [plaza] = good.recipes;
     const batch = (change) => ({ ...good, recipes: [{ ...plaza, ...change }] }), solid = (change) => batch({ solid: { ...plaza.solid, ...change } });
+    const bare = ({ solid, liquid }) => ({ solid: { ...solid, vertices: new Int16Array(0) }, liquid: { ...liquid, vertices: new Int16Array(0) } });
     const says = (data) => (worker) => worker.onmessage({ data });
     const faults = {
       "avisa un error": says({ error: "se rompió" }), "se cae": (worker) => worker.onerror({ preventDefault() {}, message: "se cayó" }), "manda algo ilegible": (worker) => worker.onmessageerror(),
@@ -891,6 +892,8 @@ await checkLater("mesh.worker", async () => {
       "contesta nada": says(null), "contesta un número": says(42), "contesta otra cosa": says({ nope: 1 }), "ninguna receta": says({ ...good, recipes: [] }), "una receta vacía": says({ ...good, recipes: [null] }),
       "otra receta": says(batch({ id: "taller" })), "sin niveles": says(batch({ detail: [] })), "un nivel vacío": says(batch({ detail: [plaza.detail[0], {}] })), "sin bloques": says(batch({ blocks: undefined })),
       "sin vértices": says(solid({ vertices: undefined })), "vértices en una lista": says(solid({ vertices: [...plaza.solid.vertices] })), "media cara": says(solid({ vertices: plaza.solid.vertices.slice(0, 30) })), "sin medio": says(solid({ middle: new Float32Array(2) })),
+      "todas las mallas vacías": says(batch({ ...bare(plaza), detail: plaza.detail.map(bare) })), "sin nada de cerca": says(batch(bare(plaza))), "cero bloques": says(batch({ blocks: plaza.blocks.slice(0, 0) })),
+      "sin techo": says(batch({ top: undefined })), "un ancho que no es un número": says(batch({ halfX: NaN })),
       "no contesta": "hang",
     };
     for (const [what, fault] of Object.entries(faults)) {
