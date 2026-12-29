@@ -26,7 +26,7 @@ export function dropMeshes(recipe: MeshedRecipe): void {
   }
 }
 
-/** The wait after nobody could mesh a design; it doubles up to the longest one. */
+/** The wait after nobody could mesh a design, or the scene could not take its mesh; it doubles up to the longest one. */
 const RETRY_MS = 500;
 const RETRY_MAX_MS = 8000;
 
@@ -35,6 +35,7 @@ export interface MeshSource {
   ask(id: RecipeId): void;
   /** The worker already failed the boot: the main thread does them all, and nobody waits for it again. */
   skipWorker(): void;
+  /** `worker` and `main`: the meshes the scene took, by who made them; with the ones on their way they are the ones asked for. */
   stats(): { asked: number; worker: number; main: number; waiting: number };
   dispose(): void;
 }
@@ -42,6 +43,8 @@ export interface MeshSource {
 export function createMeshSource(request: () => MeshRequest, timeoutMs: number, deliver: (recipe: MeshedRecipe) => void): MeshSource {
   const queue: RecipeId[] = [];
   const stats = { asked: 0, worker: 0, main: 0 };
+  /** The designs the scene failed to take: how long the next wait is, and the clock of the ones that wait. */
+  const waits = new Map<RecipeId, number>(), late = new Map<RecipeId, number>();
   let worker: Worker | undefined, timer = 0, busy = false, broken = false, disposed = false, retryMs = RETRY_MS;
 
   function stop(): void {
@@ -52,12 +55,29 @@ export function createMeshSource(request: () => MeshRequest, timeoutMs: number, 
   function done(recipe: MeshedRecipe | undefined, by: "worker" | "main"): void {
     if (!recipe || recipe.id !== queue[0]) throw new Error(`No llegó la malla de ${queue[0]}`);
     window.clearTimeout(timer);
-    queue.shift();
-    stats[by]++;
     retryMs = RETRY_MS;
+    try {
+      deliver(recipe);
+      stats[by]++;
+      waits.delete(recipe.id);
+    } catch (error) {
+      // The mesh is right and whoever made it too: only this design waits, and the next ones go on as they were.
+      console.error(`La escena no pudo recibir la malla de ${recipe.id}; la preparo de nuevo más tarde`, error);
+      askLater(recipe.id);
+    }
+    queue.shift();
     busy = false;
-    deliver(recipe);
     next();
+  }
+  function askLater(id: RecipeId): void {
+    if (disposed) return;
+    const ms = waits.get(id) ?? RETRY_MS;
+    waits.set(id, Math.min(RETRY_MAX_MS, ms * 2));
+    late.set(id, window.setTimeout(() => {
+      late.delete(id);
+      queue.push(id);
+      next();
+    }, ms));
   }
   function next(): void {
     if (busy || disposed) return;
@@ -116,16 +136,17 @@ export function createMeshSource(request: () => MeshRequest, timeoutMs: number, 
 
   return {
     ask(id) {
-      if (queue.includes(id)) return;
+      if (queue.includes(id) || late.has(id)) return;
       stats.asked++;
       queue.push(id);
       next();
     },
     skipWorker() { broken = true; },
-    stats: () => ({ ...stats, waiting: queue.length }),
+    stats: () => ({ ...stats, waiting: queue.length + late.size }),
     dispose() {
       disposed = true;
       stop();
+      for (const clock of late.values()) window.clearTimeout(clock);
     },
   };
 }

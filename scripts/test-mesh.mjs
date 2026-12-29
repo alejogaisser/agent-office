@@ -685,9 +685,9 @@ check("mesh.sun-far", () => {
 });
 
 // --- AC16: the worker and the main thread ---
-await checkLater("mesh.worker", async () => {
-  const said = [console.warn, console.error], ids = scene.recipeIds;
-  const timers = new Map();
+/** What the page and its workers give, on a clock of the test, and the real code of the worker (`meshed`: request → answer). */
+async function fakePage() {
+  const ids = scene.recipeIds, timers = new Map();
   let clock = 0, next = 0;
   /** Time goes by only when the test says so. */
   const pass = (ms) => {
@@ -701,7 +701,11 @@ await checkLater("mesh.worker", async () => {
   globalThis.self = { postMessage: (data, options) => { answer = structuredClone(data, options); } };
   await loadScene({ "voxel-mesh.worker.ts": "" }, { "import.meta.glob": "globalThis.roleAssets" });
   const work = globalThis.self.onmessage;
-  const meshed = async (request) => { await work({ data: structuredClone(request) }); return answer; };
+  return { timers, pass, meshed: async (request) => { await work({ data: structuredClone(request) }); return answer; } };
+}
+
+await checkLater("mesh.worker", async () => {
+  const said = [console.warn, console.error], { timers, pass, meshed } = await fakePage();
   try {
     console.warn = console.error = () => {};
     const bytesIn = ({ blocks, ...recipe }) => [blocks, ...levelsOf(recipe).flatMap(([, { vertices, middle }]) => [vertices, middle])].map((array) => [array.constructor.name, bytesOf(array)]);
@@ -767,6 +771,72 @@ await checkLater("mesh.worker", async () => {
   } finally {
     [console.warn, console.error] = said;
   }
+});
+
+await checkLater("mesh.deliver", async () => {
+  // The scene fails when it takes a mesh: that design is tried again later, and the others and the worker go on.
+  const said = [console.warn, console.error], { timers, pass, meshed } = await fakePage(), real = (ms) => new Promise((done) => setTimeout(done, ms));
+  const problems = [], WAITS = [500, 1000, 2000, 4000, 8000, 8000];
+  let cases = 0;
+  async function one(by, always, designs, refused) {
+    const asked = [], tries = [], got = [], told = [];
+    console.warn = console.error = (...all) => { told.push(all.join(" ")); };
+    globalThis.Worker = class {
+      postMessage(request) { asked.push(...request.only); void meshed(request).then((data) => { if (!this.closed) this.onmessage({ data }); }); }
+      terminate() { this.closed = true; }
+    };
+    const source = scene.createMeshSource(() => ({ kinds: voxelKinds }), 15_000, ({ id }) => {
+      tries.push(id);
+      if (id === refused && (always || tries.filter((other) => other === id).length === 1)) throw new Error("la escena no pudo");
+      got.push(id);
+    });
+    const times = () => tries.filter((id) => id === refused).length, stats = () => JSON.stringify(source.stats());
+    /** Everything there is to do now is done, the clock standing still: two looks 40 ms apart that see the same. */
+    const settle = async () => { for (let before = "", i = 0; i < 100; i++) { const now = `${tries}|${told.length}|${stats()}`; if (now === before) return; before = now; await real(40); } throw new Error("no para, con el reloj quieto"); };
+    const count = (done, waiting) => stats() === JSON.stringify({ asked: done + waiting, worker: by === "worker" ? done : 0, main: by === "main" ? done : 0, waiting });
+    try {
+      if (by === "main") source.skipWorker();
+      for (const id of designs) source.ask(id);
+      await settle();
+      const others = designs.filter((id) => id !== refused);
+      ok(others.every((id) => got.filter((other) => other === id).length === 1), `llegaron ${got} de ${designs}`);
+      ok(times() === 1, `se intentó ${times()} veces sin esperar`);
+      ok(count(others.length, 1), `cuenta ${stats()}`);
+      source.ask(refused); // it is on its way
+      source.ask("puesto"); // and another one does not wait for it
+      await settle();
+      ok(got.at(-1) === "puesto" && times() === 1 && count(others.length + 1, 1), `al pedir otra: llegaron ${got}, ${stats()}`);
+      for (const [i, ms] of (always ? WAITS : WAITS.slice(0, 1)).entries()) {
+        pass(ms - 1);
+        await settle();
+        ok(times() === i + 1, `el intento ${i + 2} no esperó ${ms} ms`);
+        pass(1);
+        await settle();
+        ok(times() === i + 2, `el intento ${i + 2} no llegó a los ${ms} ms`);
+      }
+      ok(always ? count(others.length + 1, 1) : got.at(-1) === refused && count(others.length + 2, 0) && !timers.size, `al final llegaron ${got}, ${stats()}, ${timers.size} relojes`);
+      source.dispose();
+      pass(60_000);
+      await settle();
+      ok(!timers.size && tries.length === got.length + (always ? WAITS.length + 1 : 1), "siguió después de cerrarla");
+      ok(told.length === (always ? WAITS.length + 1 : 1) && told.every((text) => text.includes(refused)), `avisó: ${told.join(" / ")}`);
+    } catch (e) {
+      problems.push(`${by}, ${always ? "siempre" : "una vez"}, ${refused} de ${designs}: ${e.message}`);
+    } finally {
+      source.dispose();
+      timers.clear();
+    }
+    const strange = [...asked.filter((id) => !scene.recipeIds.includes(id)), ...told.filter((text) => text.includes("undefined"))];
+    if (strange.length) problems.push(`${by}, ${always ? "siempre" : "una vez"}, ${refused} de ${designs}: pidió ${asked.map(String)} y dijo «${strange[0]}»`);
+    cases++;
+  }
+  try {
+    for (const by of ["worker", "main"]) for (const always of [false, true]) for (const designs of [["plaza"], ["plaza", "radar", "estudio"]]) for (const refused of designs) await one(by, always, designs, refused);
+  } finally {
+    [console.warn, console.error] = said;
+  }
+  ok(!problems.length, `${problems.length} problemas en ${cases} casos:\n  ${problems.join("\n  ")}`);
+  return `${cases} casos: la escena falla una vez o siempre, con el worker y sin él; los demás llegan, y se reintenta a los ${WAITS.join(", ")} ms`;
 });
 
 finish();
