@@ -38,7 +38,7 @@ import {
 import { createPreloader, layoutJob, worldSignature, type LayoutJob, type PreparedWorld } from "./voxel-preload";
 import { applyAtmosphere, fogDensity } from "./voxel-atmosphere";
 import { getAtmosphere, onAtmosphere, setAtmosphere, type AtmosphereId } from "../atmosphere";
-import { outOfFrame, type Trim } from "./voxel-detail";
+import { drawnBox, outOfFrame, type Trim } from "./voxel-detail";
 import { islandSurfaces } from "./voxel-surfaces";
 import { getMotion, onMotion, setMotion, type MotionPrefs } from "../motion-prefs";
 import {
@@ -1243,14 +1243,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     const few = !trip && islands.size <= FEW_ISLANDS;
     trim.limit = few ? FEW_TRIANGLES - SPARE_TRIANGLES - detailScenery : Infinity;
     trim.out = few ? islandsOut(trim.out) : new Set();
-    const held = [...trim.held.keys()];
-    let state = meshes.update(views, now, !reduced.matches && !trip, budget, trip !== null);
-    // One that gets its detail back may be coming into the frame right now: it does not fade in from the level it had.
-    if (held.some((id) => islands.has(id) && !trim.held.has(id))) {
-      const { changedShadow } = state;
-      state = meshes.update(views, now, false, budget, trip !== null);
-      state.changedShadow ||= changedShadow;
-    }
+    const state = meshes.update(views, now, !reduced.matches && !trip, budget, trip !== null);
     frameLimit = few && meshes.triangles() + detailScenery <= FEW_TRIANGLES ? FEW_TRIANGLES : FRAME_TRIANGLES;
     lodMoving = state.blending;
     if (state.changedShadow) renderer.shadowMap.needsUpdate = true;
@@ -1261,8 +1254,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     camera.updateMatrixWorld();
     const { elements } = new Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse), out = new Set<string>();
     for (const [id, island] of islands) {
-      const { center: { x, y, z }, recipe: { halfX, halfZ, top, bottom } } = raised(island);
-      if (outOfFrame(elements, [x - halfX, y + bottom, z - halfZ], [x + halfX, y + top + 2, z + halfZ], was.has(id) ? BACK_MARGIN : OUT_MARGIN)) out.add(id);
+      if (outOfFrame(elements, ...drawnBox(raised(island)), was.has(id) ? BACK_MARGIN : OUT_MARGIN)) out.add(id);
     }
     return out;
   }
