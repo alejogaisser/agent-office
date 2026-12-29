@@ -768,8 +768,14 @@ const cases = {
       await page.mouse.move(835, 470);
       let most = 0, far = 0;
       for (let k = 0; k < 24; k++) {
-        await page.keyboard.press("ArrowLeft");
-        await page.keyboard.press(k % 2 ? "ArrowUp" : "ArrowDown");
+        // ADR 0058: Shift turns, for as long as the key is held; these are the 10 degrees that a press used to turn
+        await page.keyboard.down("Shift");
+        for (const [key, ms] of [["ArrowLeft", 112], [k % 2 ? "ArrowUp" : "ArrowDown", 224]]) {
+          await page.keyboard.down(key);
+          await page.clock.runFor(ms);
+          await page.keyboard.up(key);
+        }
+        await page.keyboard.up("Shift");
         for (let i = 0; i < 12; i++) { await page.keyboard.press("-"); await step(page); }
         await page.mouse.wheel(0, 240);
         await page.clock.runFor(4000);

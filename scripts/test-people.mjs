@@ -783,7 +783,7 @@ const cases = {
       const sign = async () => page.evaluate(() => { const e = [...document.querySelectorAll(".voxel-label")].map((x) => x.getBoundingClientRect()).find((r) => r.width && r.left > 300 && r.right < innerWidth - 300 && r.top > 150 && r.bottom < innerHeight - 250); return e && [e.left + e.width / 2, e.top + e.height / 2]; });
       const cases = {
         clic: { ready: async () => { const p = await sign(); expect(p, "ningún cartel para tocar"); await page.mouse.move(...p); }, act: async () => { await page.mouse.down(); await page.mouse.up(); } },
-        arrastre: { ready: async () => { await page.keyboard.press("Escape"); await page.mouse.move(...middle); }, act: async () => { await page.mouse.down({ button: "right" }); await page.mouse.move(middle[0] + 40, middle[1]); }, end: () => page.mouse.up({ button: "right" }) },
+        arrastre: { ready: async () => { await page.keyboard.press("Escape"); await page.mouse.move(...middle); }, act: async () => { await page.mouse.down(); await page.mouse.move(middle[0] + 40, middle[1]); }, end: () => page.mouse.up() },
         llegada: { act: () => change(page, "fx-islas", [own("nuevo-1", { key: "rol-nuevo", label: "Rol nuevo" })], { spawned: [{ sessionId: "fx-islas", agentId: "nuevo-1", fromAgentId: "main" }] }) },
         "quién habla": { act: () => change(page, "fx-islas", [own("nuevo-2", { key: "software-engineer", label: "Engineer", team: "software" })]) },
       };
