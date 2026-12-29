@@ -30,8 +30,12 @@ export const CORNERS = Int8Array.from(FACES.flatMap(([x, y, z]) => [0, 1, 2, 3].
   const u = corner & 1 ? 1 : -1, v = corner < 2 ? 1 : -1;
   return x ? [x, v, -x * u] : y ? [u, y, -y * v] : [z * u, v, z];
 })));
-/** The corner of each vertex of a face: cut from corner 0 to 3, and from 1 to 2. */
-const CUTS = [[0, 1, 2, 3], [1, 3, 0, 2]] as const;
+/**
+ * The corner of each vertex of a face: cut from corner 0 to 3, and from 1 to 2. The card takes what is one for a whole triangle (its
+ * tile, its tone) from its last vertex, and at a floating island the rounding of that depends on how high the vertex is: from 2 to 1
+ * and not from 1 to 2, it is as high as with an index of its own for each cut.
+ */
+const CUTS = [[0, 1, 2, 3], [2, 0, 3, 1]] as const;
 
 export const facesOf = ({ vertices }: RecipeMesh): number => vertices.length / FACE_WORDS;
 export const trianglesOf = (mesh: RecipeMesh): number => 2 * facesOf(mesh);

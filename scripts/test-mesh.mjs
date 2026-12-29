@@ -342,7 +342,9 @@ const vertexOf = ({ vertices }, v) => {
   return shaderReads({ x, y, z }, { x: z, y: rest[0], z: rest[1], w: rest[2] });
 };
 
-const NUMBERS = 13; // per corner: x, y, z, u, v, layer, shade, height in the block, size, contact, missing sun, and then the cut and the turn of the face
+// per corner: x, y, z, u, v, layer, shade, height in the block, size, contact and missing sun; then the cut and the turn of the face, and
+// for the corner only one of the triangles has, how high is the last vertex of that triangle: the card takes the tile from it
+const NUMBERS = 14;
 /** Each face of a mesh by its middle and where it looks → everything the picture depends on, corner by corner in the order of a BoxGeometry. */
 function facesByPlace(count, vertex, triangles) {
   const out = new Map(), corners = new Float64Array(4 * NUMBERS);
@@ -364,6 +366,8 @@ function facesByPlace(count, vertex, triangles) {
       const [a, b, c] = triangle.map((corner) => corners.subarray(corner * NUMBERS, corner * NUMBERS + 3)), u = b.map((v, k) => v - a[k]), w = c.map((v, k) => v - a[k]);
       return Math.sign((u[1] * w[2] - u[2] * w[1]) * normal.x + (u[2] * w[0] - u[0] * w[2]) * normal.y + (u[0] * w[1] - u[1] * w[0]) * normal.z);
     });
+    corners[13] = corners[NUMBERS + 13] = corners[2 * NUMBERS + 13] = corners[3 * NUMBERS + 13] = 0;
+    for (const triangle of [one, two]) corners[triangle.find((corner) => !cut.includes(corner)) * NUMBERS + 13] = triangle[2] < 2 ? 1 : 2;
     corners[11] = Number(cut);
     corners[12] = turn[0] + 2 * turn[1];
     const key = `${x},${y},${z},${normal.x},${normal.y},${normal.z}`;
@@ -378,7 +382,7 @@ const facesBefore = ({ positions: p, normals: n, uvs, surfaces: s, occlusion, in
   position: { x: p[v * 3], y: p[v * 3 + 1], z: p[v * 3 + 2] }, normal: { x: n[v * 3], y: n[v * 3 + 1], z: n[v * 3 + 2] }, uv: { x: uvs[v * 2], y: uvs[v * 2 + 1] },
   surface: { x: s[v * 4], y: s[v * 4 + 1], z: s[v * 4 + 2], w: s[v * 4 + 3] }, light: { x: occlusion[v] & 3, y: occlusion[v] >> 2 },
 }), (i, k) => indices[6 * i + k] - 4 * i);
-const WHAT = ["x", "y", "z", "u", "v", "material", "tono", "alto en el bloque", "tamaño", "luz de contacto", "sol", "diagonal", "vuelta"];
+const WHAT = ["x", "y", "z", "u", "v", "material", "tono", "alto en el bloque", "tamaño", "luz de contacto", "sol", "diagonal", "vuelta", "último vértice"];
 /** What differs between two meshes, face by face: the faces only one has, and the numbers that are not the same. */
 function differences(now, before) {
   const out = [];
@@ -499,6 +503,7 @@ check("mesh.same-breaks", () => {
     "falta la cara": (v) => Int16Array.from([...v.subarray(0, face), ...v.subarray(face + scene.FACE_WORDS)]),
     "sobra la cara": (v) => { v[face] += 0; return Int16Array.from([...v, ...v.subarray(face, face + scene.FACE_WORDS).map((value, i) => value + (i % W === 1 ? 400 : 0))]); },
     material: onAll(4, (value) => value + 1),
+    "último vértice": (v) => { const kept = v.slice(face, face + 4 * W); [3, 2, 1, 0].forEach((from, k) => v.set(kept.subarray(from * W, (from + 1) * W), face + k * W)); },
     "luz de contacto": (v) => { v[face + 3] ^= 1 << 5; },
     sol: (v) => { v[face + 3] ^= 1 << 7; },
     diagonal: swap,
