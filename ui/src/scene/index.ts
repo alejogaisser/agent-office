@@ -1099,6 +1099,10 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   /** Lets go of everything the person holds: the window lost the focus or is not seen, a trip starts. */
   function letGo(): void {
     stopTravel();
+    stopTurning();
+    if (pointers.size && pressed) pressed.far = true; // letting go of the button now is no click
+    // OrbitControls has its own hold of them, and lets go of one, and of its capture, only when the page says that it was cancelled
+    for (const pointerId of [...pointers.keys()]) canvas.dispatchEvent(new PointerEvent("pointercancel", { pointerId }));
     pointers.clear();
     carrying = turning = dragging = false;
   }
@@ -2007,6 +2011,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     const same = next?.sessionId === model?.sessionId;
     const previousFocus = model?.activeAgentId;
     if (!same) {
+      letGo(); // with reduced motion there is no trip
       islands.clear();
       signs.reset();
       tags.clear();

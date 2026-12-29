@@ -1749,6 +1749,126 @@ const cases = {
     }
     return notes.join("; ");
   },
+  // ADR 0058: when the window loses the focus, is not seen, or a trip starts, everything is let go of, a turn of OrbitControls too: with
+  // the button still down nothing follows the pointer until it is pressed again, and then all is as always.
+  async "move.blur"(browser) {
+    const notes = [];
+    for (const reducedMotion of ["no-preference", "reduce"]) {
+      const { context, page, errors } = await viaje(browser, "&session=1&qa-ambient=0", { reducedMotion });
+      const camera = async () => (await stats(page)).camera, reduced = reducedMotion === "reduce";
+      const apart = (a, b) => Math.max(Math.hypot(...sub3(a.position, b.position)), Math.hypot(...sub3(a.target, b.target)));
+      const session = () => page.evaluate(() => window.__ao.world().sessionId);
+      const ends = {
+        "sin foco": () => page.evaluate(() => window.dispatchEvent(new Event("blur"))),
+        "ventana oculta": async () => {
+          const show = (hidden) => page.evaluate((v) => { Object.defineProperty(document, "hidden", { configurable: true, get: () => v }); document.dispatchEvent(new Event("visibilitychange")); }, hidden);
+          await show(true);
+          await page.clock.runFor(200);
+          await show(false);
+        },
+        minimizada: () => page.evaluate(() => { window.__aoScene.setMinimized(true); window.__aoScene.setMinimized(false); }),
+        viaje: async () => {
+          const from = await session();
+          await page.evaluate((to) => window.__ao.travel(to, 1), from === "viaje-lod" ? 2 : 1);
+          if (reduced) await page.clock.runFor(300);
+          else { await page.clock.runFor(100); await page.mouse.move(250, 150, { steps: 3 }); await fly(page); }
+          expect(await session() !== from, "no cambió de proyecto");
+        },
+      };
+      try {
+        await page.evaluate(() => {
+          window.__held = new Set();
+          const canvas = document.querySelector("canvas#scene");
+          canvas.addEventListener("gotpointercapture", (e) => window.__held.add(e.pointerId));
+          canvas.addEventListener("lostpointercapture", (e) => window.__held.delete(e.pointerId));
+        });
+        for (const [name, end] of Object.entries(ends)) for (const button of ["left", "right"]) {
+          const what = `${reduced ? "reducido, " : ""}${name}, ${button === "left" ? "arrastre" : "giro"}`;
+          await nobodySpeaks(page);
+          await overMain(page);
+          const start = await camera();
+          await page.mouse.move(320, 200);
+          await page.mouse.down({ button });
+          for (let i = 1; i <= 6; i++) { await page.mouse.move(320 + i * 8, 200 + i * 3); await page.clock.runFor(16); }
+          expect(apart(start, await camera()) > 1, `${what}: no se movió, no prueba nada`);
+          expect(await page.evaluate(() => window.__held.size) === 1, `${what}: el puntero no estaba tomado, no prueba nada`);
+          const last = await camera();
+          await end();
+          if (name !== "viaje") expect(apart(last, await camera()) < 1e-9, `${what}: al soltar salta ${apart(last, await camera()).toFixed(2)}`);
+          await page.clock.runFor(name === "viaje" ? 1500 : 48);
+          const before = await camera();
+          if (name !== "viaje") expect(apart(last, before) < 1e-9, `${what}: siguió moviéndose sola ${apart(last, before).toFixed(2)}`);
+          for (let i = 1; i <= 8; i++) { await page.mouse.move(360 - i * 25, 220 + i * 10); await page.clock.runFor(16); }
+          await page.clock.runFor(1000);
+          expect(apart(before, await camera()) < 1e-9, `${what}: con el botón todavía apretado se movió ${apart(before, await camera()).toFixed(2)}`);
+          await page.mouse.move(320, 200); // back where it was pressed: not a click for that
+          await page.mouse.up({ button });
+          await page.mouse.move(200, 120, { steps: 4 });
+          await page.clock.runFor(500);
+          expect(apart(before, await camera()) < 1e-9, `${what}: ya suelto, el puntero la mueve ${apart(before, await camera()).toFixed(2)}`);
+          expect(await page.evaluate(() => window.__held.size) === 0, `${what}: el puntero quedó tomado`);
+          const { camera: now, settled } = await stats(page);
+          expect(!now.coasting && settled, `${what}: deslizando ${now.coasting}, asentada ${settled}`);
+          // and the next gesture of each kind, whole
+          await overMain(page);
+          for (const next of ["right", "left"]) {
+            const a = await camera();
+            await dragWith(page, { button: next, px: 120, py: 0 });
+            await page.clock.runFor(3000);
+            const b = await camera(), turn = turned(a.azimuth, b.azimuth), px = carried(a, b, 400);
+            expect(next === "right" ? turn > 10 && px < 0.5 : turn < 1e-3 && px > 60, `${what}: el ${next === "right" ? "giro" : "arrastre"} siguiente giró ${turn.toFixed(2)}° y corrió ${px.toFixed(1)} px`);
+          }
+          const c = await camera();
+          await wheel(page, 0, -100, { notch: true });
+          await page.clock.runFor(200);
+          expect((await camera()).distance < c.distance * 0.99, `${what}: después la rueda no acerca`);
+          if (!reduced) {
+            await page.keyboard.down("ArrowUp");
+            await page.clock.runFor(100);
+            await page.keyboard.up("ArrowUp");
+            await page.clock.runFor(200);
+            expect((await camera()).keys === 0, `${what}: quedó una tecla`);
+          }
+        }
+        // pressed without moving, the button that comes up later is no click; and two fingers are let go of as well
+        const cdp = await context.newCDPSession(page), touch = (type, points) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: points.map(([x, y], id) => ({ x, y, id })) });
+        const picks = () => page.evaluate(() => window.__ao.picks().length);
+        await nobodySpeaks(page);
+        const at = await islandPoint(page, 8), none = await picks();
+        expect(at, "no hay dónde hacer clic");
+        await page.mouse.move(...at);
+        await page.mouse.down();
+        await ends["sin foco"]();
+        await page.mouse.up();
+        await page.clock.runFor(200);
+        expect(await picks() === none, "soltar el botón después de perder el foco abrió una ficha");
+        await page.mouse.click(...at);
+        await page.clock.runFor(200);
+        expect(await picks() === none + 1, "el clic siguiente no abre la ficha");
+        await overMain(page);
+        const free = await camera();
+        await touch("touchStart", [[300, 200]]);
+        await touch("touchStart", [[300, 200], [360, 200]]);
+        for (let i = 1; i <= 4; i++) { await touch("touchMove", [[300 + i * 9, 200], [360 + i * 9, 200]]); await page.clock.runFor(16); }
+        await sleep(100); // Chrome gives the moves of a finger with its next frame, in real time
+        await page.clock.runFor(16);
+        const two = await camera();
+        expect(apart(free, two) > 1, "dos dedos no movieron: no prueba nada");
+        await ends["sin foco"]();
+        for (let i = 1; i <= 4; i++) { await touch("touchMove", [[336 - i * 20, 200 + i * 9], [396 + i * 20, 200]]); await page.clock.runFor(16); }
+        await touch("touchEnd", []);
+        await page.clock.runFor(1000);
+        expect(apart(two, await camera()) < 1e-9, `dos dedos, sin foco: siguió ${apart(two, await camera()).toFixed(2)}`);
+        await touch("touchStart", [[300, 200]]);
+        for (let i = 1; i <= 4; i++) { await touch("touchMove", [[300 + i * 9, 200]]); await page.clock.runFor(16); }
+        await touch("touchEnd", []);
+        expect(apart(two, await camera()) > 1, "el dedo siguiente no mueve");
+        expect(!errors.length, errors.join("; "));
+        notes.push(`${reduced ? "reducido" : "normal"}: ${Object.keys(ends).join(", ")}`);
+      } finally { await context.close(); }
+    }
+    return `${notes.join("; ")}; arrastre y giro, y el gesto siguiente entero`;
+  },
   async "move.arrival"(browser) {
     const { context, page } = await open(browser, { fixture: "lod", query: "&qa-ambient=0&staged=1&pose=overview", at: 3000 });
     try {
