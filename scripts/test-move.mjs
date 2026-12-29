@@ -9,11 +9,11 @@ import { join } from "node:path";
 import { check, finish, loadGrid, loadScene, ok, random, root, worlds } from "./scene-kit.mjs";
 
 const scene = await loadScene({
-  "voxel-pan.ts": "DRAG_SLOP, dragShift, dragTurns, EDGE, glideStep, groundPoint, handTarget, heading, keepInSight, KEY_STEP_MS, KEY_TAP_MS, keyDirection, keyDrag, keyTurn, lateralAxis, panArea, panExcess, panZone, readWheel, releaseSpeed, sightReach, trailOf",
+  "voxel-pan.ts": "DRAG_SLOP, dragShift, dragTurns, EDGE, glideStep, groundPoint, handTarget, heading, keepInSight, keepOwed, KEY_STEP_MS, KEY_TAP_MS, keyDirection, keyDrag, keyTurn, lateralAxis, panArea, panExcess, panZone, readWheel, releaseSpeed, sightReach, trailOf",
   "voxel-camera.ts": "FIELD_OF_VIEW, fitPerspective, islandBounds, islandBox, keepCameraClear, OVERVIEW_DIRECTION",
   "voxel-layout.ts": "chooseOverview, createIsland, hubId, hubModels, isHub, legacyFitPoints, makeRoute",
   "voxel-preload.ts": "layoutSession",
-  "voxel-offscreen.ts": "awayStates, holdsOverview, inTurn, LOOKS_MAX, mayUncover, noticeText, offscreenGroups, openShare, placeNotices, poseOver, SIGNS_MAX, uncover",
+  "voxel-offscreen.ts": "anyInSight, awayStates, holdsOverview, inTurn, LOOKS_MAX, mayUncover, noticeText, offscreenGroups, openShare, placeNotices, poseOver, SIGNS_MAX, uncover",
   "voxel-labels.ts": "convexHull, expandBox, outlineOf, placeSigns, projectPoints, SIGN_KEEP, SIGN_WORK",
   "voxel-mesh-batch.ts": "buildRoleBatch",
   "voxel-motion.ts": "floatLift",
@@ -492,6 +492,73 @@ check("move.buttons", () => {
   ok(JSON.stringify(of("move")) === "[[false,true],[null,null],[true,false]]", `mover: ${JSON.stringify(of("move"))}`);
   ok(JSON.stringify(of("turn")) === "[[true,false],[null,null],[false,true]]", `girar: ${JSON.stringify(of("turn"))}`);
   return "izquierdo mueve y derecho gira, o al revés; Mayús los cambia";
+});
+
+// ADR 0058: an island leaves and there is only sky. The camera owes what it takes to be at the limit again: no gesture pays it at once,
+// and once it is paid some island is on screen, with 1, 8 and 25 islands and from any side.
+check("move.gone", () => {
+  let sky = 0, seen = 0, steps = 0, longest = 0;
+  for (const count of [1, 8, 25]) for (const [width, height] of [[640, 400], [1280, 800]]) {
+    const spec = CROWD.slice(0, count - 1), cam = cameraOver(spec, width, height), { eye, area, aspect } = cam;
+    const outlines = new Map([...cam.islands.values()].map(({ recipe }) => [recipe.id, scene.outlineOf(recipe.blocks)]));
+    const anySeen = () => {
+      const lens = new PerspectiveCamera(scene.FIELD_OF_VIEW, aspect, 0.5, 2400);
+      lens.position.copy(eye.position);
+      lens.lookAt(eye.target);
+      lens.updateMatrixWorld();
+      const view = lens.projectionMatrix.clone().multiply(lens.matrixWorldInverse).elements;
+      return scene.anyInSight([...cam.islands.values()].map(({ center: { x, z }, recipe }) => {
+        const center = { x, y: 0, z };
+        return { hull: scene.convexHull(scene.projectPoints(outlines.get(recipe.id).points, center, view, width, height)), blocks: recipe.blocks, center };
+      }), view, { width, height, panels: [] });
+    };
+    const move = ({ x, z }) => { for (const point of [eye.target, eye.position]) point.set(point.x + x, point.y, point.z + z); };
+    // where an island was, that is not any more: past the limit
+    for (let azimuth = 10; azimuth < 360; azimuth += 50) for (const elevation of [15, 45, 80]) for (const distance of [40, 150]) for (const past of [60, 400]) {
+      const out = azimuth * 7 * Math.PI / 180, place = () => {
+        eye.target.set(Math.sin(out) * (area.box.maxX + past), 0, Math.cos(out) * (area.box.maxZ + past));
+        eye.position.setFromSphericalCoords(distance, (90 - elevation) * Math.PI / 180, azimuth * Math.PI / 180).add(eye.target);
+      };
+      const what = `${count} islas, ${width}x${height}, azimut ${azimuth}, altura ${elevation}, a ${distance}, ${past} afuera`;
+      place();
+      const debt = scene.keepInSight(area, eye, aspect), far = Math.hypot(debt.x, debt.z);
+      ok(far > 1, `${what}: no quedó afuera`);
+      if (anySeen()) seen++;
+      else sky++;
+      ok(!anySeen() || cam.seen().length > 0, `${what}: no hay ninguna isla en cuadro y dice que sí`);
+      // a gesture of each kind: never farther than it asks for (but the hundredth that the edge itself slides), and what is owed only gets less
+      for (const [name, act] of Object.entries({
+        "un cuadro sin mover": () => undefined,
+        ...Object.fromEntries([[6, 0], [-6, 3], [0, -6]].map(([x, y]) => [`arrastre ${x},${y}`, () => scene.dragShift({ x, y }, eye, height)])),
+      })) {
+        place();
+        let owed = debt;
+        for (let i = 0; i < 20; i++) {
+          const asked = act(), was = Math.hypot(owed.x, owed.z), step = scene.keepOwed(area, eye, aspect, owed, asked), went = Math.hypot(step.by.x, step.by.z);
+          ok(went <= (asked ? Math.hypot(asked.x, asked.z) : 0) + 0.01, `${what}, ${name}: salta ${went.toFixed(1)}`);
+          move(step.by);
+          owed = step.owed;
+          steps++;
+          if (!owed) break;
+          ok(Math.hypot(owed.x, owed.z) <= was + 1e-6, `${what}, ${name}: debe más que antes`);
+        }
+      }
+      place();
+      move(debt);
+      const rest = scene.keepInSight(area, eye, aspect);
+      ok(Math.hypot(rest.x, rest.z) < 1e-6, `${what}: al volver le faltan ${Math.hypot(rest.x, rest.z)}`);
+      ok(anySeen(), `${what}: volvió y sigue sin ver ninguna`);
+      longest = Math.max(longest, far);
+    }
+  }
+  ok(sky > 300, `solo ${sky} vistas de puro cielo: no prueba nada`);
+  // owing nothing it is the limit of always
+  const cam = cameraOver(CROWD);
+  for (const by of [undefined, { x: 9, z: -4 }, { x: 5000, z: 0 }]) {
+    const { by: got, owed } = scene.keepOwed(cam.area, cam.eye, cam.aspect, null, by);
+    ok(owed === null && JSON.stringify(got) === JSON.stringify(scene.keepInSight(cam.area, cam.eye, cam.aspect, by)), "sin deber nada, el límite es otro");
+  }
+  return `${sky} vistas de puro cielo y ${seen} con algo, ${steps} pasos sin salto; vuelve hasta ${longest.toFixed(0)} bloques y siempre ve alguna`;
 });
 
 // AC12: the preference, with a storage that has whatever, breaks, or is not there. Each one is another opening of the app.

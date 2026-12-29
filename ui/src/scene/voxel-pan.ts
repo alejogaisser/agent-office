@@ -93,6 +93,21 @@ export function keepInSight({ cores, box }: PanArea, eye: Eye, aspect: number, b
   return Math.hypot(x - wantX, z - wantZ) < 1e-9 ? by : { x: x - at.x, z: z - at.z };
 }
 
+/**
+ * The same, when the world changed under a camera that was in its place: `owed` is how far that left it from the limit. No gesture
+ * pays it at once: it carries the camera as if it was where it should be, and what is owed only gets less.
+ */
+export function keepOwed(area: PanArea, eye: Eye, aspect: number, owed: Shift | null, by?: Shift): { by: Shift; owed: Shift | null } {
+  if (!owed) return { by: keepInSight(area, eye, aspect, by), owed };
+  const from = ({ position, target }: Eye, { x, z }: Shift): Eye => {
+    const add = new Vector3(x, 0, z);
+    return { position: position.clone().add(add), target: target.clone().add(add) };
+  };
+  const step = keepInSight(area, from(eye, owed), aspect, by), rest = keepInSight(area, from(eye, step), aspect);
+  const left = Math.hypot(rest.x, rest.z);
+  return { by: step, owed: left < 1e-6 ? null : left < Math.hypot(owed.x, owed.z) ? rest : owed };
+}
+
 /** Screen right, flat on the plane. */
 export function lateralAxis(position: Vector3, target: Vector3): Vector3 {
   const fx = target.x - position.x, fz = target.z - position.z, len = Math.hypot(fx, fz);
@@ -181,7 +196,7 @@ export const keyTurn = ([x, y]: readonly [number, number], ms: number): { theta:
 // --- the wheel and the two fingers ---
 
 /** Events of the same swipe come closer together than this. */
-const SWIPE_MS = 150;
+export const SWIPE_MS = 150;
 const NOTCH = 120;
 
 export interface WheelInput {

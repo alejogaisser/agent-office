@@ -1489,6 +1489,190 @@ const cases = {
       return `quieta con quién habla después de ${notes.join(", ")}; Inicio y el cielo vuelven; Main con doble clic`;
     } finally { await context.close(); }
   },
+  // ADR 0058: the island the person was looking at leaves and there is only sky: the camera goes back over the plan, once, as far as
+  // the limit asks. Never under the hand, nor with some island still in sight, nor because one arrives.
+  async "move.gone"(browser) {
+    const notes = [];
+    for (const size of [[640, 400], [1280, 800]]) for (const reducedMotion of ["no-preference", "reduce"]) {
+      const { context, page, errors } = await open(browser, { query: "&qa-ambient=0&codex=1", size, reducedMotion });
+      const camera = async () => (await stats(page)).camera, went = (a, b) => Math.hypot(...sub3(a.position, b.position));
+      const names = Array.from({ length: 10 }, (_, i) => `rol-${i}`), reduced = reducedMotion === "reduce", done = [];
+      const middle = size.map((v) => v / 2);
+      const bring = async (list) => {
+        for (const name of list) { await arrive(page, name, `equipo-${name.slice(4)}`); await page.clock.runFor(1500); }
+        await page.clock.runFor(6000);
+        await settle(page);
+      };
+      /** A double click on the farthest one and an arrow: the camera is of the person, and she sees that island only. */
+      const goFar = async (what) => {
+        const { recipes } = await stats(page), main = recipes.find((r) => r.agentId === "main");
+        const missing = names.filter((name) => !recipes.some((r) => r.agentId === `role:${name}`));
+        if (missing.length) await bring(missing);
+        const far = (await stats(page)).recipes.filter((r) => r.agentId.startsWith("role:rol-")).sort((a, b) => Math.hypot(b.x - main.x, b.z - main.z) - Math.hypot(a.x - main.x, a.z - main.z));
+        const tried = [];
+        for (const { agentId: id } of far.slice(0, 3)) for (const azimuth of [0, 120, 240]) { // the places change with the order they come in
+          await lookAt(page, id, azimuth, 45, 60);
+          const at = await pointOn(page, id);
+          if (!at) continue;
+          await page.mouse.dblclick(...at);
+          await page.clock.runFor(3000);
+          await closeCard(page);
+          await page.focus("canvas#scene");
+          await page.keyboard.press("ArrowUp");
+          await page.clock.runFor(2000);
+          const { mode, astray } = await camera(), seen = await inSight(page);
+          if (mode === "manual" && astray < 1e-6 && seen.length === 1 && seen[0] === id) return id;
+          tried.push(`${id}: modo ${mode}, a la vista ${seen}`);
+        }
+        throw new Check(`${what}: no prueba nada: ${tried.join("; ")}`);
+      };
+      const gone = async (id) => {
+        for (let i = 0; i < 20 && (await stats(page)).recipes.some((r) => r.agentId === id); i++) await page.clock.runFor(16);
+        expect(!(await stats(page)).recipes.some((r) => r.agentId === id), `${id} no se fue`);
+      };
+      const still = async (what, ms = 3000) => {
+        const before = await camera();
+        await page.clock.runFor(ms);
+        const after = await camera();
+        expect(went(before, after) < 1e-9 && !after.flying, `${what}: la cámara se movió ${went(before, after).toFixed(2)}`);
+      };
+      /** Back at the limit, as she was looking, and with something to see. */
+      const back = async (what, before, halfway = false) => {
+        await page.clock.runFor(3000);
+        const after = await camera(), seen = await inSight(page);
+        expect(seen.length > 0 && (halfway || after.astray < 1e-6) && after.mode === "manual", `${what}: a la vista ${seen.length}, fuera de lugar ${after.astray.toFixed(1)}, modo ${after.mode}`);
+        expect(turned(after.azimuth, before.azimuth) < 1e-6 && Math.abs(after.elevation - before.elevation) < 1e-6 && Math.abs(after.distance - before.distance) < 1e-6, `${what}: giró o cambió la distancia`);
+        await still(`${what}, después de volver`);
+        // the next gesture finds nothing to pay
+        await page.mouse.move(...middle);
+        await page.mouse.down();
+        await page.mouse.move(middle[0] + 8, middle[1], { steps: 2 });
+        await page.clock.runFor(32);
+        const held = await camera();
+        await page.mouse.up();
+        expect(went(after, held) < 4, `${what}: el primer gesto salta ${went(after, held).toFixed(1)}`);
+        await page.clock.runFor(2000);
+        return after;
+      };
+      const cases = {
+        "se va": async (what) => {
+          const id = await goFar(what), before = await camera();
+          await leave(page, id.slice(5));
+          await gone(id);
+          const path = [await camera()];
+          for (let i = 0; i < 90; i++) { await page.clock.runFor(16); path.push(await camera()); }
+          const last = path.at(-1), all = went(before, last), steps = [before, ...path].map((c, i, list) => i ? went(list[i - 1], c) : 0), most = Math.max(...steps), moving = steps.filter((v) => v > 1e-6).length;
+          expect(all > 20, `${what}: volvió ${all.toFixed(1)}: no prueba nada`);
+          expect(reduced ? moving === 1 : moving > 20 && most < all * 0.15, `${what}: ${all.toFixed(0)} bloques en ${moving} cuadros, el más largo de ${most.toFixed(1)}`);
+          expect(Math.abs(steps.reduce((sum, v) => sum + v, 0) - all) < 0.5, `${what}: no fue derecho`);
+          await back(what, before);
+          done.push(`vuelve ${all.toFixed(0)} en ${moving} cuadros`);
+        },
+        "se va otra": async (what) => {
+          const id = await goFar(what), before = await camera(), other = names.map((name) => `role:${name}`).find((name) => name !== id);
+          await leave(page, other.slice(5));
+          await gone(other);
+          await page.clock.runFor(3000);
+          expect(went(before, await camera()) < 1e-9, `${what}: la cámara se movió ${went(before, await camera()).toFixed(2)}`);
+          await arrive(page, other.slice(5), `equipo-${other.slice(9)}`);
+          await page.clock.runFor(6000);
+          expect((await stats(page)).recipes.some((r) => r.agentId === other), `${what}: no volvió a llegar`);
+          expect(went(before, await camera()) < 1e-9, `${what}: al llegar una, la cámara se movió ${went(before, await camera()).toFixed(2)}`);
+        },
+        "queda otra al fondo": async (what) => {
+          const id = await goFar(what), { recipes } = await stats(page), at = recipes.find((r) => r.agentId === id), main = recipes.find((r) => r.agentId === "main");
+          // from behind it, low, with the others at the bottom of the view
+          await lookAt(page, id, Math.atan2(at.x - main.x, at.z - main.z) * 180 / Math.PI, 14, 60);
+          const before = await camera();
+          expect(before.astray < 1e-6, `${what}: fuera de lugar ${before.astray.toFixed(1)} antes de irse`);
+          await leave(page, id.slice(5));
+          await gone(id);
+          await page.clock.runFor(3000);
+          const after = await camera(), seen = await inSight(page);
+          expect(went(before, after) < 1e-9, `${what}: la cámara se movió ${went(before, after).toFixed(2)}`);
+          expect(seen.length > 0 && after.astray > 10, `${what}: a la vista ${seen}, fuera de lugar ${after.astray.toFixed(1)}: no prueba nada`);
+          for (const [how, act] of [["la rueda", () => wheel(page, 0, -100, { notch: true })], ["una flecha", () => page.keyboard.press("ArrowRight")], ["dos dedos", () => wheel(page, 6, 0)]]) {
+            const was = await camera();
+            await act();
+            await page.clock.runFor(16);
+            expect(went(was, await camera()) < 8, `${what}: ${how} salta ${went(was, await camera()).toFixed(1)}`);
+            await page.clock.runFor(1000);
+          }
+        },
+        "con la mano puesta": async (what) => {
+          for (const [how, down, move, up] of [
+            ["arrastrando", () => page.mouse.down(), (i) => page.mouse.move(middle[0] + 10 + i * 2, middle[1]), () => page.mouse.up()],
+            ["girando", () => page.mouse.down({ button: "right" }), (i) => page.mouse.move(middle[0] + 10 + i * 2, middle[1]), () => page.mouse.up({ button: "right" })],
+            ...(reduced ? [] : [["con una tecla", () => page.keyboard.down("ArrowLeft"), async () => {}, () => page.keyboard.up("ArrowLeft")]]),
+            ["con dos dedos", () => wheel(page, 4, 0), () => wheel(page, 4, 0), async () => {}],
+          ]) {
+            const id = await goFar(`${what}, ${how}`);
+            await page.mouse.move(...middle);
+            await down();
+            await move(0);
+            await page.clock.runFor(how === "girando" ? 3000 : 48);
+            await leave(page, id.slice(5));
+            await gone(id);
+            if (["arrastrando", "girando"].includes(how)) await still(`${what}, ${how}`);
+            for (let i = 1; i <= 8; i++) {
+              const before = await camera();
+              await move(i);
+              await page.clock.runFor(16);
+              const step = went(before, await camera());
+              expect(step < 4, `${what}, ${how}: salta ${step.toFixed(1)} bajo la mano`);
+            }
+            const held = await camera();
+            expect(held.astray > 10, `${what}, ${how}: no quedó afuera, no prueba nada`);
+            await up();
+            await page.clock.runFor(how === "girando" ? 6000 : 2000);
+            await back(`${what}, ${how}`, await camera());
+          }
+        },
+        "varias seguidas": async (what) => {
+          const id = await goFar(what), before = await camera(), others = (await stats(page)).recipes.map((r) => r.agentId).filter((a) => a.startsWith("role:rol-") && a !== id).slice(0, 4);
+          for (const one of [id, ...others]) { await leave(page, one.slice(5)); await page.clock.runFor(120); }
+          await back(what, before);
+        },
+        "con su ficha": async (what) => {
+          const id = await goFar(what), at = await pointOn(page, id);
+          await page.mouse.click(...at);
+          await page.clock.runFor(1500);
+          const before = await camera();
+          expect(await page.evaluate(() => !!document.querySelector(".voxel-card")), `${what}: no se abrió la ficha`);
+          await leave(page, id.slice(5));
+          await gone(id);
+          await back(what, before);
+        },
+        ...(!reduced && { "se la agarra a la vuelta": async (what) => {
+          const id = await goFar(what), start = await camera();
+          await leave(page, id.slice(5));
+          await gone(id);
+          await page.clock.runFor(150);
+          expect((await camera()).flying, `${what}: no estaba volviendo`);
+          await page.mouse.move(...middle);
+          await page.mouse.down();
+          await still(`${what}, con el botón apretado`, 1000);
+          let before = await camera();
+          for (let i = 1; i <= 10; i++) {
+            await page.mouse.move(middle[0] + i * 2, middle[1]);
+            await page.clock.runFor(16);
+            const now = await camera();
+            expect(went(before, now) < 4, `${what}: salta ${went(before, now).toFixed(1)} bajo la mano`);
+            before = now;
+          }
+          await page.clock.runFor(200);
+          await page.mouse.up();
+          await back(what, start, true); // where she left it there may be an island in sight already: then it stays
+        } }),
+      };
+      try {
+        for (const [name, run] of Object.entries(cases)) await run(`${size.join("x")}${reduced ? " reducido" : ""}, ${name}`);
+        expect(!errors.length, errors.join("; "));
+        notes.push(`${size.join("x")}${reduced ? " reducido" : ""}: ${done.join()}`);
+      } finally { await context.close(); }
+    }
+    return `${notes.join("; ")}; bajo la mano, con otra que se va o que llega, quieta`;
+  },
   async "move.arrival"(browser) {
     const { context, page } = await open(browser, { fixture: "lod", query: "&qa-ambient=0&staged=1&pose=overview", at: 3000 });
     try {
