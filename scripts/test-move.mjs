@@ -542,8 +542,8 @@ check("move.buttons", () => {
 // ADR 0058: an island leaves and there is only sky. The camera owes what it takes to be at the limit again: no gesture pays it at once,
 // and once it is paid some island is on screen, with 1, 8 and 25 islands and from any side.
 check("move.gone", () => {
-  let sky = 0, seen = 0, steps = 0, longest = 0;
-  for (const count of [1, 8, 25]) for (const [width, height] of [[640, 400], [1280, 800]]) {
+  let sky = 0, seen = 0, steps = 0, longest = 0, halfway = 0, stale = 0;
+  for (const count of [1, 2, 4, 6, 8, 25]) for (const [width, height] of [[640, 400], [1280, 800]]) {
     const spec = CROWD.slice(0, count - 1), cam = cameraOver(spec, width, height), { eye, area, aspect } = cam;
     const outlines = new Map([...cam.islands.values()].map(({ recipe }) => [recipe.id, scene.outlineOf(recipe.blocks)]));
     const anySeen = () => {
@@ -588,6 +588,27 @@ check("move.gone", () => {
           ok(Math.hypot(owed.x, owed.z) <= was + 1e-6, `${what}, ${name}: debe más que antes`);
         }
       }
+      // taken half way back: it owes what is left from there. The whole debt would throw it to the other side, that is what `stale` measures
+      for (const part of [0.2, 0.5, 0.8, 0.95]) for (const [name, before, by] of [
+        ["arrastre", () => {}, () => scene.dragShift({ x: 6, y: -3 }, eye, height)],
+        ["giro", () => eye.position.sub(eye.target).applyAxisAngle(new Vector3(0, 1, 0), 0.03).add(eye.target), () => undefined],
+        ["rueda", () => eye.position.sub(eye.target).multiplyScalar(0.95).add(eye.target), () => undefined],
+        ["flecha", () => {}, () => scene.dragShift(scene.keyDrag([-1, 0], 16, height), eye, height)],
+      ]) {
+        place();
+        move({ x: debt.x * part, z: debt.z * part });
+        let owed = "count";
+        for (let i = 0; i < 6; i++) {
+          before();
+          const asked = by(), step = scene.keepOwed(area, eye, aspect, owed, asked), went = Math.hypot(step.by.x, step.by.z);
+          if (!i && !asked) stale = Math.max(stale, Math.hypot(...Object.values(scene.keepOwed(area, eye, aspect, debt).by)));
+          // nearer, the limit is nearer too
+          ok(went <= (asked ? Math.hypot(asked.x, asked.z) : 0) + (name === "rueda" ? distance * 0.05 : 0.01), `${what}, a ${part} de la vuelta, ${name}: salta ${went.toFixed(1)}`);
+          move(step.by);
+          owed = step.owed;
+          halfway++;
+        }
+      }
       place();
       move(debt);
       const rest = scene.keepInSight(area, eye, aspect);
@@ -596,6 +617,7 @@ check("move.gone", () => {
       longest = Math.max(longest, far);
     }
   }
+  ok(stale > 20, `con la deuda del comienzo saltaría ${stale.toFixed(1)}: no prueba nada`);
   ok(sky > 300, `solo ${sky} vistas de puro cielo: no prueba nada`);
   // owing nothing it is the limit of always
   const cam = cameraOver(CROWD);
@@ -603,7 +625,7 @@ check("move.gone", () => {
     const { by: got, owed } = scene.keepOwed(cam.area, cam.eye, cam.aspect, null, by);
     ok(owed === null && JSON.stringify(got) === JSON.stringify(scene.keepInSight(cam.area, cam.eye, cam.aspect, by)), "sin deber nada, el límite es otro");
   }
-  return `${sky} vistas de puro cielo y ${seen} con algo, ${steps} pasos sin salto; vuelve hasta ${longest.toFixed(0)} bloques y siempre ve alguna`;
+  return `${sky} vistas de puro cielo y ${seen} con algo, ${steps} pasos sin salto y ${halfway} con la vuelta a medio hacer (debiendo lo del comienzo saltaría ${stale.toFixed(0)}); vuelve hasta ${longest.toFixed(0)} bloques y siempre ve alguna`;
 });
 
 // AC12: the preference, with a storage that has whatever, breaks, or is not there. Each one is another opening of the app.

@@ -1791,6 +1791,52 @@ const cases = {
         notes.push(`${size.join("x")}${reduced ? " reducido" : ""}: ${done.join()}`);
       } finally { await context.close(); }
     }
+    // taken half way back, with few islands: where it is then, what is left to go is not what there was at the start
+    for (const size of [[640, 400], [1280, 800]]) {
+      const { context, page, errors } = await open(browser, { fixture: "lod", query: "&qa-ambient=0", at: 3000, size });
+      const camera = async () => (await stats(page)).camera, went = (a, b) => Math.hypot(...sub3(a.position, b.position)), [x, y] = size.map((v) => v / 2);
+      const gestures = {
+        arrastre: [() => page.mouse.down(), (i) => page.mouse.move(x + 4 + i * 2, y), () => page.mouse.up()],
+        giro: [() => page.mouse.down({ button: "right" }), (i) => page.mouse.move(x + 4 + i, y), () => page.mouse.up({ button: "right" })],
+        rueda: [() => {}, (i) => i === 1 && wheel(page, 0, -100, { notch: true }), () => {}],
+        flecha: [() => page.keyboard.down("ArrowLeft"), () => {}, () => page.keyboard.up("ArrowLeft")],
+      };
+      let taken = 0, left = 0, most = 0;
+      try {
+        await settle(page);
+        for (const count of [2, 3, 4, 6]) for (const ms of [150, 400, 650]) for (const [name, [down, move, up]] of Object.entries(gestures)) {
+          const what = `${size.join("x")}, quedan ${count}, ${name} a los ${ms} ms de vuelta`;
+          await page.evaluate(() => window.__ao.setCount(7));
+          await page.clock.runFor(2000);
+          await settle(page);
+          await lookAt(page, "role:Explore", 200, 45, 60);
+          await page.focus("canvas#scene");
+          await page.mouse.move(x, y);
+          await page.evaluate((n) => window.__ao.setCount(n), count);
+          for (let i = 0; i < 20 && !(await camera()).flying; i++) await page.clock.runFor(16);
+          await page.clock.runFor(ms);
+          let before = await camera();
+          expect(before.flying, `${what}: no estaba volviendo, no prueba nada`);
+          left = Math.max(left, before.astray);
+          await down();
+          for (let i = 1; i <= 6; i++) {
+            await move(i);
+            await page.clock.runFor(16);
+            const now = await camera(), step = went(before, now);
+            most = Math.max(most, step);
+            expect(step < 5, `${what}: salta ${step.toFixed(1)} bajo la mano, con ${before.astray.toFixed(1)} por volver`);
+            before = now;
+          }
+          expect(!before.flying, `${what}: sigue volviendo con la mano puesta`);
+          await up();
+          await page.clock.runFor(3000);
+          expect((await inSight(page)).length > 0, `${what}: al soltar no ve ninguna`);
+          taken++;
+        }
+        expect(left > 50 && !errors.length, `${size.join("x")}: como mucho le faltaban ${left.toFixed(0)}: no prueba nada; ${errors.join("; ")}`);
+        notes.push(`${size.join("x")}, tomada ${taken} veces a la vuelta, con hasta ${left.toFixed(0)} por volver: el paso más largo, ${most.toFixed(1)}`);
+      } finally { await context.close(); }
+    }
     return `${notes.join("; ")}; bajo la mano, con otra que se va o que llega, quieta`;
   },
   // ADR 0058: the hand that comes down stops the glide of a turn, as it stops the one of the map: pressing moves nothing, and carrying

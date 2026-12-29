@@ -95,9 +95,11 @@ export function keepInSight({ cores, box }: PanArea, eye: Eye, aspect: number, b
 
 /**
  * The same, when the world changed under a camera that was in its place: `owed` is how far that left it from the limit. No gesture
- * pays it at once: it carries the camera as if it was where it should be, and what is owed only gets less.
+ * pays it at once: it carries the camera as if it was where it should be, and what is owed only gets less. `count`: it is worked out
+ * from where the camera is now, that may have moved since the world changed.
  */
-export function keepOwed(area: PanArea, eye: Eye, aspect: number, owed: Shift | null, by?: Shift): { by: Shift; owed: Shift | null } {
+export function keepOwed(area: PanArea, eye: Eye, aspect: number, debt: Shift | "count" | null, by?: Shift): { by: Shift; owed: Shift | null } {
+  const now = debt === "count" ? keepInSight(area, eye, aspect) : debt, owed = now && Math.hypot(now.x, now.z) > 1e-6 ? { x: now.x, z: now.z } : null;
   if (!owed) return { by: keepInSight(area, eye, aspect, by), owed };
   const from = ({ position, target }: Eye, { x, z }: Shift): Eye => {
     const add = new Vector3(x, 0, z);

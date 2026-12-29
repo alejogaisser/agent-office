@@ -459,8 +459,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   // The keys that move the camera, or turn it, by `code`; `until`: let go too soon to be seen, it goes on until then.
   const held = new Map<string, { to: readonly [number, number]; turns: boolean; at: number; until: number }>();
   let travelAt = 0;
-  /** What the camera has to move to be at the limit again, when the world changed under it (`keepOwed`). */
-  let owed: Shift | null = null;
+  /** What the camera has to move to be at the limit again, when the world changed under it: the first gesture counts it (`keepOwed`). */
+  let owed: Shift | "count" | null = null;
   /** An island left with the camera placed by hand: it has to be seen whether there is only sky (`due`), or it is on its way `back`. */
   let homing: "due" | "back" | null = null, homingTimer = 0;
   // F10a: the animation switches (motion-prefs.ts); the automatic turn counts its idle time from `orbitArmed`.
@@ -1002,12 +1002,6 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     labelsDirty = true;
   }
 
-  /** The world changed: from here to the limit there is now this, and nothing moves for it. */
-  function owe(): void {
-    const { target, offset } = flight?.to ?? poseNow(), { x, z } = keepInSight(areaNow(), { target, position: target.clone().add(offset) }, camera.aspect);
-    owed = Math.hypot(x, z) > 1e-6 ? { x, z } : null;
-  }
-
   /** ADR 0058: once the hand is still, if no island is left in sight the camera goes back to the limit, over the plan and only once. */
   function comeBack(): void {
     if (homing !== "due") return;
@@ -1030,16 +1024,16 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       return { hull: shapeOf(island, view).hull, blocks, center: { x, y: y + liftOf(agentId), z } };
     });
     if (anyInSight(left, view, { width, height, panels: hudBoxes() })) return;
-    const from = poseNow();
-    owe();
-    if (!owed) return;
-    const to = { target: from.target.clone().add(new Vector3(owed.x, 0, owed.z)), offset: from.offset };
+    const from = poseNow(), { x, z } = keepInSight(areaNow(), { position: camera.position, target: orbit.target }, camera.aspect);
+    if (Math.hypot(x, z) < 1e-6) return;
+    const to = { target: from.target.clone().add(new Vector3(x, 0, z)), offset: from.offset };
     if (reduced.matches) {
       owed = null;
       applyPose(to);
       return;
     }
     homing = "back";
+    owed = "count"; // a hand may stop it half way, with only the rest of it to go
     flight = { from, to, start: performance.now() };
   }
 
@@ -2094,8 +2088,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     if (mode === "island" && !islands.has(selectedIsland ?? "")) mode = "overview";
     if (geometryChanged) {
       pauseReturn(); // from here it goes to where the limit is now
-      if (same) owe();
-      else homing = owed = null;
+      owed = same ? "count" : null;
+      if (!same) homing = null;
       if (gone && same && mode === "manual") homing = "due";
     }
     // ADR 0066: with a card open nothing takes the camera from its island, and with the history only the islands that come or go. The
