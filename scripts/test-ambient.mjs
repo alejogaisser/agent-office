@@ -2904,6 +2904,22 @@ const cases = {
       return `alta oculta ${hiddenFrames} cuadros, subido ${mb.toFixed(1)} MB, pendiente 0`;
     } finally { await context.close(); }
   },
+  // The sign of an island that arrives is measured while the island is hidden, so the frame that shows it does not pay for its text.
+  async "sign.early"(browser) {
+    const { context, page, errors } = await open(browser, { at: 9000 });
+    try {
+      const list = await samples(page, 3000, 16, () => { const s = window.__aoScene.stats(); return { hidden: s.staging.hidden, unmeasured: s.unmeasured, frames: s.frames }; });
+      const came = [...new Set(list.flatMap((x) => x.v.hidden))].filter((id) => id !== "main" && !id.startsWith("hub:")), late = [];
+      expect(came.length > 0, "no llegó ninguna isla");
+      for (const id of came) {
+        const last = list.findLast((x) => x.v.hidden.includes(id));
+        if (last.v.unmeasured.includes(id)) late.push(id);
+      }
+      expect(!late.length, `se ven antes de medir su cartel: ${late}`);
+      expect(!errors.length, errors.join("; "));
+      return `${came.length} islas, con el cartel medido mientras estaban ocultas`;
+    } finally { await context.close(); }
+  },
   // fixes-e · AC34: with reduced motion the island enters hidden and shows complete from its first visible frame.
   async "fixes.stage-reduced"(browser) {
     const { context, page, errors } = await open(browser, { at: 9000, reducedMotion: "reduce" });

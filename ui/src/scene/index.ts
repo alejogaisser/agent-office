@@ -1765,6 +1765,11 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
         break;
       }
     }
+    // The sign of an island is measured from its first hidden frame, which has no walk: it costs 2-4 ms the first time.
+    if (!trip && labelsVisible) {
+      const waiting = signs.unmeasured().filter((id) => !meshes.ready(id));
+      if (waiting.length) signs.measure(waiting.slice(0, TRAVEL_LABELS_PER_FRAME));
+    }
     // N7: under the clouds, the walks of the islands already up close: one step per frame, and their characters wait for it.
     const walking = trip && tripSwapped ? pendingWalks()[0] : undefined;
     if (walking) crews.prepareStep(walking.model.agentId, walking.recipe);
@@ -2967,6 +2972,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
         framing,
         legs: activeLegs,
         hiddenLabels: signs.stats().noRoom.size,
+        unmeasured: signs.unmeasured(),
         signs: [...signs.stats().placed].map(([id, { level, slot, box, line }]) => ({ id, level, slot, box, line })),
         screens: [...islands.values()].filter((island) => island.hub === null).map((island) => {
           const xs: number[] = [], ys: number[] = [];
