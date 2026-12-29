@@ -464,15 +464,20 @@ const cases = {
     const { context, page } = await open(browser, { query: "&qa-ambient=0" });
     try {
       const [x, y] = await islandCenter(page, "main");
-      const before = (await stats(page)).camera.azimuth;
-      await page.mouse.move(x, y);
-      await page.mouse.down();
-      for (let i = 1; i <= 6; i++) { await page.mouse.move(x + i * 5, y); await page.clock.runFor(16); }
-      await page.mouse.up();
-      await settleCard(page);
-      expect(!(await card(page)), "un arrastre de 30 px abrió la ficha");
-      const after = (await stats(page)).camera.azimuth;
-      expect(Math.abs(after - before) > 0.01, `la cámara no giró (${before} -> ${after})`);
+      // ADR 0058: the left button moves the map and the right one turns; neither opens the card
+      for (const button of ["right", "left"]) {
+        const before = (await stats(page)).camera;
+        await page.mouse.move(x, y);
+        await page.mouse.down({ button });
+        for (let i = 1; i <= 6; i++) { await page.mouse.move(x + i * 5, y); await page.clock.runFor(16); }
+        await page.mouse.up({ button });
+        await settleCard(page);
+        expect(!(await card(page)), `un arrastre de 30 px (${button}) abrió la ficha`);
+        const after = (await stats(page)).camera, turn = Math.abs(after.azimuth - before.azimuth);
+        const moved = Math.hypot(after.position[0] - before.position[0], after.position[2] - before.position[2]);
+        if (button === "right") expect(turn > 0.01, `la cámara no giró (${before.azimuth} -> ${after.azimuth})`);
+        else expect(moved > 1 && turn < 0.01, `el mapa se movió ${moved} y giró ${turn}`);
+      }
     } finally { await context.close(); }
   },
   async "n2.shift-no-open"(browser) {

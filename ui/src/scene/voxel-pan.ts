@@ -1,15 +1,221 @@
-import { Vector3 } from "three";
-import { islandBox } from "./voxel-camera";
+// ADR 0058: how the camera moves over the world, pure: the limit, the drag, the two fingers, the wheel and the keys. index.ts wires it.
+import { MathUtils, Vector3 } from "three";
+import type { DragAction } from "../motion-prefs";
+import { FIELD_OF_VIEW, islandBox } from "./voxel-camera";
 import type { Island, Route } from "./voxel-layout";
 
-/** N6: how far (cells, on the plan) the camera target may stray from the nearest island or bridge. */
-export const PAN_REACH = 10;
-/** Keyboard pan step as a share of the camera distance. */
+/** How far (cells) past the outermost islands the middle of the view may go. */
+export const EDGE = 40;
+/** A pointer that travels more than this (px) from where it was pressed drags; less than this is a click. */
+export const DRAG_SLOP = 5;
+/** Of the circle of ground that is in the frame whatever the heading, the share in which an island has to be. */
+const SIGHT = 0.85;
+/** Of an island, what counts as being on it, as an ellipse: the corners of its box are empty and its coast is uneven. */
+const CORE = 0.72;
+/** From low down, the ground runs away from the pointer: it moves at most this many times what it would seen from above. */
+const DEPTH_GAIN_MAX = 3;
+const TANGENT = Math.tan(MathUtils.degToRad(FIELD_OF_VIEW / 2));
+
+export interface Eye { position: Vector3; target: Vector3 }
+/** A move over the plan (x/z). */
+export interface Shift { x: number; z: number }
+/** Pixels, as a drag gives them: right and down are positive. */
+export interface Pixels { x: number; y: number }
+export interface PanRect { minX: number; maxX: number; minZ: number; maxZ: number }
+/** Where the middle of the view may be: inside `box`, and near one of `cores`, an ellipse in the middle of each island. */
+export interface PanArea { cores: (Shift & { halfX: number; halfZ: number })[]; box: PanRect }
+
+/** The area of the islands, team hubs and Main included; with none, around the origin. */
+export function panArea(islands: Iterable<Island>): PanArea {
+  const cores: PanArea["cores"] = [], box: PanRect = { minX: Infinity, maxX: -Infinity, minZ: Infinity, maxZ: -Infinity };
+  for (const island of islands) {
+    const { min, max } = islandBox(island), { x, z } = island.center;
+    cores.push({ x, z, halfX: (max.x - min.x) / 2 * CORE, halfZ: (max.z - min.z) / 2 * CORE });
+    box.minX = Math.min(box.minX, min.x - EDGE);
+    box.maxX = Math.max(box.maxX, max.x + EDGE);
+    box.minZ = Math.min(box.minZ, min.z - EDGE);
+    box.maxZ = Math.max(box.maxZ, max.z + EDGE);
+  }
+  return cores.length ? { cores, box } : { cores: [{ x: 0, z: 0, halfX: 1, halfZ: 1 }], box: { minX: -EDGE, maxX: EDGE, minZ: -EDGE, maxZ: EDGE } };
+}
+
+/**
+ * The ground in the middle of the view, how far it is and the sine of the elevation. The target of the overview can be over or
+ * under the ground, and there what is seen in the middle is another place.
+ */
+export function groundPoint({ position, target }: Eye): Shift & { distance: number; sine: number } {
+  const x = target.x - position.x, z = target.z - position.z, away = Math.max(1e-6, position.distanceTo(target));
+  const sine = (position.y - target.y) / away, distance = position.y / sine;
+  if (!(sine > 0.05 && distance >= 1)) return { x: target.x, z: target.z, distance: away, sine: Math.max(0.05, sine) };
+  return { x: position.x + x / away * distance, z: position.z + z / away * distance, distance, sine };
+}
+
+/** Going around an island, a target this near the ground is as good as on it: a flight to an island ends on the island, over it or under it. */
+const NEAR_GROUND = 10;
+
+/**
+ * Where the target goes when a hand takes the camera: to the ground in the middle of the view, that does not change, and everything
+ * turns around it. Around one over or under the ground, though by little, the middle would slip. Null: it stays where it is.
+ * `aroundIsland`: the camera had flown to one island, and it is around the island that it turns.
+ */
+export function handTarget(eye: Eye, aroundIsland: boolean): (Shift & { distance: number }) | null {
+  if (Math.abs(eye.target.y) <= (aroundIsland ? NEAR_GROUND : 1e-6)) return null;
+  const { x, z, distance } = groundPoint(eye);
+  return { x, z, distance };
+}
+
+/** The radius of the largest circle of ground, around the middle of the view, that is whole in the frame. */
+export function sightReach(distance: number, sine: number, aspect: number): number {
+  const cosine = Math.sqrt(Math.max(0, 1 - sine * sine)), across = TANGENT * aspect;
+  return distance * Math.min(TANGENT / (sine + TANGENT * cosine), across / Math.hypot(1, across * cosine));
+}
+
+/**
+ * What of the move `by` can be done without losing the islands: the middle of the view stays in the area, and so near an island that
+ * it is in the frame whatever the heading. Without `by` it says how much the view has to move to be there already.
+ */
+export function keepInSight({ cores, box }: PanArea, eye: Eye, aspect: number, by: Shift = { x: 0, z: 0 }): Shift {
+  const at = groundPoint(eye), reach = SIGHT * sightReach(at.distance, at.sine, aspect);
+  const wantX = at.x + by.x, wantZ = at.z + by.z;
+  let x = MathUtils.clamp(wantX, box.minX, box.maxX), z = MathUtils.clamp(wantZ, box.minZ, box.maxZ);
+  let near = Infinity, nearX = 0, nearZ = 0;
+  for (const core of cores) {
+    // the point of the ellipse on the way to its middle
+    const dx = x - core.x, dz = z - core.z, inside = Math.min(1, 1 / Math.max(1e-9, Math.hypot(dx / core.halfX, dz / core.halfZ)));
+    const apart = Math.hypot(dx, dz) * (1 - inside);
+    if (apart < near) [near, nearX, nearZ] = [apart, core.x + dx * inside, core.z + dz * inside];
+  }
+  if (near > reach) {
+    x = nearX + (x - nearX) * reach / near;
+    z = nearZ + (z - nearZ) * reach / near;
+  }
+  // rounding must not move a camera that is in its place
+  return Math.hypot(x - wantX, z - wantZ) < 1e-9 ? by : { x: x - at.x, z: z - at.z };
+}
+
+/** Screen right, flat on the plane. */
+export function lateralAxis(position: Vector3, target: Vector3): Vector3 {
+  const fx = target.x - position.x, fz = target.z - position.z, len = Math.hypot(fx, fz);
+  if (len < 1e-9) return new Vector3(1, 0, 0);
+  return new Vector3(-fz / len, 0, fx / len);
+}
+
+/** The move that carries the ground in the middle of the view `x`, `y` pixels over the screen, as if it was held. */
+export function dragShift({ x, y }: Pixels, eye: Eye, height: number): Shift {
+  const { distance, sine } = groundPoint(eye), cell = 2 * TANGENT * distance / Math.max(1, height);
+  const right = lateralAxis(eye.position, eye.target), ahead = y * cell * Math.min(DEPTH_GAIN_MAX, 1 / sine);
+  return { x: right.z * ahead - right.x * x * cell, z: -right.x * ahead - right.z * x * cell };
+}
+
+/** Whether a drag turns the camera (true) or moves the map (false); null: that button does neither. A modifier swaps them. */
+export function dragTurns(button: number, modified: boolean, drag: DragAction): boolean | null {
+  if (button !== 0 && button !== 2) return null;
+  return ((button === 0) === (drag === "turn")) !== modified;
+}
+
+// --- the glide after letting go ---
+
+const GLIDE_MS = 180;
+/** A pointer still for this long before letting go was put down, not thrown. */
+const THROW_MS = 80;
+const GLIDE_MIN = 0.02, GLIDE_MAX = 4;
+
+export interface DragStep extends Pixels { at: number }
+
+/** Adds a step to the trail of a drag, that only keeps what `releaseSpeed` looks at. */
+export function trailOf(trail: readonly DragStep[], step: DragStep): DragStep[] {
+  return [...trail.filter(({ at }) => step.at - at <= THROW_MS), step];
+}
+
+/** The speed (px/ms) of a drag when it is let go, or null when it was still. */
+export function releaseSpeed(trail: readonly DragStep[], now: number): Pixels | null {
+  const recent = trail.filter(({ at }) => now - at <= THROW_MS);
+  if (recent.length < 2) return null;
+  const span = Math.max(8, now - recent[0].at);
+  // the first one says how far it had come before
+  const x = recent.slice(1).reduce((sum, step) => sum + step.x, 0) / span, y = recent.slice(1).reduce((sum, step) => sum + step.y, 0) / span;
+  const speed = Math.hypot(x, y), most = Math.min(1, GLIDE_MAX / speed);
+  return speed < GLIDE_MIN ? null : { x: x * most, y: y * most };
+}
+
+/** `ms` more of a glide: the pixels it covers and the speed that is left, null at the end. */
+export function glideStep(speed: Pixels, ms: number): { by: Pixels; speed: Pixels | null } {
+  const left = Math.exp(-ms / GLIDE_MS), covered = GLIDE_MS * (1 - left), next = { x: speed.x * left, y: speed.y * left };
+  return { by: { x: speed.x * covered, y: speed.y * covered }, speed: Math.hypot(next.x, next.y) < GLIDE_MIN ? null : next };
+}
+
+// --- the keyboard ---
+
+/** Held down, a key crosses the height of the window in a second. */
+const KEY_HEIGHTS_PER_MS = 1 / 1000;
+const KEY_TURN_PER_MS = MathUtils.degToRad(90) / 1000, KEY_TILT_PER_MS = MathUtils.degToRad(45) / 1000;
+/** The shortest press moves for this long, or it would not be seen. */
+export const KEY_TAP_MS = 50;
+/** With reduced motion every press is one step, at once, as long as this much of a held key. */
+export const KEY_STEP_MS = 110;
+
+const DIRECTIONS: Record<string, readonly [x: number, y: number]> = {
+  ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1], KeyA: [-1, 0], KeyD: [1, 0], KeyW: [0, 1], KeyS: [0, -1],
+};
+/** Where a key goes (right and ahead are positive): the arrows by what they say, WASD by its place on the keyboard; null for any other. */
+export const keyDirection = ({ key, code }: { key: string; code: string }): readonly [number, number] | null =>
+  DIRECTIONS[key] ?? (code.startsWith("Key") ? DIRECTIONS[code] : undefined) ?? null;
+
+/** The sum of the keys held, no faster in diagonal. */
+export function heading(held: Iterable<readonly [number, number]>): readonly [number, number] | null {
+  let x = 0, y = 0;
+  for (const [dx, dy] of held) [x, y] = [x + dx, y + dy];
+  [x, y] = [Math.sign(x), Math.sign(y)];
+  const length = Math.hypot(x, y);
+  return length ? [x / length, y / length] : null;
+}
+
+/** `ms` of keys held towards `to`, as the drag that does the same. */
+export const keyDrag = ([x, y]: readonly [number, number], ms: number, height: number): Pixels =>
+  ({ x: -x * KEY_HEIGHTS_PER_MS * ms * height || 0, y: y * KEY_HEIGHTS_PER_MS * ms * height });
+
+/** `ms` of keys held towards `to`, turning: what the azimuth and the polar angle change, in radians. */
+export const keyTurn = ([x, y]: readonly [number, number], ms: number): { theta: number; phi: number } =>
+  ({ theta: -x * KEY_TURN_PER_MS * ms || 0, phi: -y * KEY_TILT_PER_MS * ms || 0 });
+
+// --- the wheel and the two fingers ---
+
+/** Events of the same swipe come closer together than this. */
+const SWIPE_MS = 150;
+const NOTCH = 120;
+
+export interface WheelInput {
+  deltaX: number; deltaY: number; deltaMode: number; ctrlKey: boolean;
+  /** Not in the standard, but WebView2 has it: 120 for each notch of a wheel, whatever the scale of Windows and the lines per notch. */
+  wheelDeltaY?: number;
+  at: number;
+}
+export interface WheelSwipe { kind: "move" | "zoom"; at: number }
+
+/**
+ * Windows sends the touchpad and the wheel of a mouse as the same event. Two fingers move the map and give fine steps, often sideways
+ * too; a wheel zooms and goes notch by notch, straight. A pinch comes with `ctrlKey`. `last` is what this gave for the event before:
+ * in the middle of a swipe a step can be as long as a notch.
+ */
+export function readWheel(last: WheelSwipe | null, { deltaX, deltaY, deltaMode, ctrlKey, wheelDeltaY, at }: WheelInput): WheelSwipe {
+  if (ctrlKey) return { kind: "zoom", at };
+  const swiping = last !== null && at - last.at <= SWIPE_MS;
+  if (!deltaX && !deltaY) return { kind: swiping ? last.kind : "zoom", at };
+  if (deltaX) return { kind: "move", at };
+  const notched = deltaMode !== 0 || (wheelDeltaY ? wheelDeltaY % NOTCH === 0 : Math.abs(deltaY) >= 50);
+  return { kind: !notched || (swiping && last.kind === "move") ? "move" : "zoom", at };
+}
+
+// --- the zone of N6 ---
+// ADR 0058 replaced it as the limit of the camera. The overview (voxel-layout.ts, ADR 0063) still weighs with it how much room it
+// leaves to either side, and the places it chooses would change without it.
+
+const PAN_REACH = 10;
+/** A step to a side as a share of the camera distance. */
 export const PAN_KEY_STEP = 0.1;
 /** A bridge enters the zone as at most this many straight pieces of its curve. */
 const SEGMENTS_PER_ROUTE = 12;
 
-export interface PanRect { minX: number; maxX: number; minZ: number; maxZ: number }
 /** A piece of bridge on the plan (x/z). */
 export interface PanSegment { ax: number; az: number; bx: number; bz: number }
 /** The allowed zone: every point within `PAN_REACH` of a rectangle (island) or a segment (bridge). */
@@ -63,36 +269,4 @@ function nearest(zone: PanZone, x: number, z: number): { dist: number; px: numbe
 /** How far past `reach` of the nearest island or bridge the point is (0 inside the allowed zone). */
 export function panExcess(zone: PanZone, p: { x: number; z: number }, reach = PAN_REACH): number {
   return Math.max(0, nearest(zone, p.x, p.z).dist - reach);
-}
-
-/**
- * Keeps the target inside the allowed zone widened by the excess `prev` already had: it may never stray farther than
- * it was. A point inside is returned as is; one outside goes back along the ray from the nearest island or bridge.
- */
-export function limitTarget(zone: PanZone, prev: Vector3, next: Vector3): Vector3 {
-  const allowed = PAN_REACH + panExcess(zone, prev);
-  const hit = nearest(zone, next.x, next.z);
-  if (hit.dist <= allowed + 1e-9) return next;
-  const k = allowed / hit.dist;
-  return new Vector3(hit.px + (next.x - hit.px) * k, next.y, hit.pz + (next.z - hit.pz) * k);
-}
-
-/** Screen right, flat on the plane: the only direction the pan moves along. */
-export function lateralAxis(position: Vector3, target: Vector3): Vector3 {
-  const fx = target.x - position.x, fz = target.z - position.z, len = Math.hypot(fx, fz);
-  if (len < 1e-9) return new Vector3(1, 0, 0);
-  return new Vector3(-fz / len, 0, fx / len);
-}
-
-/** Of the move from `prev` to `next`, keeps only the part along `right`; `y` stays `prev`'s. */
-export function lateralOnly(prev: Vector3, next: Vector3, right: Vector3): Vector3 {
-  const along = (next.x - prev.x) * right.x + (next.y - prev.y) * right.y + (next.z - prev.z) * right.z;
-  return prev.clone().addScaledVector(right, along).setY(prev.y);
-}
-
-/** Shift+ArrowLeft/Right: a step along screen right; every other key gives the null vector. */
-export function keyPanDelta(key: string, position: Vector3, target: Vector3, ratio = PAN_KEY_STEP): Vector3 {
-  if (key !== "ArrowLeft" && key !== "ArrowRight") return new Vector3();
-  const sign = key === "ArrowRight" ? 1 : -1;
-  return lateralAxis(position, target).multiplyScalar(sign * ratio * position.distanceTo(target));
 }

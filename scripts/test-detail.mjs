@@ -140,7 +140,7 @@ async function settle(page) {
     await sleep(10); // the programs are compiled in real time
   }
   const s = await stats(page);
-  throw new Check(`la escena no se asentó: ${JSON.stringify({ flying: s.camera.flying, coasting: s.camera.coasting, camera: s.camera.position, target: s.camera.target, distance: s.camera.distance, excess: s.camera.pan.excess, staging: s.staging, events: s.events, fading: s.details.filter((d) => d.from).length, routes: s.routes.length })}`);
+  throw new Check(`la escena no se asentó: ${JSON.stringify({ flying: s.camera.flying, coasting: s.camera.coasting, camera: s.camera.position, target: s.camera.target, distance: s.camera.distance, excess: s.camera.astray, staging: s.staging, events: s.events, fading: s.details.filter((d) => d.from).length, routes: s.routes.length })}`);
 }
 async function show(page, agents) {
   await page.evaluate((list) => window.__ao.show(list), agents);
@@ -865,8 +865,14 @@ const cases = {
       await page.mouse.move(835, 470);
       let most = 0, far = 0;
       for (let k = 0; k < 24; k++) {
-        await page.keyboard.press("ArrowLeft");
-        await page.keyboard.press(k % 2 ? "ArrowUp" : "ArrowDown");
+        // ADR 0058: Shift turns, for as long as the key is held; these are the 10 degrees that a press used to turn
+        await page.keyboard.down("Shift");
+        for (const [key, ms] of [["ArrowLeft", 112], [k % 2 ? "ArrowUp" : "ArrowDown", 224]]) {
+          await page.keyboard.down(key);
+          await page.clock.runFor(ms);
+          await page.keyboard.up(key);
+        }
+        await page.keyboard.up("Shift");
         for (let i = 0; i < 12; i++) { await page.keyboard.press("-"); await step(page); }
         await page.mouse.wheel(0, 240);
         await page.clock.runFor(4000);

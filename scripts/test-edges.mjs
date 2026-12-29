@@ -278,18 +278,18 @@ const cases = {
       await page.keyboard.press("Control+ArrowLeft");
       await page.clock.runFor(3000 /* QA (union A+B): let the trip end; the canvas keys are ignored while it lasts */);
       expect((await sessionId(page)) === l0, `Ctrl+← fue a ${await sessionId(page)} (esperado ${l0})`);
-      // the arrow alone turns, Shift+arrow pans: neither changes the session
+      // ADR 0058: the arrow alone moves the map, Shift+arrow turns: neither changes the session
       const here = await sessionId(page);
       const a0 = (await stats(page)).camera;
-      await page.keyboard.press("ArrowRight");
+      await page.keyboard.press("Shift+ArrowRight");
       await page.clock.runFor(300);
       const a1 = (await stats(page)).camera;
-      expect((await sessionId(page)) === here && Math.abs(a1.azimuth - a0.azimuth) > 0.5, `→ solo debía girar (${a0.azimuth} -> ${a1.azimuth}, sesión ${await sessionId(page)})`);
-      await page.keyboard.press("Shift+ArrowRight");
+      expect((await sessionId(page)) === here && Math.abs(a1.azimuth - a0.azimuth) > 0.5, `Mayús+→ solo debía girar (${a0.azimuth} -> ${a1.azimuth}, sesión ${await sessionId(page)})`);
+      await page.keyboard.press("ArrowRight");
       await page.clock.runFor(600);
       const a2 = (await stats(page)).camera;
       const moved = Math.hypot(a2.target[0] - a1.target[0], a2.target[1] - a1.target[1], a2.target[2] - a1.target[2]);
-      expect((await sessionId(page)) === here && moved > 1e-3, `Shift+→ debía panear (target movió ${moved})`);
+      expect((await sessionId(page)) === here && moved > 1e-3, `→ debía mover el mapa (target movió ${moved})`);
       // at the extreme nothing happens
       for (let i = 0; i < 10 && (await sideIds(page, "right")).length > 0; i++) {
         await page.keyboard.press("Control+ArrowRight");
@@ -356,15 +356,15 @@ const cases = {
       // a drag that starts 10 px from the box (past the column's inner edge) reaches the scene
       const start = [b.left - 10, b.cy];
       const c0 = (await stats(page)).camera;
-      await drag(page, start, [-70, 0]);
+      await drag(page, start, [-70, 0], { button: "right" });
       const c1 = (await stats(page)).camera;
-      expect((await sessionId(page)) === here, "el arrastre izquierdo viajó");
-      expect(Math.abs(c1.azimuth - c0.azimuth) > 0.5, `el arrastre izquierdo no giró (${c0.azimuth} -> ${c1.azimuth})`);
-      await drag(page, [b.left - 10, b.cy], [-70, 0], { button: "right" });
+      expect((await sessionId(page)) === here, "el arrastre derecho viajó");
+      expect(Math.abs(c1.azimuth - c0.azimuth) > 0.5, `el arrastre derecho no giró (${c0.azimuth} -> ${c1.azimuth})`);
+      await drag(page, [b.left - 10, b.cy], [-70, 0]);
       const c2 = (await stats(page)).camera;
       const moved = Math.hypot(c2.target[0] - c1.target[0], c2.target[1] - c1.target[1], c2.target[2] - c1.target[2]);
-      expect((await sessionId(page)) === here, "el arrastre derecho viajó");
-      expect(moved > 1e-3, `el arrastre derecho no panó (${moved})`);
+      expect((await sessionId(page)) === here, "el arrastre izquierdo viajó");
+      expect(moved > 1e-3, `el arrastre izquierdo no movió el mapa (${moved})`);
       // a press on the arrow released outside is not a click
       await page.mouse.move(b.cx, b.cy);
       await page.mouse.down();
@@ -627,7 +627,7 @@ Object.assign(cases, {
       s = await rested(page, "encadenado en in");
       expect(s.swaps === s0 + 2, `encadenado: swaps +${s.swaps - s0}`);
       const c = s.cam;
-      await drag(page, [640, 400], [-60, 0]);
+      await drag(page, [640, 400], [-60, 0], { button: "right" });
       expect(Math.abs((await state(page)).cam.azimuth - c.azimuth) > 0.5, "tras los viajes el arrastre ya no gira");
       expect(!errors.length, errors.join("; "));
       return note.join(", ");
@@ -823,8 +823,8 @@ Object.assign(cases, {
     const down = async (page, button) => { await page.mouse.move(640, 400); await page.mouse.down({ button }); for (let i = 1; i <= 5; i++) { await page.mouse.move(640 - i * 30, 400); await page.clock.runFor(16); } };
     const diffs = {};
     const run = async (n, ...f) => { diffs[n] = (await scenario(n, ...f)).diff; };
-    await run("inercia de giro", async (p) => { await down(p, "left"); await p.mouse.up(); });
-    await run("inercia de paneo", async (p) => { await down(p, "right"); await p.mouse.up({ button: "right" }); });
+    await run("inercia de giro", async (p) => { await down(p, "right"); await p.mouse.up({ button: "right" }); });
+    await run("inercia de paneo", async (p) => { await down(p, "left"); await p.mouse.up(); });
     await run("Shift+flecha, rueda y arrastres durante el viaje", null, async (p) => {
       await p.keyboard.press("Shift+ArrowRight");
       await p.keyboard.press("ArrowUp");
@@ -834,12 +834,12 @@ Object.assign(cases, {
       await drag(p, [640, 400], [-120, 30]);
       await drag(p, [640, 400], [-120, 30], { button: "right" });
     });
-    await run("paneo sostenido al viajar, suelta durante", (p) => down(p, "right"), async (p) => { await p.mouse.move(300, 300); await p.mouse.up({ button: "right" }); },
+    await run("paneo sostenido al viajar, suelta durante", (p) => down(p, "left"), async (p) => { await p.mouse.move(300, 300); await p.mouse.up(); },
       async (p) => { await p.mouse.move(900, 600, { steps: 5 }); });
-    await run("paneo sostenido, suelta al llegar", (p) => down(p, "right"), async (p) => { await p.mouse.move(300, 300); },
-      async (p) => { await p.mouse.up({ button: "right" }); await p.mouse.move(900, 600, { steps: 5 }); });
-    await run("giro sostenido, suelta al llegar", (p) => down(p, "left"), async (p) => { await p.mouse.move(300, 300); },
+    await run("paneo sostenido, suelta al llegar", (p) => down(p, "left"), async (p) => { await p.mouse.move(300, 300); },
       async (p) => { await p.mouse.up(); await p.mouse.move(900, 600, { steps: 5 }); });
+    await run("giro sostenido, suelta al llegar", (p) => down(p, "right"), async (p) => { await p.mouse.move(300, 300); },
+      async (p) => { await p.mouse.up({ button: "right" }); await p.mouse.move(900, 600, { steps: 5 }); });
     const off = Object.entries(diffs).filter(([, d]) => d > 1e-3);
     expect(!off.length, `la cámara no quedó en la vista general: ${results.join("; ")}`);
     return results.join("; ");

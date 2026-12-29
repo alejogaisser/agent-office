@@ -618,7 +618,7 @@ document.addEventListener("keydown", (e) => {
     card.close(); // N2: no layer and no dialog: Escape closes the island card
   }
 });
-// N7: Ctrl+left / Ctrl+right travels to the nearest session of that side (arrows turn, Shift+arrows pan). ADR 0055:
+// N7: Ctrl+left / Ctrl+right travels to the nearest session of that side (arrows move the camera, Shift+arrows turn it). ADR 0055:
 // Ctrl+down goes to the next request that waits
 document.addEventListener("keydown", (e) => {
   if (e.defaultPrevented || e.isComposing || !e.ctrlKey || e.shiftKey || e.altKey || e.metaKey) return;
