@@ -12,7 +12,7 @@ import { changed, DAMAGE, meshBytes, SLOW, sumOf } from "./mesh-bytes.mjs";
 import { check, checkLater, finish, loadGrid, loadScene, ok, random, rlePath, root, throwsWith } from "./scene-kit.mjs";
 
 const scene = await loadScene({ "voxel-mesh.ts": "SUN, meshBlocks, meshGrid, meshIsland, meshRecipeData, packBlocks", "voxel-materials.ts": "voxelKinds",
-  "voxel-mesh-batch.ts": "buildRoleBatch, isMeshBatch", "voxel-recipes.ts": "recipeFromBlocks, recipeIds", "voxel-people.ts": "peoplePlaces, peopleZones, topAt",
+  "voxel-mesh-batch.ts": "buildRoleBatch, isMeshBatch, meshTransferables", "voxel-recipes.ts": "recipeFromBlocks, recipeIds", "voxel-people.ts": "peoplePlaces, peopleZones, topAt",
   "voxel-agents.ts": "agentSpots, coarseRaise, walkableCells", "voxel-labels.ts": "outlineOf", "voxel-camera.ts": "hitIsland",
   "voxel-layout.ts": "covered, makeRoute", "voxel-buffers.ts": "freeBuffer, holdBuffer", "voxel-islands.ts": "DESIGN_KEEP_MS, islandMeshes",
   "voxel-mesh-source.ts": "createMeshSource, dropMeshes, hasMeshes, meshArrays", "voxel-columns.ts": "heightAt",
@@ -211,7 +211,7 @@ const bytesOf = (array) => Buffer.from(array.buffer, array.byteOffset, array.byt
  * page has then, and leaves with the first geometry that is disposed with it. `asked`: the designs it is waiting for.
  */
 const world = (code = scene) => {
-  const asked = [], surfaces = { create: () => new scene.MeshBasicMaterial(), dispose() {} }, meshes = code.islandMeshes(new code.Scene(), surfaces, (id) => asked.push(id));
+  const asked = [], surfaces = { create: () => new scene.MeshBasicMaterial(), dispose() {} }, stage = new code.Scene(), meshes = code.islandMeshes(stage, surfaces, (id) => asked.push(id));
   let card = new Map(), indexes = new Map(), seen = new Set();
   const parts = (geometry) => new Set(Object.values(geometry.attributes).map((attribute) => attribute.data ?? attribute));
   const up = (where, data) => {
@@ -237,7 +237,7 @@ const world = (code = scene) => {
     ok(count === 3, `una subida dibuja ${count} vértices`);
   };
   const frame = (budget = 1) => meshes.stage(budget, { render, compile: () => null });
-  return { asked, meshes, frame, all() { while (meshes.stageStats().pending) frame(); },
+  return { asked, meshes, frame, scene: stage, give: (data) => up(data.isInterleavedBuffer ? card : indexes, data), sent: (data) => card.get(data), all() { while (meshes.stageStats().pending) frame(); },
     lose() { card = new Map(); indexes = new Map(); seen = new Set(); meshes.restore(() => {}); },
     card: () => [...card].filter(([data]) => data.isInterleavedBuffer).map(([, bytes]) => bytes), indexes: () => [...indexes.values()] };
 };
@@ -667,6 +667,102 @@ check("mesh.index", () => {
   late.meshes.describe(refugio);
   throwsWith(() => late.meshes.load(refugio), "El índice de las mallas se hizo antes de describir refugio y no le alcanza");
   return `${wanted.length} bytes para 3 diseños, una sola vez en la placa y ninguna en la página`;
+});
+
+check("mesh.drawn", () => {
+  // What an island draws after its buffers went up: every face, and each vertex as the shader has to get it. A mesh that stays with
+  // the one triangle of its upload, or with another offset, is on the card and is not seen.
+  const w = world(), ids = ["observatorio", "refugio", "plaza"], mesh = (id) => scene.meshIsland(id, loadGrid(id), voxelKinds), recipes = new Map(ids.map((id) => [id, mesh(id)]));
+  const island = (list) => new Map(list.map((id) => [id, { model: { agentId: id }, recipe: recipes.get(id), center: new scene.Vector3() }]));
+  const whole = (list, where) => {
+    ok(w.scene.children.length === list.length, `${where}: ${w.scene.children.length} islas en la escena`);
+    let faceCount = 0;
+    for (const id of list) {
+      const wanted = [recipes.get(id), ...recipes.get(id).detail], group = w.scene.children.find(({ name }) => name === `island:${id}`);
+      group.children.forEach(({ children }, level) => {
+        ok(children.length === ["solid", "liquid"].filter((part) => faces(wanted[level][part])).length, `${where}, ${id}: ${children.length} partes`);
+        for (const { geometry, userData } of children) {
+          const own = wanted[level][userData.liquid ? "liquid" : "solid"], name = `${where}, ${id} ${level} ${userData.liquid ? "líquido" : "sólido"}`, { start, count } = geometry.drawRange;
+          ok(start === 0 && count === 6 * faces(own) && geometry.index.count >= count, `${name}: dibuja ${count} de ${6 * faces(own)}`);
+          ok(geometry.boundingSphere.center.toArray().join() === [...own.middle].join(), `${name}: el medio es ${geometry.boundingSphere.center.toArray()}`);
+          const read = (attribute, v) => {
+            ok(!attribute.normalized && attribute.data.stride === scene.VERTEX_WORDS && w.sent(attribute.data), `${name}: un atributo normalizado, con otro paso o que no está`);
+            const [x, y, z, last] = Array.from({ length: attribute.itemSize }, (_, k) => w.sent(attribute.data).readInt16LE(2 * (v * attribute.data.stride + attribute.offset + k)));
+            return { x, y, z, w: last };
+          };
+          for (const v of [0, 1, 2, 3, 4 * faces(own) - 1]) {
+            const got = JSON.stringify(shaderReads(read(geometry.getAttribute("position"), v), read(geometry.getAttribute("voxelData"), v)));
+            ok(got === JSON.stringify(vertexOf(own, v)), `${name}: el vértice ${v} llega como ${got}`);
+          }
+          faceCount += faces(own);
+        }
+      });
+    }
+    return faceCount;
+  };
+  const settle = () => { w.all(); while (w.meshes.pending()) w.frame(); };
+  recipes.forEach((recipe) => w.meshes.describe(recipe));
+  w.meshes.prime(mesh("observatorio"), () => { // the renderer sends what is in the scene
+    for (const part of w.scene.children[0].children) for (const data of [part.geometry.getAttribute("position").data, part.geometry.index]) if (data.array.length) w.give(data);
+  });
+  const { uploadedBytes, cardBytes } = w.meshes.stageStats();
+  ok(uploadedBytes === cardBytes, `el arranque cuenta ${uploadedBytes} bytes subidos y ${cardBytes} en la placa`);
+  w.meshes.reconcile(island(ids));
+  for (const id of ids.slice(1)) w.meshes.load(mesh(id));
+  settle();
+  const count = whole(ids, "al arrancar");
+  // one that leaves while it goes up is not let go by halves, and a minute is a minute
+  w.meshes.reconcile(island(ids.slice(0, 1)));
+  w.meshes.sweep(1);
+  w.meshes.sweep(scene.DESIGN_KEEP_MS);
+  ok(w.meshes.stageStats().designs.length === 3, "un diseño se fue antes del minuto");
+  w.meshes.sweep(1 + scene.DESIGN_KEEP_MS);
+  ok(w.meshes.stageStats().designs.join() === "observatorio", `al minuto quedan ${w.meshes.stageStats().designs}`);
+  w.meshes.want(["refugio"]);
+  w.meshes.load(mesh("refugio"));
+  w.frame();
+  w.meshes.sweep(2e6);
+  w.meshes.sweep(3e6);
+  ok(w.meshes.stageStats().designs.includes("refugio"), "se fue uno con la subida a medias");
+  // Main comes back with the context even when nobody shows it
+  w.meshes.reconcile(new Map());
+  w.asked.length = 0;
+  w.lose();
+  ok(w.asked.join() === "observatorio", `con otro contexto pidió «${w.asked}»`);
+  return `3 diseños, ${count} caras: todas se dibujan, con los atributos del shader; Main vuelve sola`;
+});
+
+check("mesh.edges", () => {
+  // What stops, and what an island gives when it is somewhere else: the same, moved.
+  const cells = new Uint8Array(27), small = { seed: 1, width: 3, height: 3, depth: 3, minX: 0, minY: 0, minZ: 0, cells };
+  throwsWith(() => scene.meshIsland("refugio", small, voxelKinds), "La grilla no tiene bloques");
+  throwsWith(() => scene.meshIsland("refugio", { ...small, minZ: -16001, cells: cells.slice().fill(1) }, voxelKinds), "La grilla va de (0, 0, -16001) a (2, 2, -15999) y no entra en los datos de la isla: llegan de −16000 a 16000");
+  throwsWith(() => scene.meshBlocks([block(-1500, 0, -1500), block(1500, 0, 1500)], voxelKinds), "La grilla de 3001×1×3001 tiene 9.006.001 celdas y el límite es 6.000.000");
+  const sent = scene.buildRoleBatch(voxelKinds, loadGrid, ["plaza"]), buffers = scene.meshTransferables(sent);
+  ok([sent.recipes[0].blocks, ...scene.meshArrays(sent.recipes[0])].every(({ buffer }) => buffers.includes(buffer)), "el worker copia un bloque de datos en vez de entregarlo");
+  /** Ground with walls a person may be hidden by, and leaves nobody stands on. */
+  const walls = (minX, minZ, leaf = m.leaves) => {
+    const next = random(5), width = 48, depth = 44, height = 24, all = new Uint8Array(width * height * depth);
+    for (let x = 0; x < width; x++) for (let z = 0; z < depth; z++) {
+      const wall = x % 9 === 4 && z % 11 > 2, bush = !wall && next() < 0.1, top = 8 + (wall ? 9 : bush ? 2 : 0);
+      for (let y = 0; y <= top; y++) all[(y * depth + z) * width + x] = wall ? m.ashlar : bush && y > 8 ? leaf : m.grass;
+    }
+    return { seed: 1, width, height, depth, minX, minY: -8, minZ, cells: all };
+  };
+  const lives = (x, z, leaf) => {
+    const recipe = scene.meshIsland("refugio", walls(x, z, leaf), voxelKinds), places = scene.peoplePlaces(recipe);
+    return JSON.stringify([places.map((p) => ({ ...p, x: p.x - x, z: p.z - z })), [...scene.walkableCells(recipe).values()].map((c) => [c.x - x, c.z - z, c.y, c.open, c.sides].join()).sort(), places.map((p) => scene.coarseRaise(recipe, "mid", p))]);
+  };
+  const here = lives(-24, -20);
+  for (const [x, z] of [[40, -20], [-24, 40], [80, 100], [-140, -160], [15000, -15000]]) ok(lives(x, z) === here, `corrida a ${x},${z}, la gente queda en otro lado`);
+  for (const leaf of [m.orangeleaf, m.goldleaf]) ok(lives(-24, -20, leaf) === here, `alguien se para en ${materialKind[leaf]}`);
+  // past the edge of a row of cubes there is no next row
+  const recipe = scene.meshIsland("refugio", walls(-24, -20), voxelKinds);
+  for (const [level, size] of [["mid", 2], ["far", 4]]) for (let past = 0; past < 48; past += size) for (const x of [24 + past, -25 - past]) for (const z of [-20, 0, 23]) for (const y of [0.5, 8.5]) {
+    ok(scene.coarseRaise(recipe, level, { x, z, y }) === 0, `${level}: fuera de la isla, en ${x},${z}, sube a alguien`);
+  }
+  for (const odd of [NaN, Infinity, -Infinity]) ok(scene.topAt(recipe, odd, 0) === -Infinity && scene.topAt(recipe, 0, odd) === -Infinity && scene.coarseRaise(recipe, "mid", { x: odd, z: 0, y: 0 }) === 0, `en ${odd} hay suelo`);
+  return "vacía, lejos y demasiado grande avisan; la misma isla en 6 lugares tiene la misma gente; nadie sobre hojas ni fuera del borde";
 });
 
 // --- AC15: islands wider than any of today, with a mark of its own height in each corner and in the middle of each side ---
