@@ -1869,11 +1869,11 @@ const cases = {
     const { context, page } = await viaje(browser, "&session=3&qa-ambient=0", { size: [900, 600] });
     try {
       const { recipes } = await stats(page), bad = [];
-      let opened = 0, beside = 0;
-      for (let i = 0; i < 12; i++) {
+      let opened = 0, beside = 0, shut = 0;
+      for (let i = 0; i < 48; i++) {
         const at = recipes[i * 7 % recipes.length];
         await page.mouse.move(1, 1);
-        await page.evaluate((v) => window.__aoScene.look(v), { target: [at.x, 0, at.z], azimuth: i * 77 % 360, elevation: 25 + i % 4 * 12, distance: 150 + i % 4 * 70 });
+        await page.evaluate((v) => window.__aoScene.look(v), { target: [at.x, 0, at.z], azimuth: i * 77 % 360, elevation: 25 + i % 4 * 12, distance: 260 + i % 4 * 80 });
         await page.clock.runFor(1000);
         const { signs, away } = await stats(page);
         for (const { id, level, box } of signs) {
@@ -1885,7 +1885,7 @@ const cases = {
             const a = sign.getBoundingClientRect(), within = (room) => notices.filter((b) => a.left < b.right + room && a.right > b.left - room && a.top < b.bottom + room && a.bottom > b.top - room).length;
             return { over: within(0), near: within(80) };
           }, id);
-          if (!seen) continue;
+          if (!seen) { shut++; continue; }
           opened++;
           if (seen.near) beside++;
           if (seen.over) bad.push(`vista ${i}, ${id}: se abre con ${seen.over} avisos encima`);
@@ -1893,9 +1893,9 @@ const cases = {
         const now = (await stats(page)).away.notices, still = away.notices.every(({ side, box }) => now.some((n) => n.side === side && Math.abs(n.box.left - box.left) + Math.abs(n.box.top - box.top) < 1));
         if (!still) bad.push(`vista ${i}: un aviso se corrió al pasar el puntero`);
       }
-      expect(opened > 10 && beside > 2, `${opened} carteles abiertos, ${beside} cerca de un aviso: no prueba nada`);
+      expect(opened > 10 && beside > 2, `${opened} carteles abiertos, ${beside} cerca de un aviso, ${shut} sin abrirse: no prueba nada`);
       expect(!bad.length, bad.join(" | "));
-      return `${opened} carteles abiertos bajo el puntero, ${beside} a menos de 80 px de un aviso, y ninguno debajo`;
+      return `${opened} carteles abiertos bajo el puntero, ${beside} a menos de 80 px de un aviso, y ninguno debajo; ${shut} sin lugar para abrirse`;
     } finally { await context.close(); }
   },
   // AC9: 30 islands in 640x400: from anywhere, every island is reached by its notice, with the mouse and from the keyboard.
