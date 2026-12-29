@@ -94,23 +94,40 @@ export function keepInSight({ cores, box }: PanArea, eye: Eye, aspect: number, b
 }
 
 /**
- * The same, when the camera is where no gesture put it (the world or the window changed, a flight was cut): `owed` is how far that
- * left it from the limit. No gesture pays it at once: one that carries the camera does it as if it was where it should be, and what is
- * owed only gets less; one that does not (a zoom, a turn) leaves it there, and it is counted again, because the limit changes with it.
+ * What the camera lacks to be at the limit, and how far the ground in the middle of the view was. `cut`: a hand cut a flight there.
+ * `paying`: a zoom has begun to pay it.
  */
-export function keepOwed(area: PanArea, eye: Eye, aspect: number, owed: Shift | null, by?: Shift): { by: Shift; owed: Shift | null } {
+export type Owed = Shift & { distance: number; cut: boolean; paying: boolean };
+
+/** What is owed from here; null: it is in its place. */
+export function owedAt(area: PanArea, eye: Eye, aspect: number, cut = false): Owed | null {
+  const { x, z } = keepInSight(area, eye, aspect);
+  return Math.hypot(x, z) > 1e-6 ? { x, z, distance: groundPoint(eye).distance, cut, paying: false } : null;
+}
+
+/** How many blocks of what is owed the first step of zoom pays at the most. */
+const FIRST_PAID = 1;
+
+/**
+ * The same, when the camera is where no gesture put it: `owed` is how far that left it from the limit (`owedAt`). No gesture pays it at
+ * once: it goes on as if the camera was where it should be, and what is owed only gets less. Nearer, it gets less with the distance, and
+ * what was in sight stays in sight. Where a hand cut a flight a zoom or a turn moves nothing, and it is counted again: the way back
+ * waits for the hand to let go.
+ */
+export function keepOwed(area: PanArea, eye: Eye, aspect: number, owed: Owed | null, by?: Shift): { by: Shift; owed: Owed | null } {
   if (!owed) return { by: keepInSight(area, eye, aspect, by), owed };
-  if (!by) {
-    const { x, z } = keepInSight(area, eye, aspect);
-    return { by: { x: 0, z: 0 }, owed: Math.hypot(x, z) < 1e-6 ? null : { x, z } };
-  }
+  if (!by && owed.cut) return { by: { x: 0, z: 0 }, owed: owedAt(area, eye, aspect, true) };
   const from = ({ position, target }: Eye, { x, z }: Shift): Eye => {
     const add = new Vector3(x, 0, z);
     return { position: position.clone().add(add), target: target.clone().add(add) };
   };
-  const step = keepInSight(area, from(eye, owed), aspect, by), rest = keepInSight(area, from(eye, step), aspect);
-  const left = Math.hypot(rest.x, rest.z);
-  return { by: step, owed: left < 1e-6 ? null : left < Math.hypot(owed.x, owed.z) ? rest : owed };
+  const { distance } = groundPoint(eye), all = Math.hypot(owed.x, owed.z), paid = by ? 0 : Math.min(owed.paying ? 1 : FIRST_PAID / all, Math.max(0, 1 - distance / owed.distance));
+  const { x, z } = keepInSight(area, from(eye, owed), aspect, by), step = { x: x + owed.x * paid, z: z + owed.z * paid };
+  // a turn changes the distance by its rounding, and that is no zoom
+  const rest = owedAt(area, from(eye, step), aspect), left = all * (1 - paid);
+  if (!rest) return { by: step, owed: null };
+  const share = Math.hypot(rest.x, rest.z) < left ? rest : { x: owed.x * (1 - paid), z: owed.z * (1 - paid) };
+  return { by: step, owed: { x: share.x, z: share.z, distance, cut: owed.cut, paying: owed.paying || paid > 1e-9 } };
 }
 
 /** Screen right, flat on the plane. */

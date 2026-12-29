@@ -394,6 +394,17 @@ async function bringTo(page, id, [x, y]) {
   return false;
 }
 
+/** Another size of the window, once the scene has it. */
+const resizeTo = async (page, width, height) => {
+  await page.setViewportSize({ width, height });
+  const told = () => page.evaluate(() => { const { width, height } = document.querySelector("canvas#scene"); return [width, height]; });
+  for (let i = 0; i < 60; i++) {
+    const [w, h] = await told();
+    if (Math.abs(w / h - width / height) < 0.01 && Math.abs(w / width - await page.evaluate(() => Math.min(devicePixelRatio, 1.25))) < 0.01) return;
+    await sleep(50);
+  }
+  throw new Check(`la escena no se enteró de ${width}x${height}`);
+};
 /** ADR 0058: the ground in the middle of the view of a `stats().camera`. */
 const middleOf = ({ position: [px, py, pz], target: [tx, ty, tz] }) => { const k = py / (py - ty); return [px + (tx - px) * k, 0, pz + (tz - pz) * k]; };
 /** The two flights that go over the most sky, in the world of four teams; each one leaves the flight just begun. */
@@ -2237,16 +2248,7 @@ const cases = {
     const bad = [], notes = [];
     const { context, page, errors } = await open(browser, { fixture: "lod", query: "&qa-ambient=0", at: 3000, size: [1280, 800] });
     const camera = async () => (await stats(page)).camera, apart = (a, b) => Math.hypot(...sub3(a.position, b.position));
-    const resize = async (width, height) => {
-      await page.setViewportSize({ width, height });
-      const told = () => page.evaluate(() => { const { width, height } = document.querySelector("canvas#scene"); return [width, height]; });
-      for (let i = 0; i < 60; i++) {
-        const [w, h] = await told();
-        if (Math.abs(w / h - width / height) < 0.01 && Math.abs(w / width - await page.evaluate(() => Math.min(devicePixelRatio, 1.25))) < 0.01) return;
-        await sleep(50);
-      }
-      throw new Check(`la escena no se enteró de ${width}x${height}`);
-    };
+    const resize = (width, height) => resizeTo(page, width, height);
     try {
       await settle(page);
       const usual = {}; // what each one does at the limit of the same window: nearer, the limit is nearer too
@@ -2302,33 +2304,50 @@ const cases = {
       const camera = async () => (await stats(page)).camera;
       try {
         await settle(page);
-        let counted = 0;
-        for (let heading = 0; heading < 360; heading += 15) {
-          const what = `rumbo ${heading}, + hasta el fondo`;
+        const counted = {}, usual = {};
+        // from the limit, and from a little past it: with whatever is owed, nearer and nearer there is always an island
+        for (const debt of [0, 0.01, 5, 20]) for (let heading = 0; heading < 360; heading += 15) {
+          const what = `rumbo ${heading}, debiendo ${debt}, + hasta el fondo`;
           await page.evaluate(() => window.__ao.setCount(12));
           await page.clock.runFor(1500);
           await settle(page);
-          await page.evaluate((degrees) => {
-            const angle = degrees * Math.PI / 180;
-            window.__aoScene.look({ target: [0, 0, 0], azimuth: degrees * 7, elevation: 40, distance: 250 });
+          await page.evaluate(([degrees, debt]) => {
+            const angle = degrees * Math.PI / 180, view = { azimuth: degrees * 7, elevation: 40, distance: 250 };
+            window.__aoScene.look({ target: [0, 0, 0], ...view });
             window.__aoScene.panTo(Math.sin(angle) * 3000, Math.cos(angle) * 3000);
-          }, heading);
+            const { position: p, target: [x, y, z] } = window.__aoScene.stats().camera;
+            if (debt) window.__aoScene.look({ target: [x + Math.sin(angle) * debt, y, z + Math.cos(angle) * debt], ...view, distance: Math.hypot(p[0] - x, p[1] - y, p[2] - z) });
+          }, [heading, debt]);
           await page.clock.runFor(500);
           const before = await camera();
           await page.evaluate(() => window.__ao.setCount(11));
           await page.clock.runFor(1500);
           const after = await camera();
           if (apart(before, after) > 1e-6) bad.push(`${what}: al irse una que no se mira se movió ${apart(before, after).toFixed(1)}`);
-          const owes = after.astray > 1e-6; // it was the nearest one
-          if (!owes) counted++;
+          const same = Math.abs(after.astray - before.astray) < 1e-3; // else the one that left was the nearest, and more is owed
+          if (same) counted[debt] = (counted[debt] ?? 0) + 1;
           await page.focus("canvas#scene");
+          await page.keyboard.press("+");
+          const first = Math.hypot(...sub3(middleOf(await camera()), middleOf(after)));
+          if (same && !debt) usual[heading] = first;
+          if (same && first > (usual[heading] ?? Infinity) + 1 + 1e-6) bad.push(`${what}: el primero la corre ${first.toFixed(1)}, y sin deber nada ${usual[heading].toFixed(1)}`);
           for (let i = 0; i < 32; i++) { await page.keyboard.press("+"); await page.clock.runFor(16); }
           await page.clock.runFor(1500);
           const end = await camera(), seen = await inSight(page);
-          if (!seen.length || !owes && end.astray > 1e-3) bad.push(`${what}${owes ? " debiendo" : ""}: ve ${seen.length} islas, a ${end.distance.toFixed(0)} y a ${end.astray.toFixed(1)} del límite`);
+          if (!seen.length || end.astray > after.astray + 1e-3) bad.push(`${what}: ve ${seen.length} islas, a ${end.distance.toFixed(0)}, a ${end.astray.toFixed(1)} del límite y antes a ${after.astray.toFixed(1)}`);
         }
-        expect(counted > 12 && !errors.length, `solo ${counted} rumbos sirven; ${errors.join("; ")}`);
-        notes.push(`${counted} rumbos acercando hasta el fondo`);
+        expect([0, 0.01, 5, 20].every((debt) => counted[debt] > 12) && !errors.length, `rumbos que sirven: ${JSON.stringify(counted)}; ${errors.join("; ")}`);
+        notes.push(`acercando hasta el fondo, rumbos por lo que se debe: ${JSON.stringify(counted)}`);
+        // only sky, and an island comes: no hand cut a flight and none left, so nothing takes the camera back after the gesture
+        await page.evaluate(() => { const { area } = window.__aoScene.stats().camera; window.__aoScene.look({ target: [area.maxX + 300, 0, area.maxZ + 300], azimuth: 45, elevation: 35, distance: 60 }); });
+        await page.clock.runFor(500);
+        await page.evaluate(() => window.__ao.setCount(12));
+        await page.clock.runFor(1500);
+        const sky = await camera(), jump = await handGestures(page, [640, 400]).arrastre();
+        await page.clock.runFor(3000);
+        const still = await camera();
+        expect(sky.astray > 50, `llega una mirando el cielo: a ${sky.astray.toFixed(1)} del límite, no prueba nada`);
+        if (jump > 1 || still.astray < sky.astray - 40) bad.push(`llega una mirando el cielo: el gesto salta ${jump.toFixed(1)} y después queda a ${still.astray.toFixed(1)} del límite, de ${sky.astray.toFixed(1)}`);
       } finally { await context.close(); }
     }
     const { context, page, errors } = await open(browser, { query: "&qa-ambient=0&codex=1" });

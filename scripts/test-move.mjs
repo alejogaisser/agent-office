@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { check, finish, loadGrid, loadScene, ok, random, root, worlds } from "./scene-kit.mjs";
 
 const scene = await loadScene({
-  "voxel-pan.ts": "DRAG_SLOP, dragShift, dragTurns, EDGE, glideStep, groundPoint, handTarget, heading, keepInSight, keepOwed, KEY_STEP_MS, KEY_TAP_MS, keyDirection, keyDrag, keyTurn, lateralAxis, panArea, panExcess, panZone, readWheel, releaseSpeed, sightReach, trailOf",
+  "voxel-pan.ts": "DRAG_SLOP, dragShift, dragTurns, EDGE, glideStep, groundPoint, handTarget, heading, keepInSight, keepOwed, owedAt, KEY_STEP_MS, KEY_TAP_MS, keyDirection, keyDrag, keyTurn, lateralAxis, panArea, panExcess, panZone, readWheel, releaseSpeed, sightReach, trailOf",
   "voxel-camera.ts": "FIELD_OF_VIEW, fitPerspective, islandBounds, islandBox, keepCameraClear, OVERVIEW_DIRECTION",
   "voxel-layout.ts": "chooseOverview, createIsland, hubId, hubModels, isHub, legacyFitPoints, makeRoute",
   "voxel-preload.ts": "layoutSession",
@@ -566,7 +566,7 @@ check("move.gone", () => {
       };
       const what = `${count} islas, ${width}x${height}, azimut ${azimuth}, altura ${elevation}, a ${distance}, ${past} afuera`;
       place();
-      const debt = scene.keepInSight(area, eye, aspect), far = Math.hypot(debt.x, debt.z);
+      const debt = scene.owedAt(area, eye, aspect, true), far = Math.hypot(debt.x, debt.z);
       ok(far > 1, `${what}: no quedó afuera`);
       if (anySeen()) seen++;
       else sky++;
@@ -597,7 +597,7 @@ check("move.gone", () => {
       ]) {
         place();
         move({ x: debt.x * part, z: debt.z * part });
-        let owed = scene.keepInSight(area, eye, aspect);
+        let owed = scene.owedAt(area, eye, aspect, true);
         for (let i = 0; i < 6; i++) {
           before();
           const asked = by(), step = scene.keepOwed(area, eye, aspect, owed, asked), went = Math.hypot(step.by.x, step.by.z);
@@ -629,46 +629,55 @@ check("move.gone", () => {
 
 // Zooming in for ever once the world has changed: the same as if it had not, as long as what is owed is counted before the first step.
 check("move.owed", () => {
-  let runs = 0, inPlace = 0, sky = 0, late = 0;
+  let runs = 0, inPlace = 0, grown = 0, worst = 0, blind = 0;
   for (const count of [2, 6, 25]) for (const [width, height] of [[640, 400], [1280, 800]]) {
     const cam = cameraOver(CROWD.slice(0, count - 1), width, height), { eye, area, aspect } = cam;
     const move = ({ x, z }) => { for (const point of [eye.target, eye.position]) point.set(point.x + x, point.y, point.z + z); };
-    const owing = () => { const { x, z } = scene.keepInSight(area, eye, aspect); return Math.hypot(x, z) > 1e-6 ? { x, z } : null; };
-    for (let rumbo = 0; rumbo < 360; rumbo += 15) for (const elevation of [20, 45, 80]) for (const turnFirst of [false, true]) for (const past of [0, 40]) {
+    for (let rumbo = 0; rumbo < 360; rumbo += 15) for (const elevation of [20, 45, 80]) for (const turnFirst of [false, true]) for (const past of [0, 0.01, 5, 20]) {
       const what = `${count} islas, ${width}x${height}, rumbo ${rumbo}, altura ${elevation}${turnFirst ? ", girando antes" : ""}, ${past} afuera`;
-      const angle = rumbo * Math.PI / 180, end = {};
-      for (const mode of ["sin cambio", "a tiempo", "tarde"]) {
+      const angle = rumbo * Math.PI / 180, end = {}, usual = [];
+      for (const mode of ["sin cambio", "a tiempo", "de un vuelo"]) {
         eye.target.set(Math.sin(angle) * 5000, 0, Math.cos(angle) * 5000);
         eye.position.setFromSphericalCoords(250, (90 - elevation) * Math.PI / 180, rumbo * 7 * Math.PI / 180).add(eye.target);
         move(scene.keepInSight(area, eye, aspect));
         if (mode !== "sin cambio") move({ x: Math.sin(angle) * past, z: Math.cos(angle) * past });
-        let owed = mode === "a tiempo" ? owing() : null, first = true;
-        const gesture = (act) => {
+        if (!past && mode === "de un vuelo") continue;
+        if (past && mode !== "sin cambio" && !cam.seen().length) { blind++; continue; } // only sky from the start: that is what the way back is for
+        let owed = mode === "sin cambio" ? null : scene.owedAt(area, eye, aspect, mode === "de un vuelo"), steps = 0, zoomed = false;
+        const gesture = (act, zooms) => {
           act();
-          if (mode === "tarde" && first) owed = owing();
-          first = false;
-          const step = scene.keepOwed(area, eye, aspect, owed);
-          if (mode === "a tiempo" && owed) ok(Math.hypot(step.by.x, step.by.z) < 1e-6, `${what}: un zoom o un giro la corre`);
+          const step = scene.keepOwed(area, eye, aspect, owed), went = Math.hypot(step.by.x, step.by.z), was = owed ? Math.hypot(owed.x, owed.z) : 0;
+          if (mode === "sin cambio") usual.push(went);
+          // the first zoom moves it as it would at the limit, and a block more at the most; what is owed never grows
+          if (mode === "a tiempo" && past && (!zoomed || !zooms)) {
+            worst = Math.max(worst, went - usual[steps]);
+            ok(went <= usual[steps] + 1 + 1e-6, `${what}: ${zooms ? "el primer zoom" : "un giro"} la corre ${went.toFixed(2)}, y sin deber nada ${usual[steps].toFixed(2)}`);
+          }
+          steps++;
+          zoomed ||= zooms;
           move(step.by);
           owed = step.owed;
+          if (mode === "a tiempo") ok((owed ? Math.hypot(owed.x, owed.z) : 0) <= was + 1e-6, `${what}: debe más que antes`);
         };
-        if (turnFirst) for (let i = 0; i < 10; i++) gesture(() => eye.position.sub(eye.target).applyAxisAngle(new Vector3(0, 1, 0), 0.05).add(eye.target));
-        for (let i = 0; i < 40; i++) gesture(() => eye.position.sub(eye.target).setLength(Math.max(15, eye.position.distanceTo(eye.target) / 1.12)).add(eye.target));
+        if (turnFirst) for (let i = 0; i < 10; i++) gesture(() => eye.position.sub(eye.target).applyAxisAngle(new Vector3(0, 1, 0), 0.05).add(eye.target), false);
+        for (let i = 0; i < 40; i++) {
+          const nearer = Math.max(15, eye.position.distanceTo(eye.target) / 1.12);
+          gesture(() => eye.position.sub(eye.target).setLength(nearer).add(eye.target), true);
+        }
+        ok(Math.abs(eye.position.distanceTo(eye.target) - 15) < 1e-6, `${what}, ${mode}: termina a ${eye.position.distanceTo(eye.target).toFixed(1)}, y no a 15`);
+        if (mode === "de un vuelo") grown += cam.seen().length ? 0 : 1; // counted again at each step it has no limit, and there it is the way back that brings it
+        else ok(cam.seen().length > 0, `${what}, ${mode}: termina en puro cielo`);
         end[mode] = { at: eye.target.clone(), astray: Math.hypot(...Object.values(scene.keepInSight(area, eye, aspect))) };
-        if (mode === "sin cambio") ok(cam.seen().length > 0 && end[mode].astray < 1e-6, `${what}: sin ningún cambio termina a ${end[mode].astray}`);
+        if (mode === "sin cambio") ok(end[mode].astray < 1e-6, `${what}: sin ningún cambio termina a ${end[mode].astray}`);
       }
       runs++;
-      if (past) {
-        if (end["a tiempo"].astray > 1) sky++;
-        continue;
-      }
+      if (past) continue;
       inPlace++;
       ok(end["a tiempo"].at.distanceTo(end["sin cambio"].at) < 1e-6, `${what}: termina a ${end["a tiempo"].at.distanceTo(end["sin cambio"].at).toFixed(1)} de donde sin cambio`);
-      late = Math.max(late, end.tarde.astray);
     }
   }
-  ok(late > 5, `contando después del primer paso termina a ${late.toFixed(1)}: no prueba nada`);
-  return `${runs} zooms hasta el fondo, ${inPlace} desde el límite y todos iguales a sin cambio (contando tarde terminaría hasta a ${late.toFixed(0)}); de los que deben, ${sky} terminan afuera sin saltar y los trae la vuelta`;
+  ok(grown > 300, `volviendo a contar en cada paso solo ${grown} terminan en cielo: no prueba nada`);
+  return `${runs} zooms hasta el fondo, ${inPlace} desde el límite y todos iguales a sin cambio; debiendo 0,01, 5 y 20 siempre termina viendo alguna, y el primero la corre ${worst.toFixed(2)} de más (${blind} ya eran puro cielo; volviendo a contar en cada paso, ${grown} terminarían en cielo)`;
 });
 
 // AC12: the preference, with a storage that has whatever, breaks, or is not there. Each one is another opening of the app.

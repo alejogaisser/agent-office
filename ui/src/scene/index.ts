@@ -29,7 +29,7 @@ import {
 import { voxelKinds, voxelMaterial, voxelTraceMaterial, type VoxelKind } from "./voxel-materials";
 import { HUB_RECIPE, recipeId, recipeIds, type Block, type RecipeId } from "./voxel-recipes";
 import {
-  DRAG_SLOP, dragShift, dragTurns, glideStep, handTarget, heading, keepInSight, keepOwed, KEY_STEP_MS, KEY_TAP_MS, keyDirection, keyDrag, keyTurn, panArea,
+  DRAG_SLOP, dragShift, dragTurns, glideStep, handTarget, heading, keepInSight, keepOwed, owedAt, type Owed, KEY_STEP_MS, KEY_TAP_MS, keyDirection, keyDrag, keyTurn, panArea,
   readWheel, releaseSpeed, SWIPE_MS, trailOf, type DragStep, type PanArea, type Pixels, type Shift, type WheelSwipe,
 } from "./voxel-pan";
 import { createVoxelSky } from "./voxel-sky";
@@ -462,7 +462,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   const held = new Map<string, { to: readonly [number, number]; turns: boolean; at: number; until: number }>();
   let travelAt = 0;
   /** What the camera has to move to be at the limit again, where no gesture put it (`countOwed`, `keepOwed`). */
-  let owed: Shift | null = null;
+  let owed: Owed | null = null;
   /** The camera placed by hand may be left with only sky (an island left, or it is past the limit): to be looked at (`due`), or on its way `back`. */
   let homing: "due" | "back" | null = null, homingTimer = 0;
   // F10a: the animation switches (motion-prefs.ts); the automatic turn counts its idle time from `orbitArmed`.
@@ -677,7 +677,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       a.radius = MathUtils.lerp(a.radius, b.radius, step);
       applyPose({ target: from.target.clone().lerp(to.target, step), offset: new Vector3().setFromSpherical(a) });
       if (t === 1) {
-        cutFlight();
+        flight = null;
+        countOwed();
         if (homing === "back") homing = null;
       }
     } else if (orbitMoving) {
@@ -985,7 +986,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   function byHand(): void {
     if (mode !== "manual") aroundIsland = mode === "island";
     manualInput();
-    if (owed) homing = "due"; // half way of a flight, or past the limit: it may be left with only sky
+    if (owed?.cut) homing = "due"; // half way of a flight: it may be left with only sky
     const to = handTarget({ position: camera.position, target: orbit.target }, aroundIsland);
     if (to) {
       orbit.target.set(to.x, 0, to.z);
@@ -998,16 +999,15 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
    * The camera was left where no gesture put it: by a flight, the world or the window. Always before the next gesture moves it: what a
    * zoom or a turn takes it past the limit is not owed.
    */
-  function countOwed(): void {
-    const { x, z } = keepInSight(areaNow(), { position: camera.position, target: orbit.target }, camera.aspect);
-    owed = Math.hypot(x, z) > 1e-6 ? { x, z } : null;
+  function countOwed(cut = false): void {
+    owed = owedAt(areaNow(), { position: camera.position, target: orbit.target }, camera.aspect, cut);
   }
 
-  /** The flight ends where the camera is. */
+  /** A hand ends the flight where the camera is. */
   function cutFlight(): void {
     if (!flight) return;
     flight = null;
-    countOwed();
+    countOwed(true);
   }
 
   /** Moves the camera and its target over the plan, as far as the islands stay in sight. Without `by`, only what that asks for. */
@@ -1051,8 +1051,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
 
   /** Over the plan, from where the camera is to the limit. */
   function goBack(): void {
-    homing = null;
-    cutFlight();
+    homing = flight = null;
     countOwed();
     if (!owed) return;
     const from = poseNow();
@@ -2655,7 +2654,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       completeMotion();
       applyPose(flight?.to ?? { target: orbit.target.clone(), offset: camera.position.clone().sub(orbit.target) });
       if (homing === "back") homing = null;
-      cutFlight();
+      flight = null;
+      countOwed();
     }
     orbit.enableDamping = !reduced.matches;
     schedule();
