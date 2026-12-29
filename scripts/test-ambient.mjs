@@ -344,17 +344,21 @@ const inSight = (page) => page.evaluate(() => {
   return [...seen];
 });
 
-/** A point of the window with an island (not a team hub) under it, and no sign: the nearest one to the middle. */
-const islandPoint = (page) => page.evaluate(() => {
+/**
+ * A point of the window with an island (not a team hub) under it, and no sign: the nearest one to the middle. `room`: with the same
+ * island this many pixels around it too.
+ */
+const islandPoint = (page, room = 0) => page.evaluate((around) => {
   const spots = [];
   for (let i = 1; i < 40; i++) for (let j = 1; j < 25; j++) spots.push([i / 40 * innerWidth, j / 25 * innerHeight]);
   const far = ([x, y]) => Math.hypot(x - innerWidth / 2, y - innerHeight / 2);
   const signs = window.__aoScene.stats().signs.map(({ box }) => box);
   return spots.sort((a, b) => far(a) - far(b)).find(([x, y]) => {
     const id = window.__aoScene.islandAt(x, y);
-    return id && !id.startsWith("hub:") && document.elementFromPoint(x, y)?.id === "scene" && !signs.some((box) => x >= box.left - 2 && x <= box.right + 2 && y >= box.top - 2 && y <= box.bottom + 2);
+    return id && !id.startsWith("hub:") && document.elementFromPoint(x, y)?.id === "scene" && !signs.some((box) => x >= box.left - 2 && x <= box.right + 2 && y >= box.top - 2 && y <= box.bottom + 2)
+      && (!around || Array.from({ length: 8 }, (_, k) => k * Math.PI / 4).every((a) => window.__aoScene.islandAt(x + Math.cos(a) * around, y + Math.sin(a) * around) === id));
   }) ?? null;
-});
+}, room);
 
 /** Where a place of the world is on screen, in pixels from the middle, for a `stats().camera`. */
 function fromMiddle({ position, target, fov }, [x, y, z], height) {
@@ -364,6 +368,40 @@ function fromMiddle({ position, target, fov }, [x, y, z], height) {
   const scale = height / 2 / Math.tan(fov * Math.PI / 360) / dot3(at, ahead);
   return { x: dot3(at, right) * scale, y: -dot3(at, up) * scale };
 }
+
+/**
+ * How far (px) what was in the middle of the view went, on the ground. The target says nothing of it: the first gesture brings it down
+ * to the ground along the view, up to 70 blocks in the overview, and nothing moves on screen (ADR 0058).
+ */
+function carried(before, after, height) {
+  const { position: [px, py, pz], target: [tx, ty, tz] } = before, k = py / (py - ty);
+  const { x, y } = fromMiddle(after, [px + (tx - px) * k, 0, pz + (tz - pz) * k], height);
+  return Math.hypot(x, y);
+}
+
+/** Carries the map with two fingers, that leave no glide, until the middle of the outline of an island is at a place of the window. */
+async function bringTo(page, id, [x, y]) {
+  for (let i = 0; i < 12; i++) {
+    const at = await page.evaluate((who) => {
+      const hull = window.__aoScene.silhouettes().find((island) => island.id === who).hull, xs = hull.map((p) => p.x), ys = hull.map((p) => p.y);
+      return [(Math.min(...xs) + Math.max(...xs)) / 2, (Math.min(...ys) + Math.max(...ys)) / 2];
+    }, id), dx = x - at[0], dy = y - at[1];
+    if (Math.hypot(dx, dy) < 6) return true;
+    const steps = Math.ceil(Math.hypot(dx, dy) / 40);
+    for (let k = 0; k < steps; k++) await wheel(page, -dx / steps || 0.01, -dy / steps);
+    await page.clock.runFor(400);
+  }
+  return false;
+}
+
+/** The island of a new agent, with something to do or not. Needs `&codex=1` or `&proyecto=`. */
+const arrive = (page, id, team, activity = "writing") => page.evaluate(([agentId, group, does]) => {
+  const at = Date.now();
+  window.__aoDelta({ sessionsUpserted: [], sessionsRemoved: [], agentsRemoved: [], handoffs: [], spawned: [{ sessionId: "fx-islas", agentId, fromAgentId: "main" }],
+    agentsUpserted: [["fx-islas", { id: agentId, parentId: "main", role: { key: agentId, label: agentId, color: "#888", team: group, room: agentId, plugin: null }, description: null, activity: does,
+      toolName: null, target: null, activitySince: at, startedAt: at, lastActivityAt: at, tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, context: 0, partial: false }, model: null, skills: [], spawnDepth: 1, countedTenths: 100 }]] });
+}, [id, team, activity]);
+const leave = (page, id) => page.evaluate((agentId) => window.__aoDelta({ sessionsUpserted: [], sessionsRemoved: [], agentsUpserted: [], agentsRemoved: [["fx-islas", agentId]], handoffs: [], spawned: [] }), id);
 
 // fixes-a: the worker failure cases (`?qa-worker=…`).
 const bootNotice = (kind) => document.querySelector(`.voxel-empty[data-boot="${kind}"]`) !== null;
@@ -419,9 +457,9 @@ function hueSat(css) {
 
 /**
  * What part (0 to 1) of the outline of each island is on screen and under no panel, team hubs too. A notice of the ones out of
- * sight does not count as a panel: it is small, and it is not what hides them.
+ * sight does not count as a panel: it is small, and it is not what hides them. `framed`: under a panel too.
  */
-const openShares = (page) => page.evaluate(() => {
+const openShares = (page, framed = false) => page.evaluate((under) => {
   const through = document.head.appendChild(document.createElement("style")), out = {};
   through.textContent = ".voxel-away { pointer-events: none !important; }";
   for (const { id, hull } of window.__aoScene.silhouettes()) {
@@ -433,13 +471,13 @@ const openShares = (page) => page.evaluate(() => {
       const x = left + (i + 0.5) / 48 * (right - left), y = top + (j + 0.5) / 48 * (bottom - top);
       if (!inside(x, y)) continue;
       all++;
-      if (x >= 0 && y >= 0 && x < innerWidth && y < innerHeight && document.elementFromPoint(x, y)?.id === "scene") free++;
+      if (x >= 0 && y >= 0 && x < innerWidth && y < innerHeight && (under || document.elementFromPoint(x, y)?.id === "scene")) free++;
     }
     out[id] = all ? free / all : 0;
   }
   through.remove();
   return out;
-});
+}, framed);
 
 /** The notices of the islands out of sight, as they are on the page, and what is wrong with them: over something, cut, without a name. */
 const awayOf = (page) => page.evaluate(() => {
@@ -1158,9 +1196,18 @@ const cases = {
       expect((await camera()).flying && Math.hypot(...sub3(await at(), before.target)) < 1e-6, "Mayús+Inicio no voló como Inicio");
       await page.clock.runFor(2000);
       await overMain(page);
-      // the shortcuts of the app and what is written are not of the camera
+      // the shortcuts of the app and what is written are not of the camera: one by one, to know which
+      const world = () => page.evaluate(() => window.__ao.world().sessionId), here = await world();
+      const quiet = async (what) => {
+        await page.clock.runFor(500);
+        const s = await stats(page);
+        expect(await world() === here && s.travel.phase === "idle", `${what}: se fue a otro proyecto`);
+        expect(Math.hypot(...sub3(s.camera.target, before.target)) < 1e-9 && Math.hypot(...sub3(s.camera.position, before.position)) < 1e-9 && s.camera.keys === 0,
+          `${what} movió la cámara: ${Math.hypot(...sub3(s.camera.position, before.position)).toFixed(3)} bloques, ${s.camera.keys} teclas`);
+      };
       before = await camera();
-      for (const press of ["Control+ArrowLeft", "Control+ArrowUp", "Control+KeyA", "Alt+KeyW", "Meta+KeyD"]) await page.keyboard.press(press);
+      // Ctrl+right has nowhere to go here: the only other project of `islas` is to the left
+      for (const press of ["Control+ArrowRight", "Control+ArrowUp", "Control+KeyA", "Alt+KeyW", "Meta+KeyD"]) { await page.keyboard.press(press); await quiet(press); }
       await page.evaluate(() => {
         const field = document.createElement("textarea");
         field.id = "probe";
@@ -1168,15 +1215,57 @@ const cases = {
         document.body.append(field);
         field.focus();
       });
-      await page.keyboard.type("wasd WASD");
-      await page.keyboard.press("ArrowLeft");
-      await page.clock.runFor(500);
-      expect(Math.hypot(...sub3(await at(), before.target)) < 1e-9 && (await camera()).keys === 0, "un atajo o lo que se escribe movió la cámara");
+      for (const letter of "wasd WASD") { await page.keyboard.type(letter); await quiet(`escribir «${letter}»`); }
+      for (const press of ["ArrowLeft", "ArrowUp", "Shift+ArrowLeft", "Home", "End", "+", "Backspace", "Control+ArrowLeft", "Control+ArrowRight"]) { await page.keyboard.press(press); await quiet(`${press} en un campo`); }
       expect(await page.evaluate(() => document.querySelector("#probe").value) === "wasd WASD", "la cámara se quedó con lo que se escribe");
+      // a key that was down before going to the field does not go on
+      await page.focus("canvas#scene");
+      await page.keyboard.down("KeyD");
+      await page.clock.runFor(100);
+      await page.focus("#probe");
+      await page.clock.runFor(100);
+      before = await camera();
+      await quiet("una tecla apretada al pasar a un campo");
+      await page.keyboard.up("KeyD");
+      await page.evaluate(() => document.querySelector("#probe").remove());
       const label = await page.evaluate(() => document.querySelector("canvas#scene").getAttribute("aria-label"));
       expect(["Flechas o WASD para mover", "Mayús+flechas para girar", "Inicio", "Arrastrar mueve"].every((text) => label.includes(text)), `aria-label=${label}`);
+      // and Ctrl+left travels to that project (N7): the view changes because the world does, and no key is left held
+      await page.focus("canvas#scene");
+      await page.keyboard.press("Control+ArrowLeft");
+      await page.clock.runFor(100);
+      expect((await camera()).keys === 0, "Ctrl+← deja una tecla apretada");
+      for (let i = 0; i < 100 && await world() === here; i++) { await page.clock.runFor(100); await sleep(10); }
+      expect(await world() !== here, "Ctrl+← no fue al proyecto de la izquierda");
       return `ocho teclas parejas y sin seguir al soltar; ${notes.join(", ")}; atajos y campos intactos`;
     } finally { await context.close(); }
+  },
+  // Whatever moves the camera is seen at the next refresh, with nothing drawing before (no ambient) and from the rest of ADR 0065.
+  async "move.wake"(browser) {
+    const notes = [];
+    for (const [name, query] of [["sin ambiente", "&qa-ambient=0"], ["en reposo", ""]]) {
+      const { context, page } = await open(browser, { query });
+      try {
+        await page.focus("canvas#scene");
+        const acts = {
+          "→": () => page.keyboard.down("ArrowRight"), "D": () => page.keyboard.down("KeyD"), "Mayús+←": async () => { await page.keyboard.down("Shift"); await page.keyboard.down("ArrowLeft"); },
+          "Mayús+↑": async () => { await page.keyboard.down("Shift"); await page.keyboard.down("ArrowUp"); }, "+": () => page.keyboard.press("+"), "Inicio": () => page.keyboard.press("Home"),
+          "dos dedos": () => wheel(page, 12, 5), "la rueda": () => wheel(page, 0, -100, { notch: true }),
+        };
+        for (const [what, act] of Object.entries(acts)) {
+          await page.clock.runFor(16000);
+          const idle = await delta(page, 1000), before = await stats(page);
+          expect(query ? idle === 0 : idle >= 7 && idle <= 9, `${name}, antes de ${what}: ${idle} cuadros en un segundo`);
+          await act();
+          await page.clock.runFor(17); // one refresh
+          const after = await stats(page), went = Math.hypot(...sub3(after.camera.position, before.camera.position));
+          for (const key of ["ArrowRight", "KeyD", "ArrowLeft", "ArrowUp", "Shift"]) await page.keyboard.up(key);
+          expect(after.frames > before.frames && went > 0, `${name}, ${what}: en el cuadro siguiente dibujó ${after.frames - before.frames} y la cámara fue ${went}`);
+        }
+        notes.push(`${name}: ${Object.keys(acts).length} gestos`);
+      } finally { await context.close(); }
+    }
+    return `${notes.join("; ")}, todos en el cuadro siguiente`;
   },
   // Nothing goes on after the gesture: not the glide, nor a key whose release never came.
   async "move.loops"(browser) {
@@ -1210,12 +1299,22 @@ const cases = {
         await act();
         const moved = Math.hypot(...sub3((await stats(page)).camera.target, from));
         await page.clock.runFor(3000);
-        const s = await stats(page), frames = await delta(page, 10000), after = (await stats(page)).camera;
+        const s = await stats(page), frames = await delta(page, 10000), after = (await stats(page)).camera, both = name === "dos teclas opuestas";
+        // two opposite keys still down are the hand of the person: nothing moves nor draws, and letting go of one the other goes on
+        expect(s.camera.keys === (both ? 2 : 0), `${name}: quedan ${s.camera.keys} teclas apretadas`);
+        expect(frames === 0 && !s.camera.coasting && !s.camera.flying && s.settled === !both, `${name}: ${frames} cuadros en 10 s, deslizando ${s.camera.coasting}, asentada ${s.settled}`);
+        if (both) {
+          await release("ArrowLeft");
+          await page.clock.runFor(200);
+          const right = cameraRight(after), went = dot3(sub3((await stats(page)).camera.target, after.target), right);
+          expect(went > 1, `${name}: al soltar una, la otra movió ${went.toFixed(2)}`);
+        }
         await release("ArrowLeft", "ArrowRight", "ArrowUp", "KeyW", "KeyS");
         await page.clock.runFor(200);
-        expect(frames === 0 && !s.camera.coasting && s.settled !== false, `${name}: ${frames} cuadros en 10 s, deslizando ${s.camera.coasting}`);
+        const end = await stats(page);
+        expect(end.camera.keys === 0 && end.settled, `${name}: al soltar todo quedan ${end.camera.keys} teclas, asentada ${end.settled}`);
         expect(Math.hypot(...sub3(after.target, s.camera.target)) < 1e-9, `${name}: siguió moviéndose`);
-        expect(name === "dos teclas opuestas" || moved > 0.5, `${name}: no se movió, así que no prueba nada`);
+        expect(both ? moved < 1e-9 : moved > 0.5, `${name}: no se movió, así que no prueba nada`);
         notes.push(name);
       }
       return `${notes.length} finales, 0 cuadros después`;
@@ -1234,18 +1333,21 @@ const cases = {
         for (const [x, y] of events) { await wheel(page, x, y, options); await page.clock.runFor(16); }
         await page.clock.runFor(500);
         const after = await camera(), moved = sub3(after.target, before.target), right = cameraRight(before);
-        return { zoom: after.distance / before.distance, side: dot3(moved, right), ahead: dot3(moved, [right[2], 0, -right[0]]), turned: turned(after.azimuth, before.azimuth) };
+        return { zoom: after.distance / before.distance, seen: carried(before, after, 400), side: dot3(moved, right), ahead: dot3(moved, [right[2], 0, -right[0]]), turned: turned(after.azimuth, before.azimuth) };
       };
+      // by what is seen: the first gesture brings the target down to the ground, and what was in the middle stays there
       const near = await run([[0, -100], [0, -100], [0, -100]], { notch: true }), far = await run([[0, 100], [0, 100]], { notch: true });
-      expect(near.zoom < 0.9 && far.zoom > 1.05 && Math.hypot(near.side, near.ahead, far.side, far.ahead) < 1e-6, `rueda: ${JSON.stringify([near, far])}`);
+      expect(near.zoom < 0.9 && far.zoom > 1.05 && Math.max(near.seen, far.seen) < 0.01 && Math.max(near.turned, far.turned) < 1e-6, `rueda: ${JSON.stringify([near, far])}`);
+      expect(Math.hypot(far.side, far.ahead) < 1e-6, `rueda, con la mira ya en el suelo: ${JSON.stringify(far)}`);
+      notes.push(`rueda: el medio se corre ${near.seen.toFixed(4)} px (la mira, ${Math.hypot(near.side, near.ahead).toFixed(0)} bloques)`);
       for (const [name, events, side, ahead] of [["a la derecha", [[3, 0], [12, 1], [20, 0], [4, 0]], 1, 0], ["hacia abajo", [[0, 2], [0, 11], [0, 30], [0, 6]], 0, -1], ["en diagonal", [[-3, -4], [-14, -18], [-9, -9]], -1, 1]]) {
         const got = await run(events);
-        expect(Math.abs(got.zoom - 1) < 1e-6 && got.turned < 1e-6, `dos dedos ${name}: ${JSON.stringify(got)}`);
+        expect(Math.abs(got.zoom - 1) < 1e-6 && got.turned < 1e-6 && got.seen > 10, `dos dedos ${name}: ${JSON.stringify(got)}`);
         expect((side ? got.side * side > 1 : Math.abs(got.side) < 1e-6) && (ahead ? got.ahead * ahead > 1 : Math.abs(got.ahead) < 4), `dos dedos ${name}: ${JSON.stringify(got)}`);
         notes.push(`${name} ${got.side.toFixed(0)}/${got.ahead.toFixed(0)}`);
       }
       const pinch = await run([[0, -3], [0, -6], [0, -5]], { ctrl: true });
-      expect(pinch.zoom < 0.95 && Math.hypot(pinch.side, pinch.ahead) < 1e-6, `pellizco: ${JSON.stringify(pinch)}`);
+      expect(pinch.zoom < 0.95 && pinch.seen < 0.01 && Math.hypot(pinch.side, pinch.ahead) < 1e-6, `pellizco: ${JSON.stringify(pinch)}`);
       // the page itself neither scrolls nor grows
       const eaten = await page.evaluate(() => [[0, 9, false], [0, 100, false], [0, 9, true]].map(([deltaX, deltaY, ctrlKey]) => {
         const event = new WheelEvent("wheel", { deltaX, deltaY, ctrlKey, bubbles: true, cancelable: true });
@@ -1442,7 +1544,7 @@ const cases = {
         const camera = async () => (await stats(page)).camera, where = `${query || "islas"} a ${size.join("x")}`;
         const apart = (a, b) => Math.max(Math.hypot(...sub3(a.target, b.target)), Math.abs(a.distance - b.distance));
         const ids = await page.evaluate(() => ["main", ...window.__ao.world().islands.map((i) => i.agentId)]);
-        let opened = 0, moved = 0, far = 0;
+        let opened = 0, moved = 0, far = 0, least = 1, worst = "";
         for (const [i, id] of ids.entries()) {
           await nobodySpeaks(page);
           const home = await camera();
@@ -1465,6 +1567,7 @@ const cases = {
           }, id);
           seen.share = (await openShares(page))[id];
           expect(seen.card && seen.picked === id, `${where}: el clic en ${id} abrió ${seen.picked}`);
+          if (seen.share < least) [least, worst] = [seen.share, id];
           if (seen.share < 0.3 || !seen.sign) bad.push(`${where}, ${id}: se ve ${(100 * seen.share).toFixed(0)} %${seen.sign ? "" : ", sin cartel"}`);
           opened++;
           const shown = await camera(), off = apart(shown, home);
@@ -1478,7 +1581,7 @@ const cases = {
           expect(apart(await camera(), shown) < 1e-6, `${where}, ficha de ${id}: al cerrarla la cámara se movió`);
         }
         expect(opened >= 2 && !errors.length, `${where}: se abrieron ${opened}; ${errors.join("; ")}`);
-        notes.push(`${where} ${opened} de ${ids.length}, ${moved} con corrimiento (${far.toFixed(0)} bloques el mayor)`);
+        notes.push(`${where} ${opened} de ${ids.length}, ${moved} con corrimiento (${far.toFixed(0)} bloques el mayor), la que menos se ve ${(100 * least).toFixed(0)} % (${worst})`);
       } finally { await context.close(); }
     }
     expect(!bad.length, bad.join(" | "));
@@ -1486,30 +1589,233 @@ const cases = {
   },
   // A double click on an island that its card would cover still goes to that island, though the camera is already taking it out.
   async "card.dblclick"(browser) {
+    const done = [];
     for (const size of [[1280, 800], [900, 600], [640, 400]]) {
       const { context, page } = await open(browser, { query: "&qa-ambient=0&tarea=permisos", size });
       try {
         await nobodySpeaks(page);
-        const at = await page.evaluate(() => { // the leftmost island in sight
-          const signs = window.__aoScene.stats().signs.map(({ box }) => box);
-          for (let x = 5; x < innerWidth; x += 5) for (let y = 5; y < innerHeight; y += 5) {
-            const id = window.__aoScene.islandAt(x, y);
-            if (id && !id.startsWith("hub:") && document.elementFromPoint(x, y)?.id === "scene" && !signs.some((b) => x >= b.left && x <= b.right && y >= b.top && y <= b.bottom)) return [x, y, id];
+        const right = 16 + Math.min(360, size[0] - 32), middle = 16 + (size[1] - 240) / 2, ids = await page.evaluate(() => window.__ao.world().islands.map((i) => i.agentId));
+        // an island with most of it where the card will be, and some of it out, where the second click still finds the world
+        for (const id of ids) {
+          if (!await bringTo(page, id, [right - 14, middle])) continue;
+          const at = await page.evaluate(([who, from]) => {
+            const signs = window.__aoScene.stats().signs.map(({ box }) => box);
+            for (let x = innerWidth - 3; x > from + 6; x -= 3) for (let y = 5; y < innerHeight; y += 5) {
+              if (window.__aoScene.islandAt(x, y) === who && document.elementFromPoint(x, y)?.id === "scene" && !signs.some((b) => x >= b.left && x <= b.right && y >= b.top && y <= b.bottom)) return [x, y];
+            }
+            return null;
+          }, [id, right]);
+          if (!at) continue;
+          await page.mouse.move(...at);
+          await page.mouse.down({ clickCount: 1 });
+          await page.mouse.up({ clickCount: 1 });
+          await page.clock.runFor(200);
+          // the camera has to be on its way, and the second click has to reach the world: otherwise this island proves nothing
+          const ready = (await stats(page)).camera.flying && await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.id, at) === "scene";
+          if (ready) {
+            await page.mouse.down({ clickCount: 2 });
+            await page.mouse.up({ clickCount: 2 });
+            await page.clock.runFor(2500);
+            const { camera, picked } = await stats(page);
+            expect(camera.mode === "island" && camera.selectedIsland === id && picked[0] === id, `${size.join("x")}: doble clic en ${id} terminó en ${camera.mode} ${camera.selectedIsland}, ficha de ${picked[0]}`);
+            done.push(`${id} a ${size.join("x")}`);
+            break;
           }
-          return null;
-        });
-        await page.mouse.move(at[0], at[1]);
-        await page.mouse.down({ clickCount: 1 });
-        await page.mouse.up({ clickCount: 1 });
-        await page.clock.runFor(200); // the camera is on its way
-        if (await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.id, at) !== "scene") continue; // the second one falls on the card, as always
-        await page.mouse.down({ clickCount: 2 });
-        await page.mouse.up({ clickCount: 2 });
-        await page.clock.runFor(2500);
-        const { camera, picked } = await stats(page);
-        expect(camera.mode === "island" && camera.selectedIsland === at[2] && picked[0] === at[2], `${size.join("x")}: doble clic en ${at[2]} terminó en ${camera.mode} ${camera.selectedIsland}, ficha de ${picked[0]}`);
+          await page.evaluate(() => document.querySelector(".voxel-card__close")?.click());
+          await page.clock.runFor(1500);
+        }
       } finally { await context.close(); }
     }
+    expect(done.length > 0, "en ningún tamaño la ficha tapó la isla con el segundo clic sobre el mundo: no prueba nada");
+    return `${done.length} de 3 tamaños: ${done.join(", ")}`;
+  },
+  // The card moves the camera that the person placed only if it covers the island, over the plan, and never farther away.
+  async "card.near"(browser) {
+    const notes = [], bad = [];
+    for (const size of [[1670, 940], [640, 400]]) {
+      const { context, page, errors } = await open(browser, { query: "&qa-ambient=0", size });
+      const count = { quietas: 0, corridas: 0, personas: 0 };
+      try {
+        await nobodySpeaks(page);
+        const camera = async () => (await stats(page)).camera, away = (a, b) => Math.hypot(...sub3(a.position, b.position));
+        for (const id of ["main", "role:software-architect", "role:software-test-engineer"]) for (const distance of [15, 30, 60, 100, 170]) for (const [azimuth, elevation] of [[38, 35], [200, 20]]) for (const person of id === "main" ? [false] : [false, true]) {
+          const where = `${size.join("x")}, ${person ? "persona de " : ""}${id} desde ${distance}, azimut ${azimuth}`;
+          await page.evaluate(([who, a, e, d]) => { const r = window.__aoScene.stats().recipes.find((x) => x.agentId === who); window.__aoScene.look({ target: [r.x, 0, r.z], azimuth: a, elevation: e, distance: d }); }, [id, azimuth, elevation, distance]);
+          await page.clock.runFor(2000);
+          const before = await camera(), at = await page.evaluate(([who, one]) => {
+            const { signs, tags } = window.__aoScene.stats(), free = (x, y) => document.elementFromPoint(x, y)?.id === "scene", middle = ({ box: b }) => [(b.left + b.right) / 2, (b.top + b.bottom) / 2];
+            if (one) return tags.map(middle).find(([x, y]) => free(x, y)) ?? null;
+            const spots = [];
+            for (let y = 5; y < innerHeight; y += 15) for (let x = 5; x < innerWidth; x += 15) if (free(x, y) && window.__aoScene.islandAt(x, y) === who && ![...signs, ...tags].some(({ box: b }) => x >= b.left && x <= b.right && y >= b.top && y <= b.bottom)) spots.push([x, y]);
+            return spots.sort((p, q) => q[0] - p[0])[0] ?? null;
+          }, [id, person]);
+          if (!at) continue;
+          const signed = async () => (await stats(page)).signs.some((sign) => sign.id === id), had = await signed();
+          await page.mouse.click(...at);
+          await page.clock.runFor(2000);
+          const after = await camera(), { picked } = await stats(page);
+          expect(picked[0] === id && await page.evaluate(() => !!document.querySelector(".voxel-card")), `${where}: el clic abrió ${picked}`);
+          if (person && picked[1]) count.personas++;
+          if (after.distance > before.distance * 1.001) bad.push(`${where}: se aleja de ${before.distance.toFixed(0)} a ${after.distance.toFixed(0)}`);
+          const ended = (await openShares(page))[id], went = away(after, before);
+          // the same view with the card open, as tall as it can be: what the camera had to decide with
+          await page.evaluate(() => { const card = document.querySelector(".voxel-card"); card.style.height = getComputedStyle(card).maxHeight; });
+          await page.evaluate((c) => window.__aoScene.look({ target: c.target, azimuth: c.azimuth, elevation: c.elevation, distance: c.distance }), before);
+          await page.clock.runFor(1000);
+          const open = (await openShares(page))[id], framed = (await openShares(page, true))[id], keeps = await signed() || !had;
+          if (went > 1e-3) count.corridas++;
+          else count.quietas++;
+          if (open >= 0.75 * framed && keeps && went > 1e-3) bad.push(`${where}: se veía ${(100 * open).toFixed(0)} de ${(100 * framed).toFixed(0)} % y se movió ${went.toFixed(0)}`);
+          if (framed > 0.95 && open < 0.4 && ended < open + 0.1) bad.push(`${where}: la ficha la tapa (${(100 * open).toFixed(0)} %) y queda en ${(100 * ended).toFixed(0)} %`);
+          await page.evaluate(() => document.querySelector(".voxel-card__close")?.click());
+          await page.clock.runFor(300);
+        }
+        expect(count.quietas > 5 && count.personas > 2 && !errors.length, `${size.join("x")}: ${JSON.stringify(count)}: no prueba nada; ${errors.join("; ")}`);
+        notes.push(`${size.join("x")} ${JSON.stringify(count)}`);
+      } finally { await context.close(); }
+    }
+    expect(!bad.length, bad.join(" | "));
+    return notes.join("; ");
+  },
+  // Times: the frame of the click, against the ones before it. To run with nothing else in this computer.
+  async "card.cost"(browser) {
+    const notes = [], slow = [];
+    for (const [fixture, query, ids] of [["islas", "&qa-ambient=0", ["main", "role:software-architect"]], ["islas", "&qa-ambient=0&tarea=paralelo", ["main", "role:Explore"]]]) for (const size of [[1670, 940], [900, 600]]) {
+      const { context, page } = await open(browser, { fixture, query, size });
+      try {
+        await nobodySpeaks(page);
+        let worst = 0, calm = 0, where = "";
+        const step = async () => { const t = performance.now(); await page.clock.runFor(16); return performance.now() - t; };
+        for (const id of ids) for (const distance of [15, 30, 60, 100, 170]) {
+          await page.evaluate(([who, d]) => { const r = window.__aoScene.stats().recipes.find((x) => x.agentId === who); window.__aoScene.look({ target: [r.x, 0, r.z], azimuth: 38, elevation: 35, distance: d }); }, [id, distance]);
+          await page.clock.runFor(2000);
+          const at = await islandPoint(page);
+          if (!at) continue;
+          for (let i = 0; i < 8; i++) calm = Math.max(calm, await step());
+          await page.mouse.click(...at);
+          for (let i = 0; i < 4; i++) { const ms = await step(); if (ms > worst) [worst, where] = [ms, `${id} desde ${distance}`]; }
+          await page.clock.runFor(1500);
+          await page.evaluate(() => document.querySelector(".voxel-card__close")?.click());
+          await page.clock.runFor(300);
+        }
+        if (worst > 50) slow.push(`${query} a ${size.join("x")}: ${worst.toFixed(0)} ms, ${where}`);
+        notes.push(`${query} a ${size.join("x")}: ${worst.toFixed(0)} ms al abrir (${where}), ${calm.toFixed(0)} sin abrir`);
+      } finally { await context.close(); }
+    }
+    expect(!slow.length, `cuadros de más de 50 ms: ${slow.join("; ")} (${notes.join("; ")})`);
+    return notes.join("; ");
+  },
+  // The window changes with a card open: the camera put by hand stays, whatever the card covers then; the overview is looked at once, when
+  // the size is the last one, and the island of the card is in sight.
+  async "card.resize"(browser) {
+    const { context, page } = await open(browser, { query: "&qa-ambient=0", size: [1280, 800] });
+    try {
+      const camera = async () => (await stats(page)).camera, same = (a, b) => Math.hypot(...sub3(a.target, b.target)) + Math.hypot(...sub3(a.position, b.position)), id = "role:software-architect";
+      const resize = async (width, height) => { await page.setViewportSize({ width, height }); await sleep(120); await page.clock.runFor(50); };
+      const pick = async () => {
+        await nobodySpeaks(page);
+        const box = await page.evaluate((who) => window.__aoScene.stats().signs.find((x) => x.id === who).box, id);
+        await page.mouse.click((box.left + box.right) / 2, (box.top + box.bottom) / 2);
+        await page.clock.runFor(2000);
+        expect((await stats(page)).picked[0] === id, "no se abrió la ficha");
+      };
+      const notes = [];
+      for (const [name, spot] of [["a la vista", [760, 330]], ["fuera de la vista", [-200, 330]]]) {
+        await pick();
+        await bringTo(page, id, spot);
+        await page.clock.runFor(1000);
+        const before = await camera(), open = (await openShares(page))[id];
+        expect(before.mode === "manual" && (name === "a la vista" ? open > 0.7 : open < 0.05), `${name}: modo ${before.mode}, se ve ${(100 * open).toFixed(0)} %`);
+        for (const [w, h] of [[1100, 700], [700, 500], [1400, 860]]) {
+          await resize(w, h);
+          await page.clock.runFor(2000);
+          const off = same(await camera(), before);
+          expect(off < 1e-9, `${name}, a mano, ventana de ${w}x${h}: la cámara se mueve ${off.toFixed(1)} bloques`);
+        }
+        await resize(1280, 800);
+        await page.clock.runFor(1000);
+        notes.push(`${name} quieta en 3 tamaños`);
+      }
+      // in the overview: while the window changes no flight begins, and after it, one
+      await pick();
+      let flights = 0, was = false;
+      const watch = async () => { const { flying } = await camera(); if (flying && !was) flights++; was = flying; };
+      for (let i = 1; i <= 12; i++) { await resize(1280 - i * 30, 800 - i * 15); await watch(); }
+      expect(flights === 0, `mientras cambia el tamaño empieza ${flights} vuelos`);
+      for (let i = 0; i < 40; i++) { await page.clock.runFor(50); await watch(); }
+      const share = (await openShares(page))[id];
+      expect(flights <= 1 && share > 0.3 && (await stats(page)).signs.some((sign) => sign.id === id), `en la vista general: ${flights} vuelos y la isla de la ficha se ve ${(100 * share).toFixed(0)} %`);
+      return `${notes.join(", ")}; en la vista general, 12 cambios de tamaño seguidos y ${flights} vuelo, la isla se ve ${(100 * share).toFixed(0)} %`;
+    } finally { await context.close(); }
+  },
+  // The island of the open card leaves: the overview is framed again, as Home would.
+  async "card.gone"(browser) {
+    const { context, page, errors } = await open(browser, { query: "&qa-ambient=0&codex=1" });
+    try {
+      const camera = async () => (await stats(page)).camera, apart = (a, b) => Math.max(Math.hypot(...sub3(a.target, b.target)), Math.abs(a.distance - b.distance));
+      await arrive(page, "rol-nuevo", "general");
+      await page.clock.runFor(6000);
+      await nobodySpeaks(page);
+      const id = await page.evaluate(() => window.__ao.world().islands.find((i) => i.agentId.includes("rol-nuevo")).agentId);
+      const point = () => page.evaluate((who) => {
+        const sign = window.__aoScene.stats().signs.find((s) => s.id === who);
+        if (sign) return [(sign.box.left + sign.box.right) / 2, (sign.box.top + sign.box.bottom) / 2];
+        for (let y = 3; y < innerHeight; y += 6) for (let x = 3; x < innerWidth; x += 6) if (document.elementFromPoint(x, y)?.id === "scene" && window.__aoScene.islandAt(x, y) === who) return [x, y];
+        return null;
+      }, id);
+      const at = await point();
+      expect(at, "la isla nueva no está en la vista general");
+      await page.mouse.click(...at);
+      await page.clock.runFor(2000);
+      const before = await camera();
+      expect((await stats(page)).picked[0] === id && before.mode === "overview", `ficha de ${(await stats(page)).picked[0]}, modo ${before.mode}`);
+      await leave(page, "rol-nuevo");
+      await page.clock.runFor(4000);
+      const after = await camera();
+      expect(!(await stats(page)).recipes.some((r) => r.agentId === id), "la isla sigue");
+      await nobodySpeaks(page);
+      const home = await camera();
+      expect(apart(before, home) > 1, "sin la isla la vista general es la misma: no prueba nada");
+      expect(apart(after, home) < 0.05, `al irse la isla de la ficha, la cámara queda a ${apart(after, home).toFixed(1)} de la vista general`);
+      expect(!errors.length, errors.join("; "));
+      return `se reencuadra: estaba a ${apart(before, home).toFixed(0)} bloques de donde termina`;
+    } finally { await context.close(); }
+  },
+  // With the islands floating, the signs that settled stay in their place: a notice next to one does not push it a second later.
+  async "away.float"(browser) {
+    const { context, page } = await viaje(browser, "&session=3", { size: [900, 600] });
+    try {
+      const { recipes } = await stats(page), jumped = [];
+      let signs = 0, notices = 0, own = 0;
+      for (let i = 0; i < 12; i++) {
+        const at = recipes[i * 7 % recipes.length];
+        for (const x of [24, 16, 8, 0]) { // it arrives from the side
+          await page.evaluate((v) => window.__aoScene.look(v), { target: [at.x + x, 0, at.z], azimuth: i * 77 % 360, elevation: 25 + i % 4 * 12, distance: 150 + i % 4 * 70 });
+          await page.clock.runFor(50);
+        }
+        await page.clock.runFor(450);
+        const settled = await stats(page);
+        for (let t = 1; t <= 4; t++) {
+          await page.clock.runFor(250);
+          const now = new Map((await stats(page)).signs.map((sign) => [sign.id, sign]));
+          for (const { id, slot, level, box } of settled.signs) {
+            const is = now.get(id), far = is ? Math.hypot(is.box.left - box.left, is.box.top - box.top) : Infinity;
+            if (is && is.slot === slot && is.level === level && far <= 12) continue;
+            // another island that floats into its place moves it too (ADR 0044), with no notice near
+            if (settled.away.notices.some(({ box: b }) => b.left < box.right + 8 && b.right > box.left - 8 && b.top < box.bottom + 8 && b.bottom > box.top - 8)) jumped.push(`vista ${i}, ${id} a los ${t * 250} ms: ${far.toFixed(0)} px`);
+            else own++;
+            now.clear();
+            break;
+          }
+          if (!now.size) break;
+        }
+        signs += settled.signs.length;
+        notices += settled.away.notices.length;
+      }
+      expect(signs > 20 && notices > 12 && (await stats(page)).ambientLive, `${signs} carteles y ${notices} avisos: no prueba nada`);
+      expect(!jumped.length, jumped.join("; "));
+      return `12 vistas, ${signs} carteles y ${notices} avisos: ninguno saltó por un aviso en el segundo que sigue (${own} por el flote de otra isla)`;
+    } finally { await context.close(); }
   },
   // AC9: 30 islands in 640x400: from anywhere, every island is reached by its notice, with the mouse and from the keyboard.
   async "away.reach"(browser) {
@@ -1589,16 +1895,22 @@ const cases = {
     expect(!bad.length, `${bad.length}: ${bad.slice(0, 8).join(" | ")}`);
     return notes.join("; ");
   },
-  // The case that asked for it: in the overview of `paralelo` at 640x400 a hub is in the frame and under the panels.
+  // A hub in the frame and under a panel has its notice, that says what its islands do and not the hub, where nobody works.
   async "away.hub"(browser) {
-    const { context, page } = await open(browser, { query: "&qa-ambient=0&tarea=paralelo" });
+    const { context, page } = await open(browser, { query: "&qa-ambient=0&codex=1", size: [900, 600] });
     try {
+      await arrive(page, "rol-nuevo", "general");
+      await page.clock.runFor(6000);
       await nobodySpeaks(page);
-      const share = (await openShares(page))["hub:general"], { groups, notices } = await awayOf(page), group = groups.find((g) => g.ids.includes("hub:general"));
-      expect(share < 0.15, `hub:general se ve ${(100 * share).toFixed(0)} % sin tocar nada: el caso ya no prueba nada`);
+      const corner = await page.evaluate(() => { const b = document.querySelector(".voxel-corner").getBoundingClientRect(); return [(b.left + b.right) / 2, (b.top + b.bottom) / 2]; });
+      expect(await bringTo(page, "hub:general", corner), "no llegó a quedar debajo del panel");
+      await page.clock.runFor(1000);
+      const share = (await openShares(page))["hub:general"], framed = (await openShares(page, true))["hub:general"], { groups, notices } = await awayOf(page), group = groups.find((g) => g.ids.includes("hub:general"));
+      expect(framed > 0.9 && share < 0.07, `hub:general está ${(100 * framed).toFixed(0)} % en cuadro y se ve ${(100 * share).toFixed(0)} %: el caso no prueba nada`);
       expect(group, "hub:general está tapado y no tiene aviso");
-      const { box, label } = notices.find((n) => n.side === group.side);
+      const { box, label } = notices.find((n) => n.side === group.side), mark = await page.evaluate(() => window.__ao.world().islands.find((i) => i.agentId.includes("rol-nuevo")).mark);
       expect(label.includes("Nudo general"), `el aviso no lo nombra: ${label}`);
+      expect(mark === "work" && /(trabaja|espera respuesta)$/.test(label), `su isla está en «${mark}» y el aviso dice: ${label}`);
       await page.mouse.click((box.left + box.right) / 2, (box.top + box.bottom) / 2);
       await page.clock.runFor(1500);
       const after = (await openShares(page))["hub:general"];
@@ -1647,8 +1959,9 @@ const cases = {
   // The first frame of the app already counts its own panels, that come after the world (`panelsLate`): Home ends in the same place.
   async "panels.boot"(browser) {
     const notes = [];
-    for (const size of [[1670, 940], [1280, 800]]) {
-      const { context, page } = await open(browser, { query: "&qa-ambient=0&sessions=8&limites=ok&tarea=permisos", size, at: 100, reducedMotion: "reduce" });
+    // where the panels change the view: `permisos` at 1670x940 is framed the same with and without them
+    for (const [task, size] of [["paralelo", [1670, 940]], ["permisos", [1280, 800]], ["permisos", [640, 400]]]) {
+      const { context, page } = await open(browser, { query: `&qa-ambient=0&sessions=8&limites=ok&tarea=${task}`, size, at: 100, reducedMotion: "reduce" });
       try {
         await page.clock.runFor(100);
         const camera = async () => (await stats(page)).camera, first = await camera();
@@ -1659,7 +1972,7 @@ const cases = {
         await page.addStyleTag({ content: ".voxel-corner, .voxel-tools, .voxel-edges { display: none !important; }" });
         const bare = apart(first, await home());
         expect(bare > 1, `${size.join("x")}: sin paneles la cámara es la misma, así que no prueba nada`);
-        notes.push(`${size.join("x")} (sin contarlos, a ${bare.toFixed(0)} bloques)`);
+        notes.push(`${task} a ${size.join("x")} (sin contarlos, a ${bare.toFixed(0)} bloques)`);
       } finally { await context.close(); }
     }
     return notes.join(", ");
@@ -1673,8 +1986,11 @@ const cases = {
       let over = 0;
       for (let i = 0; i < 50; i++) {
         await back();
-        const [x, y] = await islandPoint(page), before = await picks();
-        const angle = i * 2.4, far = 12 + i % 5 * 20, end = i % 2 ? [x + Math.cos(angle) * 2, y + Math.sin(angle) * 2] : [x + Math.cos(angle) * far, y + Math.sin(angle) * far];
+        // well inside the island: the map goes with the pointer, but 5 px behind it (what a click may shake) and, up and down, up to a fifth less
+        const angle = i * 2.4, far = 12 + i % 5 * 20, before = await picks(), room = i % 2 ? 8 : 6 + far * 0.22;
+        const from = await islandPoint(page, room) ?? await islandPoint(page, room * 0.7);
+        expect(from, `ninguna isla tiene ${(room * 0.7).toFixed(0)} px alrededor`);
+        const [x, y] = from, end = i % 2 ? [x + Math.cos(angle) * 2, y + Math.sin(angle) * 2] : [x + Math.cos(angle) * far, y + Math.sin(angle) * far];
         const button = i % 10 === 4 ? "right" : "left";
         await page.mouse.move(x, y);
         await page.mouse.down({ button });
@@ -1709,8 +2025,9 @@ const cases = {
         const before = await camera();
         await dragWith(page, { button, px: 120, steps: 6 });
         await page.clock.runFor(3000);
-        const after = await camera();
-        return { turns: turned(after.azimuth, before.azimuth) > 2, moves: Math.hypot(...sub3(after.target, before.target)) > 1 };
+        const after = await camera(), px = carried(before, after, 400), angle = turned(after.azimuth, before.azimuth);
+        // what is in the middle stays there when it turns, and goes with the pointer when it moves: nothing in between
+        return { turns: angle > 2, moves: px > 60, px: Number(px.toFixed(2)), angle: Number(angle.toFixed(3)), clean: angle > 2 ? px < 0.5 : angle < 1e-3 };
       };
       await openOptions(page);
       expect(await pressed() === "Mover:true,Girar:false", `de entrada: ${await pressed()}`);
@@ -1722,7 +2039,7 @@ const cases = {
       expect(await pressed() === "Mover:false,Girar:true", `al elegir Girar: ${await pressed()}`);
       const check = async (what) => {
         const left = await acts("left"), right = await acts("right");
-        expect(left.turns && !left.moves && right.moves && !right.turns, `${what}: izquierdo ${JSON.stringify(left)}, derecho ${JSON.stringify(right)}`);
+        expect(left.turns && !left.moves && right.moves && !right.turns && left.clean && right.clean, `${what}: izquierdo ${JSON.stringify(left)}, derecho ${JSON.stringify(right)}`);
         expect((await page.evaluate(() => document.querySelector("canvas#scene").getAttribute("aria-label"))).includes("Arrastrar gira"), `${what}: el nombre de la cámara no lo dice`);
       };
       await page.keyboard.press("Escape");
@@ -1740,7 +2057,7 @@ const cases = {
       await page.keyboard.press("Escape");
       await page.clock.runFor(500);
       const left = await acts("left");
-      expect(left.moves && !left.turns, `de vuelta en Mover: ${JSON.stringify(left)}`);
+      expect(left.moves && !left.turns && left.clean, `de vuelta en Mover: ${JSON.stringify(left)}`);
       expect(!errors.length, errors.join("; "));
     } finally { await context.close(); }
     const inits = {
@@ -2260,8 +2577,10 @@ const cases = {
     }
     const { context, page } = await open(browser, { query: "&qa-ambient=0", reducedMotion: "reduce" });
     try {
+      const before = (await stats(page)).camera;
       await drag(page, 200, 5, "right");
-      const released = (await stats(page)).camera.azimuth;
+      const after = (await stats(page)).camera, released = after.azimuth, px = carried(before, after, 400);
+      expect(turned(released, before.azimuth) > 20 && px < 0.5, `con movimiento reducido giró ${turned(released, before.azimuth).toFixed(0)}° y lo del medio se corrió ${px.toFixed(1)} px`);
       await page.clock.runFor(300);
       const glide = turned((await stats(page)).camera.azimuth, released);
       expect(glide <= 0.01, `con movimiento reducido giró ${glide.toFixed(3)}° tras soltar`);
@@ -2326,7 +2645,9 @@ const cases = {
       const target = (await stats(page)).camera.target;
       await page.clock.runFor(2000);
       let t = 2000;
-      await page.evaluate(() => window.__aoScene.focus("coder1"));
+      const all = (await stats(page)).recipes.map((r) => r.agentId);
+      for (const id of ["role:software-engineer", "role:software-test-engineer"]) expect(all.includes(id), `${id} no está en este mundo (${all}): no prueba nada`);
+      await page.evaluate(() => window.__aoScene.focus("role:software-engineer"));
       for (; t < 7900;) {
         await page.clock.runFor(100);
         t += 100;
@@ -2337,7 +2658,7 @@ const cases = {
       await page.clock.runFor(600);
       const s = await stats(page);
       const moved = Math.hypot(...s.camera.target.map((v, i) => v - target[i]));
-      expect(s.camera.flying || moved > 0.5, "a T+8 500 ms no siguió a Coder");
+      expect(s.camera.flying || moved > 0.5, "a T+8 500 ms no siguió a Engineer");
       // An arrow key every 3 s for 15 s: no flight.
       await page.clock.runFor(2000);
       await page.evaluate(() => window.__aoScene.focus(null));
@@ -2346,7 +2667,7 @@ const cases = {
         await page.keyboard.press("ArrowLeft");
         if (k === 0) {
           await page.clock.runFor(1000);
-          await page.evaluate(() => window.__aoScene.focus("tester1"));
+          await page.evaluate(() => window.__aoScene.focus("role:software-test-engineer"));
         }
         for (let i = k === 0 ? 4 : 6; i > 0; i--) {
           await page.clock.runFor(500);
