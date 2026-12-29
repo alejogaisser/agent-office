@@ -84,3 +84,47 @@ export function onMotion(cb: (prefs: MotionPrefs) => void): () => void {
   listeners.add(cb);
   return () => listeners.delete(cb);
 }
+
+// ADR 0058: what dragging with the left button does, also kept on this computer. Apart from the switches, so that a broken value
+// of one never touches the other.
+
+export type DragAction = "move" | "turn";
+const DRAG_KEY = "ao.drag";
+
+/** Null when nothing was kept, or it cannot be read: then it moves, and nobody has used the camera here yet. */
+export function parseDrag(raw: string | null | undefined): DragAction | null {
+  return raw === "move" || raw === "turn" ? raw : null;
+}
+
+function storedDrag(): DragAction | null {
+  try {
+    return parseDrag(window.localStorage.getItem(DRAG_KEY));
+  } catch {
+    return null;
+  }
+}
+
+let drag = storedDrag();
+const dragListeners = new Set<() => void>();
+
+export const getDrag = (): DragAction => drag ?? "move";
+
+/** Whether it was chosen, or used once: the hint of the gestures is for who has done neither. */
+export const dragKnown = (): boolean => drag !== null;
+
+/** Saves it (in memory when localStorage throws) and tells the listeners on change. */
+export function setDrag(next: DragAction): void {
+  if (next === drag) return;
+  drag = next;
+  try {
+    window.localStorage.setItem(DRAG_KEY, next);
+  } catch {
+    // Without storage it lives until the window closes.
+  }
+  for (const cb of [...dragListeners]) cb();
+}
+
+export function onDrag(cb: () => void): () => void {
+  dragListeners.add(cb);
+  return () => dragListeners.delete(cb);
+}

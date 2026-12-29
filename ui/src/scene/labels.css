@@ -119,3 +119,20 @@
 .voxel-tag .voxel-label-mark { overflow: visible; }
 .voxel-tag[data-mark="work"] .voxel-label-mark { color: var(--accent-strong); }
 .voxel-tag[data-mark="done"] .voxel-label-mark { color: var(--text); }
+
+/* ADR 0058: the gestures of the camera, for who has not used them yet. */
+.voxel-hint {
+  position: absolute;
+  z-index: 1;
+  top: 16px;
+  left: 50%;
+  width: max-content;
+  max-width: min(420px, calc(100% - 32px));
+  margin: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--text);
+  font: 400 12px/18px var(--mono);
+  transform: translateX(-50%);
+}
