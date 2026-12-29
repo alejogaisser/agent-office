@@ -982,7 +982,7 @@ check("layout.floor", () => {
 
 // ADR 0063: the overview is chosen again when the active agent, the focus, the window or a panel changes, and it is made cheap for
 // that. Each choice of a run of changes is the one that code without a past makes: nothing is kept from the update before.
-const pasts = await loadScenes(13, { "voxel-layout.ts": "chooseOverview" });
+const pasts = await loadScenes(14, { "voxel-layout.ts": "chooseOverview" });
 check("layout.fresh", () => {
   const models = ROSTERS[4][1].map(([role, team], i) => ({ ...model(`r${i}`, "main", team, i + 1), roleKey: role })), islands = openWorld(models);
   const corner = { left: -1, right: -0.4, top: 1, bottom: 0.2 }, edge = { left: 0.2, right: 1, top: 0.6, bottom: -0.7 };
@@ -990,11 +990,13 @@ check("layout.fresh", () => {
   // with `r5` and with `r3` active the islands in frame are the same ones: only where the camera looks changes
   const steps = [["el principio", {}], ["un panel", { panels: [edge] }], ["otro panel", { panels: [corner] }], ["el agente activo", { active: "r5" }], ["otro agente activo", { active: "r3" }],
     ["el panel, a otro lado", { panels: [edge] }], ["el foco", { focus: "r5" }], ["otro foco", { focus: "r1" }], ["la ventana", { size: [900, 700] }],
-    ["la ventana, más ancha", { size: [1670, 940] }], ["el rumbo", { turn: 2.1 }], ["una isla que se fue", { gone: "r0" }], ["de nuevo el principio", start]];
+    ["la ventana, más ancha", { size: [1670, 940] }], ["una isla que se corrió", { moved: "r3" }], ["el rumbo", { turn: 2.1 }], ["una isla que se fue", { gone: "r0" }], ["de nuevo el principio", start]];
   let now = start, before = "";
   steps.forEach(([name, change], i) => {
     now = { ...now, ...change };
     if (change.gone) islands.delete(change.gone);
+    // the same islands with the same names, one of them somewhere else
+    if (change.moved) islands.set(change.moved, { ...islands.get(change.moved), center: islands.get(change.moved).center.clone().add(new Vector3(40, 0, -30)) });
     const [width, height] = now.size, own = models.filter(({ agentId }) => islands.has(agentId));
     const input = () => ({ islands, routes: routesOf(islands), legacy: scene.legacyFitPoints(islands.get("main"), own, recipeFor, { activeId: now.active, focusId: now.focus }),
       activeId: now.active, focusId: now.focus, view: scene.OVERVIEW_DIRECTION.clone().applyAxisAngle(new Vector3(0, 1, 0), now.turn), aspect: width / height, tall: true,
