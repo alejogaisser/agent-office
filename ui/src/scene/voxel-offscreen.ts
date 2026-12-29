@@ -512,6 +512,10 @@ export function createNotices(host: HTMLElement, go: (ids: readonly string[]) =>
           if (root.hidden) continue;
           if (document.activeElement === root) leave();
           root.hidden = true;
+          // no name stays on the page: its islands may be of another project by now
+          entry.ids = [];
+          entry.label = entry.mark.textContent = entry.name.textContent = "";
+          for (const said of ["title", "aria-label", "data-state", "data-count"]) root.removeAttribute(said);
           continue;
         }
         const { text: name, label } = noticeText(text);

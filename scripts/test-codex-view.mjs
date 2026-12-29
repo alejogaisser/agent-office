@@ -189,17 +189,77 @@ const readable = (page) => page.evaluate(() => [
   document.body.textContent,
   ...[...document.querySelectorAll("[title], [aria-label]")].flatMap((e) => [e.getAttribute("title"), e.getAttribute("aria-label")]),
 ].join("\n"));
-/** The titles of the fixture's Codex subagents (fixture.ts): signs, chat and card only. */
+/** The titles of the fixture's Codex subagents (fixture.ts): signs, notices of the edge, chat and card only. */
 const AGENT_TITLES = ["Revisar el importador", "Escribir la guía", "Buscar la fuga de memoria"];
+const WHERE = { left: "a la izquierda", right: "a la derecha", top: "arriba", bottom: "abajo" };
+const DOING = { ask: "espera respuesta", work: "trabaja", wait: "inactivo", done: "terminó" };
+const AWAY_MARK = { ask: "!", work: "●", wait: "○", done: "✓" }, AWAY_ARROW = { left: "←", right: "→", top: "↑", bottom: "↓" };
+/**
+ * ADR 0066: a notice says the names of its islands, that may be the title of an agent, and nothing else: each one word by word, with the
+ * names of the signs of this page. A hidden one says nothing. Gives how many carry the title of an agent.
+ */
+async function awayNotices(page, where) {
+  const { notices, groups, names } = await page.evaluate(() => ({
+    notices: [...document.querySelectorAll(".voxel-away")].map((e) => ({ side: e.dataset.side, hidden: e.hidden, state: e.dataset.state ?? null, text: e.textContent,
+      title: e.getAttribute("title"), aria: e.getAttribute("aria-label") })),
+    groups: Object.fromEntries(window.__aoScene.stats().away.groups.map((g) => [g.side, g])),
+    names: Object.fromEntries([...document.querySelectorAll(".voxel-label")].map((e) => [e.dataset.agentId, e.querySelector(".voxel-label-title").textContent])),
+  }));
+  expect(notices.length === 4, `${where}: ${notices.length} avisos de borde`);
+  let titled = 0;
+  for (const { side, hidden, state, text, title, aria } of notices) {
+    const at = `${where}: el aviso de ${side}`;
+    if (hidden) {
+      expect(text === AWAY_ARROW[side] && !title && !aria, `${at} está oculto y conserva «${text}», «${title}», «${aria}»`);
+      continue;
+    }
+    const group = groups[side];
+    expect(group?.ids.length > 0 && state === group.state, `${at} está a la vista sin islas, o dice ${state}`);
+    const own = group.ids.map((id) => (id.startsWith("hub:") ? `Nudo ${id.slice(4)}` : names[id]));
+    expect(own.every(Boolean), `${at}: ${group.ids} no tienen todas su cartel`);
+    const says = own.length === 1 ? `Ir a ${own[0]}, ${WHERE[side]}: ${DOING[state]}`
+      : `Ir a ${own.length} islas, ${WHERE[side]}: ${own.slice(0, -1).join(", ")} y ${own.at(-1)}. Al menos una ${DOING[state]}`;
+    const shows = `${AWAY_ARROW[side]}${AWAY_MARK[state]}${own.length === 1 ? own[0] : `${own.length} islas`}`;
+    expect(text === shows && title === says && aria === says, `${at} dice «${text}», «${title}», «${aria}», y tenía que decir «${shows}», «${says}»`);
+    if (AGENT_TITLES.some((t) => says.includes(t))) titled++;
+  }
+  return titled;
+}
+/** The three states of the notices: none, over the sky, none, and the same again. They say and take the same, and nothing is left behind. */
+async function noticesComeBack(page, where) {
+  const sky = async () => {
+    await page.evaluate(() => {
+      const { area } = window.__aoScene.stats().camera;
+      window.__aoScene.look({ target: [area.maxX + 300, 0, area.maxZ + 300], azimuth: 45, elevation: 35, distance: 60 });
+    });
+    await page.clock.runFor(1000);
+    expect(await privacy(page, `${where}, mirando el cielo`) > 0, `${where}: ningún aviso lleva el título de un agente, no prueba nada`);
+    return page.evaluate(() => JSON.stringify([...document.querySelectorAll(".voxel-away:not([hidden])")].map((e) => [e.dataset.side, e.dataset.count, e.textContent, e.offsetWidth, e.offsetHeight])));
+  };
+  const home = async () => {
+    await key(page, "Home");
+    await page.clock.runFor(2000);
+    await privacy(page, `${where}, vista general`);
+    expect(await page.evaluate(() => document.querySelectorAll(".voxel-away[hidden]").length) > 0, `${where}: ningún aviso se ocultó`);
+  };
+  await home();
+  const first = await sky();
+  await home();
+  const again = await sky();
+  expect(first === again, `${where}: al volver un aviso dice o mide otra cosa: ${first} y ${again}`);
+  await home();
+}
+/** Gives how many notices of the edge carry the title of an agent. */
 async function privacy(page, where) {
   const text = await readable(page);
   expect(!text.includes("SECRET"), `${where}: un texto secreto en pantalla`);
   expect(!CX_UUID.test(text), `${where}: un uuid en pantalla`);
   const outside = await page.evaluate(() => [
     ...[...document.querySelectorAll(".voxel-corner, #edges, .voxel-sessions, .voxel-slot, .voxel-paused")].map((e) => e.outerHTML),
-    ...[...document.querySelectorAll("[title], [aria-label]")].filter((e) => !e.closest(".voxel-label")).flatMap((e) => [e.getAttribute("title"), e.getAttribute("aria-label")]),
+    ...[...document.querySelectorAll("[title], [aria-label]")].filter((e) => !e.closest(".voxel-label, .voxel-away")).flatMap((e) => [e.getAttribute("title"), e.getAttribute("aria-label")]),
   ].join("\n"));
-  expect(!AGENT_TITLES.some((t) => outside.includes(t)), `${where}: el título de un agente fuera del cartel, el chat o la ficha`);
+  expect(!AGENT_TITLES.some((t) => outside.includes(t)), `${where}: el título de un agente fuera del cartel, el aviso de borde, el chat o la ficha`);
+  return awayNotices(page, where);
 }
 
 const badges = (page) => page.evaluate(() => [...document.querySelectorAll(".voxel-edge:not(.voxel-edge--more)")].map((b) => {
@@ -305,6 +365,7 @@ const cases = {
       }
       await page.mouse.up({ button: "right" });
       await privacy(page, "Codex elegida");
+      await noticesComeBack(page, "Codex elegida");
 
       const ids = await page.evaluate(() => ["fx-islas", "fx-pausa", "fx-extra-1", "fx-extra-2", "fx-extra-3", "fx-extra-4"]);
       await emit(page, { sessionsRemoved: [...ids, CX, CX_PAUSED] });
@@ -363,6 +424,11 @@ const cases = {
       expect((await page.evaluate(() => window.__aoCard.fetches())) === fetches, "la ficha de Codex pidió una definición");
       expect((await calls(page, "get_agent_card")) === asked, "se llamó get_agent_card");
       await privacy(page, "ficha");
+      await closeCard(page);
+      await noticesComeBack(page, "sin la ficha");
+      [x, y] = await islandPoint(page, "role:software-engineer");
+      await page.mouse.click(x, y);
+      await page.clock.runFor(500);
 
       // the selected session closes with the card open: it shows the next one's island and asks for its definition
       await emit(page, { sessionsRemoved: [CX] });
