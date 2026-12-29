@@ -2505,6 +2505,26 @@ const cases = {
         const end = await camera();
         if (end.mode !== "overview" || apart(end, home) > 0.1) bad.push(`${what}: modo ${end.mode}, a ${apart(end, home).toFixed(0)} bloques de la vista general`);
       }
+      // and the window changes on the way: it is framed for the one there is now, as when it changes with nothing going on
+      {
+        const what = "Inicio, un viaje arrepentido y otra ventana";
+        await page.evaluate(() => window.__aoScene.look({ target: [0, 0, 0], azimuth: 200, elevation: 30, distance: 60 }));
+        await page.clock.runFor(500);
+        await page.focus("canvas#scene");
+        await page.keyboard.press("Home");
+        await page.clock.runFor(250);
+        expect((await camera()).flying, `${what}: no estaba volando`);
+        const { width, height } = page.viewportSize();
+        await roundTrip(what, () => resizeTo(page, 500, 800));
+        await page.clock.runFor(3000);
+        const end = await camera();
+        await resizeTo(page, width, height);
+        await resizeTo(page, 500, 800);
+        await page.clock.runFor(500);
+        const framed = await camera();
+        if (end.mode !== "overview" || apart(end, framed) > 1) bad.push(`${what}: modo ${end.mode}, a ${apart(end, framed).toFixed(0)} bloques del encuadre de esa ventana`);
+        notes.push("otra ventana durante el viaje");
+      }
       expect(!errors.length, errors.join("; "));
     } finally { await context.close(); }
     expect(!bad.length, `${bad.length} fallas: ${bad.join(" | ")}`);

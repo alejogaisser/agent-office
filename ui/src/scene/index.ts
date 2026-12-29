@@ -574,6 +574,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     if (trip) {
       // N7: the trip owns the camera; it will end on this pose.
       tripBase = to;
+      tripLands = null; // this one is of the window and the islands there are now
       return;
     }
     flyTo(to, snap || (!ambient && !user));
