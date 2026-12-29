@@ -363,6 +363,7 @@ Máximo tres coders a la vez, cada uno en su worktree. Navegador, compilación y
 - **Observaciones de la última revisión de T1 (ciclo 3):** el cartel de una isla que llega se mide en el primer cuadro en que se la ve (2 a 4 ms estimados, sin medir): medirlo antes, mientras está oculta. Y `layout.fresh` tiene que mover además una isla sin cambiarle el nombre. `perm.read` falla a veces con el teclado, también en `df56ed1`: encontrar la causa.
 - **Descartado en T2 (29/12):** no mover la mira si la mejora es mínima. Se probó y escondía islas: 19 % de las vistas retenidas perdían una entera, a cambio de 1 % menos de recorrido (0066).
 - **Pendiente para Alejo, fuera de T2:** en la vista general, sin ficha ni historial, la cámara se mueve cuando cambia quién habla. Que quede de verdad quieta necesita otro diseño, y elegir qué se resigna: seguir a quien habla o mostrar siempre la mejor vista.
+- **Pendiente que deja T2: un cartel ya asentado puede saltar cuando otra isla flota hasta su lugar** (0044). En el caso `away.float` de `test-move.mjs`: 7 saltos sobre 262 carteles en 41 vistas, mirando 3 s cada una, y esos 7 no dependen de los avisos de borde. La función que ubica los carteles es la misma que en `47b35de`, y allí también se la llama mientras las islas flotan. Arreglarlo cambia las reglas de los carteles, así que queda fuera de T2.
 - **Criterios:** AC6 a AC12, y AC30 y AC31, obligatorios.
 
 ### T3. Base para islas grandes (opus, difícil, en paralelo con T2)
