@@ -2295,6 +2295,46 @@ const cases = {
     expect(!bad.length, `${bad.length} fallas: ${bad.join(" | ")}`);
     return notes.join("; ");
   },
+  // A key that zooms, held down, holds the camera as any other: the way back waits for it to be let go, or for the focus to be lost.
+  async "move.cut-held"(browser) {
+    const bad = [];
+    const { context, page, errors } = await viaje(browser, "&session=2&qa-ambient=0", { size: [640, 400] });
+    const camera = async () => (await stats(page)).camera;
+    try {
+      for (const key of ["+", "-"]) for (const end of ["al soltarla", "sin foco"]) {
+        const what = `«${key}» apretada, ${end}`;
+        // from over the sky, so that going away does not bring an island in at once
+        await page.evaluate(() => { const { area } = window.__aoScene.stats().camera; window.__aoScene.look({ target: [area.maxX + 400, 0, area.maxZ + 400], azimuth: 45, elevation: 80, distance: 60 }); });
+        await page.clock.runFor(500);
+        await page.focus("canvas#scene");
+        await page.keyboard.press("Home");
+        await page.clock.runFor(48);
+        expect((await camera()).astray > 50, `${what}: no estaba en el cielo`);
+        let flew = 0, sky = 0;
+        for (let i = 0; i < 10; i++) {
+          await page.keyboard.down(key); // the first one, and then its repeats
+          for (let j = 0; j < 3; j++) {
+            await page.clock.runFor(16);
+            if ((await camera()).flying) flew++;
+          }
+          if (!(await inSight(page)).length) sky++;
+        }
+        expect(sky > 0, `${what}: nunca hubo solo cielo, no prueba nada`);
+        if (flew) bad.push(`${what}: la vuelta arranca ${flew} cuadros con la tecla abajo`);
+        const only = !(await inSight(page, 5)).length;
+        if (end === "sin foco") await page.evaluate(() => document.querySelector("canvas#scene").blur());
+        else await page.keyboard.up(key);
+        await page.clock.runFor(3000);
+        const { mode, flying, astray } = await camera();
+        if (flying || mode !== "manual" || !(await inSight(page, 5)).length || only && astray > 1e-3) bad.push(`${what}: no volvió, a ${astray.toFixed(1)} del límite`);
+        await page.keyboard.up(key);
+        await page.clock.runFor(2000);
+      }
+      expect(!errors.length, errors.join("; "));
+    } finally { await context.close(); }
+    expect(!bad.length, `${bad.length} fallas: ${bad.join(" | ")}`);
+    return "«+» y «-», al soltarla y sin foco";
+  },
   // The world changes, and what is left to go is counted there and then: zooming in for ever stays by the islands, a flight ends where it
   // has to, and a trip that turns back leaves the camera as it was.
   async "move.cut-world"(browser) {

@@ -460,6 +460,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   let trail: DragStep[] = [], glide: Pixels | null = null, swipe: WheelSwipe | null = null;
   // The keys that move the camera, or turn it, by `code`; `until`: let go too soon to be seen, it goes on until then.
   const held = new Map<string, { to: readonly [number, number]; turns: boolean; at: number; until: number }>();
+  /** «+» and «-» held down, by `code`: each repeat zooms, and in between nothing moves. */
+  const zooming = new Set<string>();
   let travelAt = 0;
   /** What the camera has to move to be at the limit again, where no gesture put it (`countOwed`, `keepOwed`). */
   let owed: Owed | null = null;
@@ -1032,7 +1034,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       homing = null;
       return;
     }
-    if (flight || dragging || pointers.size || held.size || glide || orbitMoving) return; // each of them asks for a frame when it ends
+    if (flight || dragging || pointers.size || held.size || zooming.size || glide || orbitMoving) return; // each of them asks for a frame when it ends
     const wait = SWIPE_MS - (performance.now() - (swipe?.at ?? -Infinity));
     window.clearTimeout(homingTimer);
     if (wait > 0) {
@@ -1103,6 +1105,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
 
   function stopTravel(): void {
     held.clear();
+    zooming.clear();
     glide = null;
     freed();
   }
@@ -1284,6 +1287,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       return;
     }
     byHand();
+    zooming.add(event.code);
     const offset = new Spherical().setFromVector3(camera.position.clone().sub(orbit.target));
     offset.radius = MathUtils.clamp(["+", "="].includes(event.key) ? offset.radius / 1.12 : offset.radius * 1.12, MIN_DISTANCE, orbit.maxDistance);
     applyPose({ target: orbit.target.clone(), offset: new Vector3().setFromSpherical(offset) });
@@ -1292,6 +1296,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     schedule();
   });
   window.addEventListener("keyup", (event) => {
+    if (zooming.delete(event.code)) freed();
     const key = held.get(event.code);
     if (!key) return shiftKeys(event.shiftKey);
     const now = performance.now();
@@ -1302,6 +1307,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   });
   canvas.addEventListener("blur", () => {
     held.clear();
+    zooming.clear();
     freed();
   });
   window.addEventListener("blur", letGo);
