@@ -992,13 +992,62 @@ await checkLater("mesh.deliver", async () => {
     if (strange.length) problems.push(`${by}, ${always ? "siempre" : "una vez"}, ${refused} de ${designs}: pidió ${asked.map(String)} y dijo «${strange[0]}»`);
     cases++;
   }
+  /** The scene asks for a design while it takes it: it is another request, and one if it could not take it either. `fails`: the times it cannot. */
+  async function twice(by, fails, others) {
+    const got = [], where = `${by}, plaza pedida desde adentro${others.length ? ` con ${others}` : ""}, falla ${fails} veces`;
+    let tries = 0;
+    console.warn = console.error = () => {};
+    globalThis.Worker = class {
+      postMessage(request) { void meshed(request).then((data) => { if (!this.closed) this.onmessage({ data }); }); }
+      terminate() { this.closed = true; }
+    };
+    const source = scene.createMeshSource(() => ({ kinds: voxelKinds }), 15_000, ({ id }) => {
+      if (id === "plaza") {
+        tries++;
+        if (tries <= Math.max(1, fails)) for (const one of [id, ...tries === 1 ? others : [], id]) source.ask(one);
+        if (tries <= fails) throw new Error("la escena no pudo");
+      }
+      got.push(id);
+    });
+    const settle = async () => { for (let before = "", i = 0; i < 100; i++) { const now = `${tries}|${got}|${JSON.stringify(source.stats())}`; if (now === before) return; before = now; await real(40); } throw new Error("no para, con el reloj quieto"); };
+    const is = (taken, asked, waiting) => {
+      const stats = source.stats(), wanted = { asked, worker: by === "worker" ? asked - waiting : 0, main: by === "main" ? asked - waiting : 0, waiting };
+      ok(JSON.stringify(got.toSorted()) === JSON.stringify(taken.toSorted()) && JSON.stringify(stats) === JSON.stringify(wanted), `llegaron ${got.length ? got : "0"} y son ${taken.length ? taken : "0"}; cuenta ${JSON.stringify(stats)}`);
+    };
+    try {
+      if (by === "main") source.skipWorker();
+      source.ask("plaza");
+      await settle();
+      if (fails) {
+        for (let i = 0; i < fails; i++) {
+          ok(tries === i + 1, `se intentó ${tries} veces y son ${i + 1}: no esperó`);
+          ok(timers.size === 1, `${timers.size} relojes para un solo pedido`);
+          is(others, others.length + 1, 1);
+          pass(WAITS[i] - 1);
+          await settle();
+          ok(tries === i + 1, `el intento ${i + 2} no esperó ${WAITS[i]} ms`);
+          pass(1);
+          await settle();
+        }
+        is([...others, "plaza"], others.length + 1, 0);
+      } else is(["plaza", ...others, "plaza"], others.length + 2, 0);
+      ok(!timers.size, `quedan ${timers.size} relojes`);
+    } catch (e) {
+      problems.push(`${where}: ${e.message}`);
+    } finally {
+      source.dispose();
+      timers.clear();
+    }
+    cases++;
+  }
   try {
+    for (const by of ["worker", "main"]) for (const fails of [0, 1, 3]) for (const others of [[], ["radar"]]) await twice(by, fails, others);
     for (const by of ["worker", "main"]) for (const always of [false, true]) for (const designs of [["plaza"], ["plaza", "radar", "estudio"]]) for (const refused of designs) await one(by, always, designs, refused);
   } finally {
     [console.warn, console.error] = said;
   }
   ok(!problems.length, `${problems.length} problemas en ${cases} casos:\n  ${problems.join("\n  ")}`);
-  return `${cases} casos: la escena falla una vez o siempre, con el worker y sin él; los demás llegan, y se reintenta a los ${WAITS.join(", ")} ms`;
+  return `${cases} casos: la escena falla una vez o siempre, o pide el mismo mientras lo recibe, con el worker y sin él; los demás llegan, y se reintenta a los ${WAITS.join(", ")} ms`;
 });
 
 finish();

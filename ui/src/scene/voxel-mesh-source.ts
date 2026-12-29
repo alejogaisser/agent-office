@@ -56,6 +56,7 @@ export function createMeshSource(request: () => MeshRequest, timeoutMs: number, 
     if (!recipe || recipe.id !== queue[0]) throw new Error(`No llegó la malla de ${queue[0]}`);
     window.clearTimeout(timer);
     retryMs = RETRY_MS;
+    queue.shift(); // from here on, whoever asks for this design again wants another mesh: also the scene, while it takes this one
     try {
       deliver(recipe);
       stats[by]++;
@@ -63,9 +64,13 @@ export function createMeshSource(request: () => MeshRequest, timeoutMs: number, 
     } catch (error) {
       // The mesh is right and whoever made it too: only this design waits, and the next ones go on as they were.
       console.error(`La escena no pudo recibir la malla de ${recipe.id}; la preparo de nuevo más tarde`, error);
+      const again = queue.indexOf(recipe.id);
+      if (again >= 0) { // the scene asked for it before it failed: it is the same request, and it waits too
+        queue.splice(again, 1);
+        stats.asked--;
+      }
       askLater(recipe.id);
     }
-    queue.shift();
     busy = false;
     next();
   }
