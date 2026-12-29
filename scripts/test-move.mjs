@@ -597,13 +597,12 @@ check("move.gone", () => {
       ]) {
         place();
         move({ x: debt.x * part, z: debt.z * part });
-        let owed = "count";
+        let owed = scene.keepInSight(area, eye, aspect);
         for (let i = 0; i < 6; i++) {
           before();
           const asked = by(), step = scene.keepOwed(area, eye, aspect, owed, asked), went = Math.hypot(step.by.x, step.by.z);
-          if (!i && !asked) stale = Math.max(stale, Math.hypot(...Object.values(scene.keepOwed(area, eye, aspect, debt).by)));
-          // nearer, the limit is nearer too
-          ok(went <= (asked ? Math.hypot(asked.x, asked.z) : 0) + (name === "rueda" ? distance * 0.05 : 0.01), `${what}, a ${part} de la vuelta, ${name}: salta ${went.toFixed(1)}`);
+          if (!i && !asked) stale = Math.max(stale, Math.hypot(...Object.values(scene.keepOwed(area, eye, aspect, debt, { x: 0, z: 0 }).by)));
+          ok(went <= (asked ? Math.hypot(asked.x, asked.z) : 0) + 0.01, `${what}, a ${part} de la vuelta, ${name}: salta ${went.toFixed(1)}`);
           move(step.by);
           owed = step.owed;
           halfway++;
@@ -626,6 +625,50 @@ check("move.gone", () => {
     ok(owed === null && JSON.stringify(got) === JSON.stringify(scene.keepInSight(cam.area, cam.eye, cam.aspect, by)), "sin deber nada, el límite es otro");
   }
   return `${sky} vistas de puro cielo y ${seen} con algo, ${steps} pasos sin salto y ${halfway} con la vuelta a medio hacer (debiendo lo del comienzo saltaría ${stale.toFixed(0)}); vuelve hasta ${longest.toFixed(0)} bloques y siempre ve alguna`;
+});
+
+// Zooming in for ever once the world has changed: the same as if it had not, as long as what is owed is counted before the first step.
+check("move.owed", () => {
+  let runs = 0, inPlace = 0, sky = 0, late = 0;
+  for (const count of [2, 6, 25]) for (const [width, height] of [[640, 400], [1280, 800]]) {
+    const cam = cameraOver(CROWD.slice(0, count - 1), width, height), { eye, area, aspect } = cam;
+    const move = ({ x, z }) => { for (const point of [eye.target, eye.position]) point.set(point.x + x, point.y, point.z + z); };
+    const owing = () => { const { x, z } = scene.keepInSight(area, eye, aspect); return Math.hypot(x, z) > 1e-6 ? { x, z } : null; };
+    for (let rumbo = 0; rumbo < 360; rumbo += 15) for (const elevation of [20, 45, 80]) for (const turnFirst of [false, true]) for (const past of [0, 40]) {
+      const what = `${count} islas, ${width}x${height}, rumbo ${rumbo}, altura ${elevation}${turnFirst ? ", girando antes" : ""}, ${past} afuera`;
+      const angle = rumbo * Math.PI / 180, end = {};
+      for (const mode of ["sin cambio", "a tiempo", "tarde"]) {
+        eye.target.set(Math.sin(angle) * 5000, 0, Math.cos(angle) * 5000);
+        eye.position.setFromSphericalCoords(250, (90 - elevation) * Math.PI / 180, rumbo * 7 * Math.PI / 180).add(eye.target);
+        move(scene.keepInSight(area, eye, aspect));
+        if (mode !== "sin cambio") move({ x: Math.sin(angle) * past, z: Math.cos(angle) * past });
+        let owed = mode === "a tiempo" ? owing() : null, first = true;
+        const gesture = (act) => {
+          act();
+          if (mode === "tarde" && first) owed = owing();
+          first = false;
+          const step = scene.keepOwed(area, eye, aspect, owed);
+          if (mode === "a tiempo" && owed) ok(Math.hypot(step.by.x, step.by.z) < 1e-6, `${what}: un zoom o un giro la corre`);
+          move(step.by);
+          owed = step.owed;
+        };
+        if (turnFirst) for (let i = 0; i < 10; i++) gesture(() => eye.position.sub(eye.target).applyAxisAngle(new Vector3(0, 1, 0), 0.05).add(eye.target));
+        for (let i = 0; i < 40; i++) gesture(() => eye.position.sub(eye.target).setLength(Math.max(15, eye.position.distanceTo(eye.target) / 1.12)).add(eye.target));
+        end[mode] = { at: eye.target.clone(), astray: Math.hypot(...Object.values(scene.keepInSight(area, eye, aspect))) };
+        if (mode === "sin cambio") ok(cam.seen().length > 0 && end[mode].astray < 1e-6, `${what}: sin ningún cambio termina a ${end[mode].astray}`);
+      }
+      runs++;
+      if (past) {
+        if (end["a tiempo"].astray > 1) sky++;
+        continue;
+      }
+      inPlace++;
+      ok(end["a tiempo"].at.distanceTo(end["sin cambio"].at) < 1e-6, `${what}: termina a ${end["a tiempo"].at.distanceTo(end["sin cambio"].at).toFixed(1)} de donde sin cambio`);
+      late = Math.max(late, end.tarde.astray);
+    }
+  }
+  ok(late > 5, `contando después del primer paso termina a ${late.toFixed(1)}: no prueba nada`);
+  return `${runs} zooms hasta el fondo, ${inPlace} desde el límite y todos iguales a sin cambio (contando tarde terminaría hasta a ${late.toFixed(0)}); de los que deben, ${sky} terminan afuera sin saltar y los trae la vuelta`;
 });
 
 // AC12: the preference, with a storage that has whatever, breaks, or is not there. Each one is another opening of the app.

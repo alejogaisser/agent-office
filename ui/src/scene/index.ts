@@ -459,9 +459,9 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   // The keys that move the camera, or turn it, by `code`; `until`: let go too soon to be seen, it goes on until then.
   const held = new Map<string, { to: readonly [number, number]; turns: boolean; at: number; until: number }>();
   let travelAt = 0;
-  /** What the camera has to move to be at the limit again, when the world changed under it: the first gesture counts it (`keepOwed`). */
-  let owed: Shift | "count" | null = null;
-  /** An island left with the camera placed by hand: it has to be seen whether there is only sky (`due`), or it is on its way `back`. */
+  /** What the camera has to move to be at the limit again, where no gesture put it (`countOwed`, `keepOwed`). */
+  let owed: Shift | null = null;
+  /** The camera placed by hand may be left with only sky (an island left, or it is past the limit): to be looked at (`due`), or on its way `back`. */
   let homing: "due" | "back" | null = null, homingTimer = 0;
   // F10a: the animation switches (motion-prefs.ts); the automatic turn counts its idle time from `orbitArmed`.
   let motion: MotionPrefs = getMotion();
@@ -583,7 +583,10 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     if (same) return;
     owed = null;
     flight = snap || reduced.matches ? null : { from, to, start: performance.now() };
-    if (!flight) applyPose(to);
+    if (!flight) {
+      applyPose(to);
+      countOwed();
+    }
     schedule();
   }
 
@@ -672,8 +675,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       a.radius = MathUtils.lerp(a.radius, b.radius, step);
       applyPose({ target: from.target.clone().lerp(to.target, step), offset: new Vector3().setFromSpherical(a) });
       if (t === 1) {
-        flight = null;
-        if (homing === "back") homing = owed = null;
+        cutFlight();
+        if (homing === "back") homing = null;
       }
     } else if (orbitMoving) {
       updatingOrbit = true;
@@ -967,8 +970,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     lastSceneActivityAt = lastInput = performance.now();
     mode = "manual";
     pauseReturn();
-    flight = glide = null;
-    autoOrbit = null;
+    cutFlight();
+    glide = autoOrbit = null;
     useCapturePose = false;
     cancelFollow();
     window.clearTimeout(cardTimer);
@@ -980,6 +983,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   function byHand(): void {
     if (mode !== "manual") aroundIsland = mode === "island";
     manualInput();
+    if (owed) homing = "due"; // half way of a flight, or past the limit: it may be left with only sky
     const to = handTarget({ position: camera.position, target: orbit.target }, aroundIsland);
     if (to) {
       orbit.target.set(to.x, 0, to.z);
@@ -988,8 +992,25 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     if (!dragKnown()) setDrag(getDrag());
   }
 
+  /**
+   * The camera was left where no gesture put it: by a flight, the world or the window. Always before the next gesture moves it: what a
+   * zoom or a turn takes it past the limit is not owed.
+   */
+  function countOwed(): void {
+    const { x, z } = keepInSight(areaNow(), { position: camera.position, target: orbit.target }, camera.aspect);
+    owed = Math.hypot(x, z) > 1e-6 ? { x, z } : null;
+  }
+
+  /** The flight ends where the camera is. */
+  function cutFlight(): void {
+    if (!flight) return;
+    flight = null;
+    countOwed();
+  }
+
   /** Moves the camera and its target over the plan, as far as the islands stay in sight. Without `by`, only what that asks for. */
   function holdView(by?: Shift): void {
+    if (flight) return; // a click that shakes does not cut it
     const step = keepOwed(areaNow(), { position: camera.position, target: orbit.target }, camera.aspect, owed, by), { x, z } = step.by;
     owed = step.owed;
     for (const point of [orbit.target, camera.position]) point.set(point.x + x, point.y, point.z + z);
@@ -1023,25 +1044,25 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       const { model: { agentId }, recipe: { blocks }, center: { x, y, z } } = island;
       return { hull: shapeOf(island, view).hull, blocks, center: { x, y: y + liftOf(agentId), z } };
     });
-    if (anyInSight(left, view, { width, height, panels: hudBoxes() })) return;
-    const from = poseNow(), { x, z } = keepInSight(areaNow(), { position: camera.position, target: orbit.target }, camera.aspect);
-    if (Math.hypot(x, z) < 1e-6) return;
-    const to = { target: from.target.clone().add(new Vector3(x, 0, z)), offset: from.offset };
-    if (reduced.matches) {
-      owed = null;
-      applyPose(to);
-      return;
-    }
-    homing = "back";
-    owed = "count"; // a hand may stop it half way, with only the rest of it to go
-    flight = { from, to, start: performance.now() };
+    if (!anyInSight(left, view, { width, height, panels: hudBoxes() })) goBack();
+  }
+
+  /** Over the plan, from where the camera is to the limit. */
+  function goBack(): void {
+    homing = null;
+    cutFlight();
+    countOwed();
+    if (!owed) return;
+    const from = poseNow();
+    flyTo({ target: from.target.clone().add(new Vector3(owed.x, 0, owed.z)), offset: from.offset }, false);
+    if (flight) homing = "back";
   }
 
   /** The hand came down with the camera on its way back: it stays there, and goes on when the hand lets go. */
   function pauseReturn(): void {
     if (homing !== "back") return;
     homing = "due";
-    flight = null;
+    cutFlight();
   }
 
   /** Nothing holds the camera any more. */
@@ -1176,7 +1197,10 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     if (trip) return;
     const { deltaX, deltaY, deltaMode, ctrlKey } = event, { wheelDeltaY } = event as WheelEvent & { wheelDeltaY?: number };
     swipe = readWheel(swipe, { deltaX, deltaY, deltaMode, ctrlKey, wheelDeltaY, scale: window.devicePixelRatio, at: performance.now() }, getWheel() === "zoom");
-    if (swipe.kind === "zoom") return; // OrbitControls
+    if (swipe.kind === "zoom") {
+      if (flight) byHand(); // OrbitControls tells of it once it has moved the camera
+      return;
+    }
     event.preventDefault();
     event.stopImmediatePropagation();
     byHand();
@@ -2088,7 +2112,6 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     if (mode === "island" && !islands.has(selectedIsland ?? "")) mode = "overview";
     if (geometryChanged) {
       pauseReturn(); // from here it goes to where the limit is now
-      owed = same ? "count" : null;
       if (!same) homing = null;
       if (gone && same && mode === "manual") homing = "due";
     }
@@ -2103,6 +2126,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     if (adopted) tripStats.swapSections = laps;
     if (geometryChanged) {
       syncCamera();
+      if (!trip) countOwed(); // the clouds carry it: `stopTrip`
       labelsDirty = signsSettle = true;
       layoutMs += performance.now() - started;
     }
@@ -2163,6 +2187,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     overlay.style.opacity = "";
     orbit.enabled = true;
     applyPose(tripBase);
+    countOwed();
     worldDirty = treeDirty = labelsDirty = true;
     schedule();
   }
@@ -2447,6 +2472,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     }
     camera.updateProjectionMatrix();
     aim(true, true);
+    if (homing === "back") goBack(); // the limit is another one
+    else countOwed();
     window.clearTimeout(cardTimer);
     if (cardOpen() && mayUncover("resize", mode)) cardTimer = window.setTimeout(() => {
       cardDue ??= "resize";
@@ -2622,8 +2649,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     if (reduced.matches) {
       completeMotion();
       applyPose(flight?.to ?? { target: orbit.target.clone(), offset: camera.position.clone().sub(orbit.target) });
-      if (homing === "back") homing = owed = null;
-      flight = null;
+      if (homing === "back") homing = null;
+      cutFlight();
     }
     orbit.enableDamping = !reduced.matches;
     schedule();
