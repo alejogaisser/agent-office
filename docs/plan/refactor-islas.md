@@ -1,7 +1,7 @@
 <!-- software-team plan -->
 # Refactor visual de las islas
 
-Estado: aprobado por Alejo el 28/12/2026 («si a todo, arranca con la primera etapa, me encanta»): estilo, consumo extra hasta el tope y gestos de T2. En curso: T1. Base: `main` df56ed1. Fecha: 27/12/2026.
+Estado: aprobado por Alejo el 28/12/2026 («si a todo, arranca con la primera etapa, me encanta»): estilo, consumo extra hasta el tope y gestos de T2. T1 terminada y medida el 29/12/2026, sin publicar. Base: `main` df56ed1. Fecha: 27/12/2026.
 
 ## Resumen
 
@@ -205,7 +205,7 @@ Salvo que se aclare, las pruebas de navegador son a 1670×940 con densidad 1,5. 
 **Calidad (T1)**
 
 - AC1: en el fixture `equipos` con densidad 1,5, ninguna isla se dibuja en el nivel mínimo. Cómo: `__aoScene.stats().lod`. Esperado: `far = 0`.
-- AC2: los triángulos nunca pasan de 1.500.000 por cuadro, sin contar el pase de sombra. Ataque: 25 islas grandes más Main, recorriendo todo el zoom y con saltos. Esperado: máximo ≤ 1.500.000 en todos los cuadros.
+- AC2: los triángulos nunca pasan de 1.000.000 por cuadro (1.500.000 en el plan original; bajó en T1 por la salida 1), sin contar el pase de sombra. Ataque: 25 islas grandes más Main, recorriendo todo el zoom y con saltos. Esperado: máximo ≤ 1.000.000 en todos los cuadros.
 - AC3: el nivel de detalle no parpadea. Ataque: mover el zoom ±2 % durante 200 cuadros alrededor de cada umbral. Esperado: cada isla cambia de nivel a lo sumo una vez.
 - AC4: todas las islas tienen sombra del sol, y la que está en foco no se oscurece dos veces. Cómo: comparar una cara al sol y otra a la sombra, en foco y fuera de foco. Esperado: diferencia de luz entre ambos casos ≤ 5 %.
 - AC5: el cambio de aspecto de una isla es siempre por estado, detalle o elección de la persona. Ataque: recargar 3 veces, invertir el orden de llegada de los agentes y quitar otras islas. Esperado: mismo diseño y variante por identificador.
@@ -245,7 +245,7 @@ Salvo que se aclare, las pruebas de navegador son a 1670×940 con densidad 1,5. 
 **Vida (T7)**
 
 - AC26: con movimiento reducido o «Mundo vivo» apagado, dos capturas separadas por 10 s son iguales (0 píxeles de diferencia), y cristales, fuego y portal se ven.
-- AC27: en reposo se siguen dibujando como máximo 12 cuadros por segundo.
+- AC27: en reposo se dibujan como máximo 8 cuadros por segundo, y 12 si alguien camina (0065; el plan original decía 12).
 
 **Costo (medición corta en cada tramo, completa en T8)**
 
@@ -305,7 +305,24 @@ En la notebook (Intel Arc 140T), 1670×940, densidad 1,5. Placa de video por cua
 - Conversión a malla en el worker hoy: 700 a 770 ms.
 - La app instalada mostró 726 MB en la captura del encargo.
 
-### Estimado
+### Medido al cerrar T1 (29/12/2026)
+
+`bf7fde4` contra `main` `df56ed1`, app cerrada y notebook enchufada. Tiempos: resultado definitivo de las 12:14, sin descartes. Memoria: tanda de las 05:05, con el protector de pantalla activo; no se repitió.
+
+| Límite | `main` | T1 | Tope | |
+|---|---|---|---|---|
+| Cuadro, 8 islas | 3,43 ms directos | 11,19 ms del plan (6,35 directos) | 12 | Pasa |
+| Cuadro, 25 islas | 5,22 ms directos | 11,03 ms del plan (8,72 directos) | 13 | Pasa |
+| Reposo, 8 islas | 1 | 1,17 veces | 1,7 | Pasa |
+| Reposo, 25 islas | 1 | 1,18 veces | 1,7 | Pasa |
+| Memoria, 8 islas | | +44,6 MB | +80 | Pasa |
+| Memoria, 25 islas | | +33,9 MB | +80 | Pasa |
+
+- «ms del plan» es el cociente contra `main` llevado a los 6,05 y 6,61 ms con que se fijaron los topes.
+- El tope con 8 islas era 11. Alejo aceptó hasta 12 antes de esta medición («si a todo, manejate como quieras no toco la notebook», 29/12).
+- Con 25 islas se mandan a dibujar 1.073.289 triángulos **contando el pase de sombra**. El tope de 1.000.000 no lo cuenta (0057); sin él son 922.924.
+
+### Estimado antes de T1
 
 - Repertorio completo: unos 59 MB en la placa y otro tanto en RAM; la app subiría unos 50 MB. No se midió con todas las islas porque no existen.
 - En reposo, cada cuadro costará cerca de 60 % más de placa de video con 8 islas (6 contra 10 ms). **Es el costo real del refactor en batería** y se mide en T1 y T8.
@@ -315,9 +332,9 @@ En la notebook (Intel Arc 140T), 1670×940, densidad 1,5. Placa de video por cua
 
 | Límite | Valor |
 |---|---|
-| Placa de video por cuadro, 8 islas | mediana ≤ 11 ms |
+| Placa de video por cuadro, 8 islas | mediana ≤ 12 ms (11 hasta el 29/12) |
 | Placa de video por cuadro, 25 islas | mediana ≤ 13 ms |
-| Triángulos por cuadro | ≤ 1.500.000 |
+| Triángulos por cuadro, sin la sombra | ≤ 1.000.000; con 10 islas o menos, 540.000 si alcanza con simplificar lo que está fuera del cuadro (0057) |
 | Triángulos por diseño | Main ≤ 480.000; isla ≤ 110.000; nudo ≤ 35.000 |
 | Memoria de mallas en la placa | ≤ 70 MB |
 | Memoria privada de la app | ≤ 80 MB más que `main`, misma escena |
