@@ -34,7 +34,7 @@ const scene = await loadScene({
   "voxel-pan.ts": "lateralAxis",
   "voxel-preload.ts": "layoutJob, layoutSession, worldSignature",
   three: "BoxGeometry, Color, PerspectiveCamera, Ray, Scene, ShaderLib, Vector3",
-  "voxel-detail.ts": "KEEP, MID_PIXELS, NEAR_PIXELS, chooseLevels, levelFor",
+  "voxel-detail.ts": "KEEP, MID_PIXELS, NEAR_PIXELS, chooseLevels, levelFor, outOfFrame",
 });
 const { Vector3, Ray, PerspectiveCamera, voxelKinds } = scene;
 const { BoxGeometry, Color, Scene, ShaderLib } = scene;
@@ -110,6 +110,77 @@ check("lod.flicker", () => {
     sizes++;
   }
   return `${sizes} tamaños × 200 cuadros`;
+});
+
+check("lod.trim", () => {
+  // Attack: up to 10 islands, the camera in jumps, islands that go in and out of the frame and come and go, a scenery that beats. Next to it,
+  // the same story without the small cap: who is in the frame is always as there, and so is everybody once the cap goes away.
+  const next = random(5740), budget = 920_000, trim = { limit: 0, out: new Set(), held: new Map() };
+  let drawn = new Map(), plain = new Map(), trimmed = 0, given = 0, back = 0, unhooked = 0;
+  for (let i = 0; i < 20_000; i++) {
+    const zoom = i % 5 === 0 ? next() * 6 : 1.5 + Math.sin(i / 30), count = 3 + Math.floor(next() * 7), few = i % 400 < 330;
+    const items = Array.from({ length: count }, (_, k) => lodItem(`i${k}`, zoom * (0.6 + k * 0.09), 0.5 + k * 0.1, k === 0 ? 1 : k === 1 ? 2 : 0));
+    if (i % 3 === 0) trim.out = new Set(items.filter(() => next() < 0.4).map(({ id }) => id));
+    trim.limit = few ? 460_000 - 20_000 * Math.floor(next() * 2) : Infinity;
+    const was = trim.held, limit = trim.limit;
+    const levels = scene.chooseLevels(items.map((item) => ({ ...item, trim })), drawn, budget), whole = scene.chooseLevels(items, plain, budget);
+    for (const { id } of items) {
+      const [a, b] = [levels.get(id), whole.get(id)];
+      ok(a === b || a > b && few && trim.out.has(id), `paso ${i}: ${id} en ${a}, sin el tope ${b}, ${trim.out.has(id) ? "fuera" : "a la vista"}`);
+      ok(a === b ? !trim.held.has(id) : trim.held.get(id) === b, `paso ${i}: ${id} baja y no se anota`);
+      if (was.has(id) && a === b) back++;
+    }
+    const cost = lodCost(items, levels), full = lodCost(items, whole);
+    ok(cost <= limit + 20_000 || cost === full, `paso ${i}: ${cost} triángulos con ${limit}`);
+    if (trim.held.size) trimmed++;
+    else if (full > limit) given++;
+    if (!few) unhooked++;
+    drawn = levels;
+    plain = whole;
+  }
+  ok(trimmed > 500 && given > 500 && back > 500, `la prueba no aprieta: ${trimmed} con recorte, ${given} donde no alcanzaba, ${back} vueltas`);
+
+  // no coming and going: the camera and the scenery tremble around every place where the cap starts to matter
+  let worst = 0, lowered = 0;
+  for (let limit = 300_000; limit <= 520_000; limit += 5_000) {
+    const base = Array.from({ length: 7 }, (_, k) => lodItem(`i${k}`, 2 + k * 0.02, 0.8 + (k % 3) * 0.1)), changes = new Map();
+    const shaky = { limit, out: new Set(["i0", "i1", "i2", "i5"]), held: new Map() };
+    let previous = new Map();
+    for (let frame = 0; frame < 200; frame++) {
+      shaky.limit = limit - (frame % 2 ? 20_000 : 0);
+      const levels = scene.chooseLevels(base.map((item, k) => ({ ...item, pixelsPerBlock: item.pixelsPerBlock * (1 + 0.02 * Math.sin(frame + k)), trim: shaky })), previous, budget);
+      if (frame) for (const [id, level] of levels) if (level !== previous.get(id)) changes.set(id, (changes.get(id) ?? 0) + 1);
+      previous = levels;
+    }
+    lowered += shaky.held.size;
+    worst = Math.max(worst, ...changes.values(), 0);
+    ok(worst <= 1, `con ${limit}: una isla cambia ${worst} veces`);
+  }
+  ok(lowered > 10, `la prueba no aprieta: ${lowered} islas bajaron`);
+  return `${trimmed} pasos con recorte, ${given} sin que alcance, ${back} vueltas, ${unhooked} sin tope; al temblar, ${worst} cambio como mucho`;
+});
+
+check("lod.frame", () => {
+  // Attack: boxes and cameras anywhere, also around and behind the camera: one that is said to be out has no point in the frame.
+  const next = random(91), point = new scene.Vector3(), some = (size) => (next() - 0.5) * size;
+  let out = 0, inside = 0;
+  for (let i = 0; i < 6000; i++) {
+    const camera = new scene.PerspectiveCamera(scene.FIELD_OF_VIEW, 0.6 + next() * 2, 0.1, 5000);
+    camera.position.set(some(600), 5 + next() * 300, some(600));
+    camera.lookAt(some(200), 0, some(200));
+    camera.updateMatrixWorld();
+    const m = camera.projectionMatrix.clone().multiply(camera.matrixWorldInverse).elements;
+    const center = [some(700), some(30), some(700)], half = [10 + next() * 30, 5 + next() * 20, 10 + next() * 30];
+    const low = center.map((c, k) => c - half[k]), high = center.map((c, k) => c + half[k]);
+    const shows = Array.from({ length: 200 }, () => point.set(...low.map((v, k) => v + (high[k] - v) * next())).project(camera)).some(({ x, y, z }) => Math.abs(x) <= 1 && Math.abs(y) <= 1 && z >= -1 && z <= 1);
+    const is = scene.outOfFrame(m, low, high, 0);
+    ok(!(is && shows), `caja ${i}: dice que está fuera y se ve`);
+    ok(is || !scene.outOfFrame(m, low, high, 0.03), `caja ${i}: fuera con margen y no sin él`);
+    if (is) out++;
+    if (shows) inside++;
+  }
+  ok(out > 1500 && inside > 500, `la prueba no aprieta: ${out} fuera, ${inside} a la vista`);
+  return `${out} fuera y ${inside} a la vista de 6000`;
 });
 
 check("lod.order", () => {

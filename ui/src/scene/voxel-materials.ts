@@ -376,7 +376,7 @@ export function voxelMaterial(kind: VoxelKind, phase: { value: number }): MeshSt
       shader.uniforms.voxelTime = phase;
       shader.fragmentShader = "uniform float voxelTime;\n" + shader.fragmentShader.replace(
         "#include <emissivemap_fragment>",
-        "#include <emissivemap_fragment>\n totalEmissiveRadiance *= 0.75 + 0.25 * cos(floor(voxelTime * 60. + .5) / 60. * 4.);",
+        "#include <emissivemap_fragment>\n totalEmissiveRadiance *= 0.75 + 0.25 * cos(floor(voxelTime * 24. + .5) / 24. * 4.);",
       );
     };
   }

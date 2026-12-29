@@ -346,10 +346,10 @@ check("draw.guard", () => {
   return `${tries} intentos en 10 minutos`;
 });
 
-// ADR 0065: ten even steps a second at rest, twelve otherwise, and the phase never jumps nor goes back between the two.
+// ADR 0065: eight even steps a second at rest, twelve otherwise, and the phase never jumps nor goes back between the two.
 check("rest.steps", () => {
   const { PHASE_HZ, REST_HZ, nextStep, phaseAt, worldClocks } = motion, on = { world: true, agents: true };
-  ok(PHASE_HZ === 12 && REST_HZ === 10, `${PHASE_HZ} y ${REST_HZ} pasos por segundo`);
+  ok(PHASE_HZ === 12 && REST_HZ === 8, `${PHASE_HZ} y ${REST_HZ} pasos por segundo`);
   for (const t of [0, 0.05, 1 / 12, 45.04, 1e6 + 1 / 3]) ok(worldClocks(t * 1000, true, on).phase === motion.quantize(t), `a los ${t} s la fase en movimiento no es la de siempre`);
   ok(worldClocks(5000, false, on, REST_HZ, 3).phase === 0, "sin animación la fase no es 0");
   // at any moment, hours later too: from either pace into the other, drawn when the step is due, up to 8 ms before or 30 after
@@ -373,8 +373,17 @@ check("rest.steps", () => {
     }
   }
   // the shaders keep each step of the two paces apart, and give the ones of twelve what they gave
-  for (let k = 0; k < 12 * 3600; k += 7) ok(Math.floor(Math.fround(k / 12) * 60 + 0.5) === k * 5, `paso ${k} de 12`);
-  for (let k = 0; k < 10 * 3600; k += 7) ok(Math.floor(Math.fround(k / 10) * 60 + 0.5) === k * 6, `paso ${k} de 10`);
+  for (let k = 0; k < 12 * 3600; k += 7) ok(Math.floor(Math.fround(k / 12) * 24 + 0.5) === k * 2, `paso ${k} de 12`);
+  for (let k = 0; k < 8 * 3600; k += 7) ok(Math.floor(Math.fround(k / 8) * 24 + 0.5) === k * 3, `paso ${k} de 8`);
+  // and that is the grid they have: whoever rounds the time does it to 24
+  let grids = 0;
+  for (const file of ["voxel-surfaces", "voxel-sky", "voxel-materials"]) {
+    for (const [line, grid] of readFileSync(join(root, `ui/src/scene/${file}.ts`), "utf8").matchAll(/floor\((?:voxelTime|skyTime) \* (\d+)\.0? \+ 0?\.5\)/g)) {
+      grids++;
+      ok(grid === "24", `${file}: ${line}`);
+    }
+  }
+  ok(grids === 4, `${grids} redondeos de la fase, se esperaban 4`);
   return `${changes} cambios de ritmo`;
 });
 

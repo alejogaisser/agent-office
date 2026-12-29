@@ -738,7 +738,7 @@ const cases = {
     expect(still.frames === alone.frames && still.frames <= 3, `con movimiento reducido, ${still.frames} cuadros en 12 s con 30 y ${alone.frames} con 3`);
     return `${one.frames} y ${many.frames} cuadros en 12 s con 3 y con 30; ${one.calls} draw calls con 3, 30 y 200; con movimiento reducido, ${still.frames} cuadros con 3 y con 30`;
   },
-  // ADR 0065: who walks keeps the twelve of always; with nobody walking, or the characters still, the rest goes at ten.
+  // ADR 0065: who walks keeps the twelve of always; with nobody walking, or the characters still, the rest goes at eight.
   async "rest.walk"(browser) {
     const { context, page } = await open(browser, "fixture=islas&proyecto=lista", { at: 76000 });
     try {
@@ -766,11 +766,11 @@ const cases = {
       const notes = [await rate("caminando", 12, true)];
       const key = (agents) => page.evaluate((v) => window.__aoScene.setMotion(v), { agents });
       await key(false);
-      notes.push(await rate("con Personajes apagado", 10, true));
+      notes.push(await rate("con Personajes apagado", 8, true));
       await key(true);
       notes.push(await rate("otra vez caminando", 12, true));
       await work("completed");
-      notes.push(await rate("ya nadie camina", 10, false));
+      notes.push(await rate("ya nadie camina", 8, false));
       return `cuadros en 10 s: ${notes.join(", ")}`;
     } finally { await context.close(); }
   },
@@ -788,6 +788,8 @@ const cases = {
         "quién habla": { act: () => change(page, "fx-islas", [own("nuevo-2", { key: "software-engineer", label: "Engineer", team: "software" })]) },
       };
       const notes = [];
+      await page.evaluate(() => window.__aoScene.setMotion({ agents: false })); // with somebody walking the wait is shorter
+      await page.clock.runFor(60000); // the invented story takes a while to end
       for (const [name, { ready, act, end }] of Object.entries(cases)) {
         await ready?.();
         await page.clock.runFor(26000);
@@ -797,7 +799,7 @@ const cases = {
           expect(tries < 2000, `${name}: no llegó al reposo`);
           await page.clock.runFor(4);
           const { frames } = await stats(page);
-          if (frames !== last && quiet >= 76) break;
+          if (frames !== last && quiet >= 100) break;
           quiet = frames === last ? quiet + 4 : 0;
           last = frames;
         }
