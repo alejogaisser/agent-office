@@ -7,10 +7,14 @@
 // and the invented worlds in scene-kit.mjs. Output: `CHECK <name> ok` or `FAIL <name>: <why>`; exit 1 if any fails.
 //
 //   node scripts/test-scene.mjs        (or `npm run test:scene` from ui/)
+//   node scripts/test-scene.mjs --parts=3        the same checks shared out among three runs at once
 import { readFileSync } from "node:fs";
 import { cellAt, decodeGrid, encodeGrid, material, materialKind, MAX_CELLS } from "../ui/src/scene/baked/grid.mjs";
 import { roleTerrain } from "./islands/terrain.mjs";
-import { check, finish, loadGrid, loadScene, ok, random, rlePath, throwsWith, worlds } from "./scene-kit.mjs";
+import { check, checkEach, finish, inParts, loadGrid, loadScene, loadScenes, ok, random, rlePath, throwsWith, worlds } from "./scene-kit.mjs";
+
+// the first one empties the recipes the second one reads
+await inParts([["batch.transfer", "preload.same-layout"]]);
 
 const scene = await loadScene({
   "voxel-mesh.ts": "meshIsland",
@@ -856,8 +860,7 @@ check("layout.floor", () => {
 
 // ADR 0063: the overview is chosen again when the active agent, the focus, the window or a panel changes, and it is made cheap for
 // that. Each choice of a run of changes is the one that code without a past makes: nothing is kept from the update before.
-const pasts = [];
-for (let i = 0; i < 13; i++) pasts.push(await loadScene({ "voxel-layout.ts": "chooseOverview" }));
+const pasts = await loadScenes(13, { "voxel-layout.ts": "chooseOverview" });
 check("layout.fresh", () => {
   const models = ROSTERS[4][1].map(([role, team], i) => ({ ...model(`r${i}`, "main", team, i + 1), roleKey: role })), islands = openWorld(models);
   const corner = { left: -1, right: -0.4, top: 1, bottom: 0.2 }, edge = { left: 0.2, right: 1, top: 0.6, bottom: -0.7 };
@@ -886,7 +889,7 @@ check("layout.fresh", () => {
 
 // ADR 0062: an island goes back to its place. On coming back to a session, on opening the app again and when one that left is
 // back, everybody is where it was; and when the world is another one, no more islands move than on df56ed1.
-check("layout.return", () => {
+{
   const recipeOf = ({ agentId, roleKey }) => byId.get(agentId === "main" ? "observatorio" : scene.isHub(agentId) ? "plaza"
     : /^\d+$/.test(roleKey) ? roleRecipes[Number(roleKey)] : scene.recipeId(roleKey, false));
   const open = (list) => scene.layoutSession({ sessionId: "x", main: mainModel, islands: list, activeAgentId: null }, recipeOf, 0).islands;
@@ -923,7 +926,7 @@ check("layout.return", () => {
     }
     return n;
   };
-  const known = ["software", "general", "product", "content", "game"], notes = [];
+  const known = ["software", "general", "product", "content", "game"];
   const worlds = {
     "sesiones de hoy": [sessions(), { without: 310, hangs: 60 }],
     // on df56ed1, counted the same way: islands that move when one is not there any more, and when one hangs from another
@@ -938,16 +941,15 @@ check("layout.return", () => {
     // newest session first: df56ed1 did it too, and these are its numbers.
     "con sesiones que se suman": [TASKS, { back: 591, far: 147, without: 225, hangs: 124 }],
   };
-  for (const [name, [lists, most]] of Object.entries(worlds)) {
+  checkEach("layout.return", "0 mudanzas al volver, reabrir, llegar otra y salir y volver en los mundos de una sesión; ", Object.entries(worlds), ([name, [lists, most]]) => {
     const n = count(lists);
     for (const [key, what] of Object.entries({ back: "al volver sin cambios", arrives: "al llegar otra", far: "al llegar otra lejos de la vista", leaves: "al salir una", again: "al salir y volver", others: "al volver una que salió" })) {
       ok(n[key] <= (most[key] ?? 0), `${name}: ${n[key]} islas se mudan ${what}`);
     }
     for (const [key, what] of Object.entries({ without: "al faltar una", hangs: "al colgar de otra" })) ok(n[key] <= most[key], `${name}: ${n[key]} islas se mudan ${what} (límite ${most[key]})`);
-    notes.push(`${name} ${n.islands} islas: ${n.back ? `${n.back} al reabrir, ` : ""}${n.without} al faltar una, ${n.hangs} al colgar de otra`);
-  }
-  return `0 mudanzas al volver, reabrir, llegar otra y salir y volver en los mundos de una sesión; ${notes.join("; ")}`;
-});
+    return `${name} ${n.islands} islas: ${n.back ? `${n.back} al reabrir, ` : ""}${n.without} al faltar una, ${n.hangs} al colgar de otra`;
+  });
+}
 
 // What an island hides is counted only where the two boxes meet: it has to be the same as counting all of it, square by square.
 check("layout.covered", () => {
