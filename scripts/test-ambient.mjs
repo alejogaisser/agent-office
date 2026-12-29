@@ -691,7 +691,7 @@ const cases = {
     } finally { await context.close(); }
   },
   // N6: sideways pan (voxel-pan.ts). Right button or Shift+left drag, Shift+Left/Right, a limit near the islands, and the
-  // rest at 12 steps/s untouched. The `lod` fixture has 12 islands.
+  // rest untouched. The `lod` fixture has 12 islands.
   async "n6.drag"(browser) {
     // The plain left drag still turns and leaves the target alone; a fresh page, with no pan inertia left to apply.
     const turnOnly = async () => {

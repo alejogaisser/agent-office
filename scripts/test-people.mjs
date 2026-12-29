@@ -723,7 +723,7 @@ const cases = {
     const read = async (n, reducedMotion) => {
       const { context, page } = await open(browser, `fixture=islas&personas=${n}`, { at: 76000, reducedMotion });
       try {
-        await page.clock.runFor(20000);
+        await page.clock.runFor(60000); // the invented story takes a while to end
         const a = await stats(page);
         await page.clock.runFor(12000);
         const b = await stats(page);
@@ -733,6 +733,7 @@ const cases = {
     const one = await read(3), many = await read(30), most = await read(200);
     expect(many.bodies === one.bodies + 27, `${one.bodies} y ${many.bodies} cuerpos`);
     expect(Math.abs(one.frames - many.frames) <= 2, `cuadros en 12 s: ${one.frames} con 3, ${many.frames} con 30`);
+    expect(Math.abs(one.frames - 12 * 12) <= 2, `${one.frames} cuadros en 12 s: no es el reposo con alguien caminando (ADR 0065)`);
     expect(one.calls === many.calls && one.calls === most.calls, `draw calls: ${one.calls}, ${many.calls}, ${most.calls}`);
     const still = await read(30, "reduce"), alone = await read(3, "reduce"); // the chat asks for one now and then
     expect(still.frames === alone.frames && still.frames <= 3, `con movimiento reducido, ${still.frames} cuadros en 12 s con 30 y ${alone.frames} con 3`);
@@ -939,7 +940,7 @@ const cases = {
   async "labels.still"(browser) {
     const { context, page } = await open(browser, "fixture=equipos", { size: [900, 600] });
     try {
-      await page.clock.runFor(1000);
+      await page.clock.runFor(16000); // the first fifteen seconds are not the rest (ADR 0065)
       const slots = (s) => JSON.stringify(s.signs.map(({ id, level, slot }) => [id, level, slot]));
       const first = await stats(page), tops = new Map();
       for (let k = 0; k < 60; k++) {
@@ -950,7 +951,7 @@ const cases = {
       }
       const last = await stats(page), jumps = [...tops.values()].map((list) => Math.max(...list) - Math.min(...list));
       expect(Math.max(...jumps) <= 6, `un cartel se movió ${Math.max(...jumps)} px en reposo`);
-      expect(last.frames - first.frames <= 12 * 12 + 4, `${last.frames - first.frames} cuadros en 12 s`);
+      expect(Math.abs(last.frames - first.frames - 8 * 12) <= 2, `${last.frames - first.frames} cuadros en 12 s`);
       return `12 s, ${first.signs.length} carteles en su lugar, hasta ${Math.max(...jumps)} px con la flotación, ${last.frames - first.frames} cuadros`;
     } finally { await context.close(); }
   },
