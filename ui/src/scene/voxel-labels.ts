@@ -242,6 +242,8 @@ export interface SignsInput {
    * say changed. Only then a sign leaves a place that serves to say more in another one.
    */
   mode: "still" | "moving" | "settle";
+  /** How many places may still be looked at, for who has a limit of work (voxel-offscreen.ts): each one takes from it, and with none left no other serves. */
+  places?: { left: number };
 }
 
 export interface SignsResult {
@@ -364,8 +366,11 @@ export function placeSigns(input: SignsInput): SignsResult {
     const edge = span(shape.seen, top, top + size.height, true);
     return edge && boxAt(side === LEFT ? edge[0] - gap - size.width : edge[1] + gap, top, size);
   }
+  /** Whoever asked has a limit, and it was reached: nothing else is worked out. */
+  const spent = () => input.places !== undefined && input.places.left <= 0;
   /** On screen and off the panels. */
   function clear(box: Rect, fresh: boolean): boolean {
+    if (input.places && input.places.left-- <= 0) return false;
     if (box.left < EDGE || box.top < EDGE || box.right > width - EDGE || box.bottom > height - EDGE) return false;
     const room = ROOM + (fresh ? NEW_ROOM : 0);
     return !panels.some((panel) => overlaps(box, panel, room));
@@ -381,7 +386,7 @@ export function placeSigns(input: SignsInput): SignsResult {
   function* placesOf(i: number, level: number): Generator<Found> {
     const known = served[i][level];
     for (let k = 0; ; k++) {
-      while (k >= known.found.length && known.next < SLOTS.length) {
+      while (k >= known.found.length && known.next < SLOTS.length && !spent()) {
         const slot = known.next++, box = slotBox(i, { slot, dx: 0, dy: 0 }, level);
         if (box && serves(i, box, true)) known.found.push({ slot, dx: 0, dy: 0, box });
       }
@@ -389,35 +394,51 @@ export function placeSigns(input: SignsInput): SignsResult {
       yield known.found[k];
     }
   }
+  /**
+   * The places all over the screen for a sign at short, the cheapest first. Like the ones of `placesOf`, they are worked out as they are
+   * asked for: the first ones are nearly always enough, and there are thousands. `costOf` gives null where the sign may not go, and
+   * never less than how far (px) the place is from the island.
+   */
+  function everywhere(i: number, costOf: (box: Rect, far: number) => number | null): () => Generator<Found> {
+    const size = sizeAt(i, SHORT), { box: { left: l, right: r, top: t, bottom: b } } = own[i], ring = 32;
+    const lefts: number[] = [], tops: number[] = [], rings: number[][] = [];
+    if (spent()) return function* () {};
+    for (let left = EDGE; left <= width - size.width - EDGE; left += 20) lefts.push(left);
+    for (let top = EDGE; top <= height - size.height - EDGE; top += 14) tops.push(top);
+    const boxOf = (at: number): Found => {
+      const box = boxAt(lefts[at % lefts.length], tops[Math.floor(at / lefts.length)], size);
+      return { slot: -1, dx: (box.left + box.right) / 2 - (l + r) / 2, dy: (box.top + box.bottom) / 2 - (t + b) / 2, box };
+    };
+    const across = lefts.map((_, at) => boxOf(at).dx), down = tops.map((_, row) => (lefts.length ? boxOf(row * lefts.length).dy : 0));
+    down.forEach((dy, row) => across.forEach((dx, column) => (rings[Math.floor(Math.hypot(dx, dy) / ring)] ??= []).push(row * lefts.length + column)));
+    const found: Found[] = [];
+    let next = 0, waiting: { found: Found; cost: number; at: number }[] = [];
+    return function* () {
+      for (let k = 0; ; k++) {
+        while (k >= found.length && next < rings.length && !spent()) {
+          for (const at of rings[next] ?? []) {
+            if (spent()) break;
+            const place = boxOf(at), cost = costOf(place.box, Math.hypot(place.dx, place.dy));
+            if (cost !== null) waiting.push({ found: place, cost, at });
+          }
+          next++;
+          // what is farther costs more than this: these ones go before
+          const ready = next < rings.length ? waiting.filter(({ cost }) => cost < next * ring) : waiting;
+          waiting = next < rings.length ? waiting.filter(({ cost }) => cost >= next * ring) : [];
+          found.push(...ready.sort((x, y) => x.cost - y.cost || x.at - y.at).map((place) => place.found));
+        }
+        if (k >= found.length) return;
+        yield found[k];
+      }
+    };
+  }
   /** The closest place anywhere on screen, for the signs that may not go below short. */
-  const anywhere = signs.map((): Found[] | null => null);
-  function lookAround(i: number): Found[] {
-    if (anywhere[i]) return anywhere[i]!;
-    const size = sizeAt(i, SHORT), shape = own[i];
-    const x = (shape.box.left + shape.box.right) / 2, y = (shape.box.top + shape.box.bottom) / 2;
-    const all: (Found & { far: number })[] = [];
-    for (let top = EDGE; top <= height - size.height - EDGE; top += 14) for (let left = EDGE; left <= width - size.width - EDGE; left += 20) {
-      const box = boxAt(left, top, size), dx = (box.left + box.right) / 2 - x, dy = (box.top + box.bottom) / 2 - y;
-      if (serves(i, box, true)) all.push({ slot: -1, dx, dy, box, far: Math.hypot(dx, dy) });
-    }
-    return anywhere[i] = all.sort((a, b) => a.far - b.far);
-  }
-
+  const anywhere = signs.map((): (() => Generator<Found>) | null => null);
+  const lookAround = (i: number) => (anywhere[i] ??= everywhere(i, (box, far) => (serves(i, box, true) ? far : null)))();
   /** The last resort of the one that asks: any place off the panels, close and with the least of the islands under it. */
-  const overIslands = signs.map((): Found[] | null => null);
-  function lookOver(i: number): Found[] {
-    if (overIslands[i]) return overIslands[i]!;
-    const size = sizeAt(i, SHORT), shape = own[i];
-    const x = (shape.box.left + shape.box.right) / 2, y = (shape.box.top + shape.box.bottom) / 2;
-    const all: (Found & { cost: number })[] = [];
-    for (let top = EDGE; top <= height - size.height - EDGE; top += 14) for (let left = EDGE; left <= width - size.width - EDGE; left += 20) {
-      const box = boxAt(left, top, size), dx = (box.left + box.right) / 2 - x, dy = (box.top + box.bottom) / 2 - y;
-      if (!clear(box, true)) continue;
-      const covered = others[i].reduce((sum, other) => sum + coverOf(other, box), 0);
-      all.push({ slot: -1, dx, dy, box, cost: Math.hypot(dx, dy) + covered * 1000 + coverOf(shape, box) * 300 });
-    }
-    return overIslands[i] = all.sort((a, b) => a.cost - b.cost);
-  }
+  const overIslands = signs.map((): (() => Generator<Found>) | null => null);
+  const lookOver = (i: number) => (overIslands[i] ??= everywhere(i, (box, far) =>
+    (clear(box, true) ? far + others[i].reduce((sum, other) => sum + coverOf(other, box), 0) * 1000 + coverOf(own[i], box) * 300 : null)))();
 
   const before = signs.map((sign) => previous.signs.get(sign.id));
   const level0 = before.map((p) => p ? LEVELS.indexOf(p.level) : NONE);
@@ -470,8 +491,9 @@ export function placeSigns(input: SignsInput): SignsResult {
       second ??= place;
     }
     if (second || level !== SHORT || signs[i].group !== SIGN_KEEP) return second;
-    const room = (place: Found) => free(place.box, taken, ROOM + NEW_ROOM, i);
-    return lookAround(i).find(room) ?? (over ? lookOver(i).find(room) : null) ?? null;
+    for (const place of lookAround(i)) if (free(place.box, taken, ROOM + NEW_ROOM, i)) return place;
+    if (over) for (const place of lookOver(i)) if (free(place.box, taken, ROOM + NEW_ROOM, i)) return place;
+    return null;
   }
   const nobody: Rect[] = [];
   /** The most each sign could say if it were alone: what it lacks for its own reasons takes nothing from the others. */

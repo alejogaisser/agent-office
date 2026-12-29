@@ -3,7 +3,10 @@
 // two fingers, the keys, the glide, the limit and the preference. Output: `CHECK <name> ok` or `FAIL <name>: <why>`; exit 1 if any fails.
 //
 //   node scripts/test-move.mjs        (or `npm run test:move` from ui/)
-import { check, finish, loadGrid, loadScene, ok, random, worlds } from "./scene-kit.mjs";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { check, finish, loadGrid, loadScene, ok, random, root, worlds } from "./scene-kit.mjs";
 
 const scene = await loadScene({
   "voxel-pan.ts": "DRAG_SLOP, dragShift, dragTurns, EDGE, glideStep, groundPoint, heading, keepInSight, KEY_STEP_MS, KEY_TAP_MS, keyDirection, keyDrag, keyTurn, lateralAxis, panArea, panExcess, panZone, readWheel, releaseSpeed, sightReach, trailOf",
@@ -709,15 +712,16 @@ check("away.place", () => {
   return `${views} vistas en cuatro ventanas, con todas las combinaciones de paneles; ${shorts} avisos cortos`;
 });
 
-/** The signs of a session as the scene places them, with nothing before. */
-function signsOf(list, islands, away, id, size, boxes, asking = [], previous = { signs: new Map(), hidden: new Set() }, mode = "settle") {
+/** What the scene asks to place the signs of a session, with nothing before. */
+function signsInput(list, away, id, size, boxes, asking = [], previous = { signs: new Map(), hidden: new Set() }, mode = "settle") {
   const turn = (sign) => (sign.asks ? 0 : sign.id === "main" ? 1 : sign.id === id ? 2 : 3), at = new Map(away.list.map((s) => [s.id, s]));
   const all = [mainModel, ...list].map((agent) => signOf(agent, size[0], asking.includes(agent.agentId))).map((sign) => {
     const xs = at.get(sign.id).hull.map(({ x }) => x);
     return { ...sign, group: turn(sign) < 3 ? scene.SIGN_KEEP : sign.group, x: xs.length ? (Math.min(...xs) + Math.max(...xs)) / 2 : 0 };
   }).sort((a, b) => turn(a) - turn(b));
-  return scene.placeSigns({ width: size[0], height: size[1], panels: boxes, islands: away.list, signs: all, previous, mode });
+  return { width: size[0], height: size[1], panels: boxes, islands: away.list, signs: all, previous, mode };
 }
+const signsOf = (list, islands, away, ...rest) => scene.placeSigns(signsInput(list, away, ...rest));
 const noticesOf = (away, signs, before = [], mode = "settle") => scene.placeNotices(["left", "right", "top", "bottom"].flatMap((side) => away.groups.filter((g) => g.side === side))
   .map(({ side, ids }) => ({ side, sizes: noticeSize(ids) })), away.screen, [...signs.signs.values()].map(({ box }) => box), before, mode);
 
@@ -854,6 +858,74 @@ check("away.signs", () => {
     for (const { box, side } of places) for (const [id, { box: sign }] of placed.signs) ok(!hits(box, sign), `${size.join("x")}, ${JSON.stringify(open)}: el aviso de ${side} tapa el cartel de ${id}`);
   }
   return `${views} vistas generales y ${crowded} con 25 islas: ${notices} avisos sin pisar ninguno de ${signs} carteles`;
+});
+
+// The signs look for their place from near to far, and not over the whole screen at once: that may change nothing. Every sign, its level, its
+// line and the ones without room are compared with what the code of 47b35de gives, kept as it was in voxel-labels-47b35de.ts.
+const REFERENCE = "voxel-labels-47b35de.ts";
+const was = await loadScene({ [`../../../scripts/${REFERENCE}`]: "areaOf, boundsOf, clipTo, placeSigns" });
+check("signs.same", () => {
+  const sum = createHash("sha256").update(readFileSync(join(root, "scripts", REFERENCE), "utf8").replaceAll("\r\n", "\n")).digest("hex");
+  ok(sum === "a60bcfcf394d3f620d719cc74d2dce71f0b631902073ea1c06055a10e8cd0fbf", `${REFERENCE} ya no es el de 47b35de: ${sum}`);
+  const count = { cuadros: 0, carteles: 0, settle: 0, moving: 0, still: 0, "con ficha": 0, "con avisos": 0, "piden tres o más": 0, "en cualquier parte (lookAround)": 0, "sobre islas (lookOver)": 0, "sin lugar": 0, "con un empate": 0 };
+  const text = ({ signs, hidden }) => JSON.stringify([[...signs], [...hidden]]);
+  /** What both give for the same input, that has to be the same; and what was put to the test. */
+  const same = (input, where) => {
+    const before = was.placeSigns(input), now = scene.placeSigns(input);
+    if (text(before) !== text(now)) {
+      const id = input.signs.map((sign) => sign.id).find((name) => JSON.stringify(before.signs.get(name)) !== JSON.stringify(now.signs.get(name))) ?? "los ocultos o el orden";
+      ok(false, `${where}: ${id}: ${JSON.stringify(before.signs.get(id) ?? [...before.hidden])} en 47b35de y ${JSON.stringify(now.signs.get(id) ?? [...now.hidden])} ahora`);
+    }
+    count.cuadros++; count[input.mode]++; count.carteles += now.signs.size; count["sin lugar"] += now.hidden.size;
+    if (input.signs.filter((sign) => sign.asks).length > 2) count["piden tres o más"]++;
+    for (const [id, { slot, box, dx, dy }] of now.signs) {
+      const old = input.previous.signs.get(id);
+      if (slot >= 0 || (old?.slot === slot && old.dx === dx && old.dy === dy)) continue; // only the ones that looked all over the screen for it now
+      const view = { left: 0, top: 0, right: input.width, bottom: input.height };
+      const covers = (island, most) => { const seen = was.clipTo(island.hull, view), all = was.areaOf(seen); return all > 0 && was.areaOf(was.clipTo(seen, box)) / all > most; };
+      count[input.islands.some((island) => covers(island, island.id === id ? 0.075 : 0.008)) ? "sobre islas (lookOver)" : "en cualquier parte (lookAround)"]++;
+    }
+    return now;
+  };
+  // the worlds of the scene, as a camera goes over them: it settles, moves, stops and the islands float, each frame from the one before
+  const next = random(47), sessions = { 1: [], 8: FIXTURES.equipos.slice(0, 7), 12: FIXTURES.d, 25: CROWD };
+  for (const [name, spec] of Object.entries(sessions)) for (const size of [[640, 400], [900, 600], [1280, 800], [1670, 940]]) for (const card of [false, true]) for (const some of [0, 0.4, 0.9]) {
+    const list = spec.map(([id, parent, team], i) => model(id, parent, team, i + 1)), panels = hud(...size, { card, left: 1, right: 1, dialog: some > 0, history: some > 0.5 && size[0] > 900 });
+    for (const { islands, eye } of eyesOver(spec, size, next, 2)) {
+      const asks = [mainModel, ...list].map(({ agentId }) => agentId).filter(() => next() < some), side = (next() - 0.5) * 12;
+      let previous = { signs: new Map(), hidden: new Set() }, places = [], away;
+      for (const [i, mode] of ["settle", "moving", "moving", "moving", "settle", "still", "still", "settle"].entries()) {
+        const step = Math.min(i, 3) * side, view = { target: eye.target.clone().setX(eye.target.x + step), position: eye.position.clone().setX(eye.position.x + step) };
+        const world = new Map([...islands].map(([id, island]) => [id, { ...island, center: island.center.clone().setY(island.center.y + scene.floatLift(id, i / 4)) }]));
+        away = awayOf(world, view, size, panels, away?.groups);
+        scene.inTurn(mode, (taken) => {
+          const input = signsInput(list, away, null, size, [...panels, ...taken], asks, previous, mode);
+          previous = same(input, `${name} islas a ${size.join("x")}${card ? " con ficha" : ""}, ${asks.length} piden, ${mode} (cuadro ${i})`);
+          if (card) count["con ficha"]++;
+          if (taken.length) count["con avisos"]++;
+        }, () => { places = noticesOf(away, previous, places, mode); return places.map(({ box }) => box); }, () => {});
+      }
+    }
+  }
+  // ties: an island just between the places that are tried all over the screen has two or four as near as each other. The ones close to it are
+  // taken, by panels or by islands alike at both sides, so the sign has to go to one of those
+  const square = (id, x, y, r, depth) => { const hull = [{ x: x - r, y: y - r }, { x: x + r, y: y - r }, { x: x + r, y: y + r }, { x: x - r, y: y + r }]; return { id, depth, hull, parts: () => [] }; };
+  for (let k = 0; k < 400; k++) {
+    const width = 900 + Math.floor(next() * 40) * 20, height = 600 + Math.floor(next() * 30) * 14, w = 40 + Math.floor(next() * 6) * 20, h = 28, asks = k % 2 === 1;
+    // the places are at 6 + 20 n and 6 + 14 n: in the middle of two of them, across, down or both
+    const x = 6 + w / 2 + 20 * Math.round((width / 2 - w / 2) / 20) + (k % 4 < 2 ? 10 : 0), y = 6 + h / 2 + 14 * Math.round((height / 2 - h / 2) / 14) + 7, r = 15 + Math.floor(next() * 5);
+    const far = 170 + Math.floor(next() * 40), near = r + 1, ring = [{ left: x - far, right: x + far, top: y - far, bottom: y - near }, { left: x - far, right: x + far, top: y + near, bottom: y + far },
+      { left: x - far, right: x - near, top: y - near, bottom: y + near }, { left: x + near, right: x + far, top: y - near, bottom: y + near }];
+    // for the one that asks, islands all around, so that it has to go over one of them
+    const around = asks ? [-3, -2, -1, 0, 1, 2, 3].flatMap((i) => [-3, -2, -1, 0, 1, 2, 3].map((j) => square(`${i},${j}`, x + i * 150, y + j * 150, 75, 2))) : [];
+    const sign = { id: "a", group: scene.SIGN_KEEP, asks, x, sizes: { short: { width: w, height: h }, full: { width: w + 60, height: h + 16 } } };
+    const input = { width, height, panels: ring, islands: [square("a", x, y, r, 1), ...around], signs: [sign], previous: { signs: new Map(), hidden: new Set() }, mode: "settle" };
+    const { signs } = same(input, `empate ${k}, ${width}x${height}, ${asks ? "pide algo" : "no pide"}`), at = signs.get("a");
+    if (at?.slot === -1 && (at.dx !== 0 || at.dy !== 0)) count["con un empate"]++;
+  }
+  const least = { cuadros: 1500, carteles: 5000, settle: 700, moving: 700, still: 400, "con ficha": 700, "con avisos": 300, "piden tres o más": 500, "en cualquier parte (lookAround)": 100, "sobre islas (lookOver)": 100, "sin lugar": 200, "con un empate": 300 };
+  for (const [what, n] of Object.entries(least)) ok(count[what] >= n, `${what}: ${count[what]} y se piden ${n}: ${JSON.stringify(count)}`);
+  return `0 diferencias: ${JSON.stringify(count)}`;
 });
 
 // Once it all settles, no sign leaves its place because of a notice, though the islands float: three seconds of it, step by step, as the
