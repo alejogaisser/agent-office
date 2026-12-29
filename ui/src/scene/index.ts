@@ -430,6 +430,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   let tripBase: CameraPose = { target: new Vector3(), offset: new Vector3() };
   let tripSwapped = false, tripJustSwapped = false, tripSkipDraw = false, tripPrepMs = 0, tripSwapMs = 0;
   let tripFocus: { id: string | null } | null = null;
+  /** Where the flight that the trip cut was going: if the person turns back, the clouds open there. */
+  let tripLands: CameraPose | null = null;
   const tripStats = { phase: "idle" as TripState["phase"] | "idle", cover: 0, dir: 0, swaps: 0, swapCover: -1, lastHoldMs: 0, frames: 0,
     swapSections: {} as Record<string, number>, log: [] as Record<string, number | string>[] };
   const recipeOf = (agent: IslandModel) => recipes.get(isHub(agent.agentId) ? HUB_RECIPE : recipeId(agent.roleKey, agent.agentId === "main"))!;
@@ -2158,6 +2160,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       tripBase = { target: orbit.target.clone(), offset: camera.position.clone().sub(orbit.target) };
       orbit.enabled = false;
       pauseReturn();
+      tripLands = flight?.to ?? null;
       flight = autoOrbit = null;
       orbitMoving = false;
       letGo();
@@ -2221,6 +2224,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     tripStats.swaps++;
     tripStats.swapCover = 1;
     if (layout) preloader.take(next.sessionId);
+    else if (tripLands) tripBase = tripLands;
+    tripLands = null;
     tripLayout = null;
     applyWorld(next, layout);
     if (tripFocus) api.focus(tripFocus.id);

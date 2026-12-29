@@ -2428,6 +2428,24 @@ const cases = {
         await drag(what);
         notes.push("aviso de varias y una que se va");
       }
+      // Home, and a trip that turns back: the overview is where it says it is
+      for (const ms of [60, 250]) {
+        const what = `Inicio a los ${ms} ms, y un viaje arrepentido`;
+        await page.evaluate(() => window.__aoScene.focus(null));
+        await page.clock.runFor(1000);
+        await nobodySpeaks(page);
+        const home = await camera();
+        await page.evaluate(() => window.__aoScene.look({ target: [0, 0, 0], azimuth: 200, elevation: 30, distance: 60 }));
+        await page.clock.runFor(500);
+        await page.focus("canvas#scene");
+        await page.keyboard.press("Home");
+        await page.clock.runFor(ms);
+        expect((await camera()).flying, `${what}: no estaba volando`);
+        await roundTrip(what);
+        await page.clock.runFor(3000);
+        const end = await camera();
+        if (end.mode !== "overview" || apart(end, home) > 0.1) bad.push(`${what}: modo ${end.mode}, a ${apart(end, home).toFixed(0)} bloques de la vista general`);
+      }
       expect(!errors.length, errors.join("; "));
     } finally { await context.close(); }
     expect(!bad.length, `${bad.length} fallas: ${bad.join(" | ")}`);
