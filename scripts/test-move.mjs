@@ -593,7 +593,7 @@ function hud(width, height, { card = false, history = false, dialog = false, lef
   return out;
 }
 const inFrame = (boxes, width, height) => boxes.map((b) => ({ left: b.left / width * 2 - 1, right: b.right / width * 2 - 1, top: 1 - b.top / height * 2, bottom: 1 - b.bottom / height * 2 }));
-const overviewOf = (list, islands, [width, height], who, boxes, held) => scene.chooseOverview({ islands, routes: routesOf(islands), held,
+const overviewOf = (list, islands, [width, height], who, boxes) => scene.chooseOverview({ islands, routes: routesOf(islands),
   legacy: scene.legacyFitPoints(islands.get("main"), list, recipeFor, { activeId: who, focusId: who }), activeId: who, focusId: who, view: scene.OVERVIEW_DIRECTION,
   aspect: width / height, tall: height >= 680, speaker: islands.get(who)?.center, panels: inFrame(boxes, width, height) });
 
@@ -618,34 +618,6 @@ check("overview.same", () => {
   }
   ok(k === OVERVIEW_WAS.length, `${k} vistas de ${OVERVIEW_WAS.length}`);
   return `${k} vistas iguales a las de 47b35de`;
-});
-
-// A frame that nobody asked for does not move the look for next to nothing; when it is worth it, it does, and it never costs an island.
-check("overview.hold", () => {
-  let held = 0, moved = 0, worst = 0;
-  for (const [name, list] of [...Object.entries(SESSIONS), ...Array.from({ length: 24 }, (_, k) => {
-    const next = random(900 + k), roles = ["software-architect", "software-engineer", "software-debugger", "Explore", "general-purpose", "product-spec", "content-writer", "software-docs-writer"];
-    return [`azar ${k}`, roles.slice(0, 4 + Math.floor(next() * 5)).map((key, i) => ({ ...model(`role:${key}`, "main", key === "Explore" ? "general" : key.split("-")[0], i + 1), roleKey: key }))];
-  })]) {
-    const islands = openWorld(list);
-    for (const size of [[1670, 940], [1280, 800], [900, 600]]) {
-      const plain = overviewOf(list, islands, size, null, hud(...size));
-      if (!plain.aim) continue;
-      for (const boxes of [hud(...size, { left: 1 }), hud(...size, { left: 3, right: 3 }), hud(...size, { left: 1, right: 1, card: true }), hud(...size, { dialog: true, history: true })]) {
-        const fresh = overviewOf(list, islands, size, null, boxes), kept = overviewOf(list, islands, size, null, boxes, plain.aim);
-        const same = kept.aim.x === plain.aim.x && kept.aim.y === plain.aim.y, free = kept.aim.x === fresh.aim.x && kept.aim.y === fresh.aim.y;
-        ok(same || free, `${name}: ni se queda ni va a la mejor`);
-        if (free) moved += !same; else held++;
-        const [a, b] = [fresh, kept].map(({ pose }) => shares(islands, { target: pose.target, position: pose.target.clone().add(pose.offset) }, size, boxes));
-        for (const [id, share] of a) {
-          worst = Math.max(worst, share - b.get(id));
-          ok(b.get(id) >= Math.min(0.3, share) - 0.05, `${name} a ${size.join("x")}: por quedarse, de ${id} se ve ${b.get(id).toFixed(2)} y no ${share.toFixed(2)}`);
-        }
-      }
-    }
-  }
-  ok(held > 5 && moved > 5, `se quedó ${held} veces y se movió ${moved}: no prueba nada`);
-  return `se quedó ${held} veces y se movió ${moved}; por quedarse ninguna isla baja del 25 % a la vista (la que más pierde, ${(100 * worst).toFixed(0)} %)`;
 });
 
 const outlines = new Map(batch.recipes.map((recipe) => [recipe.id, scene.outlineOf(recipe.blocks)]));

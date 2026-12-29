@@ -555,10 +555,9 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       const panels = fixedPanels();
       framedPanels = panels.key;
       const choice = chooseOverview({ islands, routes: routes.values(), legacy: legacyBudget(), activeId: model?.activeAgentId ?? null,
-        focusId: focus, view, aspect: camera.aspect, tall: height >= 680, speaker, panels: panels.list,
-        held: snap || user ? null : framing?.aim });
+        focusId: focus, view, aspect: camera.aspect, tall: height >= 680, speaker, panels: panels.list });
       to = choice.pose;
-      framing = { rule: choice.rule, aim: choice.aim, overBudget: choice.overBudget, used: choice.used, budget: choice.budget,
+      framing = { rule: choice.rule, overBudget: choice.overBudget, used: choice.used, budget: choice.budget,
         everything: choice.everything, ids: choice.ids.length };
     }
     orbit.maxDistance = Math.max(MAX_DISTANCE, to.offset.length(), camera.position.distanceTo(orbit.target));
