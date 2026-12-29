@@ -322,6 +322,10 @@ export interface AwayGroup { side: Side; ids: string[]; state: AwayState; to: { 
 const GONE = 0.07, BACK = 0.15;
 /** From so near that its outline is many times the frame, an island is in sight when it takes this much of it. */
 const LOOMS = 0.02;
+const shows = (hull: readonly Point[], screen: Screen, least: number): boolean => {
+  const share = openShare(hull, screen);
+  return share > least || share * areaOf(hull) > LOOMS * screen.width * screen.height;
+};
 /** How much farther to another side an island has to be to change of notice. */
 const TURNS = 1.25;
 
@@ -334,8 +338,8 @@ export function offscreenGroups(islands: readonly AwayIsland[], camera: ArrayLik
   const last = new Map(before.flatMap(({ side, ids }) => ids.map((id) => [id, side] as const)));
   const groups = new Map<Side, AwayGroup & { count: number }>();
   for (const { id, state, center: { x, y, z }, hull } of islands) {
-    const share = openShare(hull, screen), was = last.get(id);
-    if (share > (was ? BACK : GONE) || share * areaOf(hull) > LOOMS * screen.width * screen.height) continue;
+    const was = last.get(id);
+    if (shows(hull, screen, was ? BACK : GONE)) continue;
     // before dividing by the depth, so one behind the camera is to the side where the camera has to turn or go back to
     const across = camera[0] * x + camera[4] * y + camera[8] * z + camera[12], up = camera[1] * x + camera[5] * y + camera[9] * z + camera[13];
     const far: Record<Side, number> = { left: -across, right: across, top: up, bottom: -up };
@@ -348,6 +352,24 @@ export function offscreenGroups(islands: readonly AwayIsland[], camera: ArrayLik
     group.state = urgent(group.state, state);
   }
   return [...groups.values()].map(({ side, ids, state, to }) => ({ side, ids, state, to }));
+}
+
+/**
+ * Whether the person has some island to look at: one that would get no notice, and with some block on screen, since an outline has sky
+ * in it. `view` is as the `camera` of `offscreenGroups`.
+ */
+export function anyInSight(islands: readonly { hull: readonly Point[]; blocks: ArrayLike<number>; center: { x: number; y: number; z: number } }[], view: ArrayLike<number>, screen: Screen): boolean {
+  const { width, height, panels } = screen;
+  return islands.some(({ hull, blocks, center }) => {
+    if (!shows(hull, screen, GONE)) return false;
+    for (let i = 0; i < blocks.length; i += 4) {
+      const x = blocks[i] + center.x, y = blocks[i + 1] + center.y, z = blocks[i + 2] + center.z, w = view[3] * x + view[7] * y + view[11] * z + view[15];
+      if (w < 0.5) continue;
+      const u = ((view[0] * x + view[4] * y + view[8] * z + view[12]) / w + 1) * width / 2, v = (1 - (view[1] * x + view[5] * y + view[9] * z + view[13]) / w) * height / 2;
+      if (u > 0 && u < width && v > 0 && v < height && !panels.some((b) => u > b.left && u < b.right && v > b.top && v < b.bottom)) return true;
+    }
+    return false;
+  });
 }
 
 /** Where a camera sees all the islands of a notice from: `pose` has them in the frame, and this takes them out from under the panels. */

@@ -9,11 +9,11 @@ import { join } from "node:path";
 import { check, finish, loadGrid, loadScene, ok, random, root, worlds } from "./scene-kit.mjs";
 
 const scene = await loadScene({
-  "voxel-pan.ts": "DRAG_SLOP, dragShift, dragTurns, EDGE, glideStep, groundPoint, handTarget, heading, keepInSight, KEY_STEP_MS, KEY_TAP_MS, keyDirection, keyDrag, keyTurn, lateralAxis, panArea, panExcess, panZone, readWheel, releaseSpeed, sightReach, trailOf",
+  "voxel-pan.ts": "DRAG_SLOP, dragShift, dragTurns, EDGE, glideStep, groundPoint, handTarget, heading, keepInSight, keepOwed, KEY_STEP_MS, KEY_TAP_MS, keyDirection, keyDrag, keyTurn, lateralAxis, panArea, panExcess, panZone, readWheel, releaseSpeed, sightReach, trailOf",
   "voxel-camera.ts": "FIELD_OF_VIEW, fitPerspective, islandBounds, islandBox, keepCameraClear, OVERVIEW_DIRECTION",
   "voxel-layout.ts": "chooseOverview, createIsland, hubId, hubModels, isHub, legacyFitPoints, makeRoute",
   "voxel-preload.ts": "layoutSession",
-  "voxel-offscreen.ts": "awayStates, holdsOverview, inTurn, LOOKS_MAX, mayUncover, noticeText, offscreenGroups, openShare, placeNotices, poseOver, SIGNS_MAX, uncover",
+  "voxel-offscreen.ts": "anyInSight, awayStates, holdsOverview, inTurn, LOOKS_MAX, mayUncover, noticeText, offscreenGroups, openShare, placeNotices, poseOver, SIGNS_MAX, uncover",
   "voxel-labels.ts": "convexHull, expandBox, outlineOf, placeSigns, projectPoints, SIGN_KEEP, SIGN_WORK",
   "voxel-mesh-batch.ts": "buildRoleBatch",
   "voxel-motion.ts": "floatLift",
@@ -449,16 +449,18 @@ check("move.keys", () => {
 
 // Each kind of device, as Windows sends it: what the browser gives for every event, in order.
 check("move.wheel", () => {
-  const run = (events) => {
-    let swipe = null;
+  const run = (events, zooms = false) => {
+    let swipe = null, at = 0;
     return events.map(([deltaX, deltaY, gap = 16, more = {}], i) => {
-      swipe = scene.readWheel(swipe, { deltaX, deltaY, deltaMode: 0, ctrlKey: false, wheelDeltaY: -deltaY, at: (swipe?.at ?? 0) + (i ? gap : 5000), ...more });
+      const { option = zooms, ...rest } = more;
+      at += i ? gap : 5000;
+      swipe = scene.readWheel(swipe, { deltaX, deltaY, deltaMode: 0, ctrlKey: false, wheelDeltaY: -deltaY, at, ...rest }, option);
       return swipe.kind;
     });
   };
-  const all = (name, events, kind) => {
-    const got = run(events);
-    ok(got.every((k) => k === kind), `${name}: ${got.join(" ")}`);
+  const all = (name, events, kind, zooms = false) => {
+    const got = run(events, zooms);
+    ok(got.every((k) => k === kind), `${name}${zooms ? ", siempre acercar" : ""}: ${got.join(" ")}`);
   };
   const notch = (n, px, gap) => [0, n * px, gap, { wheelDeltaY: -120 * n }];
   // a wheel, at each scale of Windows and with other lines per notch; slow, fast (two and three notches in an event) and back
@@ -480,11 +482,54 @@ check("move.wheel", () => {
   ok(run([notch(1, 100), notch(1, 100, 60), [0, 4, 700], [2, 9]]).join() === "zoom,zoom,move,move", "del mouse al touchpad");
   ok(run([[0, 6], [0, 0], [0, 7]]).join() === "move,move,move", "un evento vacío corta el gesto");
   all("rueda que se inclina", [[100, 0, 0, { wheelDeltaY: 0 }]], "move");
-  // known limits (ADR 0058), here so that nobody finds them by surprise
-  ok(run([[0, 120], [0, 134]]).join() === "zoom,move", "dos dedos que empiezan justo con 120: un paso acerca");
-  all("mouse de rueda fina", [[0, 12.5, 16, { wheelDeltaY: -15 }], [0, 25, 16, { wheelDeltaY: -30 }]], "move");
+  // a wheel of high resolution: parts of a notch, at each scale of Windows, with other lines per notch, slow, fast and speeding up
+  const fine = (units, gap, lines, scale) => [0, units * lines / 3.6 / scale, gap, { wheelDeltaY: -units, scale }];
+  let wheels = 0;
+  for (const scale of [1, 1.25, 1.5, 1.75, 2]) for (const lines of [1, 2, 3]) for (const part of [8, 10, 12, 15, 20, 24, 30, 40, 60]) for (const gap of [8, 40, 300]) {
+    all(`rueda fina de ${part}, ${lines} líneas, al ${scale * 100} %, cada ${gap} ms`, [1, 1, 2, 3, 5, 3, 2, 1, -1, -1].map((n) => fine(n * part, gap, lines, scale)), "zoom");
+    wheels++;
+  }
+  // two fingers whatever they start with: Windows gives the same in pixels and in `wheelDeltaY`, before or after its scale
+  const starts = new Set();
+  let swipes = 0;
+  for (const scale of [1, 1.25, 1.5, 1.75, 2]) for (const scaled of [false, true]) for (const bit of [0, 0.89]) for (let first = 1 + bit; first <= 400; first++) {
+    const step = (v, gap = 16) => [0, v / scale, gap, { wheelDeltaY: -Math.trunc(scaled ? v / scale : v), scale }];
+    const got = run([step(first), step(first + 14), step(120), step(first / 2), step(3, 90), step(1, 140)]);
+    ok(new Set(got).size === 1, `dos dedos desde ${first} al ${scale * 100} %: cambia a la mitad, ${got.join(" ")}`);
+    if (got[0] === "zoom") starts.add(Math.trunc(scaled ? first / scale : first));
+    swipes++;
+  }
+  ok([...starts].every((units) => units % 120 === 0), `dos dedos que acercan sin empezar en una muesca justa: ${[...starts].filter((units) => units % 120)}`);
+  // one gesture right after another
+  ok(run([[0, 6], [0, 9], [0, 3, 16, { ctrlKey: true }], [0, 4, 16, { ctrlKey: true }], [0, 7], [0, 8]]).join() === "move,move,zoom,zoom,move,move", "un pellizco en medio de dos dedos");
+  ok(run([notch(1, 100), [0, 3, 16, { ctrlKey: true }], notch(1, 100, 16), [0, 5, 400]]).join() === "zoom,zoom,zoom,move", "un pellizco en medio de la rueda");
+  ok(run([[0, 0], [0, 7], [0, 9]]).slice(1).join() === "move,move", "un evento vacío al empezar decide el gesto");
+  ok(run([notch(1, 100), [100, 0, 60], [100, 0, 60], [100, 0, 60], [100, 0, 60]]).join() === "zoom,zoom,zoom,move,move", "la rueda que se inclina justo después de girar");
+  // «Siempre acercar»: up and down, whatever it comes from; to a side, and the pinch, as always
+  all("rueda", [notch(1, 100), notch(1, 100, 400), notch(-2, 100, 40)], "zoom", true);
+  all("rueda fina", [15, 30, 45, 30].map((units) => fine(units, 16, 3, 1)), "zoom", true);
+  all("mouse que da cualquier paso", [7, 13, 37, 41, 9].map((units) => fine(units, 16, 3, 1.25)), "zoom", true);
+  all("dos dedos hacia abajo", coast.map((v) => [0, v]), "zoom", true);
+  all("dos dedos hacia arriba, no del todo derechos", coast.map((v, i) => [i % 3 ? 0 : Math.round(v / 4), -v]), "zoom", true);
+  all("dos dedos de costado", coast.map((v) => [v, 0]), "move", true);
+  all("dos dedos de costado, no del todo derechos", coast.map((v, i) => [-v, i % 3 ? 0 : Math.round(v / 4)]), "move", true);
+  all("rueda que se inclina", [[100, 0, 0, { wheelDeltaY: 0 }], [100, 0, 40, { wheelDeltaY: 0 }]], "move", true);
+  all("pellizco", [1, 3, 6.5, -4].map((v) => [0, v, 16, { ctrlKey: true }]), "zoom", true);
+  // it may lean to the other side in its first 4 px, that nobody sees; then never
+  ok(run([[1, 0], [0, 3], [0, 9], [4, 2], [9, 1], [0, 12]], true).join() === "move,zoom,zoom,zoom,zoom,zoom", "hacia abajo, con el primer píxel de costado");
+  ok(run([[0, 1], [3, 0], [9, 0], [2, 7], [0, 9], [12, 0]], true).join() === "zoom,move,move,move,move,move", "de costado, con el primer píxel hacia abajo");
+  // choosing the other one: the gesture that is on ends as it began, and the next one is as it says
+  const zooms = { option: true }, auto = { option: false };
+  ok(run([[0, 6], [0, 9], [0, 12, 16, zooms], [0, 9, 16, zooms], [0, 9, 400, zooms]]).join() === "move,move,move,move,zoom", "al elegir «Siempre acercar» en pleno gesto");
+  ok(run([[0, 6, 16, zooms], [0, 9, 16, zooms], [0, 12, 16, auto], [0, 9, 400, auto]]).join() === "zoom,zoom,zoom,move", "al volver a «Automático» en pleno gesto");
+  // known limits (ADR 0058), here so that nobody finds them by surprise: what comes first is the same from both devices
+  all("dos dedos que empiezan justo con 120", [[0, 120], [0, 134], [0, 60]], "zoom");
   all("touchpad sin controlador de precisión", [notch(1, 100), notch(1, 100, 30)], "zoom");
-  return "rueda a ocho escalas, dos dedos, pellizco, cambios de uno a otro y los casos ambiguos conocidos";
+  all("rueda fina que da pasos que no son parte de una muesca", [7, 13, 37, 41].map((units) => fine(units, 16, 3, 1)), "move");
+  all("rueda fina, con 5 líneas por muesca y Windows al 150 %", [fine(10, 16, 5, 1.5), fine(20, 16, 5, 1.5)], "move");
+  all("rueda pegada a dos dedos", [[0, 9], [0, 6], notch(1, 100, 100), notch(1, 100, 100)], "move");
+  all("dos dedos pegados a la rueda", [notch(1, 100), [0, 6, 100], [0, 9], [1, 12]], "zoom");
+  return `rueda a ocho escalas, ${wheels} ruedas finas, ${swipes} comienzos de dos dedos, pellizco, uno pegado a otro, las dos opciones y los casos ambiguos conocidos`;
 });
 
 check("move.buttons", () => {
@@ -494,11 +539,100 @@ check("move.buttons", () => {
   return "izquierdo mueve y derecho gira, o al revés; Mayús los cambia";
 });
 
+// ADR 0058: an island leaves and there is only sky. The camera owes what it takes to be at the limit again: no gesture pays it at once,
+// and once it is paid some island is on screen, with 1, 8 and 25 islands and from any side.
+check("move.gone", () => {
+  let sky = 0, seen = 0, steps = 0, longest = 0, halfway = 0, stale = 0;
+  for (const count of [1, 2, 4, 6, 8, 25]) for (const [width, height] of [[640, 400], [1280, 800]]) {
+    const spec = CROWD.slice(0, count - 1), cam = cameraOver(spec, width, height), { eye, area, aspect } = cam;
+    const outlines = new Map([...cam.islands.values()].map(({ recipe }) => [recipe.id, scene.outlineOf(recipe.blocks)]));
+    const anySeen = () => {
+      const lens = new PerspectiveCamera(scene.FIELD_OF_VIEW, aspect, 0.5, 2400);
+      lens.position.copy(eye.position);
+      lens.lookAt(eye.target);
+      lens.updateMatrixWorld();
+      const view = lens.projectionMatrix.clone().multiply(lens.matrixWorldInverse).elements;
+      return scene.anyInSight([...cam.islands.values()].map(({ center: { x, z }, recipe }) => {
+        const center = { x, y: 0, z };
+        return { hull: scene.convexHull(scene.projectPoints(outlines.get(recipe.id).points, center, view, width, height)), blocks: recipe.blocks, center };
+      }), view, { width, height, panels: [] });
+    };
+    const move = ({ x, z }) => { for (const point of [eye.target, eye.position]) point.set(point.x + x, point.y, point.z + z); };
+    // where an island was, that is not any more: past the limit
+    for (let azimuth = 10; azimuth < 360; azimuth += 50) for (const elevation of [15, 45, 80]) for (const distance of [40, 150]) for (const past of [60, 400]) {
+      const out = azimuth * 7 * Math.PI / 180, place = () => {
+        eye.target.set(Math.sin(out) * (area.box.maxX + past), 0, Math.cos(out) * (area.box.maxZ + past));
+        eye.position.setFromSphericalCoords(distance, (90 - elevation) * Math.PI / 180, azimuth * Math.PI / 180).add(eye.target);
+      };
+      const what = `${count} islas, ${width}x${height}, azimut ${azimuth}, altura ${elevation}, a ${distance}, ${past} afuera`;
+      place();
+      const debt = scene.keepInSight(area, eye, aspect), far = Math.hypot(debt.x, debt.z);
+      ok(far > 1, `${what}: no quedó afuera`);
+      if (anySeen()) seen++;
+      else sky++;
+      ok(!anySeen() || cam.seen().length > 0, `${what}: no hay ninguna isla en cuadro y dice que sí`);
+      // a gesture of each kind: never farther than it asks for (but the hundredth that the edge itself slides), and what is owed only gets less
+      for (const [name, act] of Object.entries({
+        "un cuadro sin mover": () => undefined,
+        ...Object.fromEntries([[6, 0], [-6, 3], [0, -6]].map(([x, y]) => [`arrastre ${x},${y}`, () => scene.dragShift({ x, y }, eye, height)])),
+      })) {
+        place();
+        let owed = debt;
+        for (let i = 0; i < 20; i++) {
+          const asked = act(), was = Math.hypot(owed.x, owed.z), step = scene.keepOwed(area, eye, aspect, owed, asked), went = Math.hypot(step.by.x, step.by.z);
+          ok(went <= (asked ? Math.hypot(asked.x, asked.z) : 0) + 0.01, `${what}, ${name}: salta ${went.toFixed(1)}`);
+          move(step.by);
+          owed = step.owed;
+          steps++;
+          if (!owed) break;
+          ok(Math.hypot(owed.x, owed.z) <= was + 1e-6, `${what}, ${name}: debe más que antes`);
+        }
+      }
+      // taken half way back: it owes what is left from there. The whole debt would throw it to the other side, that is what `stale` measures
+      for (const part of [0.2, 0.5, 0.8, 0.95]) for (const [name, before, by] of [
+        ["arrastre", () => {}, () => scene.dragShift({ x: 6, y: -3 }, eye, height)],
+        ["giro", () => eye.position.sub(eye.target).applyAxisAngle(new Vector3(0, 1, 0), 0.03).add(eye.target), () => undefined],
+        ["rueda", () => eye.position.sub(eye.target).multiplyScalar(0.95).add(eye.target), () => undefined],
+        ["flecha", () => {}, () => scene.dragShift(scene.keyDrag([-1, 0], 16, height), eye, height)],
+      ]) {
+        place();
+        move({ x: debt.x * part, z: debt.z * part });
+        let owed = "count";
+        for (let i = 0; i < 6; i++) {
+          before();
+          const asked = by(), step = scene.keepOwed(area, eye, aspect, owed, asked), went = Math.hypot(step.by.x, step.by.z);
+          if (!i && !asked) stale = Math.max(stale, Math.hypot(...Object.values(scene.keepOwed(area, eye, aspect, debt).by)));
+          // nearer, the limit is nearer too
+          ok(went <= (asked ? Math.hypot(asked.x, asked.z) : 0) + (name === "rueda" ? distance * 0.05 : 0.01), `${what}, a ${part} de la vuelta, ${name}: salta ${went.toFixed(1)}`);
+          move(step.by);
+          owed = step.owed;
+          halfway++;
+        }
+      }
+      place();
+      move(debt);
+      const rest = scene.keepInSight(area, eye, aspect);
+      ok(Math.hypot(rest.x, rest.z) < 1e-6, `${what}: al volver le faltan ${Math.hypot(rest.x, rest.z)}`);
+      ok(anySeen(), `${what}: volvió y sigue sin ver ninguna`);
+      longest = Math.max(longest, far);
+    }
+  }
+  ok(stale > 20, `con la deuda del comienzo saltaría ${stale.toFixed(1)}: no prueba nada`);
+  ok(sky > 300, `solo ${sky} vistas de puro cielo: no prueba nada`);
+  // owing nothing it is the limit of always
+  const cam = cameraOver(CROWD);
+  for (const by of [undefined, { x: 9, z: -4 }, { x: 5000, z: 0 }]) {
+    const { by: got, owed } = scene.keepOwed(cam.area, cam.eye, cam.aspect, null, by);
+    ok(owed === null && JSON.stringify(got) === JSON.stringify(scene.keepInSight(cam.area, cam.eye, cam.aspect, by)), "sin deber nada, el límite es otro");
+  }
+  return `${sky} vistas de puro cielo y ${seen} con algo, ${steps} pasos sin salto y ${halfway} con la vuelta a medio hacer (debiendo lo del comienzo saltaría ${stale.toFixed(0)}); vuelve hasta ${longest.toFixed(0)} bloques y siempre ve alguna`;
+});
+
 // AC12: the preference, with a storage that has whatever, breaks, or is not there. Each one is another opening of the app.
 await (async () => {
   const opens = async (storage) => {
     globalThis.window = { get localStorage() { if (!storage) throw new Error("sin permiso"); return storage; } };
-    return loadScene({ "../motion-prefs.ts": "dragKnown, getDrag, getMotion, onDrag, parseDrag, setDrag, setMotion" });
+    return loadScene({ "../motion-prefs.ts": "dragKnown, getDrag, getMotion, getWheel, onDrag, parseDrag, setDrag, setMotion, setWheel" });
   };
   const box = (data) => ({ data, getItem: (key) => data[key] ?? null, setItem(key, value) { data[key] = String(value); } });
   const OLD = JSON.stringify({ world: false, agents: true, autoOrbit: true });
@@ -524,15 +658,34 @@ await (async () => {
     prefs.setDrag("turn");
     dead.push([...first, prefs.getDrag(), prefs.dragKnown(), told]);
   }
+  // the wheel, in a key of its own
+  const wheels = [];
+  for (const raw of [undefined, "", "neon", "{mal", "null", "ZOOM", "zoom ", "auto", "zoom"]) {
+    const store = box({ "ao.motion": OLD, "ao.drag": "turn", ...(raw !== undefined && { "ao.wheel": raw }) });
+    const prefs = await opens(store), start = prefs.getWheel(), others = [prefs.getDrag(), JSON.stringify(prefs.getMotion())];
+    prefs.setWheel(start === "zoom" ? "auto" : "zoom");
+    const again = await opens(store);
+    wheels.push({ raw, start, others, next: prefs.getWheel(), kept: again.getWheel(), rest: [store.data["ao.drag"], store.data["ao.motion"]] });
+  }
+  for (const storage of [full, null]) {
+    const prefs = await opens(storage), start = prefs.getWheel();
+    prefs.setWheel("zoom");
+    wheels.push({ raw: "sin dónde guardar", start, others: ["turn", OLD], next: prefs.getWheel(), kept: "zoom", rest: ["turn", OLD] });
+  }
   delete globalThis.window;
   check("move.prefs", () => {
+    for (const { raw, start, others, next, kept: again, rest } of wheels) {
+      const want = raw === "zoom" ? "zoom" : "auto", other = want === "zoom" ? "auto" : "zoom";
+      ok(start === want && next === other && again === other, `la rueda con «${raw}»: ${start}, ${next}, ${again}`);
+      ok(String([...others, ...rest]) === String(["turn", OLD, "turn", OLD]), `la rueda con «${raw}» cambia los otros: ${[...others, ...rest]}`);
+    }
     for (const { raw, start, kept: same, after } of runs) {
       ok(String(start) === `move,false,${OLD}`, `con «${String(raw).slice(0, 20)}» abre con ${start}`);
       ok(same && String(after) === `turn,true,${OLD}`, `con «${String(raw).slice(0, 20)}», al elegir y reabrir: ${after}`);
     }
     ok(String(broken) === "turn,true" && kept === "turn", `con los otros ajustes rotos: ${broken}, y al cambiarlos queda ${kept}`);
     for (const got of dead) ok(String(got) === "move,false,turn,true,1", `sin dónde guardar: ${got}`);
-    return `${runs.length} valores guardados, almacenamiento lleno y negado`;
+    return `${runs.length} valores guardados del arrastre y ${wheels.length} de la rueda, almacenamiento lleno y negado`;
   });
 })();
 

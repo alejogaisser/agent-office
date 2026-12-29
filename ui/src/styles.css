@@ -151,8 +151,8 @@ dialog.odialog .oactions { display: flex; justify-content: flex-end; gap: var(--
 .ointro { color: var(--muted); font-size: var(--fs-label); }
 .olist { margin: var(--space-2) 0; padding-left: 18px; }
 .ostate { font-weight: 400; color: var(--text); }
-.osky, .omotion, .odrag { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
-.osky > .obtn[aria-pressed="true"], .omotion > .obtn[aria-pressed="true"], .odrag > .obtn[aria-pressed="true"] { background: var(--text); color: var(--bg); border-color: var(--text); }
+.osky, .omotion, .odrag, .owheel { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.osky > .obtn[aria-pressed="true"], .omotion > .obtn[aria-pressed="true"], .odrag > .obtn[aria-pressed="true"], .owheel > .obtn[aria-pressed="true"] { background: var(--text); color: var(--bg); border-color: var(--text); }
 .omotion > .obtn[aria-disabled="true"] { opacity: .5; cursor: default; }
 .omotion-note { flex-basis: 100%; color: var(--muted); font-size: var(--fs-label); }
 .ohelp, .oref, .ofrom { margin: var(--space-3) 0; color: var(--muted); font-size: var(--fs-label); }
@@ -562,7 +562,7 @@ body:has(.voxel-canvas) :is(.view, dialog.odialog) :is(.btn, .wbtn, .obtn).btn--
 }
 
 body:has(.voxel-canvas) :is(.view, dialog.odialog) :is(.btn, .wbtn, .obtn):disabled { opacity: .5; }
-body:has(.voxel-canvas) .view :is(.osky, .omotion, .odrag) > .obtn[aria-pressed="true"] { background: var(--text); border-color: var(--text); color: var(--bg); }
+body:has(.voxel-canvas) .view :is(.osky, .omotion, .odrag, .owheel) > .obtn[aria-pressed="true"] { background: var(--text); border-color: var(--text); color: var(--bg); }
 
 /* chips and tags */
 body:has(.voxel-canvas) :is(.view, dialog.odialog) :is(.chip, .otag) {

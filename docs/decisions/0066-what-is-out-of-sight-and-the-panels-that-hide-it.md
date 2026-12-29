@@ -1,6 +1,6 @@
 # 0066. The camera, the panels that open over the world and the islands out of sight
 - Date: 2026-12-29
-- Status: proposed by the second stage of T2 (AC9, AC30 and AC31 of `docs/plan/refactor-islas.md`, approved by Alejo). He has not seen it. Completes 0044, 0058 and 0063
+- Status: proposed by the second stage of T2 (AC9, AC30 and AC31 of `docs/plan/refactor-islas.md`, approved by Alejo). Of its decisions he has approved one, on 2026-12-29: Home always goes to the overview, even if the card covers its island. The rest waits for him. Completes 0044, 0058 and 0063
 - Decision: the overview is framed around the arrows of the projects as they are with nothing open. The page tells where that is, by laying them out for a moment as if the card, the history and the lists were closed (`data-rest`), without drawing it. So Home ends in the same place whatever is open.
 - Decision: while a card or the history is open, who speaks does not move the overview. When it closes nothing moves either: the camera follows again from the next one who speaks. An island that comes or goes frames it again with the history open, and not with a card.
 - Decision: with nothing open the overview is always chosen from nothing, as before T2: the same view for the same state, whoever spoke before.

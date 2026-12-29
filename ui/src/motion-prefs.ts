@@ -128,3 +128,34 @@ export function onDrag(cb: () => void): () => void {
   dragListeners.add(cb);
   return () => dragListeners.delete(cb);
 }
+
+// ADR 0058: what the wheel and the two fingers do, for the mouse whose wheel is taken for a touchpad. In a key of its own too; it is
+// read with every event, so nobody has to be told.
+
+export type WheelAction = "auto" | "zoom";
+const WHEEL_KEY = "ao.wheel";
+
+export const parseWheel = (raw: string | null | undefined): WheelAction => raw === "zoom" ? "zoom" : "auto";
+
+function storedWheel(): WheelAction {
+  try {
+    return parseWheel(window.localStorage.getItem(WHEEL_KEY));
+  } catch {
+    return "auto";
+  }
+}
+
+let wheel = storedWheel();
+
+export const getWheel = (): WheelAction => wheel;
+
+/** Saves it (in memory when localStorage throws). */
+export function setWheel(next: WheelAction): void {
+  if (next === wheel) return;
+  wheel = next;
+  try {
+    window.localStorage.setItem(WHEEL_KEY, next);
+  } catch {
+    // Without storage it lives until the window closes.
+  }
+}
