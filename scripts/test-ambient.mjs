@@ -335,14 +335,14 @@ async function wheel(page, deltaX, deltaY, { notch = false, ctrl = false, units 
 }
 
 /** The island whose blocks are at a point, sampled over the window: what is really seen, team hubs too. */
-const inSight = (page) => page.evaluate(() => {
-  const seen = new Set();
-  for (let i = 0; i < 24; i++) for (let j = 0; j < 15; j++) {
-    const id = window.__aoScene.islandAt((i + 0.5) / 24 * innerWidth, (j + 0.5) / 15 * innerHeight);
+const inSight = (page, fine = 1) => page.evaluate((fine) => {
+  const seen = new Set(), across = 24 * fine, down = 15 * fine;
+  for (let i = 0; i < across; i++) for (let j = 0; j < down; j++) {
+    const id = window.__aoScene.islandAt((i + 0.5) / across * innerWidth, (j + 0.5) / down * innerHeight);
     if (id) seen.add(id);
   }
   return [...seen];
-});
+}, fine);
 
 /**
  * A point of the window with an island (not a team hub) under it, and no sign: the nearest one to the middle. `room`: with the same
@@ -393,6 +393,85 @@ async function bringTo(page, id, [x, y]) {
   }
   return false;
 }
+
+/** Another size of the window, once the scene has it. */
+const resizeTo = async (page, width, height) => {
+  await page.setViewportSize({ width, height });
+  const told = () => page.evaluate(() => { const { width, height } = document.querySelector("canvas#scene"); return [width, height]; });
+  for (let i = 0; i < 60; i++) {
+    const [w, h] = await told();
+    if (Math.abs(w / h - width / height) < 0.01 && Math.abs(w / width - await page.evaluate(() => Math.min(devicePixelRatio, 1.25))) < 0.01) return;
+    await sleep(50);
+  }
+  throw new Check(`la escena no se enteró de ${width}x${height}`);
+};
+/** ADR 0058: the ground in the middle of the view of a `stats().camera`. */
+const middleOf = ({ position: [px, py, pz], target: [tx, ty, tz] }) => { const k = py / (py - ty); return [px + (tx - px) * k, 0, pz + (tz - pz) * k]; };
+/** The two flights that go over the most sky, in the world of four teams; each one leaves the flight just begun. */
+const cutFlights = (page) => ({
+  inicio: async () => {
+    await page.evaluate(() => {
+      const { area } = window.__aoScene.stats().camera;
+      window.__aoScene.look({ target: [area.maxX + 400, 0, area.maxZ + 400], azimuth: 45, elevation: 35, distance: 60 });
+    });
+    await page.clock.runFor(500);
+    await page.focus("canvas#scene");
+    await page.keyboard.press("Home");
+  },
+  aviso: async () => {
+    await nobodySpeaks(page); // a notice keeps for a while an island that shows a sliver
+    await lookAt(page, "role:product-ux", 135, 35, 50);
+    const found = await page.evaluate(() => {
+      const group = window.__aoScene.stats().away.groups.find(({ ids }) => ids.join() === "role:general-purpose");
+      if (group) document.querySelector(`.voxel-away[data-side="${group.side}"]`).click();
+      return !!group;
+    });
+    expect(found, "no está el aviso de la isla lejana");
+    await page.focus("canvas#scene");
+  },
+});
+/**
+ * What each gesture does the moment it takes the camera, with no time between looking at it and moving: how many blocks the middle of the
+ * view goes past what the gesture asks for, the most of its steps. It lets go at the end.
+ */
+const handGestures = (page, [width, height], reduced = false) => {
+  const camera = async () => (await stats(page)).camera, x = width / 2, y = height / 2;
+  const steps = async (count, act, asked, wait = 0) => {
+    let most = 0;
+    for (let i = 1; i <= count; i++) {
+      const before = await camera();
+      await act(i);
+      if (wait) await page.clock.runFor(wait);
+      const went = Math.hypot(...sub3(middleOf(await camera()), middleOf(before)));
+      most = Math.max(most, went - asked(before));
+      if (!wait) await page.clock.runFor(16);
+    }
+    return most;
+  };
+  /** The blocks of some pixels to a side, in the middle of the view. */
+  const blocks = (cam, px) => px / height * keyStep(cam, 1000).side;
+  const press = async (button, count, move, asked) => {
+    await page.mouse.move(x, y);
+    await page.mouse.down({ button });
+    const most = await steps(count, (i) => page.mouse.move(...move(i)), asked);
+    await page.mouse.up({ button });
+    return most;
+  };
+  return {
+    arrastre: () => press("left", 6, (i) => [x + i * 8, y], (cam) => blocks(cam, 8)),
+    giro: () => press("right", 6, (i) => [x + i * 8, y], () => 0),
+    rueda: () => steps(3, () => wheel(page, 0, -100, { notch: true }), () => 0),
+    "rueda que aleja": () => steps(3, () => wheel(page, 0, 100, { notch: true }), () => 0),
+    "dos dedos": () => steps(4, () => wheel(page, 9, 0), (cam) => blocks(cam, 9)),
+    "+": () => steps(2, () => page.keyboard.press("+"), () => 0),
+    flecha: async () => {
+      let first = true;
+      const most = await steps(6, async () => { if (first) await page.keyboard.down("ArrowRight"); first = false; }, (cam) => keyStep(cam, reduced ? KEY_STEP_MS : 34).side, 16);
+      await page.keyboard.up("ArrowRight");
+      return most;
+    },
+  };
+};
 
 /** Looks at an island from a place, with it in the middle of the window. */
 const lookAt = async (page, id, azimuth, elevation, distance) => {
@@ -2034,6 +2113,422 @@ const cases = {
       } finally { await context.close(); }
     }
     return `${notes.join("; ")}; arrastre y giro, y el gesto siguiente entero`;
+  },
+  // ADR 0058: who takes the camera has it where it is, also in the middle of a flight: the first gesture does what it asks for and no more.
+  // What is measured is the ground in the middle of the view: a step of the wheel from far away moves the camera many blocks, and is no jump.
+  async "move.cut"(browser) {
+    const notes = [], bad = [];
+    for (const size of [[640, 400], [1280, 800]]) {
+      const { context, page, errors } = await viaje(browser, "&session=2&qa-ambient=0", { size });
+      const camera = async () => (await stats(page)).camera, [x, y] = size.map((v) => v / 2), farthest = {};
+      try {
+        const flights = cutFlights(page), gestures = handGestures(page, size);
+        for (const [flight, start] of Object.entries(flights)) for (const [name, times] of [["rueda", [100, 200, 400]], ["arrastre", [100, 200, 400]], ["flecha", [100, 200, 400]],
+          ...(size[0] === 640 ? ["giro", "dos dedos", "+", "rueda que aleja"].map((other) => [other, [200]]) : [])]) for (const ms of times) {
+          const what = `${size.join("x")}, ${flight}, ${name} a los ${ms} ms`;
+          await start();
+          await page.clock.runFor(ms);
+          const taken = await camera(), jump = await gestures[name](what);
+          expect(taken.flying, `${what}: no estaba volando, no prueba nada`);
+          farthest[flight] = Math.max(farthest[flight] ?? 0, taken.astray);
+          if (jump > 1) bad.push(`${what}: salta ${jump.toFixed(0)} con ${taken.astray.toFixed(0)} hasta el límite`);
+          await page.clock.runFor(4000);
+          const after = await camera();
+          let seen = await inSight(page);
+          if (!seen.length) seen = await inSight(page, 5); // a corner of one is enough for it to stay
+          if (!seen.length || after.mode !== "manual" || after.flying) bad.push(`${what}: al soltar ve ${seen.length} islas, modo ${after.mode}`);
+          await page.clock.runFor(1500);
+          if (Math.hypot(...sub3(after.position, (await camera()).position)) > 1e-6) bad.push(`${what}: después sigue moviéndose`);
+          const next = await gestures.arrastre(what);
+          if (next > 1) bad.push(`${what}: el gesto siguiente salta ${next.toFixed(1)}`);
+          if (name === "flecha" && ms === 200) { // from there, nearer and nearer: it is not left with only sky either
+            for (let i = 0; i < 30; i++) { await page.keyboard.press("+"); await page.clock.runFor(16); }
+            await page.clock.runFor(1500);
+            if (!(await inSight(page)).length) bad.push(`${what}, y + hasta el fondo: solo cielo`);
+          }
+        }
+        // as soon as the flight is past the limit nothing is owed: from there the wheel stays by the islands, as always
+        for (const [flight, start] of Object.entries(flights)) {
+          const what = `${size.join("x")}, ${flight}, rueda apenas entra`;
+          await start();
+          await page.clock.runFor(100);
+          for (let i = 0; i < 40 && (await camera()).astray > 1e-6; i++) await page.clock.runFor(16);
+          const taken = await camera();
+          expect(taken.flying && taken.astray < 1e-6, `${what}: a ${taken.astray} del límite, no prueba nada`);
+          await page.mouse.move(x, y);
+          await page.mouse.wheel(0, -720); // a fast one comes with many notches at once
+          await sleep(60);
+          const { astray } = await camera();
+          if (astray > 1e-3) bad.push(`${what}: queda a ${astray.toFixed(1)} del límite`);
+          await page.clock.runFor(2000);
+        }
+        expect(Object.values(farthest).every((v) => v > 50) && Object.keys(farthest).length === 2 && !errors.length, `${size.join("x")}: faltaban como mucho ${JSON.stringify(farthest)}: no prueba nada; ${errors.join("; ")}`);
+        notes.push(`${size.join("x")}, con hasta ${Object.values(farthest).map((v) => v.toFixed(0)).join(" y ")} por volver`);
+        await page.mouse.move(x, y);
+      } finally { await context.close(); }
+    }
+    expect(!bad.length, `${bad.length} fallas: ${bad.join(" | ")}`);
+    return `44 tomas en pleno vuelo, sin salto; ${notes.join("; ")}`;
+  },
+  // What a flight does that nobody takes: it ends in the same place, whatever is clicked, and nothing brings the camera back afterwards.
+  async "move.cut-keeps"(browser) {
+    const bad = [], notes = [];
+    for (const reducedMotion of ["no-preference", "reduce"]) {
+      const { context, page, errors } = await viaje(browser, "&session=2&qa-ambient=0", { reducedMotion });
+      const size = [640, 400], camera = async () => (await stats(page)).camera, apart = (a, b) => Math.max(Math.hypot(...sub3(a.position, b.position)), Math.hypot(...sub3(a.target, b.target)));
+      try {
+        const reduced = reducedMotion === "reduce", flights = cutFlights(page), gestures = handGestures(page, size, reduced), ends = {};
+        for (const [flight, start] of Object.entries(flights)) {
+          await start();
+          await page.clock.runFor(4000);
+          const end = ends[flight] = await camera();
+          expect(!end.flying && end.mode !== "manual", `${flight}: modo ${end.mode}`);
+          for (const name of ["rueda", "arrastre", "flecha", "giro"]) { // it arrived: the first gesture asks for nothing else
+            await start();
+            await page.clock.runFor(4000);
+            const jump = await gestures[name](name);
+            if (jump > 1) bad.push(`${reducedMotion}, ${flight}, ${name} al llegar: salta ${jump.toFixed(1)} con ${end.astray.toFixed(1)} hasta el límite`);
+            await page.clock.runFor(2500);
+            expect((await inSight(page)).length > 0, `${flight}, ${name} al llegar: no queda ninguna isla a la vista`);
+          }
+          if (reduced) continue;
+          for (const [name, act] of Object.entries({
+            "un clic": async () => { await page.mouse.move(320, 200); await page.mouse.down(); await page.clock.runFor(32); await page.mouse.up(); },
+            "un clic que tiembla con el botón que gira": async () => {
+              await page.mouse.move(320, 200);
+              await page.mouse.down({ button: "right" });
+              const before = await camera();
+              await page.mouse.move(322, 201);
+              const px = Math.hypot(...sub3(middleOf(before), middleOf(await camera())));
+              if (px > 1) bad.push(`${flight}, un clic que tiembla: salta ${px.toFixed(0)} con ${before.astray.toFixed(0)} hasta el límite`);
+              await page.clock.runFor(32);
+              await page.mouse.up({ button: "right" });
+            },
+          })) for (const ms of [100, 200, 400]) {
+            await start();
+            await page.clock.runFor(ms);
+            await act();
+            await page.clock.runFor(4000);
+            const after = await camera();
+            if (apart(after, end) > 1e-3 || after.mode !== end.mode) bad.push(`${flight}, ${name} a los ${ms} ms: termina a ${apart(after, end).toFixed(2)}, modo ${after.mode}`);
+          }
+        }
+        // from a flight to another place: it leaves from where it is, gets there, and stays
+        if (!reduced) for (const ms of [100, 200, 400]) {
+          for (const [name, act, right] of [
+            ["Inicio dos veces", () => page.keyboard.press("Home"), async (c) => apart(c, ends.inicio) < 0.05 && c.mode === "overview"],
+            ["doble clic", async () => {
+              const at = await islandPoint(page);
+              if (!at) return null;
+              const id = await page.evaluate(([px, py]) => window.__aoScene.islandAt(px, py), at);
+              await page.mouse.dblclick(...at);
+              return id;
+            }, async (c, id) => id === null || (c.mode === "island" && c.selectedIsland === id && (await inSight(page)).includes(id))],
+          ]) for (const [flight, start] of Object.entries(flights)) {
+            await start();
+            await page.clock.runFor(ms);
+            const before = await camera(), id = await act(), after = await camera();
+            if (apart(before, after) > 1e-6) bad.push(`${flight}, ${name} a los ${ms} ms: salta ${apart(before, after).toFixed(1)}`);
+            await page.clock.runFor(4000);
+            const end = await camera();
+            if (!await right(end, id)) bad.push(`${flight}, ${name} a los ${ms} ms: termina en otro lado, modo ${end.mode}, ${end.selectedIsland}`);
+            await page.clock.runFor(2000);
+            if (apart(end, await camera()) > 1e-6) bad.push(`${flight}, ${name} a los ${ms} ms: después de llegar se mueve sola`);
+          }
+        }
+        expect(!errors.length, errors.join("; "));
+        notes.push(`${reduced ? "reducido" : "normal"}: ${Object.keys(ends).join(", ")}`);
+      } finally { await context.close(); }
+    }
+    expect(!bad.length, `${bad.length} fallas: ${bad.join(" | ")}`);
+    return notes.join("; ");
+  },
+  // The same when what changes is the window, or the world with the camera in the middle of something.
+  async "move.cut-window"(browser) {
+    const bad = [], notes = [];
+    const { context, page, errors } = await open(browser, { fixture: "lod", query: "&qa-ambient=0", at: 3000, size: [1280, 800] });
+    const camera = async () => (await stats(page)).camera, apart = (a, b) => Math.hypot(...sub3(a.position, b.position));
+    const resize = (width, height) => resizeTo(page, width, height);
+    try {
+      await settle(page);
+      const usual = {}; // what each one does at the limit of the same window: nearer, the limit is nearer too
+      for (const [name, to, narrower] of [["igual proporción", [640, 400], false], ["angosta", [768, 800], true]]) for (const how of ["quieta", "volviendo"]) for (const gesture of ["arrastre", "rueda", "flecha"]) {
+        const what = `${name}, ${how}, ${gesture}`;
+        let before;
+        await resize(1280, 800);
+        await page.clock.runFor(500);
+        if (how === "quieta") {
+          await page.evaluate(() => window.__aoScene.look({ target: [0, 0, 0], azimuth: 200, elevation: 35, distance: 250 }));
+          for (let i = 0; i < 12; i++) { await wheel(page, 0, -200); await page.clock.runFor(16); } // as far as it goes
+          await page.clock.runFor(1000);
+          before = await camera();
+        } else {
+          await page.evaluate(() => window.__ao.setCount(7));
+          await page.clock.runFor(2000);
+          await settle(page);
+          await lookAt(page, "role:Explore", 200, 45, 60);
+          await page.evaluate(() => window.__ao.setCount(3));
+          for (let i = 0; i < 20 && !(await camera()).flying; i++) await page.clock.runFor(16);
+          await page.clock.runFor(200);
+          before = await camera();
+          expect(before.flying, `${what}: no estaba volviendo`);
+        }
+        await resize(...to);
+        const after = await camera();
+        if (apart(before, after) > 1e-6) bad.push(`${what}: al cambiar la ventana se mueve ${apart(before, after).toFixed(1)}`);
+        await page.clock.runFor(how === "quieta" ? 500 : 3000);
+        const rest = await camera();
+        expect(rest.mode === "manual" && !rest.flying, `${what}: modo ${rest.mode}`);
+        if (how === "quieta") {
+          if (apart(after, rest) > 1e-6) bad.push(`${what}: después de cambiar la ventana vuelve sola`);
+          expect(narrower ? rest.astray > 1.2 : rest.astray < 1e-3, `${what}: quedó a ${rest.astray.toFixed(2)} del límite: no prueba nada`);
+        } else if (rest.astray > 1e-6) bad.push(`${what}: la vuelta termina a ${rest.astray.toFixed(1)} del límite`);
+        const jump = await handGestures(page, to)[gesture](what);
+        if (!narrower) usual[how + gesture] = jump;
+        if (jump > (narrower ? Math.max(0, usual[how + gesture]) : gesture === "rueda" ? 250 * 0.05 : 0) + 1) bad.push(`${what}: salta ${jump.toFixed(1)} con ${rest.astray.toFixed(1)} hasta el límite`);
+        await page.evaluate(() => window.__ao.setCount(12));
+        await page.clock.runFor(3000);
+      }
+      expect(!errors.length, errors.join("; "));
+      notes.push("angosta y en proporción, quieta y volviendo");
+    } finally { await context.close(); }
+    expect(!bad.length, `${bad.length} fallas: ${bad.join(" | ")}`);
+    return notes.join("; ");
+  },
+  // A key that zooms, held down, holds the camera as any other: the way back waits for it to be let go, or for the focus to be lost.
+  async "move.cut-held"(browser) {
+    const bad = [];
+    const { context, page, errors } = await viaje(browser, "&session=2&qa-ambient=0", { size: [640, 400] });
+    const camera = async () => (await stats(page)).camera;
+    try {
+      for (const key of ["+", "-"]) for (const end of ["al soltarla", "sin foco"]) {
+        const what = `«${key}» apretada, ${end}`;
+        // from over the sky, so that going away does not bring an island in at once
+        await page.evaluate(() => { const { area } = window.__aoScene.stats().camera; window.__aoScene.look({ target: [area.maxX + 400, 0, area.maxZ + 400], azimuth: 45, elevation: 80, distance: 60 }); });
+        await page.clock.runFor(500);
+        await page.focus("canvas#scene");
+        await page.keyboard.press("Home");
+        await page.clock.runFor(48);
+        expect((await camera()).astray > 50, `${what}: no estaba en el cielo`);
+        let flew = 0, sky = 0;
+        for (let i = 0; i < 10; i++) {
+          await page.keyboard.down(key); // the first one, and then its repeats
+          for (let j = 0; j < 3; j++) {
+            await page.clock.runFor(16);
+            if ((await camera()).flying) flew++;
+          }
+          if (!(await inSight(page)).length) sky++;
+        }
+        expect(sky > 0, `${what}: nunca hubo solo cielo, no prueba nada`);
+        if (flew) bad.push(`${what}: la vuelta arranca ${flew} cuadros con la tecla abajo`);
+        const only = !(await inSight(page, 5)).length;
+        if (end === "sin foco") await page.evaluate(() => document.querySelector("canvas#scene").blur());
+        else await page.keyboard.up(key);
+        await page.clock.runFor(3000);
+        const { mode, flying, astray } = await camera();
+        if (flying || mode !== "manual" || !(await inSight(page, 5)).length || only && astray > 1e-3) bad.push(`${what}: no volvió, a ${astray.toFixed(1)} del límite`);
+        await page.keyboard.up(key);
+        await page.clock.runFor(2000);
+      }
+      expect(!errors.length, errors.join("; "));
+    } finally { await context.close(); }
+    expect(!bad.length, `${bad.length} fallas: ${bad.join(" | ")}`);
+    return "«+» y «-», al soltarla y sin foco";
+  },
+  // The world changes, and what is left to go is counted there and then: zooming in for ever stays by the islands, a flight ends where it
+  // has to, and a trip that turns back leaves the camera as it was.
+  async "move.cut-world"(browser) {
+    const bad = [], notes = [], apart = (a, b) => Math.max(Math.hypot(...sub3(a.position, b.position)), Math.hypot(...sub3(a.target, b.target)));
+    {
+      const { context, page, errors } = await open(browser, { fixture: "lod", query: "&qa-ambient=0", at: 3000 });
+      const camera = async () => (await stats(page)).camera;
+      try {
+        await settle(page);
+        const counted = {}, usual = {};
+        // from the limit, and from a little past it: with whatever is owed, nearer and nearer there is always an island
+        for (const debt of [0, 0.01, 5, 20]) for (let heading = 0; heading < 360; heading += 15) {
+          const what = `rumbo ${heading}, debiendo ${debt}, + hasta el fondo`;
+          await page.evaluate(() => window.__ao.setCount(12));
+          await page.clock.runFor(1500);
+          await settle(page);
+          await page.evaluate(([degrees, debt]) => {
+            const angle = degrees * Math.PI / 180, view = { azimuth: degrees * 7, elevation: 40, distance: 250 };
+            window.__aoScene.look({ target: [0, 0, 0], ...view });
+            window.__aoScene.panTo(Math.sin(angle) * 3000, Math.cos(angle) * 3000);
+            const { position: p, target: [x, y, z] } = window.__aoScene.stats().camera;
+            if (debt) window.__aoScene.look({ target: [x + Math.sin(angle) * debt, y, z + Math.cos(angle) * debt], ...view, distance: Math.hypot(p[0] - x, p[1] - y, p[2] - z) });
+          }, [heading, debt]);
+          await page.clock.runFor(500);
+          const before = await camera();
+          await page.evaluate(() => window.__ao.setCount(11));
+          await page.clock.runFor(1500);
+          const after = await camera();
+          if (apart(before, after) > 1e-6) bad.push(`${what}: al irse una que no se mira se movió ${apart(before, after).toFixed(1)}`);
+          const same = Math.abs(after.astray - before.astray) < 1e-3; // else the one that left was the nearest, and more is owed
+          if (same) counted[debt] = (counted[debt] ?? 0) + 1;
+          await page.focus("canvas#scene");
+          await page.keyboard.press("+");
+          const first = Math.hypot(...sub3(middleOf(await camera()), middleOf(after)));
+          if (same && !debt) usual[heading] = first;
+          if (same && first > (usual[heading] ?? Infinity) + 1 + 1e-6) bad.push(`${what}: el primero la corre ${first.toFixed(1)}, y sin deber nada ${usual[heading].toFixed(1)}`);
+          for (let i = 0; i < 32; i++) { await page.keyboard.press("+"); await page.clock.runFor(16); }
+          await page.clock.runFor(1500);
+          const end = await camera(), seen = await inSight(page);
+          if (!seen.length || end.astray > after.astray + 1e-3) bad.push(`${what}: ve ${seen.length} islas, a ${end.distance.toFixed(0)}, a ${end.astray.toFixed(1)} del límite y antes a ${after.astray.toFixed(1)}`);
+        }
+        expect([0, 0.01, 5, 20].every((debt) => counted[debt] > 12) && !errors.length, `rumbos que sirven: ${JSON.stringify(counted)}; ${errors.join("; ")}`);
+        notes.push(`acercando hasta el fondo, rumbos por lo que se debe: ${JSON.stringify(counted)}`);
+        // only sky, and an island comes: no hand cut a flight and none left, so nothing takes the camera back after the gesture
+        await page.evaluate(() => { const { area } = window.__aoScene.stats().camera; window.__aoScene.look({ target: [area.maxX + 300, 0, area.maxZ + 300], azimuth: 45, elevation: 35, distance: 60 }); });
+        await page.clock.runFor(500);
+        await page.evaluate(() => window.__ao.setCount(12));
+        await page.clock.runFor(1500);
+        const sky = await camera(), jump = await handGestures(page, [640, 400]).arrastre();
+        await page.clock.runFor(3000);
+        const still = await camera();
+        expect(sky.astray > 50, `llega una mirando el cielo: a ${sky.astray.toFixed(1)} del límite, no prueba nada`);
+        if (jump > 1 || still.astray < sky.astray - 40) bad.push(`llega una mirando el cielo: el gesto salta ${jump.toFixed(1)} y después queda a ${still.astray.toFixed(1)} del límite, de ${sky.astray.toFixed(1)}`);
+      } finally { await context.close(); }
+    }
+    const { context, page, errors } = await open(browser, { query: "&qa-ambient=0&codex=1" });
+    const camera = async () => (await stats(page)).camera, session = () => page.evaluate(() => window.__ao.world().sessionId);
+    const drag = async (what) => {
+      const jump = await handGestures(page, [640, 400]).arrastre();
+      if (jump > 1) bad.push(`${what}: el primer gesto salta ${jump.toFixed(1)}`);
+    };
+    const come = async (...names) => { for (const name of names) { await arrive(page, name, `equipo-${name}`); await page.clock.runFor(1500); } await page.clock.runFor(6000); await settle(page); };
+    /** To the other project and back before the clouds have covered it. */
+    const roundTrip = async (what, during = async () => {}) => {
+      const from = await session();
+      const back = await page.evaluate(() => {
+        const arrow = document.querySelector('[data-fid^="voxel-edge:"]'), { x } = arrow.getBoundingClientRect();
+        arrow.click();
+        return x < innerWidth / 2 ? "Control+ArrowRight" : "Control+ArrowLeft";
+      });
+      await page.clock.runFor(100);
+      expect((await stats(page)).travel.phase === "out", `${what}: no empezó el viaje`);
+      await page.focus("canvas#scene");
+      await page.keyboard.press(back);
+      await during();
+      const { seen } = await fly(page);
+      expect(await session() === from && seen.some(({ cover }) => cover > 0), `${what}: terminó en ${await session()}`);
+    };
+    try {
+      await come("rol-0", "rol-1", "rol-2");
+      // on its way back from the sky, and a trip that turns back
+      {
+        const what = "una vuelta cortada por un viaje arrepentido";
+        await page.evaluate(() => { const { area } = window.__aoScene.stats().camera; window.__aoScene.look({ target: [area.maxX + 300, 0, area.maxZ + 300], azimuth: 45, elevation: 35, distance: 60 }); });
+        await page.clock.runFor(500);
+        await leave(page, "rol-0");
+        for (let i = 0; i < 40 && !(await camera()).flying; i++) await page.clock.runFor(16);
+        await page.clock.runFor(150);
+        const before = await camera();
+        expect(before.flying && before.astray > 50, `${what}: no estaba volviendo`);
+        await roundTrip(what);
+        await page.clock.runFor(3000);
+        const after = await camera();
+        if (after.astray > 1e-3 || after.mode !== "manual" || !(await inSight(page)).length) bad.push(`${what}: queda a ${after.astray.toFixed(1)} del límite, modo ${after.mode}`);
+        if (turned(after.azimuth, before.azimuth) > 1e-3 || Math.abs(after.distance - before.distance) > 1e-3) bad.push(`${what}: giró`);
+        await drag(what);
+        notes.push("vuelta y viaje arrepentido");
+      }
+      // the island in front of the camera leaves under the clouds: taken as they open, before it goes back
+      {
+        const what = "se va la isla que se miraba durante un viaje arrepentido";
+        await arrive(page, "rol-3", "equipo-rol-3");
+        await page.clock.runFor(8000);
+        await settle(page);
+        await lookAt(page, "role:rol-3", 0, 40, 45);
+        await roundTrip(what, () => leave(page, "rol-3"));
+        const { astray, flying } = await camera();
+        expect(astray > 20 && !flying, `${what}: quedó a ${astray.toFixed(1)} del límite, no prueba nada`);
+        await drag(what);
+        await page.clock.runFor(4000);
+        if ((await camera()).flying || !(await inSight(page)).length) bad.push(`${what}: al soltar no ve ninguna`);
+        notes.push("la que se miraba se va durante un viaje");
+      }
+      // Home, and an island arrives
+      {
+        const what = "Inicio, y llega una isla";
+        await page.evaluate(() => window.__aoScene.look({ target: [0, 0, 0], azimuth: 200, elevation: 30, distance: 60 }));
+        await page.clock.runFor(500);
+        await page.focus("canvas#scene");
+        await page.keyboard.press("Home");
+        await page.clock.runFor(200);
+        await arrive(page, "rol-0", "equipo-rol-0");
+        await page.clock.runFor(32);
+        expect((await camera()).flying, `${what}: no estaba volando`);
+        await page.clock.runFor(6000);
+        await settle(page);
+        const end = await camera();
+        if (end.mode !== "overview" || !(await inSight(page)).length) bad.push(`${what}: modo ${end.mode}`);
+        await drag(what);
+        await nobodySpeaks(page);
+        notes.push("Inicio y una que llega");
+      }
+      // the notice of many, and one of them leaves
+      {
+        const what = "aviso de varias, y se va una";
+        await lookAt(page, "role:rol-1", 0, 40, 45);
+        const ids = await page.evaluate(() => {
+          const group = window.__aoScene.stats().away.groups.filter((g) => g.ids.length > 1).find((g) => g.ids.some((id) => id.startsWith("role:")));
+          if (group) document.querySelector(`.voxel-away[data-side="${group.side}"]`).click();
+          return group?.ids ?? [];
+        });
+        const gone = ids.find((id) => id.startsWith("role:"));
+        expect(gone, `${what}: el aviso es de ${ids}`);
+        await page.clock.runFor(200);
+        expect((await camera()).flying && (await camera()).mode === "manual", `${what}: no estaba volando`);
+        await leave(page, gone.slice(5));
+        await page.clock.runFor(4000);
+        const end = await camera();
+        if (end.flying || end.mode !== "manual" || !(await inSight(page)).length) bad.push(`${what}: modo ${end.mode}, volando ${end.flying}`);
+        await drag(what);
+        notes.push("aviso de varias y una que se va");
+      }
+      // Home, and a trip that turns back: the overview is where it says it is
+      for (const ms of [60, 250]) {
+        const what = `Inicio a los ${ms} ms, y un viaje arrepentido`;
+        await page.evaluate(() => window.__aoScene.focus(null));
+        await page.clock.runFor(1000);
+        await nobodySpeaks(page);
+        const home = await camera();
+        await page.evaluate(() => window.__aoScene.look({ target: [0, 0, 0], azimuth: 200, elevation: 30, distance: 60 }));
+        await page.clock.runFor(500);
+        await page.focus("canvas#scene");
+        await page.keyboard.press("Home");
+        await page.clock.runFor(ms);
+        expect((await camera()).flying, `${what}: no estaba volando`);
+        await roundTrip(what);
+        await page.clock.runFor(3000);
+        const end = await camera();
+        if (end.mode !== "overview" || apart(end, home) > 0.1) bad.push(`${what}: modo ${end.mode}, a ${apart(end, home).toFixed(0)} bloques de la vista general`);
+      }
+      // and the window changes on the way: it is framed for the one there is now, as when it changes with nothing going on
+      {
+        const what = "Inicio, un viaje arrepentido y otra ventana";
+        await page.evaluate(() => window.__aoScene.look({ target: [0, 0, 0], azimuth: 200, elevation: 30, distance: 60 }));
+        await page.clock.runFor(500);
+        await page.focus("canvas#scene");
+        await page.keyboard.press("Home");
+        await page.clock.runFor(250);
+        expect((await camera()).flying, `${what}: no estaba volando`);
+        const { width, height } = page.viewportSize();
+        await roundTrip(what, () => resizeTo(page, 500, 800));
+        await page.clock.runFor(3000);
+        const end = await camera();
+        await resizeTo(page, width, height);
+        await resizeTo(page, 500, 800);
+        await page.clock.runFor(500);
+        const framed = await camera();
+        if (end.mode !== "overview" || apart(end, framed) > 1) bad.push(`${what}: modo ${end.mode}, a ${apart(end, framed).toFixed(0)} bloques del encuadre de esa ventana`);
+        notes.push("otra ventana durante el viaje");
+      }
+      expect(!errors.length, errors.join("; "));
+    } finally { await context.close(); }
+    expect(!bad.length, `${bad.length} fallas: ${bad.join(" | ")}`);
+    return notes.join("; ");
   },
   async "move.arrival"(browser) {
     const { context, page } = await open(browser, { fixture: "lod", query: "&qa-ambient=0&staged=1&pose=overview", at: 3000 });
