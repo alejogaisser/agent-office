@@ -401,12 +401,14 @@ export function islandMeshes(scene: Scene, surfaces: ReturnType<typeof islandSur
     },
     /**
      * The graphics context was lost and there is another one, with nothing in it: the islands leave the scene and every
-     * design in use is asked for again. The buffers of the old one went with it, so there is nothing to free.
+     * design in use is asked for again. The buffers of the old one went with it: only what had not gone up is still in the page.
      */
     restore(compile: (group: Group) => void) {
       contexts++;
       queue.length = 0;
-      index = null; // the page has no copy of it: the first design makes another one
+      const waiting = [...designs.values()].flatMap(({ shapes }) => shapes?.flat().map(verticesOf) ?? []);
+      for (const buffer of index ? [index, ...waiting] : waiting) if (buffer.array.length) letGo.call(buffer);
+      index = null; // the first design makes another one
       stageGeometry.setIndex(null);
       for (const design of designs.values()) {
         design.shapes = design.idleSince = null;

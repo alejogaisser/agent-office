@@ -302,6 +302,7 @@ check("mesh.free", () => {
         w.all();
         whole(w.card(), `${engine}, contexto perdido`);
         indexed(w, `${engine}, contexto perdido`);
+        gone(buffers, "contexto perdido");
         // nobody uses it for a minute, its bytes are gone, and the island comes back
         w.meshes.reconcile(new Map());
         w.meshes.sweep(1);
@@ -318,6 +319,28 @@ check("mesh.free", () => {
         indexed(w, `${engine}, la isla que vuelve`);
         gone(next, "la isla que vuelve");
         ok(w.meshes.ready("a"), `${engine}: la isla no volvió a la escena`);
+      }
+      for (const frames of [0, 1, 4, 8]) { // the context goes with that much on the card and the page keeps nothing of the rest: nobody will send it
+        const w = world(), recipe = fresh("refugio"), buffers = buffersOf(recipe), where = `el contexto se va a los ${frames} cuadros`, native = ArrayBuffer.prototype.transfer;
+        let freed = 0;
+        if (instant) ArrayBuffer.prototype.transfer = function (...args) { freed += this.byteLength; return transfer.apply(this, args); };
+        try {
+          w.meshes.describe(recipe);
+          w.meshes.reconcile(island(recipe));
+          w.meshes.load(recipe);
+          for (let i = 0; i < frames; i++) w.frame();
+          w.lose();
+          gone(buffers, where);
+          ok(!instant || freed === total + wantedIndex.length, `${where}: se soltaron ${freed} bytes y son ${total} de la malla y ${wantedIndex.length} del índice`);
+          const again = fresh("refugio");
+          w.meshes.load(again);
+          w.all();
+          whole(w.card(), `${engine}, ${where}`);
+          indexed(w, `${engine}, ${where}`);
+          gone(buffersOf(again), `${where}, la que vuelve`);
+        } finally {
+          if (instant) ArrayBuffer.prototype.transfer = native;
+        }
       }
       notes.push(`${engine}: quedan ${instant ? 0 : total} bytes`);
     } finally {
