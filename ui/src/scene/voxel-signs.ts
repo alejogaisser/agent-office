@@ -187,24 +187,27 @@ export function createSigns(overlay: HTMLElement) {
         entry.root.style.display = "none";
       });
     },
-    /**
-     * Gives every sign its place and draws them. `order` has the islands that may show one, the most important first; the
-     * rest hide. `opened` is the one under the pointer: it says everything, over whatever it has around.
-     */
-    place(input: Omit<SignsInput, "signs" | "previous"> & { order: readonly SignOrder[]; opened: string | null }): void {
+    /** Gives every sign its place; `draw` shows them. `order` has the islands that may have one, the most important first; the rest hide. */
+    place(input: Omit<SignsInput, "signs" | "previous"> & { order: readonly SignOrder[] }): void {
       const known = input.order.filter(({ id }) => entries.has(id));
       this.measure(known.map(({ id }) => id));
       const signs: Sign[] = known.map((sign) => ({ ...sign, sizes: entries.get(sign.id)!.sizes! }));
       const result = placeSigns({ ...input, signs, previous: { signs: placed, hidden: noRoom } });
       placed = result.signs;
       noRoom = result.hidden;
+    },
+    /**
+     * Draws the signs where they were placed. `opened` is the one under the pointer: it says everything, over whatever it has around but
+     * the `panels`, that here are also the notices of the edges (ADR 0066).
+     */
+    draw({ opened, panels, width, height }: { opened: string | null; panels: readonly Rect[] } & Size): void {
       const drawn = new Map<string, { level: string; box: Rect; line: Line | null }>(placed);
       open = null;
-      const at = input.opened === null ? undefined : placed.get(input.opened);
+      const at = opened === null ? undefined : placed.get(opened);
       if (at && at.level !== "full") {
-        const box = expandBox(at.box, entries.get(input.opened!)!.sizes!.full, input.panels, [...placed].filter(([id]) => id !== input.opened).map(([, p]) => p.box), input);
+        const box = expandBox(at.box, entries.get(opened!)!.sizes!.full, panels, [...placed].filter(([id]) => id !== opened).map(([, p]) => p.box), { width, height });
         if (box) {
-          open = input.opened;
+          open = opened;
           drawn.set(open!, { level: "full", box, line: null });
           for (const [id, p] of placed) if (id !== open && overlaps(p.box, box)) drawn.delete(id);
         }
@@ -237,6 +240,8 @@ export function createSigns(overlay: HTMLElement) {
     },
     /** The boxes the signs take, for what goes after them. */
     boxes: (): Rect[] => [...placed].filter(([id]) => id !== open).map(([, p]) => p.box),
+    /** The same with the one of the open sign too: the notices stay away from it whatever the pointer does. */
+    places: (): Rect[] => [...placed.values()].map(({ box }) => box),
     /** What is on screen: the level and the place of each sign, and the ones in sight without room. */
     stats: () => ({ placed, noRoom, open }),
   };

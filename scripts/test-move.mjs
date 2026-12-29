@@ -14,7 +14,7 @@ const scene = await loadScene({
   "voxel-layout.ts": "chooseOverview, createIsland, hubId, hubModels, isHub, legacyFitPoints, makeRoute",
   "voxel-preload.ts": "layoutSession",
   "voxel-offscreen.ts": "awayStates, holdsOverview, inTurn, LOOKS_MAX, mayUncover, noticeText, offscreenGroups, openShare, placeNotices, poseOver, SIGNS_MAX, uncover",
-  "voxel-labels.ts": "convexHull, outlineOf, placeSigns, projectPoints, SIGN_KEEP, SIGN_WORK",
+  "voxel-labels.ts": "convexHull, expandBox, outlineOf, placeSigns, projectPoints, SIGN_KEEP, SIGN_WORK",
   "voxel-mesh-batch.ts": "buildRoleBatch",
   "voxel-motion.ts": "floatLift",
   "voxel-recipes.ts": "recipeId, recipeIds",
@@ -964,7 +964,7 @@ check("signs.same", () => {
 // Once it all settles, no sign leaves its place because of a notice, though the islands float: three seconds of it, step by step, as the
 // scene does it (`inTurn`), and the camera arriving from the side, that is when the notices are left next to a sign.
 check("away.float", () => {
-  const next = random(914), seen = { vistas: 0, carteles: 0, avisos: 0, "avisos que se corrieron": 0, "saltos sin avisos de por medio": 0 }, jumped = [];
+  const next = random(914), seen = { vistas: 0, carteles: 0, avisos: 0, "avisos que se corrieron": 0, "saltos sin avisos de por medio": 0, "carteles que se abren": 0, "de ellos, uno taparía un aviso si no lo esquivara": 0 }, jumped = [], over = [];
   let nearest = Infinity;
   for (const [spec, size, views] of [[FIXTURES.d, [1280, 800], 14], [CROWD, [900, 600], 10], [CROWD, [640, 400], 14]]) {
     const list = spec.map(([id, parent, team], i) => model(id, parent, team, i + 1)), panels = hud(...size, { left: 1, right: 1 });
@@ -977,6 +977,17 @@ check("away.float", () => {
         scene.inTurn(mode, (taken) => { signs = signsOf(list, world, away, null, size, [...panels, ...taken], [], signs, mode); }, () => {
           places = noticesOf(away, signs, places, mode);
           return places.map(({ box }) => box);
+        }, (taken) => {
+          if (mode === "moving") return;
+          // the sign that opens under the pointer (`draw` of voxel-signs.ts), each one in turn
+          for (const [id, { level, box }] of signs.signs) {
+            if (level === "full") continue;
+            const { sizes: { full } } = signOf(id === "main" ? mainModel : list.find((agent) => agent.agentId === id), size[0], false), rest = [...signs.signs].filter(([other]) => other !== id).map(([, p]) => p.box), at = { width: size[0], height: size[1] };
+            const open = scene.expandBox(box, full, [...panels, ...taken], rest, at), blind = scene.expandBox(box, full, panels, rest, at);
+            if (open) seen["carteles que se abren"]++;
+            if (blind && places.some((place) => hits(place.box, blind))) seen["de ellos, uno taparía un aviso si no lo esquivara"]++;
+            for (const { side, box: notice } of places) if (open && hits(notice, open)) over.push(`${id} a ${size.join("x")}, vista ${seen.vistas}: se abre debajo del aviso de ${side}`);
+          }
         });
       };
       for (let k = 6; k > 0; k--) frame(0, "moving", { target: eye.target.clone().setX(eye.target.x + k * 4), position: eye.position.clone().setX(eye.position.x + k * 4) });
@@ -993,12 +1004,13 @@ check("away.float", () => {
           if (alone && Math.hypot(box.left - alone.box.left, box.top - alone.box.top) < 1) seen["saltos sin avisos de por medio"]++;
           else jumped.push(`${id} a ${size.join("x")}, vista ${seen.vistas}, ${i / 8} s: ${step.toFixed(0)} px`);
         }
-        for (const { box } of signs.signs.values()) for (const { box: other } of places) if (!hits(box, other)) nearest = Math.min(nearest, Math.max(other.left - box.right, box.left - other.right, other.top - box.bottom, box.top - other.bottom));
+        for (const { box } of signs.signs.values()) for (const { side, box: other } of places) if (hits(box, other)) over.push(`el aviso de ${side} a ${size.join("x")}, vista ${seen.vistas}, ${i / 8} s: pisa un cartel`); else nearest = Math.min(nearest, Math.max(other.left - box.right, box.left - other.right, other.top - box.bottom, box.top - other.bottom));
         for (const { side, box } of places) { const old = notices.find((n) => n.side === side); if (old && Math.hypot(old.box.left - box.left, old.box.top - box.top) > 1) seen["avisos que se corrieron"]++; }
       }
     }
   }
-  ok(seen.carteles > 60 && seen.avisos > 60, `${JSON.stringify(seen)}: no prueba nada`);
+  ok(seen.carteles > 60 && seen.avisos > 60 && seen["de ellos, uno taparía un aviso si no lo esquivara"] > 0, `${JSON.stringify(seen)}: no prueba nada`);
+  ok(!over.length, `${over.length} avisos con un cartel debajo: ${over.slice(0, 5).join("; ")}`);
   ok(!jumped.length, `${jumped.length} saltos de cartel: ${jumped.slice(0, 5).join("; ")}`);
   ok(nearest >= 4, `un aviso queda a ${nearest} px de un cartel`);
   return `${JSON.stringify(seen)}; el aviso más cercano a un cartel, a ${nearest} px`;

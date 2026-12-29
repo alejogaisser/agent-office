@@ -331,12 +331,14 @@ const NOTICE_GAIN = 48;
 /**
  * Who chooses first. With the camera moving the notices stay where they are and the signs go around them. Otherwise the signs choose
  * as if there were no notices, so none ever leaves its place because of one: with the float of the islands they come and go some
- * pixels, and it is the notice that makes room. Gives the boxes of the notices.
+ * pixels, and it is the notice that makes room. They are drawn at the end, when the notices have their place: the sign that opens under
+ * the pointer grows away from them, or it would end under one. Gives the boxes of the notices.
  */
-export function inTurn(mode: SignsInput["mode"], placeSigns: (taken: readonly Rect[]) => void, placeNotices: () => Rect[]): Rect[] {
+export function inTurn(mode: SignsInput["mode"], placeSigns: (taken: readonly Rect[]) => void, placeNotices: () => Rect[], drawSigns: (taken: readonly Rect[]) => void): Rect[] {
   if (mode !== "moving") placeSigns([]);
   const taken = placeNotices();
   if (mode === "moving") placeSigns(taken);
+  drawSigns(taken);
   return taken;
 }
 

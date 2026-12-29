@@ -774,11 +774,11 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     away = offscreenGroups([...signShapes.values()].map(({ id, hull }) => ({ id, state: states.get(id)!, center: islands.get(id)!.center, hull })),
       view, { width, height, panels }, away);
     const placeSigns = (taken: readonly Rect[]) => signs.place({
-      width, height, panels: [...panels, ...taken], islands: [...signShapes.values()], order: signOrder(signShapes), opened: hovered, mode,
+      width, height, panels: [...panels, ...taken], islands: [...signShapes.values()], order: signOrder(signShapes), mode,
     });
     const placeNotices = () => notices.show(away.map(({ side, ids, state }) => ({ side, ids, state, names: ids.map(nameOf) })),
-      { width, height, panels: [...panels, ...passing] }, signs.boxes(), mode);
-    const taken = inTurn(mode, placeSigns, placeNotices);
+      { width, height, panels: [...panels, ...passing] }, signs.places(), mode);
+    const taken = inTurn(mode, placeSigns, placeNotices, (notices) => signs.draw({ opened: hovered, panels: [...panels, ...notices], width, height }));
     signsSettle = false;
     const texts = tagTexts();
     tags.place(texts, { width, height, max: tagsMax(width, height), bodies: texts.length ? personBoxes(0).map((box) => box.ground) : [], blocked: [...panels, ...taken, ...signs.boxes()],
