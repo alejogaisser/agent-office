@@ -104,6 +104,14 @@ jobs:
         if: success() || failure()
         working-directory: ui
         run: npm run test:move
+      - name: test:life
+        if: success() || failure()
+        working-directory: ui
+        run: npm run test:life
+      - name: test:parts
+        if: success() || failure()
+        working-directory: ui
+        run: npm run test:parts
       - name: test:codex-presentation
         if: success() || failure()
         working-directory: ui
