@@ -8,9 +8,10 @@ import { check, finish, loadGrid, loadScene, ok, random, worlds } from "./scene-
 const scene = await loadScene({
   "voxel-pan.ts": "DRAG_SLOP, dragShift, dragTurns, EDGE, glideStep, groundPoint, heading, keepInSight, KEY_STEP_MS, KEY_TAP_MS, keyDirection, keyDrag, keyTurn, lateralAxis, panArea, panExcess, panZone, readWheel, releaseSpeed, sightReach, trailOf",
   "voxel-camera.ts": "FIELD_OF_VIEW, fitPerspective, islandBounds, islandBox, keepCameraClear, OVERVIEW_DIRECTION",
-  "voxel-layout.ts": "chooseOverview, createIsland, hubId, hubModels, legacyFitPoints, makeRoute",
+  "voxel-layout.ts": "chooseOverview, createIsland, hubId, hubModels, isHub, legacyFitPoints, makeRoute",
+  "voxel-preload.ts": "layoutSession",
   "voxel-mesh-batch.ts": "buildRoleBatch",
-  "voxel-recipes.ts": "recipeIds",
+  "voxel-recipes.ts": "recipeId, recipeIds",
   "voxel-materials.ts": "voxelKinds",
   three: "PerspectiveCamera, Vector3",
 });
@@ -24,6 +25,25 @@ const { buildFixture, FIXTURES, model, randomSpec, SEEDS, routesOf } = worlds(sc
 const TEAMS = ["software", "general", "product", "content", "game"];
 const CROWD = Array.from({ length: 24 }, (_, i) => [`a${i}`, i < 21 ? "main" : `a${i - 21}`, TEAMS[i % 5]]);
 const WIDTH = 1670, HEIGHT = 940;
+
+/** What part of each island is in the frame and under no panel: one of each eight of its blocks, looked at one by one. */
+function shares(islands, eye, [width, height], boxes) {
+  const lens = new PerspectiveCamera(scene.FIELD_OF_VIEW, width / height, 0.5, 5000);
+  lens.position.copy(eye.position);
+  lens.lookAt(eye.target);
+  lens.updateMatrixWorld();
+  const m = lens.projectionMatrix.clone().multiply(lens.matrixWorldInverse).elements;
+  return new Map([...islands].map(([id, { center, recipe: { blocks } }]) => {
+    let seen = 0, all = 0;
+    for (let i = 0; i < blocks.length; i += 32, all++) {
+      const x = blocks[i] + center.x, y = blocks[i + 1], z = blocks[i + 2] + center.z, w = m[3] * x + m[7] * y + m[11] * z + m[15];
+      if (w < 0.5) continue;
+      const u = ((m[0] * x + m[4] * y + m[8] * z + m[12]) / w + 1) * width / 2, v = (1 - (m[1] * x + m[5] * y + m[9] * z + m[13]) / w) * height / 2;
+      if (u > 0 && u < width && v > 0 && v < height && !boxes.some((b) => u > b.left && u < b.right && v > b.top && v < b.bottom)) seen++;
+    }
+    return [id, seen / all];
+  }));
+}
 
 /** The camera of index.ts, with the same steps and in the same order, over the pure functions. */
 function cameraOver(spec, width = WIDTH, height = HEIGHT) {
@@ -435,6 +455,98 @@ check("pan.zone", () => {
     }
   }
   return `${cases} puntos (${outside} fuera)`;
+});
+
+// --- ADR 0066: the overview with a card or the history open, the card that would cover its island, and the notices of the islands out of sight ---
+
+/** The sessions of the DEV fixtures `islas`, `&tarea=paralelo` and `&tarea=permisos`, as `taskWorld` lists them. */
+const FX = [["software-architect", null], ["software-engineer", null], ["software-test-engineer", "software-engineer"]];
+const role = (at, name, over, startedAt) => ({ ...model(`${at}role:${name}`, over ? `${at}role:${over}` : `${at}main`, name === "Explore" ? "general" : "software", startedAt), roleKey: name });
+const joined = [{ ...model("@fx-islas/main", "main", "relevo", 30), roleKey: "session" }, ...FX.map(([name, over], i) => role("@fx-islas/", name, over, 31 + i))];
+const SESSIONS = {
+  islas: FX.map(([name, over], i) => role("", name, over, i + 1)),
+  paralelo: [...joined, role("", "software-architect", null, 3), role("", "Explore", null, 2)],
+  permisos: [...joined, role("", "software-engineer", null, 3)],
+};
+const mainModel = { ...model("main", null, null), roleKey: "" };
+const recipeFor = ({ agentId, roleKey }) => byId.get(agentId === "main" ? "observatorio" : scene.isHub(agentId) ? "plaza" : scene.recipeId(roleKey, false));
+const openWorld = (list) => scene.layoutSession({ sessionId: "x", main: mainModel, islands: list, activeAgentId: null }, recipeFor, 0).islands;
+
+/** Where the page puts its panels, from styles.css and hud-chat.css; the heights that depend on what they say are the usual ones. */
+function hud(width, height, { card = false, history = false, dialog = false, left = 0, right = 0, trail = false } = {}) {
+  const inset = width <= 660 ? 8 : 16, at = (x, y, w, h) => ({ left: x, top: y, right: x + w, bottom: y + h });
+  const cornerWide = width <= 660 ? width * 0.44 : width <= 1100 ? Math.min(198, width * 0.25) : 244, corner = 150 + (trail ? 40 : 0);
+  const out = [at(inset, height - inset - corner, cornerWide, corner), at(width - inset - 151, height - inset - 34, 151, 34), at(width - inset - 82, height - inset - 34 - 8 - 62, 82, 62)];
+  const wide = Math.min(360, width - 32), tallest = height - 200 - (trail ? 40 : 0);
+  if (card) out.push(at(16, 16, wide, tallest));
+  if (history) { const tall = Math.min(420, height * 0.58); out.push(at(width - inset - 360, height - 45 - inset - tall, 360, tall)); }
+  if (dialog) {
+    const w = width <= 660 ? Math.min(420, width - 2 * inset) : Math.min(520, width * (width <= 1100 ? 0.44 : 0.52)), h = height <= 650 ? height * 0.32 : Math.min(390, height * 0.5);
+    out.push(at((width - w) / 2, height - (width <= 660 ? 118 : 0) - inset - h, w, h));
+  }
+  for (const [side, n] of [["left", left], ["right", right]]) {
+    if (!n || (card && history && (width < 892 || (width <= 1100 && side === "right")))) continue;
+    const w = width <= 660 || (card && history && width <= 1100) ? 132 : 208, tall = n * 48 + (n - 1) * 12;
+    const x = side === "left" ? 16 + (card ? wide + 8 : 0) : width - 16 - w - (history ? 368 : 0);
+    const y = height <= 743 ? Math.max(16, 16 + height - 279 - (trail ? 40 : 0) - tall) : (height - tall) / 2;
+    for (let i = 0; i < n; i++) out.push(at(x, y + i * 60, w, 48));
+  }
+  return out;
+}
+const inFrame = (boxes, width, height) => boxes.map((b) => ({ left: b.left / width * 2 - 1, right: b.right / width * 2 - 1, top: 1 - b.top / height * 2, bottom: 1 - b.bottom / height * 2 }));
+const overviewOf = (list, islands, [width, height], who, boxes, held) => scene.chooseOverview({ islands, routes: routesOf(islands), held,
+  legacy: scene.legacyFitPoints(islands.get("main"), list, recipeFor, { activeId: who, focusId: who }), activeId: who, focusId: who, view: scene.OVERVIEW_DIRECTION,
+  aspect: width / height, tall: height >= 680, speaker: islands.get(who)?.center, panels: inFrame(boxes, width, height) });
+
+// With nothing open the overview is the one of 47b35de: where it looked and from how far, worked out with the code of that commit.
+const OVERVIEW_WAS = [
+  [-48.928, -20.668, 41.361, 446.467], [-35.684, -22.16, 40.966, 427.988], [-55.236, -20.668, 46.282, 452.221], [-54.608, -22.16, 55.727, 427.988],
+  [-61.544, -20.668, 51.202, 496.949], [-60.916, -22.16, 60.647, 476.798], [-74.16, -28.668, 61.042, 498.496], [-79.84, -30.16, 75.408, 478.328],
+  [-36.73, -37.127, -47.09, 525.78], [-25.909, -37.127, -55.531, 532.608], [-95.148, -3.299, -19.819, 568.676], [-13.188, -17.754, -7.643, 483.408],
+  [-36.73, -5.127, -47.09, 581.236], [-32.217, -13.127, -50.611, 582.157], [-29.78, -1.906, 13.851, 518.428], [-29.56, -36.717, -55.926, 589.561],
+  [-85.022, -6.853, -36.246, 595.114], [-97.34, -6.304, -26.307, 576.904], [-85.022, -6.853, -36.246, 595.114], [-116.265, -6.304, -11.546, 576.904],
+  [-85.022, -22.853, -36.246, 659.271], [-147.805, -38.304, 13.055, 641.547], [-85.022, -38.853, -36.246, 662.529], [-97.34, -38.304, -26.307, 641.547],
+];
+check("overview.same", () => {
+  let k = 0;
+  for (const [name, list] of Object.entries(SESSIONS)) {
+    const islands = openWorld(list);
+    for (const size of [[1670, 940], [1280, 800], [900, 600], [640, 400]]) for (const who of [null, list.at(-1).agentId]) {
+      const { pose } = overviewOf(list, islands, size, who, hud(...size, { left: 1, right: 1, trail: name !== "islas" })), was = OVERVIEW_WAS[k++];
+      const got = [...pose.target.toArray(), pose.offset.length()];
+      ok(got.every((v, i) => Math.abs(v - was[i]) < 1e-3), `${name} a ${size.join("x")}, habla ${who}: ${got.map((v) => v.toFixed(3))} (47b35de ${was})`);
+    }
+  }
+  ok(k === OVERVIEW_WAS.length, `${k} vistas de ${OVERVIEW_WAS.length}`);
+  return `${k} vistas iguales a las de 47b35de`;
+});
+
+// A frame that nobody asked for does not move the look for next to nothing; when it is worth it, it does, and it never costs an island.
+check("overview.hold", () => {
+  let held = 0, moved = 0, worst = 0;
+  for (const [name, list] of [...Object.entries(SESSIONS), ...Array.from({ length: 24 }, (_, k) => {
+    const next = random(900 + k), roles = ["software-architect", "software-engineer", "software-debugger", "Explore", "general-purpose", "product-spec", "content-writer", "software-docs-writer"];
+    return [`azar ${k}`, roles.slice(0, 4 + Math.floor(next() * 5)).map((key, i) => ({ ...model(`role:${key}`, "main", key === "Explore" ? "general" : key.split("-")[0], i + 1), roleKey: key }))];
+  })]) {
+    const islands = openWorld(list);
+    for (const size of [[1670, 940], [1280, 800], [900, 600]]) {
+      const plain = overviewOf(list, islands, size, null, hud(...size));
+      if (!plain.aim) continue;
+      for (const boxes of [hud(...size, { left: 1 }), hud(...size, { left: 3, right: 3 }), hud(...size, { left: 1, right: 1, card: true }), hud(...size, { dialog: true, history: true })]) {
+        const fresh = overviewOf(list, islands, size, null, boxes), kept = overviewOf(list, islands, size, null, boxes, plain.aim);
+        const same = kept.aim.x === plain.aim.x && kept.aim.y === plain.aim.y, free = kept.aim.x === fresh.aim.x && kept.aim.y === fresh.aim.y;
+        ok(same || free, `${name}: ni se queda ni va a la mejor`);
+        if (free) moved += !same; else held++;
+        const [a, b] = [fresh, kept].map(({ pose }) => shares(islands, { target: pose.target, position: pose.target.clone().add(pose.offset) }, size, boxes));
+        for (const [id, share] of a) {
+          worst = Math.max(worst, share - b.get(id));
+          ok(b.get(id) >= Math.min(0.3, share) - 0.05, `${name} a ${size.join("x")}: por quedarse, de ${id} se ve ${b.get(id).toFixed(2)} y no ${share.toFixed(2)}`);
+        }
+      }
+    }
+  }
+  ok(held > 5 && moved > 5, `se quedó ${held} veces y se movió ${moved}: no prueba nada`);
+  return `se quedó ${held} veces y se movió ${moved}; por quedarse ninguna isla baja del 25 % a la vista (la que más pierde, ${(100 * worst).toFixed(0)} %)`;
 });
 
 finish();

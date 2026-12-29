@@ -851,8 +851,9 @@ body:has(.voxel-corner__trail:not([hidden])) .voxel-card { max-height: calc(100v
 .voxel-edges[hidden] { display: none; }
 .voxel-edges--left { left: 16px; align-items: flex-start; }
 .voxel-edges--right { right: 16px; align-items: flex-end; }
-body:has(.voxel-card) .voxel-edges--left { left: calc(16px + min(360px, 100vw - 32px) + var(--edge-gap)); }
-body:has(.voxel-history:not([hidden])) .voxel-edges--right { right: calc(16px + min(360px, 100vw - 32px) + var(--edge-gap)); }
+/* The world frames the islands around these arrows, and asks where they are with nothing open (`data-rest`, ADR 0066). */
+body:not([data-rest]):has(.voxel-card) .voxel-edges--left { left: calc(16px + min(360px, 100vw - 32px) + var(--edge-gap)); }
+body:not([data-rest]):has(.voxel-history:not([hidden])) .voxel-edges--right { right: calc(16px + min(360px, 100vw - 32px) + var(--edge-gap)); }
 
 .voxel-edge {
   display: flex;
@@ -923,11 +924,11 @@ body:has(.voxel-history:not([hidden])) .voxel-edges--right { right: calc(16px + 
 /* The card (left, 360 px) and the history (right, 360 px) together leave the middle of a narrow window: the left column
    shrinks to fit between them, the right one steps aside, and below 892 px neither fits. */
 @media (max-width: 1100px) {
-  body:has(.voxel-card):has(.voxel-history:not([hidden])) .voxel-edges--left { --edge-w: 132px; }
-  body:has(.voxel-card):has(.voxel-history:not([hidden])) .voxel-edges--right { display: none; }
+  body:not([data-rest]):has(.voxel-card):has(.voxel-history:not([hidden])) .voxel-edges--left { --edge-w: 132px; }
+  body:not([data-rest]):has(.voxel-card):has(.voxel-history:not([hidden])) .voxel-edges--right { display: none; }
 }
 @media (max-width: 891px) {
-  body:has(.voxel-card):has(.voxel-history:not([hidden])) .voxel-edges--left { display: none; }
+  body:not([data-rest]):has(.voxel-card):has(.voxel-history:not([hidden])) .voxel-edges--left { display: none; }
 }
 
 /* N4 */
@@ -981,15 +982,15 @@ body:has(.voxel-history:not([hidden])) .voxel-edges--right { right: calc(16px + 
 }
 /* With a list open the right arrows end above it: the tools and the bar take 132 px under it. */
 @media (max-height: 1079px) {
-  body:not(:has(.voxel-history:not([hidden]))):has(.voxel-sessions .voxel-paused:not([hidden])) .voxel-edges--right {
+  body:not([data-rest], :has(.voxel-history:not([hidden]))):has(.voxel-sessions .voxel-paused:not([hidden])) .voxel-edges--right {
     top: 16px; height: calc(100vh - 148px - min(280px, 42vh)); transform: none; justify-content: safe flex-end;
   }
 }
 /* In a low window three tall arrows would reach the list: closer together, and their state on one line. */
 @media (max-height: 719px) {
-  body:not(:has(.voxel-history:not([hidden]))):has(.voxel-sessions .voxel-paused:not([hidden])) .voxel-edges--right { gap: var(--space-2); }
-  body:not(:has(.voxel-history:not([hidden]))):has(.voxel-sessions .voxel-paused:not([hidden])) .voxel-edges--right .voxel-edge { padding-block: var(--space-1); }
-  body:not(:has(.voxel-history:not([hidden]))):has(.voxel-sessions .voxel-paused:not([hidden])) .voxel-edges--right .voxel-edge__state { flex-wrap: nowrap; overflow: hidden; }
+  body:not([data-rest], :has(.voxel-history:not([hidden]))):has(.voxel-sessions .voxel-paused:not([hidden])) .voxel-edges--right { gap: var(--space-2); }
+  body:not([data-rest], :has(.voxel-history:not([hidden]))):has(.voxel-sessions .voxel-paused:not([hidden])) .voxel-edges--right .voxel-edge { padding-block: var(--space-1); }
+  body:not([data-rest], :has(.voxel-history:not([hidden]))):has(.voxel-sessions .voxel-paused:not([hidden])) .voxel-edges--right .voxel-edge__state { flex-wrap: nowrap; overflow: hidden; }
 }
 /* The Historial takes this corner and would hide who asks. Beside it is the box of the chat (a wait, or a line of the
    story), so the bar and the lists go above it: it is 420 px or 58vh tall at most, 61 px from the bottom. */

@@ -97,9 +97,9 @@ const expect = (cond, why) => { if (!cond) throw new Check(why); };
  * Opens the islands fixture in a fresh context and returns once the scene settled after the script. With `at` (ms of
  * the fixture script) it stops there instead, without waiting for the scene to settle.
  */
-async function open(browser, { query = "", reducedMotion = "no-preference", init, at, fixture = "islas", waitReady = true } = {}) {
+async function open(browser, { query = "", reducedMotion = "no-preference", init, at, fixture = "islas", waitReady = true, size = [640, 400] } = {}) {
   const context = await browser.newContext({
-    viewport: { width: 640, height: 400 }, deviceScaleFactor: 1, timezoneId: "UTC", locale: "es-AR", reducedMotion,
+    viewport: { width: size[0], height: size[1] }, deviceScaleFactor: 1, timezoneId: "UTC", locale: "es-AR", reducedMotion,
   });
   if (init) await context.addInitScript(init);
   const page = await context.newPage();
@@ -344,7 +344,7 @@ const islandPoint = (page) => page.evaluate(() => {
   const signs = window.__aoScene.stats().signs.map(({ box }) => box);
   return spots.sort((a, b) => far(a) - far(b)).find(([x, y]) => {
     const id = window.__aoScene.islandAt(x, y);
-    return id && !id.startsWith("hub:") && !signs.some((box) => x >= box.left - 2 && x <= box.right + 2 && y >= box.top - 2 && y <= box.bottom + 2);
+    return id && !id.startsWith("hub:") && document.elementFromPoint(x, y)?.id === "scene" && !signs.some((box) => x >= box.left - 2 && x <= box.right + 2 && y >= box.top - 2 && y <= box.bottom + 2);
   }) ?? null;
 });
 
@@ -1168,6 +1168,73 @@ const cases = {
       expect((await inSight(page)).length > 0, "se fueron las islas y al moverse no apareció ninguna");
       return "isla nueva sin mover; al irse las islas, el gesto siguiente vuelve a una";
     } finally { await context.close(); }
+  },
+  // AC31: with a card, the history or both, who speaks does not move the overview, and Home ends where it does without them.
+  async "panels.home"(browser) {
+    const notes = [];
+    for (const query of ["", "&tarea=paralelo", "&tarea=permisos"]) for (const size of [[1670, 940], [1280, 800]]) {
+      const { context, page, errors } = await open(browser, { query: `&qa-ambient=0&sessions=8${query}`, size });
+      try {
+        const where = `${query || "islas"} a ${size.join("x")}`;
+        const camera = async () => (await stats(page)).camera;
+        const apart = (a, b) => Math.max(Math.hypot(...sub3(a.target, b.target)), Math.abs(a.distance - b.distance));
+        const speak = (id) => page.evaluate((who) => window.__aoScene.focus(who), id);
+        const home = async () => { await page.focus("canvas#scene"); await page.keyboard.press("Home"); await page.clock.runFor(2500); return camera(); };
+        const history = () => page.evaluate(() => document.querySelector("[data-fid='voxel-history-toggle']").click());
+        const ids = await page.evaluate(() => ["main", ...window.__ao.world().islands.map((i) => i.agentId)]), alone = new Map();
+        for (const id of ids) { await speak(id); alone.set(id, await home()); }
+        let moved = 0;
+        for (const what of ["la ficha", "el historial", "los dos"]) {
+          await speak(ids[0]);
+          await home();
+          if (what !== "la ficha") await history();
+          if (what !== "el historial") await page.mouse.click(...await islandPoint(page));
+          await page.clock.runFor(3000);
+          const parts = await page.evaluate(() => [!!document.querySelector(".voxel-card"), !!document.querySelector(".voxel-history:not([hidden])")]);
+          expect(parts[0] === (what !== "el historial") && parts[1] === (what !== "la ficha"), `${where}: no se abrió ${what}: ${parts}`);
+          const before = await camera();
+          for (const id of ids.slice(1)) {
+            await speak(id);
+            await page.clock.runFor(10000); // past the 8 s that who speaks waits for the hand
+            const off = apart(await camera(), before);
+            expect(off < 1e-3, `${where}, con ${what}: habla ${id} y la vista se corre ${off.toFixed(3)}`);
+          }
+          for (const id of ids) {
+            await speak(id);
+            const off = apart(await home(), alone.get(id));
+            expect(off < 1e-3, `${where}, con ${what}: con ${id}, Inicio termina a ${off.toFixed(3)} de donde termina sin`);
+            moved = Math.max(moved, apart(alone.get(id), alone.get(ids[0])));
+          }
+          if (what !== "la ficha") await history();
+          await page.evaluate(() => document.querySelector(".voxel-card__close")?.click());
+          await page.clock.runFor(500);
+        }
+        expect(moved > 1, `${where}: hable quien hable la vista es la misma, así que no prueba nada`);
+        expect(!errors.length, errors.join("; "));
+        notes.push(where);
+      } finally { await context.close(); }
+    }
+    return `ficha, historial y los dos, hable quien hable: ${notes.join(", ")}`;
+  },
+  // The first frame of the app already counts its own panels, that come after the world (`panelsLate`): Home ends in the same place.
+  async "panels.boot"(browser) {
+    const notes = [];
+    for (const size of [[1670, 940], [1280, 800]]) {
+      const { context, page } = await open(browser, { query: "&qa-ambient=0&sessions=8&limites=ok&tarea=permisos", size, at: 100, reducedMotion: "reduce" });
+      try {
+        await page.clock.runFor(100);
+        const camera = async () => (await stats(page)).camera, first = await camera();
+        const home = async () => { await page.focus("canvas#scene"); await page.keyboard.press("Home"); await page.clock.runFor(100); return camera(); };
+        const apart = (a, b) => Math.max(Math.hypot(...sub3(a.target, b.target)), Math.abs(a.distance - b.distance));
+        const off = apart(first, await home());
+        expect(first.mode === "overview" && off < 1e-3, `${size.join("x")}: la cámara de apertura queda a ${off.toFixed(2)} bloques de la que cuenta los paneles`);
+        await page.addStyleTag({ content: ".voxel-corner, .voxel-tools, .voxel-edges { display: none !important; }" });
+        const bare = apart(first, await home());
+        expect(bare > 1, `${size.join("x")}: sin paneles la cámara es la misma, así que no prueba nada`);
+        notes.push(`${size.join("x")} (sin contarlos, a ${bare.toFixed(0)} bloques)`);
+      } finally { await context.close(); }
+    }
+    return notes.join(", ");
   },
   // AC11: a drag opens nothing, wherever it ends, also back where it began; a click always opens.
   async "move.open"(browser) {

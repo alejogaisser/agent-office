@@ -35,7 +35,11 @@ function waitForMeshes(page) {
   const { clock } = page, runFor = clock.runFor.bind(clock), fastForward = clock.fastForward.bind(clock);
   const waiting = () => page.evaluate(() => (/[?&]qa-(remesh|worker)=/.test(location.search) ? 0 : window.__aoScene?.stats().meshing?.waiting ?? 0)).catch(() => 0);
   const meshes = async () => {
-    for (const until = Date.now() + MESH_MS; (await waiting()) > 0 && Date.now() < until;) await new Promise((r) => setTimeout(r, 15));
+    for (const until = Date.now() + MESH_MS; (await waiting()) > 0;) {
+      // going on would look at a scene without its islands, or make the page mesh them all by itself
+      if (Date.now() >= until) throw new Error(`una malla no llegó en ${MESH_MS / 1000} s`);
+      await new Promise((r) => setTimeout(r, 15));
+    }
   };
   clock.runFor = async (ms) => {
     if (typeof ms !== "number") return runFor(ms);

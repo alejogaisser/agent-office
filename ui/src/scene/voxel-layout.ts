@@ -708,7 +708,12 @@ export interface OverviewInput {
   panels?: { left: number; right: number; top: number; bottom: number }[];
   /** DEV pose `overview`: frame every island whatever the budget. */
   all?: boolean;
+  /** `aim` of the last choice, for a frame nobody asked for: it looks there still, unless somewhere else shows clearly more. */
+  held?: Aim | null;
 }
+
+/** Where a subset looks from its middle, in blocks: to the right and up. */
+export interface Aim { x: number; y: number }
 
 export interface OverviewChoice {
   pose: CameraPose;
@@ -720,6 +725,8 @@ export interface OverviewChoice {
   used: number;
   budget: number;
   everything: number | null;
+  /** Null when the frame has everything, or is too far away to choose. */
+  aim: Aim | null;
 }
 
 /** ADR 0063: the least of its old height that Main keeps in the overview. */
@@ -728,6 +735,8 @@ const MAIN_KEEPS = 0.8;
 const AIM = { wide: 64, high: 32, step: 16, fine: 8 };
 /** What seeing Main or the active island whole is worth, against any other, and a hub, that has no agent; and what 100 blocks cost: away from the middle, and that the pan loses. */
 const FIRST_WEIGHT = 3, HUB_WEIGHT = 0.5, AIM_COST = 0.5, ROOM_COST = 3;
+/** ADR 0066: the look of before stays when another one shows less than this more in all, in islands, and none of them this much more. */
+const HOLD_GAIN = 0.1, HOLD_LOSS = 0.2;
 
 /**
  * The overview camera. Everything in frame when it fits the budget of the old layout; otherwise Main, the hubs, the active
@@ -793,7 +802,7 @@ export function chooseOverview(input: OverviewInput): OverviewChoice {
    * Every look has the heading of `from`, so on the axes of the camera a look only slides the points and changes the distance:
    * the looks are compared there, and the pose of the best one comes from the camera itself.
    */
-  const aimed = (from: CameraPose): CameraPose => {
+  const aimed = (from: CameraPose): { pose: CameraPose; aim: Aim | null } => {
     const height = size(from), distance = from.offset.length(); // `size` leaves the camera there
     const sideways = new Vector3(), upward = new Vector3(), back = new Vector3();
     camera.matrixWorld.extractBasis(sideways, upward, back);
@@ -843,15 +852,18 @@ export function chooseOverview(input: OverviewInput): OverviewChoice {
       for (const p of panels) covered += common(left, right, p.left, p.right) * common(low, high, p.bottom, p.top);
       return common(left, right, -1, 1) * common(low, high, -tallest, tallest) / area * Math.max(0, 1 - covered / area);
     };
-    let best = { x: 0, y: 0 }, most = -Infinity;
+    let best: Aim = { x: 0, y: 0 }, most = -Infinity;
+    const lostAt = (x: number) => ROOM_COST * Math.max(0, cut(x) - room);
+    const worth = ({ x, y }: Aim, far: number, lost: number) =>
+      shown.reduce((sum, { points, weight }) => sum + inSight(points, x, y, far) * weight, 0) - (AIM_COST * Math.hypot(x, y) + lost) / 100;
     const compare = (xs: number[], ys: number[]): void => {
       const rows = ys.filter((y) => Math.abs(y) <= AIM.high).map((y) => ({ y, far: distanceAt(y) }));
       for (const x of xs) {
         if (Math.abs(x) > AIM.wide) continue;
-        const lost = ROOM_COST * Math.max(0, cut(x) - room);
+        const lost = lostAt(x);
         for (const { y, far } of rows) {
           if (far === null) continue;
-          const seen = shown.reduce((sum, { points, weight }) => sum + inSight(points, x, y, far) * weight, 0) - (AIM_COST * Math.hypot(x, y) + lost) / 100;
+          const seen = worth({ x, y }, far, lost);
           if (seen > most + 1e-6) [most, best] = [seen, { x, y }];
         }
       }
@@ -860,14 +872,20 @@ export function chooseOverview(input: OverviewInput): OverviewChoice {
     compare(steps(AIM.wide, AIM.step), steps(AIM.high, AIM.step));
     const { x, y } = best, near = steps(AIM.fine, AIM.fine);
     compare(near.map((dx) => x + dx), near.map((dy) => y + dy));
-    if (most === -Infinity) return from;
+    if (most === -Infinity) return { pose: from, aim: null };
+    const { held } = input;
+    if (held) {
+      const far = distanceAt(held.y), farBest = distanceAt(best.y)!;
+      if (far !== null && worth(held, far, lostAt(held.x)) > most - HOLD_GAIN && shown.every(({ points }) =>
+        inSight(points, held.x, held.y, far) > inSight(points, best.x, best.y, farBest) - HOLD_LOSS)) best = held;
+    }
     const pose = { target: beside(best.x).add(new Vector3(0, best.y, 0)), offset: from.offset.clone() };
     settle(() => size(pose), (by) => { pose.offset.multiplyScalar(by); });
-    return pose;
+    return { pose, aim: best };
   };
   /** A subset frame tighter than the old one backs off along its view until Main is exactly as tall as before: more islands in frame. */
   const done = (tried: ReturnType<typeof fit>): OverviewChoice => {
-    let { pose } = tried;
+    let { pose } = tried, aim: Aim | null = null;
     if (tried.rule !== "all" && tried.fits && size(pose) > target + 1e-9) {
       let low = 1, high = 2;
       const scaled = (k: number): CameraPose => ({ target: pose.target, offset: tried.pose.offset.clone().multiplyScalar(k) });
@@ -878,8 +896,8 @@ export function chooseOverview(input: OverviewInput): OverviewChoice {
       }
       pose = scaled(low);
     }
-    if (tried.rule === "subset" && tried.fits) pose = aimed(pose);
-    return { pose, rule: tried.rule, ids: tried.ids, overBudget: !tried.fits, used: reach(pose), budget, everything: reach(everything.pose) };
+    if (tried.rule === "subset" && tried.fits) ({ pose, aim } = aimed(pose));
+    return { pose, aim, rule: tried.rule, ids: tried.ids, overBudget: !tried.fits, used: reach(pose), budget, everything: reach(everything.pose) };
   };
   const many = agents > 12 && !input.all;
   if (input.all || (!many && everything.fits)) return done(everything);

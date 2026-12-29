@@ -513,9 +513,14 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     return legacyFit.fit;
   }
 
-  /** The fixed zones of the HUD in the coordinates of the frame, and the pixels they come from. */
+  /**
+   * The fixed zones of the HUD in the coordinates of the frame, and the pixels they come from. ADR 0066: the notices of the edge
+   * as they are with no card and no history (`data-rest`, styles.css), which move them: the frame does not depend on what is open.
+   */
   function fixedPanels() {
+    document.body.dataset.rest = "";
     const boxes = hudBoxes(FIXED_ZONES);
+    delete document.body.dataset.rest;
     return { key: JSON.stringify(boxes), list: boxes.map(({ left, top, right, bottom }) => ({ left: left / width * 2 - 1, right: right / width * 2 - 1, top: 1 - top / height * 2, bottom: 1 - bottom / height * 2 })) };
   }
   /** The zones the overview was framed around; `panelsLate`: the world that framed it came before its own HUD, so the next frame looks again. */
@@ -544,9 +549,10 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       const panels = fixedPanels();
       framedPanels = panels.key;
       const choice = chooseOverview({ islands, routes: routes.values(), legacy: legacyBudget(), activeId: model?.activeAgentId ?? null,
-        focusId: focus, view, aspect: camera.aspect, tall: height >= 680, speaker, panels: panels.list });
+        focusId: focus, view, aspect: camera.aspect, tall: height >= 680, speaker, panels: panels.list,
+        held: snap || user ? null : framing?.aim });
       to = choice.pose;
-      framing = { rule: choice.rule, overBudget: choice.overBudget, used: choice.used, budget: choice.budget,
+      framing = { rule: choice.rule, aim: choice.aim, overBudget: choice.overBudget, used: choice.used, budget: choice.budget,
         everything: choice.everything, ids: choice.ids.length };
     }
     orbit.maxDistance = Math.max(MAX_DISTANCE, to.offset.length(), camera.position.distanceTo(orbit.target));
@@ -664,6 +670,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   const asks = (agent: IslandModel): boolean => agentState(agent).bang || agent.people.some((person) => agentState(person).bang);
 
   const cardOpen = () => (overlay.parentElement?.querySelector<HTMLElement>(".voxel-card")?.offsetWidth ?? 0) > 0;
+  const historyOpen = () => overlay.parentElement?.querySelector(".voxel-history:not([hidden])") != null;
 
   /** How much a sign holds its place (voxel-labels.ts) and its turn to choose. */
   function signOrder(shapes: ReadonlyMap<string, IslandShape>): SignOrder[] {
@@ -862,6 +869,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     cancelFollow();
     // ADR 0058: after moving it by hand, only the person takes the camera back to the overview
     if (dragging || !focus || mode !== "overview" || (import.meta.env.DEV && useCapturePose)) return;
+    // ADR 0066: while the person reads a card or the history the camera stays, whoever speaks
+    if (cardOpen() || historyOpen()) return;
     const wait = lastInput + MANUAL_MS - performance.now();
     if (wait > 0) {
       followTimer = window.setTimeout(followSpeaker, wait);
@@ -1905,7 +1914,9 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     if (marksChanged) worldDirty = labelsDirty = signsSettle = true;
     const cameraChanged = geometryChanged || previousFocus !== next?.activeAgentId;
     if (mode === "island" && !islands.has(selectedIsland ?? "")) mode = "overview";
-    if (cameraChanged && (mode === "overview" || (import.meta.env.DEV && useCapturePose))) {
+    // ADR 0066: with a card open nothing takes the camera from its island, and with the history only the islands that come or go
+    const reading = same && (cardOpen() || (!geometryChanged && historyOpen()));
+    if (cameraChanged && !reading && (mode === "overview" || (import.meta.env.DEV && useCapturePose))) {
       aim(!same, same);
       panelsLate ||= !same;
     }
