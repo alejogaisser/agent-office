@@ -1091,6 +1091,11 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     freed();
   }
 
+  /** Ends the glide of a turn where it is: in OrbitControls it goes on for a second, also while the map is carried. */
+  function stopTurning(): void {
+    if (orbitMoving) applyPose(poseNow());
+  }
+
   /** Lets go of everything the person holds: the window lost the focus or is not seen, a trip starts. */
   function letGo(): void {
     stopTravel();
@@ -1102,6 +1107,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   canvas.addEventListener("pointerdown", (event) => {
     glide = null; // the hand that comes down stops the map
     pauseReturn();
+    stopTurning();
     if (event.pointerType !== "touch") pointers.clear();
     if (!pointers.size) pressed = { x: event.clientX, y: event.clientY, button: event.button, far: false };
     else if (pressed) pressed.far = true; // two fingers are no click

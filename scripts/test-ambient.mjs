@@ -1673,6 +1673,82 @@ const cases = {
     }
     return `${notes.join("; ")}; bajo la mano, con otra que se va o que llega, quieta`;
   },
+  // ADR 0058: the hand that comes down stops the glide of a turn, as it stops the one of the map: pressing moves nothing, and carrying
+  // the map does not go on turning. To both sides, with both ways of dragging, with the mouse and with the fingers.
+  async "move.grab"(browser) {
+    const notes = [];
+    for (const drags of ["move", "turn"]) {
+      const { context, page, errors } = await open(browser, { query: "&qa-ambient=0", init: drags === "turn" ? () => localStorage.setItem("ao.drag", "turn") : undefined });
+      try {
+        const camera = async () => (await stats(page)).camera, [turns, carries] = drags === "turn" ? ["left", "right"] : ["right", "left"];
+        const cdp = await context.newCDPSession(page), touch = (type, points) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: points.map(([x, y], id) => ({ x, y, id })) });
+        const apart = (a, b) => Math.max(Math.hypot(...sub3(a.position, b.position)), Math.hypot(...sub3(a.target, b.target)));
+        const angle = (a, b) => Math.max(turned(a.azimuth, b.azimuth), Math.abs(a.elevation - b.elevation));
+        const spin = async (px) => {
+          await nobodySpeaks(page);
+          await overMain(page);
+          await dragWith(page, { button: turns, px, py: 24 });
+          await page.clock.runFor(32);
+          const a = await camera();
+          await page.clock.runFor(16);
+          const b = await camera();
+          expect(b.coasting && angle(a, b) > 0.1, `${drags}, ${px}: el giro no seguía, no prueba nada`);
+          return b;
+        };
+        let glided = 0;
+        for (const px of [140, -140]) {
+          const free = await spin(px);
+          await page.clock.runFor(3000);
+          glided = angle(free, await camera());
+          expect(glided > 2, `${drags}, ${px}: suelto desliza ${glided.toFixed(2)}°`);
+          const hands = {
+            "el mouse": [() => page.mouse.down({ button: carries }), (i) => page.mouse.move(320 + i * 5, 200 + i * 3), () => page.mouse.up({ button: carries })],
+            "dos dedos": [async () => { await touch("touchStart", [[300, 200]]); await touch("touchStart", [[300, 200], [360, 200]]); },
+              (i) => touch("touchMove", [[300 + i * 5, 200 + i * 3], [360 + i * 5, 200 + i * 3]]), () => touch("touchEnd", [])],
+          };
+          for (const [hand, [down, move, up]] of Object.entries(hands)) {
+            const what = `${drags}, ${px}, con ${hand}`;
+            await page.mouse.move(320, 200);
+            const start = await spin(px);
+            await page.mouse.move(320, 200);
+            await down();
+            expect(apart(start, await camera()) < 1e-9, `${what}: al apretar salta ${apart(start, await camera())}`);
+            await page.clock.runFor(100);
+            expect(apart(start, await camera()) < 1e-9, `${what}: apretado sigue ${angle(start, await camera()).toFixed(2)}°`);
+            for (let i = 1; i <= 8; i++) { await move(i); await page.clock.runFor(16); }
+            const held = await camera();
+            await up();
+            await page.clock.runFor(3000);
+            const after = await camera();
+            expect(Math.hypot(...sub3(held.target, start.target)) > 1, `${what}: el mapa no se movió`);
+            expect(Math.max(angle(start, held), angle(start, after)) < 0.01, `${what}: al arrastrar gira ${angle(start, held).toFixed(2)}°, y al final ${angle(start, after).toFixed(2)}°`);
+          }
+          // to turn again: it starts from where it stopped, and glides as always
+          const start = await spin(px);
+          await page.mouse.move(320, 200);
+          await page.mouse.down({ button: turns });
+          await page.clock.runFor(300);
+          expect(apart(start, await camera()) < 1e-9, `${drags}, ${px}: apretado para girar sigue ${angle(start, await camera()).toFixed(2)}°`);
+          for (let i = 1; i <= 6; i++) { await page.mouse.move(320 - Math.sign(px) * i * 20, 200); await page.clock.runFor(16); }
+          await page.mouse.up({ button: turns });
+          const released = await camera();
+          await page.clock.runFor(300);
+          expect(angle(start, released) > 2 && angle(released, await camera()) >= 2, `${drags}, ${px}: el giro siguiente gira ${angle(start, released).toFixed(1)}° y desliza ${angle(released, await camera()).toFixed(1)}°`);
+        }
+        // a plain click in the middle of the glide still opens the card of what is under the pointer
+        await spin(60);
+        const at = await islandPoint(page, 8);
+        expect(at, `${drags}: no hay dónde hacer clic`);
+        const id = await page.evaluate(([x, y]) => window.__aoScene.islandAt(x, y), at);
+        await page.mouse.click(...at);
+        await page.clock.runFor(500);
+        expect((await stats(page)).picked[0] === id && await page.evaluate(() => !!document.querySelector(".voxel-card")), `${drags}: el clic en pleno giro abrió ${(await stats(page)).picked}`);
+        expect(!errors.length, errors.join("; "));
+        notes.push(`${drags === "turn" ? "Girar" : "Mover"}: suelto desliza ${glided.toFixed(1)}°, agarrado 0`);
+      } finally { await context.close(); }
+    }
+    return notes.join("; ");
+  },
   async "move.arrival"(browser) {
     const { context, page } = await open(browser, { fixture: "lod", query: "&qa-ambient=0&staged=1&pose=overview", at: 3000 });
     try {
