@@ -325,13 +325,13 @@ async function samples(page, ms, every, pick, arg) {
   return out;
 }
 
-/** ADR 0058: an event of the wheel as Windows sends it; `notch`: from a mouse (120 each), otherwise two fingers of a touchpad. */
-async function wheel(page, deltaX, deltaY, { notch = false, ctrl = false } = {}) {
-  await page.evaluate(([dx, dy, whole, ctrlKey]) => {
+/** ADR 0058: an event of the wheel as Windows sends it; `notch`: from a mouse (120 each), or `units` of a fine one, otherwise two fingers of a touchpad. */
+async function wheel(page, deltaX, deltaY, { notch = false, ctrl = false, units = 0 } = {}) {
+  await page.evaluate(([dx, dy, whole, ctrlKey, part]) => {
     const event = new WheelEvent("wheel", { deltaX: dx, deltaY: dy, deltaMode: 0, ctrlKey, clientX: innerWidth / 2, clientY: innerHeight / 2, bubbles: true, cancelable: true });
-    Object.defineProperty(event, "wheelDeltaY", { value: whole ? -Math.sign(dy) * 120 : -dy });
+    Object.defineProperty(event, "wheelDeltaY", { value: whole ? -Math.sign(dy) * 120 : part ? -Math.sign(dy) * part : -dy });
     document.querySelector("canvas#scene").dispatchEvent(event);
-  }, [deltaX, deltaY, notch, ctrl]);
+  }, [deltaX, deltaY, notch, ctrl, units]);
 }
 
 /** The island whose blocks are at a point, sampled over the window: what is really seen, team hubs too. */
@@ -1391,6 +1391,126 @@ const cases = {
       notes.push(`rueda del navegador ${JSON.stringify(await page.evaluate(() => window.__real))} ×${((await camera()).distance / distance).toFixed(3)}`);
       return notes.join("; ");
     } finally { await context.close(); }
+  },
+  // ADR 0058: «Rueda y dos dedos». Automático: a wheel zooms, a fine one too, and two fingers carry the map. Siempre acercar: what goes up
+  // or down zooms, whatever it comes from. It holds at once, is kept, and takes nothing else with it.
+  async "move.wheel-option"(browser) {
+    const { context, page, errors } = await open(browser, { query: "&qa-ambient=0" });
+    const notes = [];
+    try {
+      const camera = async () => (await stats(page)).camera;
+      const pressed = () => page.locator("#view li.owheel button").evaluateAll((all) => all.map((b) => `${b.textContent}:${b.getAttribute("aria-pressed")}`).join());
+      const kept = () => page.evaluate(() => localStorage.getItem("ao.wheel"));
+      /** A gesture event by event: how much it zooms and how far it carries the map, and that no event does much more than the others of its size. */
+      const run = async (what, events) => {
+        await nobodySpeaks(page); // the ones before may have left it as far as it goes
+        await overMain(page);
+        await wheel(page, 0.01, 0); // the first gesture brings the target to the ground, and its distance is another one
+        await page.clock.runFor(600);
+        const before = await camera();
+        let last = before, zoomed = 0, moved = 0;
+        for (const [dx, dy, options] of events) {
+          await wheel(page, dx, dy, options);
+          await page.clock.runFor(16);
+          const now = await camera(), px = carried(last, now, 400), times = Math.abs(Math.log(now.distance / last.distance));
+          expect(px <= Math.hypot(dx, dy) * 1.4 + 0.5 && times <= Math.hypot(dx, dy) * (options?.ctrl ? 6e-3 : 6e-4) + 1e-6, `${what}: con ${dx},${dy} se corre ${px.toFixed(1)} px y acerca ×${Math.exp(times).toFixed(3)}: un salto`);
+          if (times > 1e-6) zoomed++;
+          if (px > 0.05) moved++;
+          last = now;
+        }
+        await page.clock.runFor(600);
+        const after = await camera();
+        expect(carried(last, after, 400) < 0.01 && Math.abs(after.distance - last.distance) < 1e-6 && turned(after.azimuth, before.azimuth) < 1e-6, `${what}: al terminar sigue`);
+        expect(!zoomed || !moved, `${what}: ${zoomed} eventos acercan y ${moved} mueven`);
+        return zoomed ? "acerca" : moved ? "mueve" : "nada";
+      };
+      const fine = [15, 15, 30, 45, 30, 15].map((units) => [0, units / 1.2, { units }]), slide = [2, 5, 12, 26, 40, 30, 14, 6, 2, 1];
+      const gestures = {
+        rueda: [[0, 100, { notch: true }], [0, 100, { notch: true }], [0, 100, { notch: true }]],
+        "rueda fina": fine,
+        "dos dedos": slide.map((v) => [0, v]),
+        "de costado": slide.map((v) => [v, 0]),
+        pellizco: [[0, 3, { ctrl: true }], [0, 6, { ctrl: true }], [0, 4, { ctrl: true }]],
+      };
+      const all = async (what, twoFingers) => {
+        const want = { rueda: "acerca", "rueda fina": "acerca", "dos dedos": twoFingers, "de costado": "mueve", pellizco: "acerca" };
+        for (const [name, events] of Object.entries(gestures)) {
+          const got = await run(`${what}, ${name}`, events);
+          expect(got === want[name], `${what}: ${name} ${got}, y tenía que ser «${want[name]}»`);
+        }
+        // what is not of the wheel does the same
+        await overMain(page);
+        for (const button of ["left", "right"]) {
+          const a = await camera();
+          await dragWith(page, { button, px: 120 });
+          await page.clock.runFor(3000);
+          const b = await camera(), turn = turned(a.azimuth, b.azimuth), px = carried(a, b, 400);
+          expect(button === "right" ? turn > 10 && px < 0.5 : turn < 1e-3 && px > 60, `${what}: el botón ${button} giró ${turn.toFixed(2)}° y corrió ${px.toFixed(1)} px`);
+        }
+        const a = await camera();
+        await page.keyboard.press("ArrowRight");
+        await page.clock.runFor(500);
+        expect(carried(a, await camera(), 400) > 5, `${what}: la flecha no mueve`);
+      };
+      const choose = async (action) => {
+        await openOptions(page);
+        await page.locator(`#view button[data-wheel="${action}"]`).focus();
+        await page.keyboard.press("Enter");
+        await page.clock.runFor(500);
+        expect(await page.evaluate(() => document.activeElement?.dataset.wheel) === action, "al elegir, el foco se fue del botón");
+        const row = await pressed(), text = await page.locator('#view [data-card="graficos"]').innerText();
+        await page.keyboard.press("Escape");
+        await page.clock.runFor(500);
+        await page.focus("canvas#scene");
+        return { row, text };
+      };
+      await openOptions(page);
+      expect(await pressed() === "Automático:true,Siempre acercar:false", `de entrada: ${await pressed()}`);
+      expect((await page.locator("#view li.owheel").innerText()).includes("Rueda y dos dedos:"), "la fila no dice qué es");
+      if (process.env.TEST_AMBIENT_OUT) await page.locator('#view [data-card="graficos"]').screenshot({ path: path.join(process.env.TEST_AMBIENT_OUT, "opciones-rueda.png") });
+      await page.keyboard.press("Escape");
+      await page.clock.runFor(500);
+      await page.focus("canvas#scene");
+      expect(await kept() === null, "guardó algo sin elegir nada");
+      await all("automático", "mueve");
+      const zoom = await choose("zoom");
+      expect(zoom.row === "Automático:false,Siempre acercar:true" && zoom.text.includes("dos dedos hacia arriba o abajo acercan"), `al elegir: ${zoom.row}; ${zoom.text}`);
+      await all("siempre acercar", "acerca");
+      expect(await kept() === "zoom", `guardado: ${await kept()}`);
+      await reload(page);
+      await finish(page);
+      await page.focus("canvas#scene");
+      await all("al reabrir", "acerca");
+      const auto = await choose("auto");
+      expect(auto.row === "Automático:true,Siempre acercar:false" && auto.text.includes("dos dedos mueven"), `de vuelta: ${auto.row}`);
+      expect(await run("de vuelta en automático", gestures["dos dedos"]) === "mueve" && await kept() === "auto", "de vuelta en automático, dos dedos no mueven");
+      expect(!errors.length, errors.join("; "));
+      notes.push("los dos modos, con teclado y al reabrir");
+    } finally { await context.close(); }
+    const inits = {
+      "valor roto": () => { try { localStorage.setItem("ao.wheel", "{mal"); localStorage.setItem("ao.drag", "turn"); localStorage.setItem("ao.motion", '{"world":false}'); } catch { /* ignore */ } },
+      "sin permiso": () => { Object.defineProperty(window, "localStorage", { get() { throw new Error("sin permiso"); } }); },
+    };
+    for (const [name, init] of Object.entries(inits)) {
+      const other = await open(browser, { query: "&qa-ambient=0", init });
+      try {
+        await overMain(other.page);
+        await wheel(other.page, 0.01, 0);
+        await other.page.clock.runFor(600);
+        const camera = async () => (await stats(other.page)).camera, a = await camera();
+        for (const v of [4, 12, 20]) { await wheel(other.page, 0, v); await other.page.clock.runFor(16); }
+        const b = await camera();
+        expect(Math.abs(a.distance - b.distance) < 1e-6 && carried(a, b, 400) > 5, `${name}: dos dedos no mueven`);
+        await dragWith(other.page, { px: 120 });
+        await other.page.clock.runFor(3000);
+        const turn = turned((await camera()).azimuth, b.azimuth), broken = name === "valor roto";
+        expect(broken ? turn > 10 : turn < 1e-3, `${name}: el arrastre giró ${turn.toFixed(1)}°`);
+        expect((await stats(other.page)).motion.prefs.world === !broken, `${name}: cambió la animación`);
+        expect(!other.errors.length, `${name}: ${other.errors.join("; ")}`);
+        notes.push(name);
+      } finally { await other.context.close(); }
+    }
+    return notes.join("; ");
   },
   // AC10: after moving it by hand, a minute of others speaking moves nothing. Home and a double click on the sky go back.
   async "move.stays"(browser) {
@@ -2497,7 +2617,7 @@ const cases = {
       await openOptions(page);
       expect(await pressed() === "Mover:true,Girar:false", `de entrada: ${await pressed()}`);
       const text = await page.locator('#view [data-card="graficos"]').innerText();
-      expect(["Arrastrar:", "Cinco ajustes", "dos dedos mueven", "flechas o WASD mueven", "Doble clic en el cielo".toLowerCase()].every((t) => text.toLowerCase().includes(t.toLowerCase())), `la tarjeta no explica los gestos: ${text}`);
+      expect(["Arrastrar:", "Seis ajustes", "dos dedos mueven", "flechas o WASD mueven", "Doble clic en el cielo".toLowerCase()].every((t) => text.toLowerCase().includes(t.toLowerCase())), `la tarjeta no explica los gestos: ${text}`);
       await page.locator('#view button[data-drag="turn"]').focus();
       await page.keyboard.press("Enter");
       await page.clock.runFor(500);
@@ -3201,7 +3321,7 @@ const cases = {
           page.locator(`#view button[data-motion="${k}"]`).getAttribute("aria-pressed")));
         expect((await pressed()).join() === "true,true,false", `aria-pressed ${(await pressed()).join()}`);
         const badge = await page.locator("#view").innerText();
-        expect(badge.includes("Cinco ajustes"), "sin «Cinco ajustes»");
+        expect(badge.includes("Seis ajustes"), "sin «Seis ajustes»");
         await page.locator('#view button[data-motion="autoOrbit"]').click();
         await page.clock.runFor(500);
         expect((await pressed()).join() === "true,true,true", `clic: ${(await pressed()).join()}`);

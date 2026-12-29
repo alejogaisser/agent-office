@@ -198,27 +198,57 @@ export const keyTurn = ([x, y]: readonly [number, number], ms: number): { theta:
 /** Events of the same swipe come closer together than this. */
 export const SWIPE_MS = 150;
 const NOTCH = 120;
+/** Pixels of a line of the wheel, in units of `wheelDeltaY` (100 px for 3 lines and 120): Windows scrolls a whole number of them per notch. */
+const LINE = 3.6;
+/** The parts of a notch that a fine wheel gives are not smaller than this one of 120; the first steps of two fingers are. */
+const FINE_MIN = 8;
+/** Told to zoom always, the first pixels of a swipe do not say yet whether it goes up or to a side. */
+const LEAN = 4;
 
 export interface WheelInput {
   deltaX: number; deltaY: number; deltaMode: number; ctrlKey: boolean;
   /** Not in the standard, but WebView2 has it: 120 for each notch of a wheel, whatever the scale of Windows and the lines per notch. */
   wheelDeltaY?: number;
+  /** The scale of Windows (`devicePixelRatio`): `deltaY` comes divided by it. */
+  scale?: number;
   at: number;
 }
-export interface WheelSwipe { kind: "move" | "zoom"; at: number }
+/** What a gesture does. `x`, `y`: how far it has gone; `over`: the next event starts another one. */
+export interface WheelSwipe { kind: "move" | "zoom"; at: number; x: number; y: number; over: boolean }
 
 /**
- * Windows sends the touchpad and the wheel of a mouse as the same event. Two fingers move the map and give fine steps, often sideways
- * too; a wheel zooms and goes notch by notch, straight. A pinch comes with `ctrlKey`. `last` is what this gave for the event before:
- * in the middle of a swipe a step can be as long as a notch.
+ * Whether a step comes from the wheel of a mouse. Whole notches, or parts of one in a wheel of high resolution: these are a round part
+ * of 120 and scroll a whole number of lines, while a touchpad gives any number, the same in pixels as in `wheelDeltaY`.
  */
-export function readWheel(last: WheelSwipe | null, { deltaX, deltaY, deltaMode, ctrlKey, wheelDeltaY, at }: WheelInput): WheelSwipe {
-  if (ctrlKey) return { kind: "zoom", at };
-  const swiping = last !== null && at - last.at <= SWIPE_MS;
-  if (!deltaX && !deltaY) return { kind: swiping ? last.kind : "zoom", at };
-  if (deltaX) return { kind: "move", at };
-  const notched = deltaMode !== 0 || (wheelDeltaY ? wheelDeltaY % NOTCH === 0 : Math.abs(deltaY) >= 50);
-  return { kind: !notched || (swiping && last.kind === "move") ? "move" : "zoom", at };
+function fromMouse({ deltaX, deltaY, deltaMode, wheelDeltaY, scale = 1 }: WheelInput): boolean {
+  if (deltaX) return false;
+  if (deltaMode !== 0) return true;
+  const px = Math.abs(deltaY), units = Math.abs(wheelDeltaY ?? 0);
+  if (!units) return px >= 50;
+  if (units % NOTCH === 0) return true;
+  if (Math.abs(units - px) < 1 || Math.abs(units - px * scale) < 1) return false;
+  const lines = px * scale * LINE / units;
+  let part = NOTCH, rest = units; // the greatest that divides both
+  while (rest) [part, rest] = [rest, part % rest];
+  return part >= FINE_MIN && lines > 0.9 && Math.abs(lines - Math.round(lines)) < 0.02;
+}
+
+/**
+ * Windows sends the touchpad and the wheel of a mouse as the same event. Two fingers move the map, a wheel zooms, and a pinch, that
+ * comes with `ctrlKey`, always zooms. The first event of a gesture says which one it is, and it goes on like that until it ends:
+ * nothing is kept to look at it later. `last` is what this gave for the event before. With `zooms`, what goes up or down zooms,
+ * whatever it comes from, and only what goes to a side moves.
+ */
+export function readWheel(last: WheelSwipe | null, input: WheelInput, zooms = false): WheelSwipe {
+  const { deltaX, deltaY, ctrlKey, at } = input, going = last && !last.over && at - last.at <= SWIPE_MS ? last : null;
+  if (ctrlKey) return { kind: "zoom", at, x: 0, y: 0, over: true };
+  if (!deltaX && !deltaY) return going ? { ...going, at } : { kind: "zoom", at, x: 0, y: 0, over: true };
+  const x = (going?.x ?? 0) + Math.abs(deltaX), y = (going?.y ?? 0) + Math.abs(deltaY);
+  if (going && !(zooms && going.x + going.y <= LEAN)) {
+    // to a side there is no zoom: going on like that does not make the gesture longer, and what comes after it is another one
+    return going.kind === "zoom" && !deltaY ? going : { ...going, at, x, y };
+  }
+  return { kind: (zooms ? y >= x : fromMouse(input)) ? "zoom" : "move", at, x, y, over: false };
 }
 
 // --- the zone of N6 ---

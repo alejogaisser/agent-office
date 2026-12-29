@@ -43,7 +43,7 @@ import { applyAtmosphere, fogDensity } from "./voxel-atmosphere";
 import { getAtmosphere, onAtmosphere, setAtmosphere, type AtmosphereId } from "../atmosphere";
 import { drawnBox, outOfFrame, type Trim } from "./voxel-detail";
 import { islandSurfaces } from "./voxel-surfaces";
-import { dragKnown, getDrag, getMotion, onDrag, onMotion, setDrag, setMotion, type MotionPrefs } from "../motion-prefs";
+import { dragKnown, getDrag, getMotion, getWheel, onDrag, onMotion, setDrag, setMotion, type MotionPrefs } from "../motion-prefs";
 import {
   autoOrbitAngle, eventProgress, islandLift, markDim, markEvent, markLift, markMoving, nextStep, PHASE_HZ, quantize, REST_HZ, routeLift, TRAVEL_MS,
   worldClocks, type MarkState,
@@ -1181,7 +1181,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   canvas.addEventListener("wheel", (event) => {
     if (trip) return;
     const { deltaX, deltaY, deltaMode, ctrlKey } = event, { wheelDeltaY } = event as WheelEvent & { wheelDeltaY?: number };
-    swipe = readWheel(swipe, { deltaX, deltaY, deltaMode, ctrlKey, wheelDeltaY, at: performance.now() });
+    swipe = readWheel(swipe, { deltaX, deltaY, deltaMode, ctrlKey, wheelDeltaY, scale: window.devicePixelRatio, at: performance.now() }, getWheel() === "zoom");
     if (swipe.kind === "zoom") return; // OrbitControls
     event.preventDefault();
     event.stopImmediatePropagation();
