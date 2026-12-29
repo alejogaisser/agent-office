@@ -1216,14 +1216,20 @@ check("shader.vertices", () => {
 });
 
 // ADR 0059: and with those numbers each shader gets what the mesh says. The shaders run here (glsl.mjs) on real vertices, and what is
-// expected comes from the faces: where their block is, their light, their corner. How the shader is written does not matter.
-check("shader.values", () => {
+// expected comes from the faces: where their block is, their light, their corner. How the shader is written does not matter. `change`:
+// what is done to the text of each shader before (`shader.values-breaks`).
+function shaderValues(change = (text) => text) {
   const state = { cut: { value: 0 }, tint: { value: new Color() }, dormant: { value: false }, flat: { value: false },
     fade: { value: 1 }, outgoing: { value: false }, islandLift: { value: 0 }, bakedSun: { value: 1 } };
   const built = (made, name) => {
-    const { vertexShader, fragmentShader } = ShaderLib[name], stub = { uniforms: {}, vertexShader, fragmentShader }, options = { defines: { USE_NORMALMAP: "", DEPTH_PACKING: "3200" }, chunks: { project_vertex: ShaderChunk.project_vertex } };
+    const { vertexShader, fragmentShader } = ShaderLib[name], stub = { uniforms: {}, vertexShader, fragmentShader }, defines = { DEPTH_PACKING: "3200" }, chunks = ShaderChunk;
     made.onBeforeCompile(stub);
-    return { vertex: compileGlsl(stub.vertexShader, options), fragment: name === "depth" && compileGlsl(stub.fragmentShader, options) };
+    // what three puts in front of a shader (WebGLProgram), and with a normal map what `uv_pars_vertex` declares: only what ours use
+    const front = "uniform mat4 modelMatrix; uniform mat4 modelViewMatrix; uniform mat4 projectionMatrix; attribute vec3 position; vec4 gl_Position;", relief = "uniform mat3 normalMapTransform; varying vec2 vNormalMapUv;";
+    const text = change(stub.vertexShader), vertex = { stage: "vertex", chunks, includes: ["project_vertex"] };
+    compileGlsl(text, { ...vertex, defines, declared: front }); // the water and the shadow have no normal map
+    return { vertex: compileGlsl(text, { ...vertex, defines: { ...defines, USE_NORMALMAP: "" }, declared: front + relief }),
+      fragment: name === "depth" && compileGlsl(change(stub.fragmentShader), { stage: "fragment", chunks, defines, declared: "uniform mat4 viewMatrix; float gl_FragDepth; vec4 gl_FragColor;" }) };
   };
   const columns = ({ elements }) => [0, 4, 8, 12].map((i) => elements.slice(i, i + 4)), near = (a, b, by = 1e-9) => [a].flat().length === [b].flat().length && [a].flat().every((n, i) => Math.abs(n - [b].flat()[i]) <= by);
   // an island somewhere, floating a quarter of a block, and the light where the scene has it
@@ -1297,6 +1303,89 @@ check("shader.values", () => {
   });
   ok(shadow.fragment.run({ ...given, islandCut: 1, islandY: 2, vHighPrecisionZW: [0, 1] }) === null, "lo que está sobre el corte da sombra");
   return `${counts.solid} caras sólidas y ${counts.liquid} líquidas de los tres niveles; ${shaded} puntos de sombra`;
+}
+check("shader.values", () => shaderValues());
+
+// What glsl.mjs does not let through: what the card would not take, or would work out in another way.
+check("shader.language", () => {
+  const front = "uniform float given; uniform vec3 place; attribute vec3 position; varying float made; vec4 gl_Position;", before = "float third(float a) { return a / 3.0; }\nint twice(int a) { return a * 2; }\n";
+  const shader = (body, more = before, options = {}) => compileGlsl(`${more}void main() { ${body} }`, { stage: "vertex", declared: front, ...options }), problems = [];
+  const stops = (name, says, make) => {
+    let said = "";
+    try { make(); } catch (e) { said = e.message; }
+    if (!said.includes(says)) problems.push(`${name}: ${said ? `dice «${said}»` : "pasa"}, y va «${says}»`);
+  };
+  // a line that is wrong is wrong when it is compiled, and also where nobody gets to run it
+  const lines = {
+    "suma de float y int": ["made = 1.0 + 1;", "no existe float + int"], "int por float": ["made = 2 * given;", "no existe int * float"], "float entre int": ["made = given / 2;", "no existe float / int"], "uint y int": ["uint a = 1u + 1;", "no existe uint + int"],
+    "vec y número entero": ["vec3 a = place * 2;", "no existe vec3 * int"], "vec y ivec": ["vec3 a = place + ivec3(1);", "no existe vec3 + ivec3"], "ivec y uvec": ["ivec3 a = ivec3(1) + uvec3(1u);", "no existe ivec3 + uvec3"], "vec de distinto largo": ["vec3 a = place + vec2(1.0);", "no existe vec3 + vec2"],
+    "compara float y int": ["if (given > 1) made = 1.0;", "no existe float > int"], "compara int y uint": ["bool a = 1 == 1u;", "no existe int == uint"], "bits de un float": ["float a = given & 1.0;", "no existe float & float"], "corre por un float": ["int a = 1 << 1.0;", "no existe int << float"],
+    "float a = int": ["float a = 1;", "a es float y le toca int"], "int a = float": ["int a = 1.0;", "a es int y le toca float"], "uint a = int": ["uint a = 1;", "a es uint y le toca int"], "vec3 a = ivec3": ["vec3 a = ivec3(1);", "a es vec3 y le toca ivec3"], "vec2 a = vec3": ["vec2 a = place;", "a es vec2 y le toca vec3"],
+    "asigna un int": ["made = 1;", "made es float y le toca int"], "suma un int": ["made += 1;", "no existe float + int"], "multiplica un int por un float": ["int a = 1; a *= 2.0;", "no existe int * float"], "parte de un vec": ["vec3 a = place; a.xz = ivec2(1);", "a es vec2 y le toca ivec2"], "suma a una parte": ["vec3 a = place; a.x += 1;", "no existe float + int"],
+    "número con vec": ["made *= place;", "made es float y le toca vec3"], "argumento int": ["made = third(1);", "no existe third(int)"], "argumento float": ["int a = twice(1.0);", "no existe twice(float)"], "argumento de más": ["made = third(1.0, 1.0);", "no existe third(float, float)"], "argumento de GLSL": ["made = max(0, given);", "no existe max(int, float)"],
+    "vec con un int y un vec": ["made = min(given, place);", "no existe min(float, vec3)"], "elige entre float e int": ["made = given > 1.0 ? 1.0 : 0;", "no existe ? float : int"], "condición que no es bool": ["if (given) made = 1.0;", "una condición es bool y es float"], "&& de un float": ["bool a = given && true;", "no existe float && bool"], "menos un bool": ["bool a = -true;", "no existe -bool"],
+    "lee sin declarar": ["made = givven;", "givven no está declarado"], "asigna sin declarar": ["maid = 1.0;", "maid no está declarado"], "suma sin declarar": ["maid += 1.0;", "maid no está declarado"], "parte sin declarar": ["plase.x = 1.0;", "plase no está declarado"], "función sin declarar": ["made = fourth(1.0);", "no conoce fourth()"], "función de GLSL que no conoce": ["made = cos(1.0);", "no conoce cos()"],
+    "argumento sin declarar": ["made = third(givven);", "givven no está declarado"], "de otro bloque": ["{ float a = 1.0; } made = a;", "a no está declarado"], "de otra función": ["made = a;", "a no está declarado"], "antes de declararla": ["made = a; float a = 1.0;", "a no está declarado"], "consigo misma": ["float a = a;", "a no está declarado"],
+    "dos veces": ["float a = 1.0; float a = 2.0;", "a ya está declarado"], "cambia un uniform": ["given = 1.0;", "given no se puede cambiar"], "cambia un atributo": ["position.x = 1.0;", "position no se puede cambiar"], "gl_ que no está": ["gl_PointSize = 1.0;", "gl_PointSize no está declarado"], "palabra de GLSL": ["float half = 1.0;", "«half» no puede ser un nombre"],
+    "z de un vec2": ["made = place.xy.z;", ".z de vec2"], "parte repetida": ["vec3 a = place; a.xx = vec2(1.0);", "a se cambia dos veces en el mismo lugar"], "lugar de más": ["made = place[3];", "no existe vec3[3]"], "lugar float": ["made = place[1.0];", "no existe vec3[float]"], "vec3 de dos": ["vec3 a = vec3(1.0, 1.0);", "no conoce vec3(float, float)"],
+    "devuelve en main": ["return 1.0;", "main devuelve void y no float"], "discard": ["discard;", "discard es de un fragment"], "++": ["int a = 1; a++;", "no conoce «a ++»"], "const": ["const float a = 1.0;", "no conoce «const» acá"], "1.0f": ["made = 1.0f;", "«1.0f» no es un número que conozca"], "octal": ["int a = 010;", "«010» no es un número que conozca"],
+  };
+  for (const [name, [line, says]] of Object.entries(lines)) {
+    stops(name, says, () => shader(line));
+    stops(`${name}, donde no se corre`, says, () => shader(`if (given > 5.0) { ${line} }`));
+  }
+  const wholes = {
+    "devuelve int": ["float f() { return 1; }", "f devuelve float y no int"], "devuelve float": ["int f(int a) { if (a > 0) return a; return 1.0; }", "f devuelve int y no float"], "devuelve vec por ivec": ["ivec3 f() { return vec3(1.0); }", "f devuelve ivec3 y no vec3"], "devuelve nada": ["float f() { return; }", "f devuelve float y no void"], "no devuelve": ["float f() { float a = 1.0; }", "f no devuelve nada"],
+    "se llama a sí misma": ["float f(float a) { return f(a); }", "no conoce f()"], "antes de estar": ["float f() { return g(); } float g() { return 1.0; }", "no conoce g()"], "función dos veces": ["float f() { return 1.0; } float f() { return 1.0; }", "f ya está declarado"], "varying entero": ["varying uint a;", "un varying entero es flat"], "variable de main": ["float f() { return b; }", "b no está declarado"],
+    "nombre que ya puso three": ["uniform vec3 position;", "position ya está declarado"], "gl_ propio": ["float gl_Mine;", "«gl_Mine» no puede ser un nombre"], "tipo que no conoce": ["uniform sampler2D a;", "no conoce el tipo sampler2D"], "valor global": ["float a = 1.0;", "va «;» y está «=»"],
+    "#if de un nombre que no está": ["#if NOTHING == 1\n#endif\n", "no conoce «#if NOTHING == 1»"], "#define con valor": ["#define A 1\n", "no conoce «#define A 1»"], "#include que no existe": ["#include <nothing>\n", "#include <nothing> no existe"], "#ifdef sin cerrar": ["#ifdef A\n", "falta un #endif"],
+  };
+  for (const [name, [more, says]] of Object.entries(wholes)) stops(name, says, () => shader("float b = 1.0; made = b;", `${more}\n`));
+  stops("sin declarar lo de un #include", "vThing no está declarado", () => shader("vThing = 1.0;", "#include <thing>\n", { chunks: { thing: "varying float vThing;" } }));
+  stops("cambia un varying en un fragment", "made no se puede cambiar", () => compileGlsl("void main() { made = 1.0; }", { stage: "fragment", declared: "varying float made;" }));
+  // what it does take is worked out as the card does
+  const gives = (line, more) => { try { return shader(line, more).run({ given: 1, place: [1, 2, 3], position: [0, 0, 0] }); } catch (e) { return { made: e.message }; } };
+  const values = {
+    "5 / 2": 2, "-5 / 2": -2, "7u / 2u": 3, "2147483647 + 1": -2147483648, "65536 * 65537": 65536, "0u - 1u": 4294967295, "0xffffffffu >> 28": 15, "-9 >> 1": -5, "-1 & 7": 7, "int(2.9)": 2, "int(-2.9)": -2, "uint(-1)": 4294967295, "twice(5) / 4": 2, "(ivec3(5, 7, 9) / 2).y": 3,
+    "5.0 / 2.0": 2.5, "place.z / 2.0": 1.5, "given > 0.5 ? 0.25 : 1.0": 0.25, "place[2]": 3, "third(6.0)": 2,
+  };
+  for (const [line, wanted] of Object.entries(values)) {
+    const { made } = gives(`made = float(${line});`);
+    if (made !== wanted) problems.push(`${line} da ${made} y en la placa ${wanted}`);
+  }
+  const { made, b } = gives("float b = 1.0; { float b = 2.0; made = b; } b += made;");
+  if (made !== 2 || b !== 3) problems.push(`un nombre repetido en otro bloque: ${made} y ${b}`);
+  for (const [line, says] of [["int a = 1 / 0;", "1 / 0 no está definido"], ["uint a = uint(-given);", "uint(-1) no está definido"], ["int a = int(given * 1e10);", "no está definido"], ["int a = 1 << 32;", "correr 32 bits no está definido"], ["float a; made = a;", "a no tiene valor"]]) stops(line, says, () => shader(line).run({ given: 1 }));
+  stops("un uniform de otro largo", "place es vec3 y le dan 1,2", () => shader("made = place.x;").run({ place: [1, 2] }));
+  ok(!problems.length, `${problems.length} problemas:\n  ${problems.join("\n  ")}`);
+  return `${2 * Object.keys(lines).length + Object.keys(wholes).length + 2} errores que no pasan, también donde no se corre; ${Object.keys(values).length} cuentas como en la placa`;
+});
+
+// And each of those mistakes, made on purpose in our shaders (in memory), makes `shader.values` fail.
+check("shader.values-breaks", () => {
+  const breaks = {
+    "división entera": ["0.25 * voxelLight.y", "float(int(voxelLight.y) / 4)", "voxelSun es 1 y va"], "división entera en la sombra": ["cubeHalf = 0.5 * voxelSurface.w;", "cubeHalf = float(int(voxelSurface.w) / 2);", "la sombra de la cara"],
+    "int en una cuenta": ["0.14 * voxelLight.x", "0.14 * voxelLight.x * 1", "no existe float * int"], "ivec en una cuenta": ["voxelFace = abs(voxelNormal);", "voxelFace = abs(voxelNormal) * ivec3(1);", "no existe vec3 * ivec3"], "int al comparar, donde no se corre": ["voxelSurface.w < 3.0", "voxelSurface.w < 3", "no existe float < int"],
+    "int al asignar": ["islandY = voxelPosition.y;", "islandY = 0; islandY = voxelPosition.y;", "islandY es float y le toca int"], "int al sumar": ["islandY = voxelPosition.y;", "islandY = voxelPosition.y; islandY += 0;", "no existe float + int"], "int al declarar, donde no se corre": ["float sway = voxelWind", "float still = 0; float sway = voxelWind", "still es float y le toca int"],
+    "vec como argumento": ["hashCell(ivec3(floor(worldCenter + 0.5)))", "hashCell(floor(worldCenter + 0.5))", "no existe hashCell(vec3)"], "int como argumento, en la sombra": ["max(0.0, min(exitAt.x", "max(0, min(exitAt.x", "no existe max(int, float)"], "int al devolver": ["return h ^ (h >> 16u);", "return int(h ^ (h >> 16u));", "hashCell devuelve uint y no int"],
+    "asigna sin declarar": ["islandY = voxelPosition.y;", "islandHigh = voxelPosition.y; islandY = voxelPosition.y;", "islandHigh no está declarado"], "asigna sin declarar, donde no se corre": ["transformed.xz += sway", "transformd.xz += sway", "transformd no está declarado"], "lee sin declarar, donde no se corre": ["float sway = voxelWind *", "float sway = voxelWindy *", "voxelWindy no está declarado"],
+    "lee sin declarar, en la sombra": ["fragCoordZ += travel * depthScale;", "fragCoordZ += travel * depthScales;", "depthScales no está declarado"], "relieve fuera de su #ifdef": ["islandY = voxelPosition.y;", "islandY = voxelPosition.y; vNormalMapUv = vNormalMapUv;", "vNormalMapUv no está declarado"],
+  };
+  const wrong = [];
+  for (const [name, [from, to, says]] of Object.entries(breaks)) {
+    let used = 0, said = "";
+    try {
+      shaderValues((text) => {
+        const times = text.split(from).length - 1;
+        ok(times < 2, `«${from}» está ${times} veces`);
+        used += times;
+        return text.replace(from, () => to);
+      });
+    } catch (e) { said = e.message; }
+    if (!used || !said.includes(says)) wrong.push(`${name}: ${used ? said ? `dice «${said}»` : "shader.values pasa" : `no está «${from}»`}, y va «${says}»`);
+  }
+  ok(!wrong.length, `${wrong.length} de ${Object.keys(breaks).length}:\n  ${wrong.join("\n  ")}`);
+  return `${Object.keys(breaks).length} errores en los shaders de verdad, cada uno se nota`;
 });
 
 check("water.sky", () => {
