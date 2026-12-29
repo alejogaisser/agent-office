@@ -90,7 +90,14 @@ function cameraOver(spec, width = WIDTH, height = HEIGHT) {
     }
     return out;
   };
-  return { islands, area, aspect, eye, height, project, hold, ground, place, angles, seen, slide: (pixels) => { ground(); return hold(scene.dragShift(pixels, eye, height)); } };
+  /** Nearer (under 1) or farther, as the wheel and the keys do: around the target. */
+  const zoom = (times) => {
+    const offset = eye.position.clone().sub(eye.target), distance = offset.length();
+    eye.position.copy(eye.target).addScaledVector(offset, Math.min(600, Math.max(15, distance * times)) / distance);
+    scene.keepCameraClear(eye.position, eye.target, islands.values());
+    hold();
+  };
+  return { islands, area, aspect, eye, height, project, hold, ground, place, zoom, angles, seen, slide: (pixels) => { ground(); return hold(scene.dragShift(pixels, eye, height)); } };
 }
 const agentsOf = (islands) => [...islands.values()].filter((island) => island.hub === null);
 const apart = (a, b) => { const d = Math.abs(a - b) % 360; return Math.min(d, 360 - d); };
@@ -106,9 +113,9 @@ check("move.drag", () => {
     c.slide({ x, y });
     const now = c.angles(), moved = c.eye.target.clone().sub(before);
     ok(Math.abs(moved.x) > 20 && Math.abs(moved.z) > 20 && moved.y === 0, `${x},${y}: el mapa fue ${moved.toArray().map((v) => v.toFixed(1))}`);
-    turned = Math.max(turned, apart(now.azimuth, was.azimuth), Math.abs(now.elevation - was.elevation));
+    turned = Math.max(turned, apart(now.azimuth, was.azimuth), Math.abs(now.elevation - was.elevation), Math.abs(now.distance - was.distance));
   }
-  ok(turned < 0.5, `giró ${turned}°`);
+  ok(turned < 1e-3, `giró o cambió la distancia: ${turned}`);
   // small ones, from any side and height: what was in the middle goes with the pointer
   for (let azimuth = 0; azimuth < 360; azimuth += 45) for (const elevation of [25, 45, 80]) for (const [x, y] of [[8, 0], [0, 8], [-6, 6]]) {
     cam.eye.target.set(0, 0, 0);
@@ -119,7 +126,7 @@ check("move.drag", () => {
     worst = Math.max(worst, Math.hypot(p.x - WIDTH / 2 - x, p.y - HEIGHT / 2 - y));
   }
   ok(worst < 0.4, `el mapa se separa ${worst.toFixed(2)} px del puntero en 8 px`);
-  return `400 px en cinco direcciones, giro ${turned.toFixed(6)}°; el punto del medio sigue al puntero a ${worst.toFixed(2)} px`;
+  return `400 px en cinco direcciones, giro, altura y distancia a menos de ${turned.toExponential(0)}; el punto del medio sigue al puntero a ${worst.toFixed(2)} px`;
 });
 
 // AC7: from the overview any island gets to the middle, with one way of moving only.
@@ -174,6 +181,8 @@ check("move.sight", () => {
     views++;
     fewest = Math.min(fewest, seen.length);
     const { azimuth, elevation, distance } = cam.angles();
+    const { x, z } = scene.keepInSight(cam.area, cam.eye, cam.aspect);
+    ok(Math.hypot(x, z) < 1e-6, `${what}: queda ${Math.hypot(x, z)} fuera del límite`);
     ok(seen.length > 0, `${what}: ninguna isla en cuadro (mira ${cam.eye.target.toArray().map((v) => v.toFixed(0))}, azimut ${azimuth.toFixed(0)}, altura ${elevation.toFixed(0)}, distancia ${distance.toFixed(0)})`);
   };
   const next = random(808);
@@ -202,6 +211,91 @@ check("move.sight", () => {
     }
   }
   return `${views} vistas con 1, 8 y 25 islas en tres ventanas; siempre ${fewest} isla o más en cuadro`;
+});
+
+// At the nearest zoom, step by step to each side, ahead and back, from four headings and over every island: never inside of one.
+check("move.clear", () => {
+  let steps = 0, walked = 0;
+  for (const [name, spec] of [["1", []], ["8", FIXTURES.equipos.slice(0, 7)], ["25", CROWD]]) for (const elevation of [10, 28, 65]) {
+    const cam = cameraOver(spec, 640, 400), boxes = [...cam.islands].map(([id, island]) => [id, scene.islandBox(island)]);
+    for (const { model: { agentId }, center } of cam.islands.values()) for (let azimuth = 38; azimuth < 398; azimuth += 90) {
+      for (const [to, back] of [["ArrowLeft", "ArrowRight"], ["ArrowUp", "ArrowDown"]]) {
+        cam.eye.target.set(center.x, 0, center.z);
+        cam.place(azimuth, elevation, 15);
+        for (const [key, times] of [[to, 40], [back, 80], [to, 40]]) for (let i = 1; i <= times; i++) {
+          cam.zoom(0); // the nearest, also after getting out of the way of an island
+          const from = cam.eye.target.clone();
+          cam.slide(scene.keyDrag(scene.keyDirection({ key, code: key }), scene.KEY_STEP_MS, 400));
+          walked += cam.eye.target.distanceTo(from);
+          steps++;
+          const inside = boxes.find(([, box]) => box.containsPoint(cam.eye.position));
+          ok(!inside, `${name} islas, sobre ${agentId}, azimut ${azimuth}, altura ${elevation}: la cámara entró en ${inside?.[0]} con ${key} ${i}`);
+        }
+      }
+    }
+  }
+  ok(walked / steps > 0.3, `casi no se movió (${(walked / steps).toFixed(2)} por paso): no prueba nada`);
+  return `${steps} pasos con 1, 8 y 25 islas (${(walked / steps).toFixed(1)} bloques cada uno), siempre afuera`;
+});
+
+/** Pushes the map in small drags, the same way over the plan, until it stops or `there` says so. Gives how far it went that way. */
+function push(cam, way, there = () => false) {
+  const right = scene.lateralAxis(cam.eye.position, cam.eye.target), side = way.dot(right), ahead = way.x * right.z - way.z * right.x, pixels = cam.height * 0.03;
+  let gone = 0;
+  for (let i = 0; i < 2000; i++) {
+    const from = cam.eye.target.clone(), depth = Math.min(3, 1 / scene.groundPoint(cam.eye).sine), long = Math.hypot(side, ahead / depth);
+    cam.slide({ x: -side / long * pixels, y: ahead / depth / long * pixels });
+    const step = cam.eye.target.clone().sub(from).dot(way);
+    gone += step;
+    if (step < 0.01 || there()) return gone;
+  }
+  ok(false, "no se frena nunca");
+}
+
+// Close to an island the map stops at its edge, and going farther away always lets it go on the same way: every step of the zoom
+// gives room, until another island is there. With only one there is none to get to: it goes on until 40 blocks past its edge.
+check("move.unstick", () => {
+  const NOTCH = 1.12, notes = [];
+  for (const [name, spec, size] of [["1", [], [WIDTH, HEIGHT]], ["1 en 640x400", [], [640, 400]], ["8", FIXTURES.equipos.slice(0, 7), [WIDTH, HEIGHT]], ["8 en 640x400", FIXTURES.equipos.slice(0, 7), [640, 400]], ["25", CROWD, [WIDTH, HEIGHT]]]) {
+    const cam = cameraOver(spec, ...size), all = [...cam.islands.values()], { box, cores } = cam.area;
+    const reach = () => { const { distance, sine } = scene.groundPoint(cam.eye); return scene.sightReach(distance, sine, cam.aspect); };
+    const nearest = () => all[cores.map((c) => { // the island whose core is nearest to the middle of the view
+      const x = cam.eye.target.x - c.x, z = cam.eye.target.z - c.z;
+      return Math.hypot(x, z) * (1 - Math.min(1, 1 / Math.max(1e-9, Math.hypot(x / c.halfX, z / c.halfZ))));
+    }).reduce((best, far, i, every) => (far < every[best] ? i : best), 0)];
+    const trips = all.length === 1 ? Array.from({ length: 16 }, (_, k) => [all[0], null, new Vector3(Math.sin(k * Math.PI / 8), 0, Math.cos(k * Math.PI / 8))])
+      : all.flatMap((a) => all.filter((b) => b !== a).map((b) => [a, b, b.center.clone().sub(a.center).setY(0)]));
+    let stops = 0, trapped = 0, most = 0, farthest = 0;
+    for (const [i, [a, b, line]] of trips.entries()) for (const elevation of all.length > 10 ? [[10, 28, 50, 80][i % 4]] : [10, 28, 50, 80]) {
+      const way = line.clone().normalize(), azimuth = (i * 45 + elevation) % 360, where = `${name}, de ${a.model.agentId}${b ? ` a ${b.model.agentId}` : ""}, azimut ${azimuth}, altura ${elevation}`;
+      cam.eye.target.set(a.center.x, 0, a.center.z);
+      cam.place(azimuth, elevation, 15);
+      const start = cam.eye.target.clone(), gone = () => cam.eye.target.clone().sub(start).dot(way);
+      /** Level with the other island, or over any other on the way; with one, at the wall. */
+      const wall = () => [cam.eye.target.x - box.minX, box.maxX - cam.eye.target.x, cam.eye.target.z - box.minZ, box.maxZ - cam.eye.target.z].some((left) => left < 0.02);
+      const there = b ? () => gone() >= line.length() - 1 || cores.some((c, k) => all[k] !== a && Math.hypot((cam.eye.target.x - c.x) / c.halfX, (cam.eye.target.z - c.z) / c.halfZ) < 1) : wall;
+      push(cam, way, there);
+      let zooms = 0;
+      for (; !there(); zooms++) {
+        const { distance } = cam.angles(), had = reach();
+        ok(distance < 599, `${where}: del todo lejos, quedó a ${gone().toFixed(0)} bloques y no sigue`);
+        cam.zoom(NOTCH);
+        const room = reach() - had, went = push(cam, way, there);
+        stops++;
+        ok(there() || went > room * 0.5, `${where}, a ${gone().toFixed(0)} bloques: alejar de ${distance.toFixed(0)} dio ${room.toFixed(2)} bloques más de vista y solo avanzó ${went.toFixed(2)}`);
+      }
+      trapped += zooms > 0;
+      most = Math.max(most, zooms);
+      farthest = Math.max(farthest, cam.angles().distance);
+      ok(cam.seen().length > 0, `${where}: al llegar no hay ninguna isla en cuadro`);
+      // and it has got there: coming near again stays on the other one
+      while (cam.angles().distance > 15.01 && zooms-- > -60) cam.zoom(1 / NOTCH);
+      ok((nearest() === a) === !b, `${where}: al acercar de nuevo queda en ${nearest().model.agentId}`);
+    }
+    ok(trapped > trips.length * 0.5, `${name}: solo se frenó en ${trapped} de ${trips.length} viajes, no prueba nada`);
+    notes.push(`${name}: ${trapped} viajes frenados, ${stops} pasos de zoom y todos dieron lugar (${most} seguidos como mucho, hasta ${farthest.toFixed(0)} de distancia)`);
+  }
+  return notes.join("; ");
 });
 
 // The limit does not move a camera that is in its place: not the overviews, nor the flights to an island, nor twice.
@@ -340,10 +434,13 @@ check("move.keys", () => {
     const slow = run(key, 32, 320), fast = run(key, 8, 320), other = axis === "side" ? "ahead" : "side";
     ok(slow[axis] * sign > 20 && Math.abs(slow[other]) < 1e-6, `${key}: ${JSON.stringify(slow)}`);
     ok(Math.abs(slow[axis] - fast[axis]) < 1e-6, `${key} no recorre lo mismo a otro ritmo`);
+    // the height of the window in a second, on the ground
+    const want = 0.32 * 2 * Math.tan(scene.FIELD_OF_VIEW * Math.PI / 360) * 400 * (axis === "side" ? 1 : 1 / Math.sin(35 * Math.PI / 180));
+    ok(Math.abs(Math.abs(slow[axis]) - want) < 1e-6, `${key} recorre ${slow[axis]} y no ${want}`);
     steps.push(Math.abs(slow[axis]).toFixed(0));
   }
   const left = scene.keyTurn([-1, 0], 1000), up = scene.keyTurn([0, 1], 1000);
-  ok(left.theta > 0 && left.phi === 0 && up.phi < 0 && up.theta === 0, `con Mayús: ${JSON.stringify([left, up])}`);
+  ok(Math.abs(left.theta - Math.PI / 2) < 1e-9 && left.phi === 0 && Math.abs(up.phi + Math.PI / 4) < 1e-9 && up.theta === 0, `con Mayús: ${JSON.stringify([left, up])}`);
   return `flechas y WASD; en 320 ms, ${steps.join("/")} bloques a 400 de distancia`;
 });
 

@@ -268,6 +268,14 @@ function cameraRight({ position, target }) {
   const fx = target[0] - position[0], fz = target[2] - position[2], len = Math.hypot(fx, fz);
   return [-fz / len, 0, fx / len];
 }
+/** ADR 0058, voxel-pan.ts: with reduced motion a press of a key is one step, as long as this much of a held one. */
+const KEY_STEP_MS = 110;
+/** What the keys move in `ms`, in blocks, to a side and ahead: the height of the window in a second, on the ground in the middle of the view. */
+function keyStep({ position, target, fov }, ms) {
+  const sine = (position[1] - target[1]) / Math.hypot(...sub3(position, target)), far = position[1] / sine;
+  const side = ms / 1000 * 2 * Math.tan(fov * Math.PI / 360) * far;
+  return { side, ahead: side * Math.min(3, 1 / sine) };
+}
 const dot3 = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const sub3 = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 
@@ -452,6 +460,85 @@ const awayOf = (page) => page.evaluate(() => {
   }
   return { bad, groups, notices: shown.map((el) => ({ side: el.dataset.side, state: el.dataset.state, level: el.dataset.level, label: el.getAttribute("aria-label"), box: box(el) })) };
 });
+
+/** `move.unstick-*`: from close to an island, straight ahead to the one nearest to it, going farther away each time the map stops. */
+async function unstick(browser, way) {
+  const notes = [];
+  for (const session of [0, 1, 3]) {
+    const { context, page, errors } = await viaje(browser, `&session=${session}&qa-ambient=0`);
+    try {
+      const camera = async () => (await stats(page)).camera, { recipes } = await stats(page), apart = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
+      // the hubs are low and lonely: it is there that the map stops. Over a tall island the camera is already far, to be out of it
+      const rest = recipes.filter((r) => r.agentId !== "main" && !r.agentId.startsWith("hub:"));
+      const starts = [recipes.find((r) => r.agentId === "main"), ...recipes.filter((r) => r.agentId.startsWith("hub:")), ...rest.filter((_, i) => i % Math.ceil(rest.length / 3) === 0)];
+      const acts = {
+        wheel: [async () => {
+          await page.mouse.move(320, 200);
+          await page.mouse.down();
+          await page.mouse.move(320, 350, { steps: 5 });
+          await page.clock.runFor(120); // still: it is put down, not thrown
+          await page.mouse.up();
+          await page.clock.runFor(32);
+        }, async (times) => { await wheel(page, 0, times * 100, { notch: true }); await page.clock.runFor(32); }],
+        keys: [async () => {
+          await page.keyboard.down("ArrowUp");
+          await page.clock.runFor(350);
+          await page.keyboard.up("ArrowUp");
+          await page.clock.runFor(32);
+        }, async (times) => { await page.keyboard.press(times > 0 ? "-" : "+"); await page.clock.runFor(32); }],
+      };
+      const [ahead, zoom] = acts[way];
+      let stops = 0, most = 0, stopped = 0;
+      for (const [i, from] of starts.entries()) {
+        const next = recipes.filter((r) => r !== from).sort((a, b) => apart(a, from) - apart(b, from))[0], where = `sesión ${session}, desde ${from.agentId}${next ? ` a ${next.agentId}` : ""}`;
+        const to = next ? [(next.x - from.x) / apart(next, from), (next.z - from.z) / apart(next, from)] : [0, -1];
+        await page.focus("canvas#scene");
+        await page.evaluate((view) => window.__aoScene.look(view), { target: [from.x, 0, from.z], azimuth: Math.atan2(-to[0], -to[1]) * 180 / Math.PI, elevation: [28, 50, 15][i % 3], distance: 15 });
+        await page.clock.runFor(100);
+        const gone = async () => { const { target } = await camera(); return (target[0] - from.x) * to[0] + (target[2] - from.z) * to[1]; };
+        const box = (await camera()).area, end = next ? apart(next, from) - 5 : from.z - box.minZ - 0.1;
+        /** Goes on until it stops; how far that was. */
+        const push = async () => {
+          const start = await gone();
+          for (let k = 0, last = start; k < 60; k++) {
+            await ahead();
+            const now = await gone();
+            if (now >= end || now - last < 0.02) return now - start;
+            last = now;
+          }
+          throw new Check(`${where}: no se frena nunca`);
+        };
+        expect(await push() > 1, `${where}: no se movió de entrada`);
+        let zooms = 0;
+        for (; await gone() < end; zooms++) {
+          const { distance } = await camera();
+          expect(distance < 599, `${where}: del todo lejos, quedó a ${(await gone()).toFixed(1)} de ${end.toFixed(1)} bloques`);
+          await zoom(1);
+          const far = (await camera()).distance, went = await push();
+          expect(far > distance * 1.02 && (went > 0.05 || await gone() >= end), `${where}: alejar de ${distance.toFixed(1)} a ${far.toFixed(1)} no la destrabó (avanzó ${went.toFixed(3)})`);
+        }
+        stopped += zooms > 0;
+        expect((await inSight(page)).length > 0, `${where}: al llegar no hay ninguna isla en cuadro`);
+        if (next) { // coming near again, it stays on the other one
+          for (let k = 0, far = Infinity; k < 90; k++) { // until it is as near as it can be
+            const { distance } = await camera();
+            if (distance > far - 1e-3) break;
+            far = distance;
+            await zoom(-1);
+          }
+          const { target } = await camera(), here = [...recipes].sort((a, b) => apart(a, { x: target[0], z: target[2] }) - apart(b, { x: target[0], z: target[2] }))[0];
+          expect(here !== from, `${where}: al acercar volvió a ${from.agentId}`);
+        }
+        stops += zooms;
+        most = Math.max(most, zooms);
+      }
+      expect(stopped >= (session ? 2 : 1), `sesión ${session}: solo se frenó en ${stopped} de ${starts.length} viajes, no prueba nada`);
+      expect(!errors.length, errors.join("; "));
+      notes.push(`sesión ${session}: ${stopped} de ${starts.length} viajes frenados, ${stops} pasos de zoom, ${most} seguidos como mucho`);
+    } finally { await context.close(); }
+  }
+  return notes.join("; ");
+}
 
 const allOn = () => { try { localStorage.setItem("ao.motion", JSON.stringify({ world: true, agents: true, autoOrbit: true })); } catch { /* ignore */ } };
 
@@ -789,7 +876,10 @@ const cases = {
         await page.clock.runFor(1000);
       };
       const middle = { x0: 640, y0: 400, steps: 20 };
-      const turnedBy = (a, b) => Math.max(turned(a.azimuth, b.azimuth), Math.abs(a.elevation - b.elevation));
+      const same = (a, b, what) => {
+        const off = { giro: turned(a.azimuth, b.azimuth), altura: Math.abs(a.elevation - b.elevation), distancia: Math.abs(a.distance - b.distance) };
+        expect(Object.values(off).every((v) => v < 1e-3), `${what}: cambió ${JSON.stringify(off)} (tope 0,001)`);
+      };
       for (const [px, py] of [[400, 0], [-400, 0], [0, 120], [0, -120], [150, 90]]) { // short of the limit of this world
         await start();
         const before = await camera(), ground = [...before.target];
@@ -803,7 +893,11 @@ const cases = {
         await page.clock.runFor(3000);
         const after = await camera(), moved = sub3(after.target, before.target);
         expect(Math.abs(moved[0]) > 5 && Math.abs(moved[2]) > 5 && Math.abs(moved[1]) < 1e-6, `${px},${py}: el mapa fue ${moved.map((v) => v.toFixed(1))}`);
-        expect(turnedBy(after, before) < 0.5, `${px},${py}: giró ${turnedBy(after, before).toFixed(3)}°`);
+        same(held, before, `${px},${py}, al arrastrar`);
+        same(after, before, `${px},${py}, al soltar`);
+        // straight to a side, or straight ahead
+        const right = cameraRight(before), side = dot3(moved, right), ahead = dot3(moved, [right[2], 0, -right[0]]);
+        expect((!px || side * px < 0) && (!py || ahead * py > 0) && (px || Math.abs(side) < 1e-6) && (py || Math.abs(ahead) < 1e-6), `${px},${py}: fue ${side.toFixed(6)} a la derecha y ${ahead.toFixed(6)} adelante`);
         expect(!after.coasting, `${px},${py}: a los 3 s sigue deslizando`);
         notes.push(`${px},${py} → ${moved[0].toFixed(0)},${moved[2].toFixed(0)}`);
       }
@@ -814,7 +908,7 @@ const cases = {
         await page.clock.runFor(4000);
         const after = await camera();
         expect(turned(after.azimuth, before.azimuth) > 5 && Math.abs(after.elevation - before.elevation) > 2, `${JSON.stringify(how)}: giró ${turned(after.azimuth, before.azimuth).toFixed(1)}°`);
-        expect(Math.hypot(...sub3(after.target, before.target)) < 1e-6, `${JSON.stringify(how)}: movió el mapa`);
+        expect(Math.hypot(...sub3(after.target, before.target)) < 1e-6 && Math.abs(after.distance - before.distance) < 1e-3, `${JSON.stringify(how)}: movió el mapa o cambió la distancia`);
       }
       await page.evaluate(() => { document.addEventListener("contextmenu", (e) => { window.__contextmenu = e.defaultPrevented; }); });
       await page.mouse.click(640, 400, { button: "right" });
@@ -872,7 +966,7 @@ const cases = {
           }
           expect(times < 15, `${name}: ${agentId} quedó a ${off.x.toFixed(0)},${off.y.toFixed(0)} px del medio`);
           const { camera } = await stats(page);
-          expect(turned(camera.azimuth, home.azimuth) < 0.5, `${name}: giró al ir a ${agentId}`);
+          expect(turned(camera.azimuth, home.azimuth) < 1e-3 && Math.abs(camera.elevation - home.elevation) < 1e-3, `${name}: giró al ir a ${agentId}`);
           most = Math.max(most, times);
         }
         notes.push(`${name} 25 de 25 (hasta ${most} gestos)`);
@@ -880,6 +974,54 @@ const cases = {
       return notes.join(", ");
     } finally { await context.close(); }
   },
+  // AC8 up close, with the density of N6: at the nearest zoom, step by step to each side, ahead and back, from four headings. Reduced
+  // motion makes each press one step, at once. And from about 100 blocks, thrown to each side, there is still an island.
+  async "move.clear"(browser) {
+    const notes = [];
+    for (const session of [0, 1, 3]) {
+      const { context, page, errors } = await viaje(browser, `&session=${session}&qa-ambient=0`, { reducedMotion: "reduce" });
+      try {
+        await page.focus("canvas#scene");
+        const { recipes } = await stats(page), pick = [recipes.find((r) => r.agentId === "main"), recipes.find((r) => r.agentId.startsWith("hub:")), recipes.at(-1)];
+        const camera = async () => (await stats(page)).camera;
+        let steps = 0, walked = 0;
+        for (const { agentId, x, z } of new Set(pick.filter(Boolean))) for (let az = 0; az < 360; az += 90) {
+          const where = `sesión ${session}, sobre ${agentId}, azimut ${az}`;
+          for (const [to, back] of [["ArrowLeft", "ArrowRight"], ["ArrowUp", "ArrowDown"]]) {
+            await page.evaluate((view) => window.__aoScene.look(view), { target: [x, 0, z], azimuth: az, elevation: 28, distance: 15 });
+            let from = (await camera()).target;
+            for (const [key, times] of [[to, 40], [back, 80], [to, 40]]) {
+              for (let i = 0; i < 10; i++) await page.keyboard.press("+"); // the nearest, also after getting out of the way of an island
+              from = (await camera()).target;
+              for (let i = 1; i <= times; i++) {
+                await page.keyboard.press(key);
+                const now = await camera();
+                expect(now.colliding === 0 && now.astray < 1e-6, `${where}: con ${key} ${i}, dentro de ${now.colliding} islas y a ${now.astray} del límite`);
+                walked += Math.hypot(...sub3(now.target, from));
+                from = now.target;
+                steps++;
+              }
+            }
+          }
+          for (const side of [1, -1]) {
+            await page.evaluate((view) => window.__aoScene.look(view), { target: [x, 0, z], azimuth: az, elevation: 28, distance: 100 });
+            const now = await camera(), right = cameraRight(now);
+            await page.evaluate(([tx, tz]) => window.__aoScene.panTo(tx, tz), [now.target[0] + side * right[0] * 1000, now.target[2] + side * right[2] * 1000]);
+            await page.clock.runFor(100);
+            expect((await camera()).astray < 1e-6 && (await inSight(page)).length > 0, `${where}, lado ${side}, a 100 bloques: ninguna isla en cuadro`);
+          }
+        }
+        expect(walked / steps > 0.3, `sesión ${session}: ${(walked / steps).toFixed(2)} bloques por paso, no prueba nada`);
+        expect(!errors.length, errors.join("; "));
+        notes.push(`sesión ${session}: ${steps} pasos, ${(walked / steps).toFixed(1)} bloques cada uno`);
+      } finally { await context.close(); }
+    }
+    return `${notes.join(", ")}; siempre fuera de las islas`;
+  },
+  // Up close the map stops at the edge of the island, and going farther away always lets it go on the same way, to the next one: with
+  // the drag and the wheel, and from the keyboard. With one island there is no other: it goes on until 40 blocks past its edge.
+  async "move.unstick-wheel"(browser) { return unstick(browser, "wheel"); },
+  async "move.unstick-keys"(browser) { return unstick(browser, "keys"); },
   // AC8: whatever is done to it, there are blocks of some island in the frame. With 1, 12 and 25 islands, near, far and turned.
   async "move.sight"(browser) {
     const notes = [];
@@ -889,11 +1031,10 @@ const cases = {
         let views = 0;
         const look = async (what) => {
           await page.clock.runFor(32);
-          const seen = await inSight(page);
+          const seen = await inSight(page), { camera } = await stats(page);
           views++;
-          if (seen.length) return;
-          const { camera } = await stats(page);
-          expect(false, `sesión ${session}, ${what}: ninguna isla en cuadro (mira ${camera.target.map((v) => v.toFixed(0))}, distancia ${camera.distance.toFixed(0)}, altura ${camera.elevation.toFixed(0)}, azimut ${camera.azimuth.toFixed(0)})`);
+          expect(camera.astray < 1e-6 && camera.colliding === 0, `sesión ${session}, ${what}: fuera de lugar ${camera.astray}, dentro de ${camera.colliding} islas`);
+          expect(seen.length > 0, `sesión ${session}, ${what}: ninguna isla en cuadro (mira ${camera.target.map((v) => v.toFixed(0))}, distancia ${camera.distance.toFixed(0)}, altura ${camera.elevation.toFixed(0)}, azimut ${camera.azimuth.toFixed(0)})`);
         };
         const throwIt = async (x, y) => { // the pointer goes far out of the window
           await page.mouse.move(320, 200);
@@ -930,8 +1071,6 @@ const cases = {
           for (let i = 0; i < 60; i++) await wheel(page, 0, 100, { notch: true });
           await look(`lejos, al borde de ${name}`);
         }
-        const { camera } = await stats(page);
-        expect(camera.astray < 1e-6 && camera.colliding === 0, `fuera de lugar ${camera.astray}, dentro de ${camera.colliding} islas`);
         expect(!errors.length, errors.join("; "));
         notes.push(`sesión ${session}: ${views} vistas`);
       } finally { await context.close(); }
@@ -953,7 +1092,7 @@ const cases = {
         window.requestAnimationFrame = (callback) => raf.call(window, (at) => {
           callback(at);
           const s = window.__aoScene.stats();
-          if (s.frames !== frames) log.push([at, ...s.camera.target]);
+          if (s.frames !== frames) log.push([at, ...s.camera.target, s.camera.azimuth, s.camera.elevation]);
           frames = s.frames;
         });
         window.__aoTake = () => log.splice(0);
@@ -967,14 +1106,14 @@ const cases = {
         await page.clock.runFor(130);
         await page.keyboard.up(key);
         const log = await page.evaluate(() => window.__aoTake());
-        const steps = log.slice(1).map(([t, ...p], i) => Math.hypot(...sub3(p, log[i].slice(1))) / (t - log[i][0]));
+        const steps = log.slice(1).map(([t, ...p], i) => Math.hypot(...sub3(p, log[i].slice(1))) / (t - log[i][0])), want = keyStep(start, 1)[side ? "side" : "ahead"];
         const end = await camera(), moved = sub3(end.target, start.target);
         await page.clock.runFor(1000);
         const later = await camera();
         expect(dot3(moved, right) * side >= 0 && dot3(moved, forward) * ahead >= 0 && Math.abs(side ? dot3(moved, forward) : dot3(moved, right)) < 1e-6 && Math.hypot(...moved) > 5, `${key}: fue ${moved.map((v) => v.toFixed(1))}`);
-        expect(steps.length >= 6 && Math.min(...steps) > 0 && Math.max(...steps) < 1.05 * Math.min(...steps), `${key} va a saltos: ${steps.map((v) => v.toFixed(3)).join(" ")} bloques por ms`);
+        expect(steps.length >= 6 && steps.every((v) => Math.abs(v - want) < 0.01 * want), `${key} no va a ${want.toFixed(3)} bloques por ms: ${steps.map((v) => v.toFixed(3)).join(" ")}`);
         expect(Math.hypot(...sub3(later.target, end.target)) < 1e-9 && later.keys === 0, `${key}: siguió ${Math.hypot(...sub3(later.target, end.target)).toFixed(3)} después de soltar`);
-        expect(turned(end.azimuth, start.azimuth) < 1e-6 && Math.abs(end.distance - start.distance) < 1e-6, `${key} giró`);
+        expect(turned(end.azimuth, start.azimuth) < 1e-6 && Math.abs(end.elevation - start.elevation) < 1e-6 && Math.abs(end.distance - start.distance) < 1e-6, `${key} giró`);
       }
       // the shortest press moves a little, and the key that repeats does not start it again
       await overMain(page);
@@ -992,11 +1131,33 @@ const cases = {
         const after = await camera();
         expect(Math.abs(after[what] - before[what]) > 1 && Math.hypot(...sub3(after.target, before.target)) < 1e-6, `${press}: ${what} ${before[what].toFixed(1)}→${after[what].toFixed(1)}, movió ${Math.hypot(...sub3(after.target, before.target)).toFixed(3)}`);
       }
-      // zoom and Home as always
+      // and at its own speed, a quarter of a turn in a second (half of that up and down), without moving anything else
+      for (const [key, at, rate] of [["ArrowLeft", 4, 0.09], ["ArrowRight", 4, 0.09], ["ArrowUp", 5, 0.045], ["ArrowDown", 5, 0.045]]) {
+        before = await camera();
+        await page.evaluate(() => window.__aoTake());
+        await page.keyboard.down("Shift");
+        await page.keyboard.down(key);
+        await page.clock.runFor(130);
+        await page.keyboard.up(key);
+        await page.keyboard.up("Shift");
+        const log = await page.evaluate(() => window.__aoTake()), after = await camera(), other = at === 4 ? "elevation" : "azimuth";
+        const steps = log.slice(1).map((row, i) => turned(row[at], log[i][at]) / (row[0] - log[i][0]));
+        expect(steps.length >= 6 && steps.every((v) => Math.abs(v - rate) < 0.01 * rate), `Mayús+${key} no gira a ${rate}° por ms: ${steps.map((v) => v.toFixed(4)).join(" ")}`);
+        expect(Math.hypot(...sub3(after.target, before.target)) < 1e-6 && Math.abs(after.distance - before.distance) < 1e-6 && Math.abs(after[other] - before[other]) < 1e-6, `Mayús+${key} movió, acercó o giró para otro lado`);
+      }
+      // zoom and Home as always, with Shift too
+      for (const [press, times] of [["+", 1 / 1.12], ["Shift++", 1 / 1.12], ["-", 1.12]]) {
+        before = await camera();
+        await page.keyboard.press(press);
+        await page.clock.runFor(16);
+        const after = await camera();
+        expect(Math.abs(after.distance - before.distance * times) < 1e-6 && Math.hypot(...sub3(after.target, before.target)) < 1e-9, `${press}: distancia ${before.distance}→${after.distance}, movió ${Math.hypot(...sub3(after.target, before.target))}`);
+      }
       before = await camera();
-      await page.keyboard.press("+");
-      await page.clock.runFor(16);
-      expect(Math.abs((await camera()).distance * 1.12 - before.distance) < 1e-6, "+ no acercó lo de siempre");
+      await page.keyboard.press("Shift+Home");
+      expect((await camera()).flying && Math.hypot(...sub3(await at(), before.target)) < 1e-6, "Mayús+Inicio no voló como Inicio");
+      await page.clock.runFor(2000);
+      await overMain(page);
       // the shortcuts of the app and what is written are not of the camera
       before = await camera();
       for (const press of ["Control+ArrowLeft", "Control+ArrowUp", "Control+KeyA", "Alt+KeyW", "Meta+KeyD"]) await page.keyboard.press(press);
@@ -1140,6 +1301,15 @@ const cases = {
       await page.clock.runFor(2000);
       const home = await camera();
       expect(home.mode === "overview", `Inicio dejó el modo ${home.mode}`);
+      await dragWith(page, { px: 160 });
+      await page.clock.runFor(2000);
+      expect(Math.hypot(...sub3((await camera()).target, home.target)) > 1, "el arrastre no la movió");
+      await page.keyboard.press("Home");
+      await page.clock.runFor(100);
+      expect((await camera()).flying, "Inicio no voló");
+      await page.clock.runFor(900);
+      const again = await camera(), off = Math.max(Math.hypot(...sub3(again.target, home.target)), Math.abs(again.distance - home.distance));
+      expect(off < 0.05, `un segundo después, Inicio quedó a ${off.toFixed(3)} de la vista general`);
       const sky = async () => {
         const point = await page.evaluate(() => {
           const signs = window.__aoScene.stats().signs.map(({ box }) => box);
@@ -1177,9 +1347,12 @@ const cases = {
         await page.clock.runFor(1500);
         expect((await camera()).mode === "manual", `dos arrastres seguidos dejaron el modo ${(await camera()).mode}`);
       }
-      // a double click on an island still flies there, and an island that arrives while the map is held does not move it
+      // a double click on an island still flies there, also with the map moved (an island that arrives while it is held: `move.arrival`)
       await page.keyboard.press("Home");
       await page.clock.runFor(3000);
+      await dragWith(page, { px: 60 });
+      await page.clock.runFor(4000);
+      expect((await camera()).mode === "manual", "el arrastre no la tomó");
       const main = await mainCenter(page);
       await page.mouse.dblclick(main.x, main.y);
       await page.clock.runFor(1500);
@@ -1857,18 +2030,31 @@ const cases = {
       const before = (await stats(page)).camera;
       await page.keyboard.down("ArrowRight");
       await page.clock.runFor(16);
-      const after = (await stats(page)).camera, step = sub3(after.target, before.target);
-      expect(dot3(step, cameraRight(before)) > 0.03 * before.distance, `→ movió ${step.map((v) => v.toFixed(2))}`);
+      const after = (await stats(page)).camera, step = sub3(after.target, before.target), want = cameraRight(before).map((v) => v * keyStep(before, KEY_STEP_MS).side);
+      expect(Math.hypot(...sub3(step, want)) < 1e-6, `→ movió ${step.map((v) => v.toFixed(4))} (esperado ${want.map((v) => v.toFixed(4))})`);
       await page.clock.runFor(1000);
       expect(Math.hypot(...sub3((await stats(page)).camera.target, after.target)) < 1e-9, "con la tecla apretada siguió sin que se repita");
       await page.keyboard.down("ArrowRight"); // Windows repeats it
       await page.clock.runFor(16);
       expect(Math.hypot(...sub3(sub3((await stats(page)).camera.target, after.target), step)) < 1e-6, "la tecla que se repite no dio otro paso igual");
       await page.keyboard.up("ArrowRight");
-      const turn = (await stats(page)).camera.azimuth;
-      await page.keyboard.press("Shift+ArrowLeft");
-      await page.clock.runFor(16);
-      expect(turned((await stats(page)).camera.azimuth, turn) > 5, "Mayús+← no giró");
+      {
+        const from = (await stats(page)).camera, right = cameraRight(from), size = keyStep(from, KEY_STEP_MS).ahead;
+        await page.keyboard.press("ArrowUp");
+        await page.clock.runFor(16);
+        const moved = sub3((await stats(page)).camera.target, from.target), expected = [right[2] * size, 0, -right[0] * size];
+        expect(Math.hypot(...sub3(moved, expected)) < 1e-6, `↑ movió ${moved.map((v) => v.toFixed(4))} (esperado ${expected.map((v) => v.toFixed(4))})`);
+        await page.keyboard.press("ArrowDown");
+      }
+      // 90 degrees in a second, and 45 up and down
+      for (const [key, azimuth, elevation] of [["ArrowLeft", 9.9, 0], ["ArrowRight", 9.9, 0], ["ArrowUp", 0, 4.95], ["ArrowDown", 0, 4.95]]) {
+        const from = (await stats(page)).camera;
+        await page.keyboard.press(`Shift+${key}`);
+        await page.clock.runFor(16);
+        const to = (await stats(page)).camera;
+        expect(Math.abs(turned(to.azimuth, from.azimuth) - azimuth) < 1e-3 && Math.abs(Math.abs(to.elevation - from.elevation) - elevation) < 1e-3, `Mayús+${key} giró ${turned(to.azimuth, from.azimuth)}° y ${to.elevation - from.elevation}°`);
+        expect(Math.hypot(...sub3(to.target, from.target)) < 1e-9 && Math.abs(to.distance - from.distance) < 1e-6, `Mayús+${key} movió o acercó`);
+      }
       await page.clock.runFor(4000);
       const d = await delta(page, 30000);
       expect(d === 0, `frames +${d} en 30 s de reposo`);
