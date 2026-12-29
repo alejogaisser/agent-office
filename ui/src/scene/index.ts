@@ -29,7 +29,7 @@ import {
 import { voxelKinds, voxelMaterial, voxelTraceMaterial, type VoxelKind } from "./voxel-materials";
 import { HUB_RECIPE, recipeId, recipeIds, type Block, type RecipeId } from "./voxel-recipes";
 import {
-  DRAG_SLOP, dragShift, dragTurns, glideStep, groundPoint, heading, keepInSight, KEY_STEP_MS, KEY_TAP_MS, keyDirection, keyDrag, keyTurn, panArea,
+  DRAG_SLOP, dragShift, dragTurns, glideStep, handTarget, heading, keepInSight, KEY_STEP_MS, KEY_TAP_MS, keyDirection, keyDrag, keyTurn, panArea,
   readWheel, releaseSpeed, trailOf, type DragStep, type PanArea, type Pixels, type Shift, type WheelSwipe,
 } from "./voxel-pan";
 import { createVoxelSky } from "./voxel-sky";
@@ -98,8 +98,6 @@ const BOOT_TIMEOUT_MS = 15000;
 const AFTER_DRAG_MS = 600;
 /** The longest step of a held key or of a glide: a frame that took long does not make the camera jump. */
 const TRAVEL_STEP_MS = 50;
-/** A target this near the ground is as good as on it: the ones of a flight to an island are. */
-const NEAR_GROUND = 10;
 /** How long the hint of the gestures stays, unless the camera is used before. */
 const HINT_MS = 12000;
 /** ADR 0041: a person this tall on screen (px) can be clicked; from TAG_PX on, close to its island, it has its name on it. */
@@ -964,13 +962,16 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     window.clearTimeout(cardTimer);
   }
 
+  /** The last place the camera flew to was one island (`handTarget`). */
+  let aroundIsland = false;
   /** The person took the camera: the target goes to the ground in the middle of the view, that does not change, and it all goes around it. */
   function byHand(): void {
+    if (mode !== "manual") aroundIsland = mode === "island";
     manualInput();
-    if (Math.abs(orbit.target.y) > NEAR_GROUND) {
-      const { x, z, distance } = groundPoint({ position: camera.position, target: orbit.target });
-      orbit.target.set(x, 0, z);
-      orbit.maxDistance = Math.max(orbit.maxDistance, distance);
+    const to = handTarget({ position: camera.position, target: orbit.target }, aroundIsland);
+    if (to) {
+      orbit.target.set(to.x, 0, to.z);
+      orbit.maxDistance = Math.max(orbit.maxDistance, to.distance);
     }
     if (!dragKnown()) setDrag(getDrag());
   }
@@ -1148,7 +1149,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     manualInput();
     stopTravel();
     cardDue = null;
-    const alone = wanted.length === 1;
+    const alone = aroundIsland = wanted.length === 1;
     if (alone) {
       mode = "island";
       selectedIsland = wanted[0].model.agentId;

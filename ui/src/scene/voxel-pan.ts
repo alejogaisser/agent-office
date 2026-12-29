@@ -50,6 +50,20 @@ export function groundPoint({ position, target }: Eye): Shift & { distance: numb
   return { x: position.x + x / away * distance, z: position.z + z / away * distance, distance, sine };
 }
 
+/** Going around an island, a target this near the ground is as good as on it: a flight to an island ends on the island, over it or under it. */
+const NEAR_GROUND = 10;
+
+/**
+ * Where the target goes when a hand takes the camera: to the ground in the middle of the view, that does not change, and everything
+ * turns around it. Around one over or under the ground, though by little, the middle would slip. Null: it stays where it is.
+ * `aroundIsland`: the camera had flown to one island, and it is around the island that it turns.
+ */
+export function handTarget(eye: Eye, aroundIsland: boolean): (Shift & { distance: number }) | null {
+  if (Math.abs(eye.target.y) <= (aroundIsland ? NEAR_GROUND : 1e-6)) return null;
+  const { x, z, distance } = groundPoint(eye);
+  return { x, z, distance };
+}
+
 /** The radius of the largest circle of ground, around the middle of the view, that is whole in the frame. */
 export function sightReach(distance: number, sine: number, aspect: number): number {
   const cosine = Math.sqrt(Math.max(0, 1 - sine * sine)), across = TANGENT * aspect;

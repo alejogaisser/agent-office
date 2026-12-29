@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { check, finish, loadGrid, loadScene, ok, random, root, worlds } from "./scene-kit.mjs";
 
 const scene = await loadScene({
-  "voxel-pan.ts": "DRAG_SLOP, dragShift, dragTurns, EDGE, glideStep, groundPoint, heading, keepInSight, KEY_STEP_MS, KEY_TAP_MS, keyDirection, keyDrag, keyTurn, lateralAxis, panArea, panExcess, panZone, readWheel, releaseSpeed, sightReach, trailOf",
+  "voxel-pan.ts": "DRAG_SLOP, dragShift, dragTurns, EDGE, glideStep, groundPoint, handTarget, heading, keepInSight, KEY_STEP_MS, KEY_TAP_MS, keyDirection, keyDrag, keyTurn, lateralAxis, panArea, panExcess, panZone, readWheel, releaseSpeed, sightReach, trailOf",
   "voxel-camera.ts": "FIELD_OF_VIEW, fitPerspective, islandBounds, islandBox, keepCameraClear, OVERVIEW_DIRECTION",
   "voxel-layout.ts": "chooseOverview, createIsland, hubId, hubModels, isHub, legacyFitPoints, makeRoute",
   "voxel-preload.ts": "layoutSession",
@@ -71,9 +71,8 @@ function cameraOver(spec, width = WIDTH, height = HEIGHT) {
     return Math.hypot(x, z);
   };
   const ground = () => {
-    if (Math.abs(eye.target.y) <= 10) return;
-    const { x, z } = scene.groundPoint(eye);
-    eye.target.set(x, 0, z);
+    const to = scene.handTarget(eye, false);
+    if (to) eye.target.set(to.x, 0, to.z);
   };
   const place = (azimuth, elevation, distance) => {
     eye.position.setFromSphericalCoords(distance, (90 - elevation) * Math.PI / 180, azimuth * Math.PI / 180).add(eye.target);
@@ -597,6 +596,7 @@ function hud(width, height, { card = false, history = false, dialog = false, lef
   return out;
 }
 const inFrame = (boxes, width, height) => boxes.map((b) => ({ left: b.left / width * 2 - 1, right: b.right / width * 2 - 1, top: 1 - b.top / height * 2, bottom: 1 - b.bottom / height * 2 }));
+const eyeOf = ({ target, offset }) => ({ target, position: target.clone().add(offset) });
 const overviewOf = (list, islands, [width, height], who, boxes) => scene.chooseOverview({ islands, routes: routesOf(islands),
   legacy: scene.legacyFitPoints(islands.get("main"), list, recipeFor, { activeId: who, focusId: who }), activeId: who, focusId: who, view: scene.OVERVIEW_DIRECTION,
   aspect: width / height, tall: height >= 680, speaker: islands.get(who)?.center, panels: inFrame(boxes, width, height) });
@@ -624,6 +624,40 @@ check("overview.same", () => {
   return `${k} vistas iguales a las de 47b35de`;
 });
 
+// ADR 0058: whoever turns the overview turns it around what is in the middle, though its target is only a little over or under the ground.
+check("move.turn", () => {
+  let worst = 0, turns = 0, close = 0, kept = 0;
+  const slip = (eye, to, degrees) => { // how far (px of 1000 of height) what was in the middle goes when it turns around `to`
+    const middle = scene.groundPoint(eye), offset = eye.position.clone().sub(to).applyAxisAngle(new Vector3(0, 1, 0), degrees * Math.PI / 180), lens = new PerspectiveCamera(scene.FIELD_OF_VIEW, 1, 0.5, 5000);
+    lens.position.copy(to).add(offset);
+    lens.lookAt(to);
+    lens.updateMatrixWorld();
+    const { x, y } = new Vector3(middle.x, 0, middle.z).project(lens);
+    return Math.hypot(x, y) * 500;
+  };
+  for (const [name, list] of Object.entries(SESSIONS)) for (const size of [[1670, 940], [1280, 800], [900, 600], [640, 400]]) for (const who of [null, list.at(-1).agentId]) {
+    const eye = eyeOf(overviewOf(list, openWorld(list), size, who, hud(...size, { left: 1, right: 1, trail: name !== "islas" })).pose), to = scene.handTarget(eye, false);
+    const at = to ? new Vector3(to.x, 0, to.z) : eye.target;
+    if (Math.abs(eye.target.y) > 1 && Math.abs(eye.target.y) <= 10) close++;
+    for (const degrees of [10, 90, 180]) {
+      const px = slip(eye, at, degrees);
+      ok(px < 0.01, `${name} a ${size.join("x")}, la mira a ${eye.target.y.toFixed(2)} del suelo: al girar ${degrees} grados lo del medio se corre ${px.toFixed(1)} px`);
+      worst = Math.max(worst, px);
+      turns++;
+    }
+  }
+  ok(close > 3, `solo ${close} vistas con la mira a menos de 10 bloques del suelo: no prueba nada`);
+  // after a flight to an island it turns around the island, and not around the ground that is behind it
+  for (const island of openWorld(SESSIONS.paralelo).values()) {
+    const eye = eyeOf(scene.fitPerspective(scene.islandBounds(island), scene.OVERVIEW_DIRECTION, WIDTH / HEIGHT, true, undefined, true));
+    if (Math.abs(eye.target.y) > 10) continue;
+    ok(scene.handTarget(eye, true) === null, `${island.model.agentId}: después del vuelo no gira alrededor de la isla`);
+    kept++;
+  }
+  ok(kept > 0, "ningún vuelo termina cerca del suelo: no prueba nada");
+  return `${turns} giros, ${close} vistas con la mira cerca del suelo; lo del medio se corre ${worst.toExponential(0)} px; ${kept} vuelos siguen girando sobre su isla`;
+});
+
 const outlines = new Map(batch.recipes.map((recipe) => [recipe.id, scene.outlineOf(recipe.blocks)]));
 const subjectsOf = (islands) => [...islands].map(([id, { center, recipe }]) => ({ id, center, outline: outlines.get(recipe.id) }));
 /** A sign as the page measures it: 12 px letters, 14 in Main, in one or two lines, and its data under the name when it is whole. */
@@ -645,7 +679,6 @@ function awayOf(islands, eye, [width, height], panels, before) {
   return { list, matrix, screen, groups: scene.offscreenGroups(list, matrix, screen, before) };
 }
 const noticeSize = (ids) => { const { text } = scene.noticeText({ side: "left", ids, names: ids, state: "work" }); return { full: { width: Math.min(180, 50 + text.length * 7.2), height: 28 }, short: { width: 44, height: 28 } }; };
-const eyeOf = ({ target, offset }) => ({ target, position: target.clone().add(offset) });
 const hits = (a, b) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
 /** From any side, height and distance, over any island, and the overview: where a hand can leave the camera. */
 function* eyesOver(spec, size, next, count) {
