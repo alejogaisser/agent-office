@@ -10,7 +10,7 @@ const scene = await loadScene({
   "voxel-camera.ts": "FIELD_OF_VIEW, fitPerspective, islandBounds, islandBox, keepCameraClear, OVERVIEW_DIRECTION",
   "voxel-layout.ts": "chooseOverview, createIsland, hubId, hubModels, isHub, legacyFitPoints, makeRoute",
   "voxel-preload.ts": "layoutSession",
-  "voxel-offscreen.ts": "openShare, poseShowing, uncover",
+  "voxel-offscreen.ts": "noticeText, offscreenGroups, openShare, placeNotices, poseOver, uncover",
   "voxel-labels.ts": "convexHull, outlineOf, placeSigns, projectPoints, SIGN_KEEP, SIGN_WORK",
   "voxel-mesh-batch.ts": "buildRoleBatch",
   "voxel-recipes.ts": "recipeId, recipeIds",
@@ -560,9 +560,100 @@ function signOf({ agentId, parentId }, width, asks) {
   return { id: agentId, group: main || asks ? scene.SIGN_KEEP : scene.SIGN_WORK, asks, x: 0, sizes: { short: { width: wide, height: 12 + 16 * lines }, full: { width: Math.min(most, Math.max(wide, 170)), height: 44 + 16 * lines } } };
 }
 
+/** The view of an eye as the scene gives it to the notices: the matrix, the outlines, and which islands have no block in sight. */
+function awayOf(islands, eye, [width, height], panels, before) {
+  const lens = new PerspectiveCamera(scene.FIELD_OF_VIEW, width / height, 0.5, 5000);
+  lens.position.copy(eye.position);
+  lens.lookAt(eye.target);
+  lens.updateMatrixWorld();
+  const matrix = lens.projectionMatrix.clone().multiply(lens.matrixWorldInverse).elements, screen = { width, height, panels };
+  const list = subjectsOf(islands).map(({ id, center, outline }) => ({ id, center, state: "work", depth: lens.position.distanceTo(center),
+    hull: scene.convexHull(scene.projectPoints(outline.points, center, matrix, width, height)), parts: () => outline.parts.map((part) => scene.convexHull(scene.projectPoints(part, center, matrix, width, height))) }));
+  return { list, matrix, screen, groups: scene.offscreenGroups(list, matrix, screen, before) };
+}
+const noticeSize = (ids) => { const { text } = scene.noticeText({ side: "left", ids, names: ids, state: "work" }); return { full: { width: Math.min(180, 50 + text.length * 7.2), height: 28 }, short: { width: 44, height: 28 } }; };
+const eyeOf = ({ target, offset }) => ({ target, position: target.clone().add(offset) });
+const hits = (a, b) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+/** From any side, height and distance, over any island, and the overview: where a hand can leave the camera. */
+function* eyesOver(spec, size, next, count) {
+  const cam = cameraOver(spec, ...size), all = [...cam.islands.values()];
+  yield { islands: cam.islands, area: cam.area, eye: cam.eye };
+  for (let i = 0; i < count; i++) {
+    const at = all[Math.floor(next() * all.length)].center;
+    cam.eye.target.set(at.x + (next() - 0.5) * 120, 0, at.z + (next() - 0.5) * 120);
+    cam.place(next() * 360, 10 + next() * 70, 15 + next() ** 2 * 900);
+    yield { islands: cam.islands, area: cam.area, eye: cam.eye };
+  }
+}
+
+// AC9: an island with nothing in sight always has its notice, whatever the camera and the panels, also behind it.
+check("away.all", () => {
+  const next = random(909);
+  let views = 0, gone = 0, behind = 0, extra = 0, under = 0;
+  for (const spec of [FIXTURES.a, FIXTURES.d, CROWD]) for (const size of [[1670, 940], [900, 600], [640, 400]]) for (const open of [{}, { card: true }, { card: true, history: true, dialog: true, left: 2, right: 2 }]) {
+    const panels = hud(...size, open);
+    let before = [];
+    for (const { islands, eye } of eyesOver(spec, size, next, 60)) {
+      const { groups, list, matrix } = awayOf(islands, eye, size, panels, next() < 0.5 ? before : []), told = groups.flatMap(({ ids }) => ids), seen = shares(islands, eye, size, panels);
+      ok(new Set(told).size === told.length && new Set(groups.map(({ side }) => side)).size === groups.length, `repetidas: ${told}`);
+      for (const [id, share] of seen) {
+        if (share > 0) { if (told.includes(id) && share > 0.2) extra++; continue; }
+        gone++;
+        const { center } = islands.get(id), w = matrix[3] * center.x + matrix[7] * center.y + matrix[11] * center.z + matrix[15];
+        if (w < 0) behind++;
+        else if (list.find((i) => i.id === id).hull.some(({ x, y }) => x > 0 && y > 0 && x < size[0] && y < size[1])) under++;
+        ok(told.includes(id), `${size.join("x")}, ${JSON.stringify(open)}: ${id} no se ve y no tiene aviso (contorno a la vista ${scene.openShare(list.find((i) => i.id === id).hull, { width: size[0], height: size[1], panels }).toFixed(3)})`);
+      }
+      before = groups;
+      views++;
+    }
+  }
+  ok(behind > 100 && under > 100, `${behind} detrás y ${under} tapadas: no prueba nada`);
+  return `${views} vistas con 4, 12 y 25 islas; ${gone} islas sin nada a la vista, ${behind} detrás de la cámara y ${under} tapadas por paneles, todas con aviso; ${extra} con aviso y más de un quinto a la vista`;
+});
+
+// AC9: the notices are never over a panel, an arrow or each other, and with 25 islands at 640x400 none is left without its place.
+check("away.place", () => {
+  const next = random(910), least = {};
+  let views = 0, shorts = 0;
+  for (const spec of [FIXTURES.a, CROWD]) for (const size of [[1670, 940], [1280, 800], [900, 600], [640, 400]]) for (let k = 0; k < 16; k++) {
+    const open = { card: !!(k & 1), history: !!(k & 2), dialog: !!(k & 4), left: k & 8 ? 3 : 1, right: k & 8 ? 3 : 1, trail: true }, panels = hud(...size, open);
+    let before = [];
+    for (const { islands, eye } of eyesOver(spec, size, next, 6)) {
+      const { groups, screen } = awayOf(islands, eye, size, panels), where = `${size.join("x")}, ${JSON.stringify(open)}`;
+      const notices = ["left", "right", "top", "bottom"].map((side) => groups.find((g) => g.side === side)).filter(Boolean).map(({ side, ids }) => ({ side, sizes: noticeSize(ids) }));
+      const places = scene.placeNotices(notices, screen, [], before, ["moving", "still", "settle"][Math.floor(next() * 3)]);
+      views++;
+      const missing = notices.filter(({ side }) => !places.some((p) => p.side === side)).map(({ side }) => side);
+      if (missing.length) least[where] = missing.join();
+      for (const [i, { box, level, side }] of places.entries()) {
+        if (level === "short") shorts++;
+        ok(box.left >= 0 && box.top >= 0 && box.right <= size[0] && box.bottom <= size[1], `${where}: el aviso de ${side} sale de la ventana`);
+        ok(!panels.some((panel) => hits(box, panel)), `${where}: el aviso de ${side} pisa un panel`);
+        ok(!places.slice(i + 1).some((other) => hits(box, other.box)), `${where}: el aviso de ${side} pisa otro`);
+      }
+      before = places;
+    }
+  }
+  ok(!Object.keys(least).length, `sin lugar: ${JSON.stringify(least)}`);
+  return `${views} vistas en cuatro ventanas, con todas las combinaciones de paneles; ${shorts} avisos cortos`;
+});
+
+/** The signs of a session as the scene places them, with nothing before. */
+function signsOf(list, islands, away, id, size, boxes, asking = [], previous = { signs: new Map(), hidden: new Set() }, mode = "settle") {
+  const turn = (sign) => (sign.asks ? 0 : sign.id === "main" ? 1 : sign.id === id ? 2 : 3), at = new Map(away.list.map((s) => [s.id, s]));
+  const all = [mainModel, ...list].map((agent) => signOf(agent, size[0], asking.includes(agent.agentId))).map((sign) => {
+    const xs = at.get(sign.id).hull.map(({ x }) => x);
+    return { ...sign, group: turn(sign) < 3 ? scene.SIGN_KEEP : sign.group, x: xs.length ? (Math.min(...xs) + Math.max(...xs)) / 2 : 0 };
+  }).sort((a, b) => turn(a) - turn(b));
+  return scene.placeSigns({ width: size[0], height: size[1], panels: boxes, islands: away.list, signs: all, previous, mode });
+}
+const noticesOf = (away, signs, before = []) => scene.placeNotices(["left", "right", "top", "bottom"].flatMap((side) => away.groups.filter((g) => g.side === side))
+  .map(({ side, ids }) => ({ side, sizes: noticeSize(ids) })), away.screen, [...signs.signs.values()].map(({ box }) => box), before);
+
 // AC30: the island whose card opens is in sight and with its sign, and the camera moves only when the card would hide it.
 check("card.uncover", () => {
-  const lens = new PerspectiveCamera(), still = [], shifted = [];
+  const still = [], shifted = [], over = [];
   for (const [name, list] of Object.entries(SESSIONS)) for (const size of [[1670, 940], [1280, 800], [900, 600], [640, 400]]) for (const arrows of [{}, { left: 1, right: 1 }]) {
     const islands = openWorld(list), subjects = subjectsOf(islands), [width, height] = size, trail = name !== "islas", dialog = name === "permisos";
     const { pose } = overviewOf(list, islands, size, null, hud(...size, { ...arrows, trail }));
@@ -575,15 +666,9 @@ check("card.uncover", () => {
       const where = `${id} en ${name} a ${size.join("x")}${arrows.left ? " con flechas" : ""}`, eye = { target: to.target, position: to.target.clone().add(to.offset) };
       const seen = shares(islands, eye, size, panels).get(id);
       ok(seen >= 0.25, `${where}: con la ficha se ve ${(100 * seen).toFixed(0)} %`);
-      // the signs as the scene places them: who asks, Main, the chosen one, the rest
-      lens.copy(new PerspectiveCamera(scene.FIELD_OF_VIEW, width / height, 0.5, 5000));
-      lens.position.copy(eye.position); lens.lookAt(eye.target); lens.updateMatrixWorld();
-      const matrix = lens.projectionMatrix.clone().multiply(lens.matrixWorldInverse).elements;
-      const shapes = subjects.map((s) => ({ id: s.id, depth: lens.position.distanceTo(s.center), hull: scene.convexHull(scene.projectPoints(s.outline.points, s.center, matrix, width, height)),
-        parts: () => s.outline.parts.map((part) => scene.convexHull(scene.projectPoints(part, s.center, matrix, width, height))) }));
-      const turn = (sign) => (sign.asks ? 0 : sign.id === "main" ? 1 : sign.id === id ? 2 : 3);
-      const all = signs.map((sign) => ({ ...sign, group: turn(sign) < 3 ? scene.SIGN_KEEP : sign.group, x: (new Vector3().copy(islands.get(sign.id).center).project(lens).x + 1) * width / 2 })).sort((a, b) => turn(a) - turn(b));
-      const placed = scene.placeSigns({ width, height, panels, islands: shapes, signs: all, previous: { signs: new Map(), hidden: new Set() }, mode: "settle" });
+      const away = awayOf(islands, eye, size, panels), placed = signsOf(list, islands, away, id, size, panels, asking), notices = noticesOf(away, placed);
+      ok(notices.length === away.groups.length, `${where}: un aviso queda sin lugar`);
+      for (const { box, side } of notices) for (const [sign, { box: other }] of placed.signs) if (hits(box, other)) over.push(`${side} sobre ${sign}, ${where}`);
       ok(placed.signs.has(id), `${where}: con la ficha queda sin cartel`);
       if (to === pose) { still.push(id); continue; }
       const step = to.target.distanceTo(pose.target), zoom = to.offset.length() / pose.offset.length();
@@ -594,9 +679,68 @@ check("card.uncover", () => {
       ok(Math.hypot(x, z) < 0.02, `${where}: el gesto siguiente salta ${Math.hypot(x, z).toFixed(1)} bloques`);
     }
   }
+  ok(!over.length, `avisos sobre carteles: ${over.join("; ")}`);
   ok(still.length > 20 && shifted.length > 20, `quieta ${still.length} veces y corrida ${shifted.length}`);
   shifted.sort((a, b) => a[0] - b[0]);
   return `${still.length + shifted.length} fichas; la cámara no se mueve en ${still.length}; en las otras, ${shifted[shifted.length >> 1][0]} bloques en la del medio y ${shifted.at(-1)} en la peor`;
+});
+
+// The notices take no sign away: once the camera stops the signs are the ones there would be without them, and no notice is over one.
+check("away.signs", () => {
+  let views = 0, notices = 0, signs = 0;
+  const rosters = Array.from({ length: 16 }, (_, k) => {
+    const next = random(700 + k), roles = ["software-architect", "software-engineer", "software-debugger", "Explore", "general-purpose", "product-spec", "content-writer", "software-docs-writer", "product-discovery", "content-editor", "software-security-reviewer", "game-programmer"];
+    return [`azar ${k}`, roles.sort(() => next() - 0.5).slice(0, 3 + Math.floor(next() * 9)).map((key, i) => ({ ...model(`role:${key}`, "main", key === "Explore" ? "general" : key.split("-")[0], i + 1), roleKey: key }))];
+  });
+  for (const [name, list] of [...Object.entries(SESSIONS), ...rosters]) for (const size of [[1670, 940], [1280, 800], [900, 600], [640, 400]]) for (const arrows of [{}, { left: 2, right: 2 }]) {
+    const islands = openWorld(list), panels = hud(...size, { ...arrows, trail: name !== "islas", dialog: name === "permisos" }), asking = name === "permisos" ? ["main", "@fx-islas/main", "role:software-engineer"] : [];
+    const { pose } = overviewOf(list, islands, size, null, hud(...size, { ...arrows, trail: name !== "islas" })), away = awayOf(islands, eyeOf(pose), size, panels);
+    const placed = signsOf(list, islands, away, null, size, panels, asking), places = noticesOf(away, placed), where = `${name} a ${size.join("x")}${arrows.left ? " con flechas" : ""}`;
+    views++; notices += places.length; signs += placed.signs.size;
+    ok(places.length === away.groups.length, `${where}: un aviso queda sin lugar`);
+    for (const { box, side } of places) for (const [id, { box: sign }] of placed.signs) ok(!hits(box, sign), `${where}: el aviso de ${side} tapa el cartel de ${id}`);
+  }
+  // near and far, with 25 islands: the most signs and notices at once
+  const next = random(912), list = CROWD.map(([id, parent, team], i) => model(id, parent, team, i + 1));
+  let crowded = 0;
+  for (const size of [[1670, 940], [900, 600], [640, 400]]) for (const open of [{}, { card: true, left: 1, right: 1 }]) for (const { islands, eye } of eyesOver(CROWD, size, next, 40)) {
+    const panels = hud(...size, open), away = awayOf(islands, eye, size, panels), placed = signsOf(list, islands, away, null, size, panels), places = noticesOf(away, placed);
+    ok(places.length === away.groups.length, `${size.join("x")}: un aviso queda sin lugar`);
+    crowded++; notices += places.length; signs += placed.signs.size;
+    for (const { box, side } of places) for (const [id, { box: sign }] of placed.signs) ok(!hits(box, sign), `${size.join("x")}, ${JSON.stringify(open)}: el aviso de ${side} tapa el cartel de ${id}`);
+  }
+  return `${views} vistas generales y ${crowded} con 25 islas: ${notices} avisos sin pisar ninguno de ${signs} carteles`;
+});
+
+// AC9: following the notices gets to any island, whatever the group it is in, and one click is nearly always enough.
+check("away.reach", () => {
+  const notes = [];
+  for (const [name, spec] of Object.entries({ "4 islas": FIXTURES.a, "12 islas": FIXTURES.d, "25 islas": CROWD })) for (const size of [[1670, 940], [640, 400]]) for (const open of [{}, { card: true, dialog: size[0] > 900 }]) {
+    const panels = hud(...size, { ...open, left: 1, right: 1 }), start = cameraOver(spec, ...size), clicks = [], next = random(911);
+    // from the overview, and from near an island looking anywhere
+    const starts = [0, 1, 2, 3].map((k) => {
+      const cam = cameraOver(spec, ...size), at = [...cam.islands.values()][Math.floor(next() * cam.islands.size)].center;
+      if (k) { cam.eye.target.set(at.x, 0, at.z); cam.place(next() * 360, 15 + next() * 50, 60 + next() * 120); }
+      return cam.eye;
+    });
+    for (const from of starts) for (const id of start.islands.keys()) {
+      let eye = { target: from.target.clone(), position: from.position.clone() }, n = 0;
+      for (; n < 6; n++) {
+        const { groups, screen } = awayOf(start.islands, eye, size, panels), group = groups.find(({ ids }) => ids.includes(id));
+        if (!group) break;
+        const own = group.ids.map((other) => start.islands.get(other)), offset = eye.position.clone().sub(eye.target);
+        const pose = scene.fitPerspective(own.flatMap(scene.islandBounds), offset.normalize(), size[0] / size[1], size[1] >= 680, undefined, own.length === 1);
+        eye = eyeOf(scene.poseOver({ pose, islands: subjectsOf(start.islands), show: group.ids, screen, area: start.area }));
+      }
+      const where = `${name} a ${size.join("x")}${open.card ? " con la ficha" : ""}: ${id}`;
+      ok(n < 6 && shares(start.islands, eye, size, panels).get(id) > (n ? 0.1 : 0), `${where} no se alcanza con ${n} clics`);
+      clicks.push(n);
+    }
+    const most = Math.max(...clicks);
+    ok(most <= 2, `${name} a ${size.join("x")}${open.card ? " con la ficha" : ""}: hacen falta ${most} clics`);
+    notes.push(`${name} a ${size.join("x")}${open.card ? " con la ficha" : ""}: ${clicks.filter((n) => n).length} fuera, ${clicks.filter((n) => n > 1).length} con dos clics`);
+  }
+  return notes.join("; ");
 });
 
 finish();

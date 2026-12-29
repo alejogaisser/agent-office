@@ -120,6 +120,38 @@
 .voxel-tag[data-mark="work"] .voxel-label-mark { color: var(--accent-strong); }
 .voxel-tag[data-mark="done"] .voxel-label-mark { color: var(--text); }
 
+/* ADR 0066: the islands out of sight, and the way to them. Over the signs, under the panels. */
+.voxel-away {
+  position: absolute;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: max-content;
+  min-width: 28px;
+  max-width: 180px;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 0;
+  background: var(--surface);
+  color: var(--text);
+  font: 400 12px/16px var(--mono);
+  cursor: pointer;
+  pointer-events: auto;
+}
+.voxel-away[hidden] { display: none; }
+.voxel-away:hover { border-color: var(--text-2); }
+.voxel-away:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.voxel-away[data-side="right"] { flex-direction: row-reverse; }
+.voxel-away__name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.voxel-away__mark { color: var(--voxel-wait); }
+.voxel-away[data-state="work"] .voxel-away__mark { color: var(--accent-strong); }
+.voxel-away[data-state="done"] .voxel-away__mark { color: var(--text); }
+.voxel-away[data-state="ask"] .voxel-away__mark { color: var(--ctx-warn); }
+.voxel-away[data-level="short"] .voxel-away__name { display: none; }
+.voxel-away[data-level="short"][data-count]::after { content: attr(data-count); }
+
 /* ADR 0058: the gestures of the camera, for who has not used them yet. */
 .voxel-hint {
   position: absolute;

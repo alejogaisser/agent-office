@@ -409,6 +409,50 @@ function hueSat(css) {
   return { hue: (hue + 360) % 360, sat };
 }
 
+/**
+ * What part (0 to 1) of the outline of each island is on screen and under no panel, team hubs too. A notice of the ones out of
+ * sight does not count as a panel: it is small, and it is not what hides them.
+ */
+const openShares = (page) => page.evaluate(() => {
+  const through = document.head.appendChild(document.createElement("style")), out = {};
+  through.textContent = ".voxel-away { pointer-events: none !important; }";
+  for (const { id, hull } of window.__aoScene.silhouettes()) {
+    const xs = hull.map((p) => p.x), ys = hull.map((p) => p.y), side = (x, y) => hull.map((a, k) => { const b = hull[(k + 1) % hull.length]; return (b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x); });
+    const inside = (x, y) => { const s = side(x, y); return s.every((v) => v >= 0) || s.every((v) => v <= 0); };
+    const [left, right, top, bottom] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+    let all = 0, free = 0;
+    for (let i = 0; i < 48 && hull.length > 2; i++) for (let j = 0; j < 48; j++) {
+      const x = left + (i + 0.5) / 48 * (right - left), y = top + (j + 0.5) / 48 * (bottom - top);
+      if (!inside(x, y)) continue;
+      all++;
+      if (x >= 0 && y >= 0 && x < innerWidth && y < innerHeight && document.elementFromPoint(x, y)?.id === "scene") free++;
+    }
+    out[id] = all ? free / all : 0;
+  }
+  through.remove();
+  return out;
+});
+
+/** The notices of the islands out of sight, as they are on the page, and what is wrong with them: over something, cut, without a name. */
+const awayOf = (page) => page.evaluate(() => {
+  const box = (el) => { const { left, top, right, bottom } = el.getBoundingClientRect(); return { left, top, right, bottom }; };
+  const over = (a, b) => a.left < b.right - 0.5 && a.right > b.left + 0.5 && a.top < b.bottom - 0.5 && a.bottom > b.top + 0.5;
+  const shown = [...document.querySelectorAll(".voxel-away")].filter((el) => !el.hidden && el.style.visibility !== "hidden" && el.offsetWidth > 0);
+  const { groups, notices } = window.__aoScene.stats().away, bad = [];
+  const panels = [...document.querySelectorAll(".voxel-corner, .voxel-tools, .voxel-sessions, .voxel-dialog, .voxel-history, .voxel-card, button.voxel-edge, .voxel-hint, #notices > *")].map((el) => [el.className || el.id, box(el)]).filter(([, b]) => b.right > b.left && b.bottom > b.top);
+  const signs = window.__aoScene.stats().signs.map(({ id, box: b }) => [`cartel de ${id}`, b]);
+  if (shown.length !== groups.length) bad.push(`${groups.length} grupos y ${shown.length} avisos`);
+  for (const [i, el] of shown.entries()) {
+    const mine = box(el), side = el.dataset.side;
+    if (mine.left < 0 || mine.top < 0 || mine.right > innerWidth || mine.bottom > innerHeight) bad.push(`${side} fuera de la ventana`);
+    for (const [name, other] of [...panels, ...signs, ...shown.slice(i + 1).map((e) => [`el de ${e.dataset.side}`, box(e)])]) if (over(mine, other)) bad.push(`${side} pisa ${name}`);
+    if (el.tagName !== "BUTTON" || !el.getAttribute("aria-label")) bad.push(`${side} no es un botón con nombre`);
+    const told = notices.find((n) => n.side === side);
+    if (!told || Math.abs(told.box.right - mine.right) > 1.5 || Math.abs(told.box.bottom - mine.bottom) > 1.5) bad.push(`${side} no mide lo que se contó`);
+  }
+  return { bad, groups, notices: shown.map((el) => ({ side: el.dataset.side, state: el.dataset.state, level: el.dataset.level, label: el.getAttribute("aria-label"), box: box(el) })) };
+});
+
 const allOn = () => { try { localStorage.setItem("ao.motion", JSON.stringify({ world: true, agents: true, autoOrbit: true })); } catch { /* ignore */ } };
 
 // --- N7: the trip between sessions, on `?fixture=viaje` (scene alone: 0 Uno, 1 lod, 2 equipos, 3 grande) ---
@@ -1243,18 +1287,10 @@ const cases = {
           await page.mouse.click(...at);
           await page.clock.runFor(2000);
           const seen = await page.evaluate((who) => {
-            const { hull } = window.__aoScene.silhouettes().find((s) => s.id === who), inside = (x, y) => hull.every((a, k) => { const b = hull[(k + 1) % hull.length]; return ((b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x)) >= 0; })
-              || hull.every((a, k) => { const b = hull[(k + 1) % hull.length]; return ((b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x)) <= 0; });
-            const xs = hull.map((p) => p.x), ys = hull.map((p) => p.y), step = Math.max(2, (Math.max(...xs) - Math.min(...xs)) / 40);
-            let all = 0, free = 0;
-            for (let x = Math.min(...xs); x < Math.max(...xs); x += step) for (let y = Math.min(...ys); y < Math.max(...ys); y += step) {
-              if (!inside(x, y)) continue;
-              all++;
-              if (x >= 0 && y >= 0 && x < innerWidth && y < innerHeight && document.elementFromPoint(x, y)?.id === "scene") free++;
-            }
             const sign = [...document.querySelectorAll(".voxel-label")].find((e) => e.dataset.agentId === who);
-            return { picked: window.__aoScene.stats().picked[0], card: !!document.querySelector(".voxel-card"), share: free / all, sign: !!sign && sign.style.display !== "none" && sign.style.visibility !== "hidden" };
+            return { picked: window.__aoScene.stats().picked[0], card: !!document.querySelector(".voxel-card"), sign: !!sign && sign.style.display !== "none" && sign.style.visibility !== "hidden" };
           }, id);
+          seen.share = (await openShares(page))[id];
           expect(seen.card && seen.picked === id, `${where}: el clic en ${id} abrió ${seen.picked}`);
           if (seen.share < 0.3 || !seen.sign) bad.push(`${where}, ${id}: se ve ${(100 * seen.share).toFixed(0)} %${seen.sign ? "" : ", sin cartel"}`);
           opened++;
@@ -1301,6 +1337,139 @@ const cases = {
         expect(camera.mode === "island" && camera.selectedIsland === at[2] && picked[0] === at[2], `${size.join("x")}: doble clic en ${at[2]} terminó en ${camera.mode} ${camera.selectedIsland}, ficha de ${picked[0]}`);
       } finally { await context.close(); }
     }
+  },
+  // AC9: 30 islands in 640x400: from anywhere, every island is reached by its notice, with the mouse and from the keyboard.
+  async "away.reach"(browser) {
+    const { context, page, errors } = await viaje(browser, "&session=3&qa-ambient=0");
+    try {
+      const ids = Object.keys(await openShares(page)), clicks = { mouse: 0, keys: 0 }, bad = [];
+      expect(ids.length >= 25, `solo ${ids.length} islas`);
+      let most = 0;
+      for (const [i, id] of ids.entries()) for (const way of ["mouse", "keys"]) {
+        if (i % 2) await nobodySpeaks(page);
+        else { // up close, looking somewhere else
+          const at = await page.evaluate((who) => window.__aoScene.stats().recipes.find((r) => r.agentId === who), ids[(i + 7) % ids.length]);
+          await page.evaluate((v) => window.__aoScene.look(v), { target: [at.x, 0, at.z], azimuth: i * 47 % 360, elevation: 25 + i % 4 * 12, distance: 70 + i % 5 * 30 });
+          await page.clock.runFor(700);
+        }
+        let n = 0;
+        for (; n < 5; n++) {
+          const { groups, notices } = await awayOf(page), group = groups.find((g) => g.ids.includes(id));
+          if (!group) break;
+          const { box } = notices.find((notice) => notice.side === group.side);
+          if (way === "mouse") await page.mouse.click((box.left + box.right) / 2, (box.top + box.bottom) / 2);
+          else {
+            await page.focus("canvas#scene");
+            for (let k = 0; k < 5 && await page.evaluate(() => document.activeElement?.dataset.side) !== group.side; k++) await page.keyboard.press("Tab");
+            await page.keyboard.press("Enter");
+          }
+          await page.clock.runFor(1500);
+          const focused = await page.evaluate(() => { const el = document.activeElement; return el?.id === "scene" || (el?.matches(".voxel-away") && !el.hidden) || el === document.body; });
+          expect(focused, `${id}: el foco quedó en algo que ya no está`);
+          clicks[way]++;
+        }
+        const share = (await openShares(page))[id];
+        if (n === 5 || share < 0.05) bad.push(`${id} (${way}): ${n} pasos y se ve ${(100 * share).toFixed(0)} %`);
+        most = Math.max(most, n);
+      }
+      expect(!bad.length && !errors.length, [...bad, ...errors].join(" | "));
+      expect(clicks.mouse > 5 && clicks.keys > 5, `solo ${clicks.mouse} clics y ${clicks.keys} con el teclado: no prueba nada`);
+      expect(await page.evaluate(() => window.__ao.picks?.().length ?? 0) === 0, "un aviso abrió una ficha");
+      return `${ids.length} islas; ${clicks.mouse} clics y ${clicks.keys} con Tab y Enter, ${most} seguidos como mucho`;
+    } finally { await context.close(); }
+  },
+  // AC9: nothing out of sight goes without its notice, and no notice is over a panel, an arrow, a sign or another one.
+  async "away.panels"(browser) {
+    const bad = [], notes = [];
+    for (const [query, size] of [["", [640, 400]], ["&tarea=paralelo&sessions=8", [640, 400]], ["&tarea=permisos&sessions=8", [900, 600]], ["&tarea=paralelo&sessions=8&limites=ok", [1280, 800]]]) {
+      const { context, page, errors } = await open(browser, { query: `&qa-ambient=0${query}`, size });
+      try {
+        const ids = Object.keys(await openShares(page));
+        let views = 0, told = 0, hidden = 0;
+        for (const what of ["nada", "la ficha", "los dos"]) {
+          if (what === "la ficha") { await nobodySpeaks(page); await page.mouse.click(...await islandPoint(page)); }
+          if (what === "los dos") await page.evaluate(() => document.querySelector("[data-fid='voxel-history-toggle']").click());
+          await page.clock.runFor(1500);
+          for (let i = 0; i < 9; i++) {
+            if (i === 0) await nobodySpeaks(page);
+            else {
+              const at = await page.evaluate((who) => window.__aoScene.stats().recipes.find((r) => r.agentId === who), ids[i % ids.length]);
+              await page.evaluate((v) => window.__aoScene.look(v), { target: [at.x, 0, at.z], azimuth: i * 77 % 360, elevation: 20 + i % 5 * 12, distance: 60 + i % 4 * 90 });
+              await page.clock.runFor(1000);
+            }
+            const { bad: wrong, groups } = await awayOf(page), shares = await openShares(page), where = `${query || "islas"} a ${size.join("x")} con ${what}, vista ${i}`;
+            bad.push(...wrong.map((why) => `${where}: ${why}`));
+            for (const [id, share] of Object.entries(shares)) {
+              const says = groups.some((g) => g.ids.includes(id));
+              if (share === 0 && !says) bad.push(`${where}: ${id} no se ve y no tiene aviso`);
+              if (share > 0.35 && says) bad.push(`${where}: ${id} se ve (${(100 * share).toFixed(0)} %) y tiene aviso`);
+              hidden += share === 0;
+            }
+            views++;
+            told += groups.length;
+          }
+        }
+        expect(hidden > 5 && !errors.length, `${query}: ${hidden} islas fuera de la vista; ${errors.join("; ")}`);
+        notes.push(`${query || "islas"} a ${size.join("x")}: ${views} vistas, ${told} avisos, ${hidden} islas sin verse`);
+      } finally { await context.close(); }
+    }
+    expect(!bad.length, `${bad.length}: ${bad.slice(0, 8).join(" | ")}`);
+    return notes.join("; ");
+  },
+  // The case that asked for it: in the overview of `paralelo` at 640x400 a hub is in the frame and under the panels.
+  async "away.hub"(browser) {
+    const { context, page } = await open(browser, { query: "&qa-ambient=0&tarea=paralelo" });
+    try {
+      await nobodySpeaks(page);
+      const share = (await openShares(page))["hub:general"], { groups, notices } = await awayOf(page), group = groups.find((g) => g.ids.includes("hub:general"));
+      expect(share < 0.15, `hub:general se ve ${(100 * share).toFixed(0)} % sin tocar nada: el caso ya no prueba nada`);
+      expect(group, "hub:general está tapado y no tiene aviso");
+      const { box, label } = notices.find((n) => n.side === group.side);
+      expect(label.includes("Nudo general"), `el aviso no lo nombra: ${label}`);
+      await page.mouse.click((box.left + box.right) / 2, (box.top + box.bottom) / 2);
+      await page.clock.runFor(1500);
+      const after = (await openShares(page))["hub:general"];
+      expect(after > 0.3, `después del clic se ve ${(100 * after).toFixed(0)} %`);
+      return `${label}; se ve ${(100 * share).toFixed(0)} % antes y ${(100 * after).toFixed(0)} % después`;
+    } finally { await context.close(); }
+  },
+  // The notices ask for no frame, do not blink and do not move the overview.
+  async "away.still"(browser) {
+    const { context, page } = await viaje(browser, "&session=3&qa-ambient=0");
+    try {
+      const look = (azimuth) => page.evaluate((a) => window.__aoScene.look({ target: [0, 0, 0], azimuth: a, elevation: 35, distance: 160 }), azimuth);
+      await look(0);
+      await page.clock.runFor(1500);
+      const told = async () => (await awayOf(page)).notices, first = JSON.stringify(await told());
+      expect(JSON.parse(first).length > 1, "menos de dos avisos: no prueba nada");
+      const drawn = await delta(page, 10000);
+      expect(drawn === 0, `quieta dibujó ${drawn} cuadros en 10 s`);
+      expect(JSON.stringify(await told()) === first, "quieta, los avisos cambiaron");
+      // a slow pass to one side: an island that leaves does not come and go
+      const turns = new Map();
+      let was = null, jumps = 0;
+      for (let x = -150; x <= 150; x += 2) {
+        await page.evaluate((at) => window.__aoScene.look({ target: [at, 0, 0], azimuth: 0, elevation: 35, distance: 160 }), x);
+        await page.clock.runFor(32);
+        const { groups, notices } = await awayOf(page), now = new Set(groups.flatMap((g) => g.ids));
+        if (was) {
+          for (const id of new Set([...now, ...was.now])) if (now.has(id) !== was.now.has(id)) turns.set(id, (turns.get(id) ?? 0) + 1);
+          for (const { side, box } of notices) { const old = was.notices.find((n) => n.side === side)?.box; if (old && Math.hypot(old.left - box.left, old.top - box.top) > 60) jumps++; }
+        }
+        was = { now, notices };
+      }
+      const often = [...turns].filter(([, n]) => n > 2);
+      expect(turns.size > 5 && !often.length, `al pasar de largo parpadean: ${JSON.stringify(often)} (cambiaron ${turns.size})`);
+      expect(jumps <= 4, `en 150 pasos los avisos saltaron ${jumps} veces`);
+      const camera = async () => { await nobodySpeaks(page); return (await stats(page)).camera; }, withThem = await camera();
+      await page.addStyleTag({ content: ".voxel-away { display: none !important; }" });
+      const without = await camera(), off = Math.max(Math.hypot(...sub3(withThem.target, without.target)), Math.abs(withThem.distance - without.distance));
+      expect(off < 1e-3, `con los avisos, Inicio termina a ${off.toFixed(3)}`);
+      await page.keyboard.press("F4");
+      await page.clock.runFor(500);
+      expect(await page.evaluate(() => [...document.querySelectorAll(".voxel-away")].every((el) => el.hidden)), "F4 no quita los avisos");
+      return `0 cuadros en 10 s; ${turns.size} islas cambiaron al pasar y ninguna parpadeó; ${jumps} saltos de aviso`;
+    } finally { await context.close(); }
   },
   // The first frame of the app already counts its own panels, that come after the world (`panelsLate`): Home ends in the same place.
   async "panels.boot"(browser) {

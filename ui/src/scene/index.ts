@@ -51,7 +51,7 @@ import {
 import {
   contains, convexHull, outlineOf, overlaps, projectPoints, SIGN_DONE, SIGN_IDLE, SIGN_KEEP, SIGN_WORK, tagsMax, type IslandShape, type Outline, type Rect, type Size,
 } from "./voxel-labels";
-import { uncover, type Subject } from "./voxel-offscreen";
+import { createNotices, offscreenGroups, poseOver, uncover, type AwayGroup, type AwayState, type Subject } from "./voxel-offscreen";
 import { createSigns, createTags, figureOf, type SignOrder, type TagText } from "./voxel-signs";
 import { createLife } from "./voxel-life";
 import { AGENT_SCALE, agentState, createAgents, FIGURE_TOP, warmCoarse } from "./voxel-agents";
@@ -182,6 +182,8 @@ export function voxelDiagnostics(world: WorldApi): Diagnostics | undefined {
 const RESERVED = ".voxel-corner, .voxel-tools, .voxel-sessions, .voxel-dialog, .voxel-history, .voxel-card, button.voxel-edge";
 /** ADR 0063: the ones the overview is framed around. Not the dialog, the history nor a card: they come and go, and the camera would follow them. */
 const FIXED_ZONES = ".voxel-corner, .voxel-tools, button.voxel-edge";
+/** What the notices of the islands out of sight dodge besides: what comes over the world for a while. */
+const PASSING = ".voxel-hint, #notices > *";
 
 function fallBack(): WorldApi {
   return {
@@ -383,6 +385,9 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   const routes = new Map<string, Route>();
   const signs = createSigns(overlay);
   const tags = createTags(overlay);
+  const notices = createNotices(overlay, goToIslands, () => canvas.focus({ preventScroll: true }));
+  /** The islands out of sight of the last frame, by side (voxel-offscreen.ts). */
+  let away: AwayGroup[] = [];
   const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
   const pulsesUntil = new Map<string, { end: number; outbound: boolean }>();
   const queued: Relay[] = [];
@@ -712,6 +717,13 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   /** Whether an island asks the user for something: it, or one of its persons. */
   const asks = (agent: IslandModel): boolean => agentState(agent).bang || agent.people.some((person) => agentState(person).bang);
 
+  const awayState = (agent: IslandModel): AwayState => (asks(agent) ? "ask" : agent.mark);
+  /** An island as the person knows it: a hub has no name of its own. */
+  function nameOf(id: string): string {
+    const island = islands.get(id)!;
+    return id === model?.main.agentId ? model.title : island.hub !== null ? `Nudo ${island.hub}` : island.model.name;
+  }
+
   const cardOpen = () => (overlay.parentElement?.querySelector<HTMLElement>(".voxel-card")?.offsetWidth ?? 0) > 0;
   const historyOpen = () => overlay.parentElement?.querySelector(".voxel-history:not([hidden])") != null;
 
@@ -747,20 +759,32 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     if (!labelsVisible) {
       signs.hideAll();
       tags.clear();
+      away = [];
+      notices.show([], { width, height, panels: [] }, [], "still");
       return;
     }
     const view = screenMatrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse).elements;
     const moving = view.some((value, i) => value !== signView[i]);
     if (moving) signView = [...view];
     for (const [id, island] of islands) if (shown(island)) signShapes.set(id, shapeOf(island, view));
-    const panels = hudBoxes();
-    signs.place({
-      width, height, panels, islands: [...signShapes.values()], order: signOrder(signShapes), opened: hovered,
-      mode: signsSettle ? "settle" : moving ? "moving" : "still",
+    const panels = hudBoxes(), passing = hudBoxes(PASSING), mode = signsSettle ? "settle" : moving ? "moving" : "still";
+    // ADR 0066: which islands are out of sight does not depend on the notices themselves: one would call the next
+    away = offscreenGroups([...signShapes.values()].map(({ id, hull }) => ({ id, state: awayState(islands.get(id)!.model), center: islands.get(id)!.center, hull })),
+      view, { width, height, panels }, away);
+    const placeSigns = (taken: readonly Rect[]) => signs.place({
+      width, height, panels: [...panels, ...taken], islands: [...signShapes.values()], order: signOrder(signShapes), opened: hovered, mode,
     });
+    const placeNotices = () => notices.show(away.map(({ side, ids, state }) => ({ side, ids, state, names: ids.map(nameOf) })),
+      { width, height, panels: [...panels, ...passing] }, signs.boxes(), mode);
+    // settled, the signs choose first; until then the notices stay where they are
+    let taken: Rect[];
+    if (mode === "settle") {
+      placeSigns([]);
+      taken = placeNotices();
+    } else placeSigns(taken = placeNotices());
     signsSettle = false;
     const texts = tagTexts();
-    tags.place(texts, { width, height, max: tagsMax(width, height), bodies: texts.length ? personBoxes(0).map((box) => box.ground) : [], blocked: [...panels, ...signs.boxes()],
+    tags.place(texts, { width, height, max: tagsMax(width, height), bodies: texts.length ? personBoxes(0).map((box) => box.ground) : [], blocked: [...panels, ...taken, ...signs.boxes()],
       own: signShapes.get(nearIsland ?? ""), others: [...signShapes.values()].filter(({ id }) => id !== nearIsland) });
     // Once the camera stops, the signs settle: with no frame of its own.
     if (moving) {
@@ -1112,6 +1136,24 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     mode = "overview";
     cardDue = null; // Home is always the same place, also with a card open
     aim(false, false, true);
+  }
+
+  /** ADR 0066: a notice was pressed. One island is seen as with a double click on it; many, all of them and no nearer. */
+  function goToIslands(ids: readonly string[]): void {
+    const wanted = ids.flatMap((id) => islands.get(id) ?? []);
+    if (trip || !wanted.length) return; // N7: the trip owns the camera
+    manualInput();
+    stopTravel();
+    cardDue = null;
+    const alone = wanted.length === 1;
+    if (alone) {
+      mode = "island";
+      selectedIsland = wanted[0].model.agentId;
+    }
+    const pose = fitPerspective(wanted.flatMap(islandBounds), camera.position.clone().sub(orbit.target).normalize(), camera.aspect, height >= 680, undefined, alone);
+    const to = poseOver({ pose, islands: subjects(), show: ids, screen: { width, height, panels: hudBoxes() }, area: areaNow() });
+    orbit.maxDistance = Math.max(orbit.maxDistance, to.offset.length());
+    flyTo(to, false);
   }
 
   /** Shift pressed or let go with an arrow down: from now on it turns, or moves. */
@@ -2306,6 +2348,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     height = h;
     signs.forgetSizes();
     tags.forgetSizes();
+    notices.forgetSizes();
     signsSettle = true;
     renderer.setPixelRatio(ratio);
     renderer.setSize(width, height, false);
@@ -2508,6 +2551,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   void Promise.all([document.fonts.ready, document.fonts.load('1em "Monocraft"').catch(() => [])]).then(() => {
     signs.forgetSizes();
     tags.forgetSizes();
+    notices.forgetSizes();
     labelsDirty = signsSettle = true;
     schedule();
   });
@@ -2949,6 +2993,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
         ...life.stats(),
         agents: agents.stats(camera, height),
         tags: tags.stats(),
+        /** The islands out of sight and their notices, as they are on the page. */
+        away: { groups: away, notices: notices.stats() },
         /** What the last click chose, as `onPick` told it. */
         picked: [pickedIsland, pickedPerson],
         events: { ...events.stats(), active: eventsActive },
