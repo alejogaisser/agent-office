@@ -9,7 +9,7 @@ const scene = await loadScene({ "voxel-mesh.ts": "SUN, meshBlocks, meshRecipeDat
   "voxel-mesh-batch.ts": "blocksOf, buildRoleBatch", "voxel-recipes.ts": "recipeFromBlocks", "voxel-people.ts": "peoplePlaces, peopleZones, topAt",
   "voxel-agents.ts": "agentSpots, walkableCells", "voxel-labels.ts": "outlineOf", "voxel-camera.ts": "hitIsland",
   "voxel-layout.ts": "covered, makeRoute", "voxel-buffers.ts": "freeBuffer, holdBuffer", "voxel-islands.ts": "DESIGN_KEEP_MS, islandMeshes",
-  "voxel-mesh-source.ts": "dropMeshes, hasMeshes, meshArrays", three: "MeshBasicMaterial, Ray, Scene, Vector3" });
+  "voxel-detail.ts": "drawnBox", "voxel-motion.ts": "WIND_AMPLITUDE", "voxel-mesh-source.ts": "dropMeshes, hasMeshes, meshArrays", three: "MeshBasicMaterial, Ray, Scene, Vector3" });
 const { SUN, voxelKinds } = scene;
 
 const block = (x, y, z, kind = "slate") => ({ x, y, z, kind });
@@ -21,6 +21,64 @@ check("mesh.cube", () => {
   ok(solid.positions.length / 3 === 24, `vértices ${solid.positions.length / 3}`);
   ok(solid.indices.length === 36, `índices ${solid.indices.length}`);
   ok(solid.occlusion.length === 24 && solid.occlusion.every((light) => light === 3), `AO ${[...solid.occlusion]}`);
+});
+
+// ADR 0057: an island gives up detail when its box is out of the frame, so nothing that is drawn of it, at any level, may stick out.
+check("mesh.box", () => {
+  const center = { x: 100, y: -3, z: -40 }, axes = ["x", "y", "z"];
+  let least = Infinity, past = 0;
+  for (const recipe of scene.buildRoleBatch(voxelKinds, loadGrid).recipes) {
+    const [low, high] = scene.drawnBox({ center, recipe }), own = [recipe.halfX, recipe.top, recipe.halfZ], under = [-recipe.halfX, recipe.bottom, -recipe.halfZ];
+    [recipe, ...recipe.detail].forEach((level, at) => {
+      for (const { positions } of [level.solid, level.liquid]) for (let i = 0; i < positions.length; i++) {
+        const k = i % 3, sway = k === 1 ? 0 : scene.WIND_AMPLITUDE, from = center[axes[k]] + positions[i] - sway, to = center[axes[k]] + positions[i] + sway;
+        if (from < low[k] || to > high[k]) ok(false, `${recipe.id}, nivel ${at}: un vértice en ${axes[k]} = ${positions[i]} queda fuera de la caja`);
+        least = Math.min(least, from - low[k], high[k] - to);
+        past = Math.max(past, positions[i] - own[k], under[k] - positions[i]);
+      }
+    });
+  }
+  ok(past >= 3, `la prueba no aprieta: ningún nivel pasa el tamaño de su isla por más de ${past}`);
+  return `los niveles pasan hasta ${past} bloques el tamaño de la isla; en la caja sobran ${least.toFixed(2)}`;
+});
+
+// ADR 0057: next to the same story without the trim, one island that has its detail back is whole at once and nobody else loses its fade; and the
+// triangles never pass the budget, whatever it is and in the middle of the fades too.
+check("mesh.fades", () => {
+  const recipes = scene.buildRoleBatch(voxelKinds, loadGrid).recipes, next = random(577);
+  let returns = 0, together = 0, cut = 0, tightest = 0, frames = 0;
+  for (const tight of [false, true]) for (let story = 0; story < 30; story++) {
+    const islands = new Map(Array.from({ length: 10 }, (_, i) => [`i${i}`, { model: { agentId: `i${i}` }, recipe: recipes[(i + story) % recipes.length], center: new scene.Vector3(i * 90, 0, 0) }]));
+    const side = () => { const meshes = scene.islandMeshes(new scene.Scene(), { create: () => new scene.MeshBasicMaterial() }, () => {}); for (const recipe of recipes) meshes.describe(recipe); meshes.reconcile(islands); return meshes; };
+    const mine = side(), plain = side(), trim = { limit: 460_000, out: new Set(), held: new Map() }, back = new Map();
+    const sizes = [...islands].map(() => 0.7 + next() * 2);
+    for (let k = 0, now = 1000; k < 200; k++, now += 17) {
+      frames++;
+      if (k % 11 === 0) sizes.forEach((_, i) => { if (next() < 0.4) sizes[i] = 0.7 + next() * 2; });
+      if (k % 7 === 0) trim.out = new Set([...islands.keys()].filter(() => next() < 0.5));
+      const budget = tight ? 200_000 + Math.floor(next() * 400_000) : 3_000_000, was = trim.held;
+      const views = (more) => [...islands.keys()].map((id, i) => ({ id, hub: i === 1, shadow: i === 0, pixelsPerBlock: sizes[i], priority: i === 0 ? 2 : i === 2 ? 1 : 0, ...more }));
+      mine.update(views({ trim }), now, true, budget);
+      plain.update(views(), now, true, budget);
+      for (const id of was.keys()) if (!trim.held.has(id)) { back.set(id, k); returns++; }
+      const [a, b] = [mine.stats().details, plain.stats().details];
+      if ([...back.values()].includes(k) && b.some(({ id, from }) => from && !back.has(id))) together++;
+      // the triangles of what is up: both levels of a fade
+      const up = a.reduce((sum, { id, level, from }) => { const { recipe } = islands.get(id), of = (step) => { const l = [recipe, ...recipe.detail][["near", "mid", "far"].indexOf(step)]; return (l.solid.indices.length + l.liquid.indices.length) / 3; }; return sum + of(level) + (from ? of(from) : 0); }, 0);
+      ok(up === mine.triangles(), `historia ${story}, cuadro ${k}: dibuja ${up} y cuenta ${mine.triangles()}`);
+      ok(up <= budget, `historia ${story}, cuadro ${k}: ${up} triángulos de ${budget}`);
+      if (tight) { tightest = Math.max(tightest, up / budget); if (a.some(({ from }) => from)) cut++; continue; }
+      a.forEach(({ id, level, from, blend }, i) => {
+        const other = b[i];
+        if (!trim.held.has(id)) ok(level === other.level, `historia ${story}, cuadro ${k}: ${id} en ${level}, sin el recorte ${other.level}`);
+        if (back.get(id) === k) ok(from === null, `historia ${story}, cuadro ${k}: ${id} vuelve con un fundido desde ${from}`);
+        // one that was never trimmed goes exactly as in the story without the trim
+        if (!back.has(id) && !trim.held.has(id)) ok(from === other.from && blend === other.blend, `historia ${story}, cuadro ${k}: ${id} funde desde ${from} al ${blend.toFixed(2)}, sin el recorte desde ${other.from} al ${other.blend.toFixed(2)}`);
+      });
+    }
+  }
+  ok(returns > 200 && together > 50 && cut > 200 && tightest > 0.95, `la prueba no aprieta: ${returns} vueltas, ${together} con otra a medio fundir, ${cut} cuadros ajustados con fundido, hasta ${tightest.toFixed(2)} del presupuesto`);
+  return `${frames} cuadros, ${returns} vueltas, ${together} con otra isla a medio fundir; con presupuestos ajustados, hasta el ${Math.round(tightest * 100)} %`;
 });
 
 check("mesh.cull", () => {

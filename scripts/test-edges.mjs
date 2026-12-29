@@ -433,11 +433,13 @@ const cases = {
     const { context, page } = await open(browser, { query: "&sessions=6", finishScript: true });
     try {
       expect(await page.evaluate(() => document.querySelector('[data-blink="true"]') !== null), "no hay una flecha parpadeando");
-      await page.clock.runFor(15000);
+      // ADR 0065: 24 while something happens, 12 with somebody walking and 8 at rest, so only the rest gives 240
+      await page.evaluate(() => window.__aoScene.setAmbient(24, true));
+      await page.clock.runFor(16000);
       const f0 = (await stats(page)).frames;
       await page.clock.runFor(30000);
       const d = (await stats(page)).frames - f0;
-      expect(d >= 359 && d <= 361, `frames +${d} en 30 s con el ambiente a 12 (esperado 360 ± 1)`);
+      expect(d >= 239 && d <= 241, `frames +${d} en 30 s con el ambiente en reposo (esperado 240 ± 1)`);
       return `frames +${d} en 30 s`;
     } finally { await context.close(); }
   },
