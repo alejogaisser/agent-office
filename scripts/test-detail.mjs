@@ -20,7 +20,7 @@ const PORT = Number(process.env.TEST_DETAIL_PORT) || 5173;
 const base = `http://localhost:${PORT}`;
 const T0 = Date.parse("2026-12-17T12:00:00Z");
 const GPU = { args: ["--use-angle=d3d11", "--enable-gpu", "--ignore-gpu-blocklist"] };
-const FRAME_LIMIT = 1_000_000;
+const FRAME_LIMIT = 1_000_000, FEW_LIMIT = 540_000;
 
 let playwright;
 for (const from of [path.join(repo, "ui", "package.json"), import.meta.url]) {
@@ -148,6 +148,53 @@ async function show(page, agents) {
 }
 const look = (page, view) => page.evaluate((v) => window.__aoScene.look(v), view);
 const step = (page, ms = 17) => page.clock.runFor(ms);
+const crowd = async (page, count) => { await page.evaluate((n) => window.__ao.setCount(n), count); await page.clock.runFor(1500); await settle(page); };
+/** The same page twice, the second one without the cap of few islands (ADR 0057). */
+async function twins(browser, query, options = {}) {
+  let found = false;
+  const plain = async (page) => page.route((url) => url.pathname.endsWith("/scene/index.ts"), async (route) => {
+    const response = await route.fetch(), body = await response.text();
+    found = body.includes("const FEW_ISLANDS = 10;");
+    await route.fulfill({ response, body: body.replace("const FEW_ISLANDS = 10;", "const FEW_ISLANDS = 0;") });
+  });
+  const one = await open(browser, query, options), two = await open(browser, query, { ...options, before: plain });
+  expect(found, "no se encontró el valor de «pocas islas»");
+  return { pages: [one.page, two.page], errors: () => [...one.errors, ...two.errors], close: () => Promise.all([one.context.close(), two.context.close()]) };
+}
+/** Each island: its level, whether it is fading, and whether its box touches the frame, worked out here with the planes of the camera. */
+async function seen(page) {
+  const s = await stats(page), { drawn, details, recipes, lifts } = s, { width, height } = page.viewportSize(), camera = cameraOf(s, [width, height]);
+  const frustum = new scene.Frustum().setFromProjectionMatrix(camera.projectionMatrix.clone().multiply(camera.matrixWorldInverse));
+  return { drawn, islands: details.map(({ id, level, from, x, z }) => {
+    const { halfX, halfZ, top, bottom } = recipeOf(recipes.find((r) => r.agentId === id).recipeId).recipe, y = lifts[id] ?? 0;
+    const box = new scene.Box3(new scene.Vector3(x - halfX, y + bottom, z - halfZ), new scene.Vector3(x + halfX, y + top, z + halfZ));
+    return { id, level, from, touches: frustum.intersectsBox(box) };
+  }) };
+}
+/** Whether two pages show the same to the byte. The first capture may come before the last frame is on screen (also with the same page twice), so it asks again. */
+async function sameImage([one, two]) {
+  for (let i = 0; i < 4; i++) {
+    const [a, b] = [await one.screenshot(), await two.screenshot()];
+    if (a.equals(b)) return true;
+    await sleep(200);
+  }
+  return false;
+}
+/** What is wrong with the view of `mine` against the one of `plain`, and how many islands the cap left with less detail. */
+function against(mine, plain) {
+  const wrong = [];
+  let lower = 0;
+  for (const [i, island] of mine.islands.entries()) {
+    const other = plain.islands[i];
+    if (island.id !== other.id) wrong.push(`${island.id} no es ${other.id}`);
+    if (island.level === other.level && (island.from === other.from || !island.touches)) continue;
+    if (island.touches) wrong.push(`${island.id} a la vista en ${island.from ?? ""}>${island.level}, sin el tope ${other.from ?? ""}>${other.level}`);
+    else lower++;
+  }
+  const total = mine.drawn.islands + mine.drawn.scenery;
+  if (total > mine.drawn.limit) wrong.push(`${total} triángulos con un tope de ${mine.drawn.limit}`);
+  return { wrong, lower };
+}
 
 /** `n` islands of the biggest design, in five teams, with `people` persons each. */
 const big = (n, people = 1, mark) => Array.from({ length: n }, (_, i) => [`oficio-${i}`, ["software", "general", "product", "content", "game"][i % 5], people, mark]);
@@ -156,7 +203,7 @@ const TEAMS = [["software-architect", "software"], ["software-engineer", "softwa
   ["product-spec", "product"], ["product-discovery", "product"], ["content-writer", "content"], ["content-editor", "content"]];
 
 // ---- what the grid says: faces, the sun on them and which ones the camera sees ----
-const scene = await loadScene({ "voxel-mesh-batch.ts": "meshRoleIsland", "voxel-materials.ts": "voxelKinds", "voxel-camera.ts": "FIELD_OF_VIEW", three: "PerspectiveCamera, Vector3" });
+const scene = await loadScene({ "voxel-mesh-batch.ts": "meshRoleIsland", "voxel-materials.ts": "voxelKinds", "voxel-camera.ts": "FIELD_OF_VIEW", three: "Box3, Frustum, PerspectiveCamera, Vector3" });
 const meshes = new Map();
 const recipeOf = (id) => {
   if (!meshes.has(id)) { const grid = loadGrid(id); meshes.set(id, { grid, recipe: scene.meshRoleIsland(id, grid, scene.voxelKinds) }); }
@@ -335,6 +382,7 @@ const islandOf = (s, id) => s.recipes.find((r) => r.agentId === id);
 
 /** What each scene drew on 1258665, before the edges and the pace of the rest changed (ADR 0064): the triangles of the islands, how many there are and the ones at middle detail; the others, near. Whoever changes the detail on purpose changes it here. */
 const DETAIL_WAS = {
+  "ocho islas": { query: "fixture=lod", count: 8, size: "1670x940", triangles: 434766, mid: "role:software-docs-writer", islands: 10 }, // with the cap of few islands (ADR 0057); before, 461860 and none
   "doce islas": { query: "fixture=lod", size: "1670x940", triangles: 647106, mid: "", islands: 15 },
   "cuatro equipos": { query: "fixture=equipos", size: "1670x940", triangles: 604004, mid: "role:product-ux", islands: 14 },
   "cuatro equipos, ventana chica": { query: "fixture=equipos", size: "900x600", triangles: 228214, mid: "hub:general hub:product hub:software main role:Explore role:general-purpose role:product-discovery role:product-spec role:product-ux role:software-architect role:software-test-engineer", islands: 14 },
@@ -438,9 +486,10 @@ const cases = {
   // The detail is not what pays for the memory nor for the rest: the same triangles and levels as before.
   async "edges.levels"(browser) {
     const notes = [];
-    for (const [name, { query, size, triangles, mid, islands }] of Object.entries(DETAIL_WAS)) {
+    for (const [name, { query, count, size, triangles, mid, islands }] of Object.entries(DETAIL_WAS)) {
       const { context, page } = await open(browser, `${query}&qa-ambient=0`, { size: size.split("x").map(Number), reducedMotion: "reduce" });
       try {
+        if (count) await crowd(page, count);
         const { drawn, details } = await stats(page), was = new Set(mid.split(" ").filter(Boolean));
         const other = details.filter(({ id, level }) => level !== (was.has(id) ? "mid" : "near")).map(({ id, level }) => `${id} en ${level}`);
         expect(!other.length && details.length === islands && [...was].every((id) => details.some((d) => d.id === id)), `${name}: ${details.length} islas (en 1258665, ${islands}), ${other.join(", ")}`);
@@ -449,6 +498,170 @@ const cases = {
       } finally { await context.close(); }
     }
     return notes.join("; ");
+  },
+  // ADR 0057, few islands: in the overview only what is out of the frame gives up detail, and the image is the same to the byte.
+  async "few.view"(browser) {
+    const notes = [];
+    for (const [size, density] of [[[1670, 940], 1.5], [[1280, 800], 1.5], [[900, 600], 1.5], [[1920, 1080], 1]]) {
+      const { pages, errors, close } = await twins(browser, "fixture=lod&qa-ambient=0", { size, density, reducedMotion: "reduce" });
+      try {
+        for (const page of pages) await crowd(page, 8);
+        const [mine, plain] = [await seen(pages[0]), await seen(pages[1])], { wrong } = against(mine, plain);
+        const low = mine.islands.filter(({ level }) => level !== "near");
+        expect(!wrong.length, `${size.join("x")}: ${wrong.join("; ")}`);
+        expect(mine.islands.length === 10 && low.length === 1 && low.every(({ touches }) => !touches), `${size.join("x")}: de ${mine.islands.length}, con menos detalle ${JSON.stringify(low)}`);
+        expect(plain.islands.every(({ level }) => level === "near") && plain.drawn.limit === FRAME_LIMIT, `${size.join("x")}: sin el tope ya había menos detalle`);
+        expect(mine.drawn.limit === FEW_LIMIT && mine.drawn.islands < plain.drawn.islands, `${size.join("x")}: ${JSON.stringify(mine.drawn)}`);
+        expect(await sameImage(pages), `${size.join("x")}: la imagen no es la misma que sin el tope`);
+        expect(!errors().length, errors().join("; "));
+        notes.push(`${size.join("x")} ×${density}: 9 de 10, baja ${low[0].id}, ${mine.drawn.islands} de ${plain.drawn.islands}`);
+      } finally { await close(); }
+    }
+    return `${notes.join("; ")}; la imagen, igual`;
+  },
+  // ADR 0057, few islands: the one looked at has all its detail and nobody in the frame has less than with the big cap, from the very frame it comes in.
+  async "few.near"(browser) {
+    const notes = [];
+    for (const reducedMotion of ["reduce", "no-preference"]) {
+      const { pages, errors, close } = await twins(browser, "fixture=lod&qa-ambient=0", { reducedMotion });
+      try {
+        for (const page of pages) await crowd(page, 8);
+        const places = (await stats(pages[0])).details;
+        let views = 0, lower = 0, returns = 0, was = new Set();
+        const check = async (name, own) => {
+          const [mine, plain] = [await seen(pages[0]), await seen(pages[1])], got = against(mine, plain);
+          expect(!got.wrong.length, `${name}: ${got.wrong.join("; ")}`);
+          if (own) expect(mine.islands.find(({ id }) => id === own).level === "near", `${name}: no tiene todo el detalle`);
+          const less = new Set(mine.islands.filter(({ level }, i) => level !== plain.islands[i].level).map(({ id }) => id));
+          returns += [...was].filter((id) => !less.has(id) && mine.islands.find((x) => x.id === id).touches).length;
+          was = less;
+          lower = Math.max(lower, got.lower);
+          views++;
+        };
+        for (const distance of [30, 60, 100, 160, 240]) for (const [i, { id, x, z }] of places.entries()) {
+          // a jump: the first frame already has to be right, not only the one at rest
+          for (const page of pages) { await look(page, { target: [x, 0, z], azimuth: 40 + i * 67, elevation: 25 + distance % 50, distance }); await step(page); }
+          await check(`${id} a ${distance}, primer cuadro`, id);
+          for (const page of pages) await step(page, 600);
+          await check(`${id} a ${distance}`, id);
+          if (i % 3 === 0 && reducedMotion === "reduce") expect(await sameImage(pages), `${id} a ${distance}: la imagen no es la misma que sin el tope`);
+        }
+        // sideways, frame by frame: islands come into the frame while the camera moves
+        const [from, to] = [places[0], places.at(-1)];
+        for (let k = 0; k <= 160; k++) {
+          const u = Math.abs((k % 80) / 40 - 1);
+          for (const page of pages) { await look(page, { target: [from.x + (to.x - from.x) * u * 1.4, 0, from.z + (to.z - from.z) * u * 1.4], azimuth: 38 + k, elevation: 28, distance: 170 }); await step(page); }
+          await check(`de costado, cuadro ${k}`);
+        }
+        // the double click, from the overview
+        let clicks = 0;
+        for (const { id } of places) {
+          for (const page of pages) { await page.focus("#scene"); await page.keyboard.press("Home"); await step(page, 1200); }
+          const at = await pages[0].evaluate((want) => {
+            for (let y = 60; y < innerHeight - 60; y += 12) for (let x = 40; x < innerWidth - 40; x += 12) if (window.__aoScene.islandAt(x, y) === want && document.elementFromPoint(x, y)?.id === "scene") return [x, y];
+            return null;
+          }, id);
+          if (!at) continue;
+          clicks++;
+          for (const page of pages) await page.mouse.dblclick(...at);
+          for (let k = 0; k < 12; k++) { for (const page of pages) await step(page, 100); await check(`doble clic en ${id}, ${k + 1}00 ms`, k === 11 ? id : undefined); }
+        }
+        expect(clicks >= 5 && lower >= 1 && returns >= 10, `la prueba no aprieta: ${clicks} dobles clics, ${lower} con menos detalle a la vez, ${returns} vueltas al cuadro`);
+        expect(!errors().length, errors().join("; "));
+        notes.push(`${reducedMotion}: ${views} lecturas, ${clicks} dobles clics, ${returns} islas que volvieron completas, hasta ${lower} fuera del cuadro con menos`);
+      } finally { await close(); }
+    }
+    return notes.join("; ");
+  },
+  // ADR 0057: where «few» ends. 10 islands with Main and the hubs have the small cap and 11 the one of always; crossing it, back and forth, nobody in the frame changes.
+  async "few.edge"(browser) {
+    const { pages, errors, close } = await twins(browser, "fixture=mundo");
+    try {
+      const world = (n) => TEAMS.slice(0, n).map(([key]) => [key, "software", 1]); // one team: Main, its hub and the rest
+      const put = async (n) => { for (const page of pages) await show(page, world(n)); return [await seen(pages[0]), await seen(pages[1])]; };
+      const limits = [], trimmed = [];
+      for (const n of [8, 9, 8, 10, 7, 9, 8]) {
+        const [mine, plain] = await put(n), { wrong, lower } = against(mine, plain);
+        expect(!wrong.length, `con ${n + 2}: ${wrong.join("; ")}`);
+        expect(mine.islands.length === n + 2, `con ${n} de un equipo hay ${mine.islands.length} islas`);
+        if (n > 8) expect(mine.drawn.limit === FRAME_LIMIT && !lower && mine.drawn.islands === plain.drawn.islands, `con ${n + 2} islas no vale el tope de siempre: ${JSON.stringify(mine.drawn)}`);
+        limits.push(`${n + 2}: ${mine.drawn.limit / 1000} mil`);
+      }
+      // close enough for some to be out: 10 trims, one more gives it all back, frame by frame
+      const target = (await stats(pages[0])).details.find(({ id }) => id !== "main");
+      const view = { target: [target.x, 0, target.z], azimuth: 38, elevation: 28 };
+      for (const n of [8, 9, 8]) {
+        for (const page of pages) { await page.evaluate((list) => window.__ao.show(list), world(n)); await look(page, { ...view, distance: 200 }); }
+        for (let k = 0; k < 60; k++) {
+          for (const page of pages) await step(page, 34);
+          const { wrong } = against(await seen(pages[0]), await seen(pages[1]));
+          expect(!wrong.length, `pasando a ${n + 2}, cuadro ${k}: ${wrong.join("; ")}`);
+        }
+        for (const page of pages) await settle(page);
+        const mine = await seen(pages[0]), { lower } = against(mine, await seen(pages[1]));
+        trimmed.push(`${n + 2} de cerca: ${lower}, tope ${mine.drawn.limit / 1000} mil`);
+        expect(n > 8 ? !lower && mine.drawn.limit === FRAME_LIMIT : lower > 0, `con ${n + 2}, de cerca: ${lower} con menos detalle, ${JSON.stringify(mine.drawn)}`);
+      }
+      // many persons at once: what they take is counted in the same frame (ADR 0063), with the cap that holds
+      let most = 0;
+      for (const people of [1, 12, 30, 60, 1, 60]) {
+        for (const page of pages) { await page.evaluate((list) => window.__ao.show(list), world(8).map(([key, team]) => [key, team, people])); await look(page, { ...view, distance: 200 }); }
+        for (let k = 0; k < 40; k++) {
+          for (const page of pages) await step(page, 34);
+          const mine = await seen(pages[0]), { wrong } = against(mine, await seen(pages[1]));
+          expect(!wrong.length, `con ${people} personas por isla, cuadro ${k}: ${wrong.join("; ")}`);
+          if (mine.drawn.limit === FEW_LIMIT) most = Math.max(most, mine.drawn.islands + mine.drawn.scenery);
+        }
+      }
+      // up close, where a small cap would find a lot to take: with 11 islands, and with 25 of the biggest, everything is as with the big one
+      let far = 0;
+      for (const list of [world(9), big(25)]) {
+        for (const page of pages) await show(page, list);
+        for (const { id, x, z } of (await stats(pages[0])).details) for (const distance of [40, 110]) {
+          for (const page of pages) { await look(page, { target: [x, 0, z], azimuth: 38, elevation: 28, distance }); await step(page); await step(page, 600); }
+          const [mine, plain] = [await seen(pages[0]), await seen(pages[1])], { wrong, lower } = against(mine, plain);
+          far += mine.islands.filter(({ level, touches }) => level === "near" && !touches).length;
+          expect(!wrong.length && !lower && mine.drawn.limit === FRAME_LIMIT, `con ${mine.islands.length}, sobre ${id} a ${distance}: ${lower} con menos detalle, tope ${mine.drawn.limit}; ${wrong.join("; ")}`);
+        }
+      }
+      expect(far >= 50, `la prueba no aprieta: solo ${far} islas completas fuera del cuadro`);
+      await show(pages[0], world(8));
+      // still, and trembling in and out around where islands leave the frame
+      let worst = 0, moved = 0;
+      const [page] = pages, across = [Math.cos(38 * Math.PI / 180), -Math.sin(38 * Math.PI / 180)], places = [];
+      const levels = () => page.evaluate(() => window.__aoScene.stats().details.map(({ level }) => level).join());
+      const at = (distance, side) => ({ target: [view.target[0] + side * across[0], 0, view.target[2] + side * across[1]], azimuth: 38, elevation: 28, distance });
+      for (const distance of [160, 220, 300]) {
+        let before = "";
+        for (let side = -distance; side <= distance; side += distance / 60) {
+          await look(page, at(distance, side));
+          await step(page);
+          const now = await levels();
+          if (before && now !== before) places.push([distance, side]);
+          before = now;
+        }
+      }
+      expect(places.length >= 6, `solo ${places.length} lugares donde cambia algo`);
+      for (const [distance, side] of places) {
+        const changes = new Map(), was = new Map();
+        for (let k = -1; k < 90; k++) {
+          // still, slow and from one end to the other every frame, moving over the step where it changed
+          const swing = k < 20 ? 0 : k < 60 ? Math.sin(k / 3) : k % 2 ? 1 : -1;
+          await look(page, at(distance, side - distance / 60 * (1 - (k + 1) / 90) + swing * 0.004 * distance));
+          await step(page);
+          for (const { id, level } of await page.evaluate(() => window.__aoScene.stats().details)) {
+            if (k >= 0 && was.get(id) !== level) changes.set(id, (changes.get(id) ?? 0) + 1);
+            was.set(id, level);
+          }
+        }
+        for (const [id, n] of changes) expect(n <= 1, `${id} cambió ${n} veces a ${distance.toFixed(0)} bloques`);
+        worst = Math.max(worst, ...changes.values(), 0);
+        moved += changes.size;
+      }
+      expect(moved >= 3, `al temblar solo cambiaron ${moved} islas`);
+      expect(!errors().length, errors().join("; "));
+      return `tope con ${limits.join(", ")}; ${trimmed.join("; ")}; con personas, hasta ${most} de ${FEW_LIMIT}; al temblar en ${places.length} lugares cambiaron ${moved}, ${worst} vez como mucho`;
+    } finally { await close(); }
   },
   // AC1: with the density of the notebook, no island of `equipos` is drawn with the coarsest cubes.
   async "detail.level"(browser) {

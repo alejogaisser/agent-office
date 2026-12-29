@@ -38,6 +38,7 @@ import {
 import { createPreloader, layoutJob, worldSignature, type LayoutJob, type PreparedWorld } from "./voxel-preload";
 import { applyAtmosphere, fogDensity } from "./voxel-atmosphere";
 import { getAtmosphere, onAtmosphere, setAtmosphere, type AtmosphereId } from "../atmosphere";
+import { outOfFrame, type Trim } from "./voxel-detail";
 import { islandSurfaces } from "./voxel-surfaces";
 import { getMotion, onMotion, setMotion, type MotionPrefs } from "../motion-prefs";
 import {
@@ -76,6 +77,14 @@ const FRAME_LEAD_MS = 8;
 /** ADR 0057: the most triangles a frame draws, the shadow map aside, and what is kept free for what moves between two frames. */
 const FRAME_TRIANGLES = 1_000_000;
 const SPARE_TRIANGLES = 60_000;
+/**
+ * ADR 0057: with this many islands or fewer, counting Main and the hubs of the teams (`stats().details`), the ones out of the frame
+ * give up detail so that the frame has at most `FEW_TRIANGLES`. 10 is the world that was measured: `fixture=lod` with `setCount(8)`.
+ */
+const FEW_ISLANDS = 10;
+const FEW_TRIANGLES = 540_000;
+/** How far out of the frame an island has to be to give up detail, and how near to have it back, in shares of half the frame. */
+const OUT_MARGIN = 0.03, BACK_MARGIN = 0.01;
 const clamp = (n: number) => Math.min(1, Math.max(0, n));
 // fixes-a: a worker that does not answer by then is dropped and the world is built on the main thread.
 const BOOT_TIMEOUT_MS = 15000;
@@ -444,6 +453,9 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   let lodMoving = false;
   /** `sceneryTriangles` when the detail was last decided. */
   let detailScenery = 0;
+  /** ADR 0057: the cap of the last frame, and what the islands out of it give up when there are few. */
+  let frameLimit = FRAME_TRIANGLES;
+  const trim: Trim = { limit: Infinity, out: new Set(), held: new Map() };
   // F10b: each island's float this frame, the lift the shadow camera was placed with, and the bridges' rest heights.
   const lifts = new Map<string, number>();
   let shadowLift = 0;
@@ -1223,13 +1235,36 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     const views = [...islands].map(([id, island]) => ({
       id, hub: island.hub !== null, shadow: island === focused,
       pixelsPerBlock: focalPixels / Math.max(1, island.center.distanceTo(eye)),
-      priority: island === focused ? 2 : island === main ? 1 : 0,
+      priority: island === focused ? 2 : island === main ? 1 : 0, trim,
     }));
     detailScenery = sceneryTriangles();
     const budget = FRAME_TRIANGLES - SPARE_TRIANGLES - detailScenery;
-    const state = meshes.update(views, now, !reduced.matches && !trip, budget, trip !== null);
+    // Not during a trip: the frame that is seen is not the one the detail follows.
+    const few = !trip && islands.size <= FEW_ISLANDS;
+    trim.limit = few ? FEW_TRIANGLES - SPARE_TRIANGLES - detailScenery : Infinity;
+    trim.out = few ? islandsOut(trim.out) : new Set();
+    const held = [...trim.held.keys()];
+    let state = meshes.update(views, now, !reduced.matches && !trip, budget, trip !== null);
+    // One that gets its detail back may be coming into the frame right now: it does not fade in from the level it had.
+    if (held.some((id) => islands.has(id) && !trim.held.has(id))) {
+      const { changedShadow } = state;
+      state = meshes.update(views, now, false, budget, trip !== null);
+      state.changedShadow ||= changedShadow;
+    }
+    frameLimit = few && meshes.triangles() + detailScenery <= FEW_TRIANGLES ? FEW_TRIANGLES : FRAME_TRIANGLES;
     lodMoving = state.blending;
     if (state.changedShadow) renderer.shadowMap.needsUpdate = true;
+  }
+
+  /** The islands that do not touch the frame. `was`: the ones that did not in the last one, which have to come nearer to count. */
+  function islandsOut(was: ReadonlySet<string>): Set<string> {
+    camera.updateMatrixWorld();
+    const { elements } = new Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse), out = new Set<string>();
+    for (const [id, island] of islands) {
+      const { center: { x, y, z }, recipe: { halfX, halfZ, top, bottom } } = raised(island);
+      if (outOfFrame(elements, [x - halfX, y + bottom, z - halfZ], [x + halfX, y + top + 2, z + halfZ], was.has(id) ? BACK_MARGIN : OUT_MARGIN)) out.add(id);
+    }
+    return out;
   }
 
   /** What a frame draws besides the islands (sky, bridges, persons, birds, water drops), rounded up so the detail does not follow every drop. */
@@ -1488,7 +1523,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     drawPersons();
     // ADR 0063: the detail of this frame was decided with the persons of the last one. When many arrive at once and they do not
     // fit, it is decided again with them, and they stand on the ground of the detail that is drawn.
-    if (sceneryTriangles() > detailScenery && meshes.triangles() + sceneryTriangles() > FRAME_TRIANGLES) {
+    if (sceneryTriangles() > detailScenery && meshes.triangles() + sceneryTriangles() > frameLimit) {
       updateDetail(now);
       drawPersons();
     }
@@ -2577,7 +2612,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
         waterFog: waterFog.value,
         tris: renderer.info.render.triangles,
         /** ADR 0057: what the last frame drew without the shadow map: islands and everything else (rounded up). */
-        drawn: { islands: meshes.triangles(), scenery: sceneryTriangles(), limit: FRAME_TRIANGLES },
+        drawn: { islands: meshes.triangles(), scenery: sceneryTriangles(), limit: frameLimit },
         fogDensity: (scene.fog as FogExp2).density,
         reach: Math.max(0, ...[...islands.values()].map(({ center, recipe }) => Math.hypot(center.x, center.z) + recipe.radius)),
         meshReady,
