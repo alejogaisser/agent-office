@@ -4,12 +4,15 @@
 // (mesh-before.ts). Output: `CHECK <name> ok` or `FAIL <name>: <why>`; exit 1 if any fails.
 //
 //   node scripts/test-mesh.mjs        (or `npm run test:mesh` from ui/)
+//   node scripts/test-mesh.mjs --parts=3        the same checks shared out among three runs at once
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { material as m, materialKind } from "../ui/src/scene/baked/grid.mjs";
 import { changed, DAMAGE, meshBytes, SLOW, sumOf } from "./mesh-bytes.mjs";
-import { check, checkLater, finish, loadGrid, loadScene, ok, random, rlePath, root, throwsWith } from "./scene-kit.mjs";
+import { check, checkLater, finish, inParts, loadGrid, loadScene, ok, random, rlePath, root, throwsWith } from "./scene-kit.mjs";
+
+await inParts();
 
 const scene = await loadScene({ "voxel-mesh.ts": "SUN, meshBlocks, meshGrid, meshIsland, meshRecipeData, packBlocks", "voxel-materials.ts": "voxelKinds",
   "voxel-mesh-batch.ts": "buildRoleBatch, isMeshBatch, meshTransferables", "voxel-recipes.ts": "recipeFromBlocks, recipeIds", "voxel-people.ts": "peoplePlaces, peopleZones, topAt",
@@ -457,7 +460,14 @@ check("mesh.format", () => {
   return `${scene.VERTEX_WORDS * 2} bytes; el shader lee los 24 vértices del cubo de three`;
 });
 
-const totals = { before: 0, now: 0, vertices: 0 };
+// What the nine designs weigh with this mesher and with the one of before. The first check that needs one works it out, so each check
+// can be done without the others (`--parts`).
+const weights = { now: new Map(), before: new Map() };
+const weigh = (when, id, recipe) => { weights[when].set(id, when === "now" ? { bytes: levelsOf(recipe).reduce((sum, [, { vertices }]) => sum + vertices.byteLength, 0), vertices: levelsOf(recipe).reduce((sum, [, mesh]) => sum + 4 * faces(mesh), 0) } : { bytes: bytesBefore(recipe) }); };
+const total = (when, what = "bytes") => baked.reduce((sum, { id, grid }) => {
+  if (!weights[when].has(id)) weigh(when, id, when === "now" ? scene.meshIsland(id, grid, voxelKinds) : beforeOf(id, grid));
+  return sum + weights[when].get(id)[what];
+}, 0);
 check("mesh.same", () => {
   let count = 0;
   for (const { id, grid } of baked) {
@@ -467,9 +477,8 @@ check("mesh.same", () => {
     ok(levels.length === 3 && bytes === scene.meshArrays(now).reduce((sum, { byteLength }) => sum + byteLength, 0), `${id}: meshGrid dice ${bytes} bytes`);
     const was = [before, ...before.detail].map(({ solid, liquid }) => (solid.indices.length + liquid.indices.length) / 3);
     ok(tris.join() === was.join(), `${id}: triángulos por nivel ${tris} y antes ${was}`);
-    totals.before += bytesBefore(before);
-    totals.now += bytes;
-    totals.vertices += levelsOf(now).reduce((sum, [, mesh]) => sum + 4 * faces(mesh), 0);
+    weigh("now", id, now);
+    weigh("before", id, before);
   }
   return `9 diseños, 3 niveles, sólido y líquido: ${count} caras iguales, con su material, luces, sol, tono, tamaño, diagonal y viento`;
 });
@@ -568,10 +577,11 @@ check("mesh.bytes", () => {
   const each = sent / vertices;
   ok(each <= 16, `${each} bytes por vértice`);
   ok(cardBytes === sent + shared && uploadedBytes === cardBytes && heldBytes === 0, `la escena cuenta ${cardBytes} en la placa, ${uploadedBytes} subidos y ${heldBytes} en la página; fueron ${sent} y ${shared} del índice`);
-  ok(totals.now / totals.vertices === each, `las 9 recetas: ${totals.now / totals.vertices} bytes por vértice`);
+  const now = total("now"), before = total("before"), corners = total("now", "vertices");
+  ok(now / corners === each, `las 9 recetas: ${now / corners} bytes por vértice`);
   const biggest = Math.max(...baked.flatMap(({ grid }) => scene.meshGrid(grid, voxelKinds).levels.flatMap(({ solid, liquid }) => [faces(solid), faces(liquid)])));
-  const all = totals.now + 24 * biggest, mb = (n) => (n / 1048576).toFixed(1);
-  return `${each} bytes por vértice; con el índice compartido ${(all / totals.vertices).toFixed(1)}, antes ${(totals.before / totals.vertices).toFixed(1)}; las 9: ${mb(totals.now)} MB + ${mb(24 * biggest)} de índice, antes ${mb(totals.before)}`;
+  const all = now + 24 * biggest, mb = (n) => (n / 1048576).toFixed(1);
+  return `${each} bytes por vértice; con el índice compartido ${(all / corners).toFixed(1)}, antes ${(before / corners).toFixed(1)}; las 9: ${mb(now)} MB + ${mb(24 * biggest)} de índice, antes ${mb(before)}`;
 });
 
 // The browser tests compare the card with what mesh-bytes.mjs says, and break the scene on purpose: here, without a browser, that it says
@@ -579,7 +589,7 @@ check("mesh.bytes", () => {
 await checkLater("mesh.expected", async () => {
   const { of, index } = await meshBytes(), all = [...of.values()].flat(), sizes = [...all.map(({ bytes }) => bytes), index];
   ok([...of.keys()].join() === scene.recipeIds.join(), `son ${[...of.keys()]}`);
-  ok(sumOf(all) === totals.now, `dice ${sumOf(all)} y las 9 recetas son ${totals.now}`);
+  ok(sumOf(all) === total("now"), `dice ${sumOf(all)} y las 9 recetas son ${total("now")}`);
   ok(new Set(sizes).size === sizes.length, "dos mallas pesan lo mismo: en la placa no se distinguen");
   const names = (meshes) => meshes.map(({ name }) => name).join(", "), dir = mkdtempSync(join(tmpdir(), "mesh-damage-")), { transfer } = ArrayBuffer.prototype;
   /** Loads the nine designs one frame at a time, drops them from the page, and an hour later has only Main: what the card had at each point. */
