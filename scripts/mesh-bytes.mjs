@@ -28,12 +28,14 @@ export const SLOW = [{ file: ISLANDS, from: "STAGE_BYTES = 4 * 1024 * 1024", to:
  *   no-carga           fixes.stage (test-ambient.mjs) and design.use (test-detail.mjs): a mesh never goes to the card
  *   no-suelta-placa    design.use: a mesh stays on the card when its design leaves
  *   no-suelta-pagina   design.free: a mesh stays in the page after the boot
+ *   dibuja-de-mas      design.use: an island draws twice the vertices it has, and the index, that is long enough, does not tell
  *   sin-frenar         design.free: the uploads are as fast as in the app, and nothing is seen half loaded
  */
 export const DAMAGE = {
   "no-carga": [{ file: ISLANDS, from: "if (!array.byteLength || uploaded(array)) return;", to: 'if (!array.byteLength || uploaded(array) || (recipe.id === "plaza" && l === 2 && p === 0)) return;' }],
   "no-suelta-placa": [{ file: ISLANDS, from: " shape.setIndex(null);", to: " if (shape === design.shapes[2][0]) continue; shape.setIndex(null);" }],
   "no-suelta-pagina": [{ file: SOURCE, from: "meshArrays(recipe).forEach(freeBuffer);", to: 'meshArrays(recipe).slice(recipe.id === "refugio" ? 1 : 0).forEach(freeBuffer);' }],
+  "dibuja-de-mas": [{ file: ISLANDS, from: "shape.setDrawRange(0, indicesOf(shape));", to: "shape.setDrawRange(0, 2 * indicesOf(shape));" }],
   "sin-frenar": [], // `SLOW` is left out
 };
 const asked = process.env.MESH_DAMAGE || "";

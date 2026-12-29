@@ -260,14 +260,14 @@ function lampsOnScreen(s, size) {
 }
 /**
  * Runs in the page before anything else: the bytes of the buffers that are on the card, from the calls to WebGL, and whether a
- * frame ever drew an island whose buffers were not all there (the card says it with an error, or the indices are short). `on`: how
- * many buffers the card has of each kind of number and size. Only the meshes of the islands are of Int16Array.
+ * frame ever drew an island whose buffers were not all there (the card says it with an error, or there are fewer indices or fewer
+ * vertices than what it draws: the index is one for every island, so it says nothing about the vertices of each one). `on`: how many buffers the card has of each kind of number and size. Only the meshes of the islands are of Int16Array.
  */
 function watchBuffers() {
   const T = window.__buffers = { live: 0, short: [], errors: [], sent: [], most: [0, 0], on: {} }, proto = WebGL2RenderingContext.prototype;
   let ours = new WeakMap();
   const count = (buffer, by) => { const key = ours.get(buffer); if (key) T.on[key] = (T.on[key] ?? 0) + by; };
-  let sizes = new WeakMap(), bound = new Map(), arrays = new WeakMap(), vertices = null;
+  let sizes = new WeakMap(), bound = new Map(), arrays = new WeakMap(), layouts = new WeakMap(), vertices = null;
   const wrap = (name, before) => { const call = proto[name]; proto[name] = function (...args) { before.call(this, args); return call.apply(this, args); }; };
   // the index buffer is of the vertex array that is bound, the other one is of the context
   wrap("bindVertexArray", ([array]) => { vertices = array; });
@@ -283,12 +283,15 @@ function watchBuffers() {
     sizes.set(buffer, bytes);
   });
   wrap("deleteBuffer", ([buffer]) => { if (buffer) { T.live -= sizes.get(buffer) ?? 0; count(buffer, -1); ours.delete(buffer); sizes.delete(buffer); } });
-  wrap("drawElements", function ([, count]) {
+  // where each vertex array looks for its attributes: location → buffer, kind of number and bytes from a vertex to the next
+  wrap("vertexAttribPointer", ([place, , type, , stride]) => { if (vertices) layouts.set(vertices, (layouts.get(vertices) ?? new Map()).set(place, { buffer: bound.get(34962), type, stride })); });
+  wrap("drawElements", function ([, count, type, offset]) {
     if (this.isContextLost()) return;
-    const buffer = vertices ? arrays.get(vertices) : bound.get(34963);
-    if ((sizes.get(buffer) ?? 0) < count * 2) T.short.push(count);
+    const buffer = vertices ? arrays.get(vertices) : bound.get(34963), layout = [...layouts.get(vertices ?? T)?.values() ?? []], end = offset + count * (type === 5125 ? 4 : 2);
+    const corners = 4 * Math.ceil(end / 4 / 6); // of an island: four for each six indices of four bytes
+    if ((sizes.get(buffer) ?? 0) < end || (vertices && !layout.length) || layout.some((one) => one.type === 5122 && (sizes.get(one.buffer) ?? 0) < corners * one.stride)) T.short.push(count);
   });
-  window.addEventListener("webglcontextlost", () => { sizes = new WeakMap(); bound = new Map(); arrays = new WeakMap(); vertices = null; T.live = 0; T.on = {}; ours = new WeakMap(); }, true);
+  window.addEventListener("webglcontextlost", () => { sizes = new WeakMap(); bound = new Map(); arrays = new WeakMap(); layouts = new WeakMap(); vertices = null; T.live = 0; T.on = {}; ours = new WeakMap(); }, true);
   const raf = window.requestAnimationFrame.bind(window);
   window.requestAnimationFrame = (draw) => raf((t) => {
     T.sent = [];

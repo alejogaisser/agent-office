@@ -583,19 +583,22 @@ await checkLater("mesh.expected", async () => {
           if (recipe.id === "refugio" && !half) half = there("refugio").length;
         }
       }
+      while (w.meshes.pending()) w.frame(code.STAGE_BYTES);
+      const over = [];
+      w.scene.traverse(({ geometry }) => { if (geometry && geometry.drawRange.count > geometry.getAttribute("position").count / 4 * 6 && geometry.drawRange.count <= geometry.index.count) over.push(geometry); });
       const up = there(), { uploadedBytes, cardBytes } = w.meshes.stageStats(), [one] = w.indexes();
       for (const recipe of recipes) code.dropMeshes(recipe);
       w.meshes.reconcile(new Map([island(recipes[0])]));
       w.meshes.sweep(1);
       w.meshes.sweep(2 + code.DESIGN_KEEP_MS);
-      return { half, uploadedBytes, cardBytes, freed, index: one.length, absent: names(all.filter((mesh) => !up.includes(mesh))), left: names(there().filter(({ name }) => !name.startsWith(recipes[0].id))) };
+      return { half, over: over.length, uploadedBytes, cardBytes, freed, index: one.length, absent: names(all.filter((mesh) => !up.includes(mesh))), left: names(there().filter(({ name }) => !name.startsWith(recipes[0].id))) };
     } finally {
       ArrayBuffer.prototype.transfer = transfer;
     }
   }
   try {
     const whole = sumOf(all) + index, good = await run([]), n = of.get("refugio").length;
-    ok(good.uploadedBytes === whole && good.cardBytes === whole && good.freed === whole && good.index === index && !good.absent && !good.left, `sin romper nada: ${JSON.stringify(good)}, y son ${whole}`);
+    ok(good.uploadedBytes === whole && good.cardBytes === whole && good.freed === whole && good.index === index && !good.over && !good.absent && !good.left, `sin romper nada: ${JSON.stringify(good)}, y son ${whole}`);
     ok(good.half === n, `sin frenar, refugio se ve a medias: ${good.half} de ${n}`);
     const slow = await run(SLOW), notes = [`refugio, frenado, se ve con ${slow.half} de ${n} mallas; sin frenar, con ${good.half}`];
     ok(slow.half > 0 && slow.half < n && slow.freed === whole && !slow.absent && !slow.left, `frenado: ${JSON.stringify(slow)}`);
@@ -608,6 +611,9 @@ await checkLater("mesh.expected", async () => {
     const page = await run(DAMAGE["no-suelta-pagina"]), [near] = of.get("refugio");
     ok(page.freed === whole - near.bytes, `no-suelta-pagina: ${JSON.stringify(page)}`);
     notes.push(`no-suelta-pagina: la página suelta ${whole - page.freed} bytes menos, ${near.name}`);
+    const more = await run(DAMAGE["dibuja-de-mas"]);
+    ok(more.over > 9 && more.uploadedBytes === whole && !more.absent && !more.left, `dibuja-de-mas: ${JSON.stringify(more)}`);
+    notes.push(`dibuja-de-mas: ${more.over} mallas dibujan vértices que no tienen y al índice le alcanza`);
     return `${all.length} mallas, ${sumOf(all)} bytes, y ${index} de índice, como en la placa; ${notes.join("; ")}`;
   } finally {
     rmSync(dir, { recursive: true, force: true });
