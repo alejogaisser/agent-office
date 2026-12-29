@@ -45,15 +45,25 @@ export function cellAt(grid, x, y, z) {
   return grid.cells[gridIndex(grid, x, y, z)] ?? material.air;
 }
 
-/** Stops a grid over the limit: when it is baked, when it is read and when it is meshed. */
+/** Stops a grid over the limit: when it is baked and read, before a role island is composed, and for the box of a list of blocks. Whoever meshes a grid does not look again. */
 export function checkGridSize(width, height, depth) {
   const size = width * height * depth, count = (n) => n.toLocaleString("es-AR");
   if (size > MAX_CELLS) throw new Error(`La grilla de ${width}×${height}×${depth} tiene ${count(size)} celdas y el límite es ${count(MAX_CELLS)}`);
 }
 
+/** Stops what the numbers of the file cannot keep: it would come back as another grid, or not at all. The materials are looked at run by run. */
+function checkFits({ seed, width, height, depth, minX, minY, minZ, cells }) {
+  const whole = (n, low, high) => Number.isInteger(n) && n >= low && n <= high, size = `${width}×${height}×${depth}`;
+  if (![width, height, depth].every((n) => whole(n, 1, 0xffff))) throw new Error(`La grilla es de ${size} y cada lado es un número entero de 1 a 65535`);
+  checkGridSize(width, height, depth);
+  if (cells.length !== width * height * depth) throw new Error(`La grilla de ${size} son ${width * height * depth} celdas y tiene ${cells.length}`);
+  if (![minX, minY, minZ].every((n) => whole(n, -0x8000, 0x7fff))) throw new Error(`La grilla empieza en (${minX}, ${minY}, ${minZ}) y cada número es entero, de −32768 a 32767`);
+  if (!whole(seed, 0, 0xffffffff)) throw new Error(`La semilla ${seed} no es un entero de 0 a 4294967295`);
+}
+
 export function encodeGrid(grid) {
   const { seed, width, height, depth, minX, minY, minZ, cells } = grid;
-  checkGridSize(width, height, depth);
+  checkFits(grid);
   const output = new Uint8Array(headerBytes + cells.length * 3);
   const view = new DataView(output.buffer);
   view.setUint32(0, magic);
@@ -67,6 +77,10 @@ export function encodeGrid(grid) {
   let end = headerBytes;
   for (let first = 0; first < cells.length;) {
     const value = cells[first];
+    if (!(value < materialKind.length)) {
+      const at = [first % width + minX, Math.floor(first / (width * depth)) + minY, Math.floor(first / width) % depth + minZ];
+      throw new Error(`La celda (${at.join(", ")}) tiene el material ${value} y no existe: van de 0 a ${materialKind.length - 1}`);
+    }
     let next = first + 1;
     while (next < cells.length && next - first < 0xffff && cells[next] === value) next++;
     view.setUint16(end, next - first, true);

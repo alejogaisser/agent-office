@@ -234,6 +234,35 @@ check("rle.errors", () => {
   throwsWith(() => decodeGrid(outOfRange), "Tramo RLE inválido");
 });
 
+// ADR 0059: what the format cannot keep stops the bake. Without it the .rle is not read back, or is another grid.
+check("rle.bake", () => {
+  const grid = (change) => ({ seed: 1, width: 4, height: 3, depth: 5, minX: 0, minY: 0, minZ: 0, cells: new Uint8Array(60).fill(1), ...change }), flat = (width, cells = Math.max(0, Math.trunc(width)) || 0) => grid({ width, height: 1, depth: 1, cells: new Uint8Array(cells).fill(1) });
+  const sides = (size) => `La grilla es de ${size} y cada lado es un número entero de 1 a 65535`, starts = (at) => `La grilla empieza en (${at}) y cada número es entero, de −32768 a 32767`, coded = (code, at) => `La celda (${at}) tiene el material ${code} y no existe: van de 0 a ${materialKind.length - 1}`;
+  const bad = {
+    "lado de 65.536": [flat(65_536), sides("65536×1×1")], "lado de 70.000": [flat(70_000), sides("70000×1×1")], "alto de 65.536": [grid({ width: 1, height: 65_536, depth: 1, cells: new Uint8Array(65_536) }), sides("1×65536×1")],
+    "fondo de 65.536": [grid({ width: 1, height: 1, depth: 65_536, cells: new Uint8Array(65_536) }), sides("1×1×65536")],
+    "ancho 0": [flat(0), sides("0×1×1")], "alto 0": [grid({ height: 0, cells: new Uint8Array(0) }), sides("4×0×5")], "fondo negativo": [grid({ depth: -5 }), sides("4×3×-5")], "ancho 2,5": [grid({ width: 2.5 }), sides("2.5×3×5")],
+    "ancho NaN": [grid({ width: NaN }), sides("NaN×3×5")], "sin alto": [grid({ height: undefined }), sides("4×undefined×5")],
+    "código 52": [grid({ cells: new Uint8Array(60).fill(52, 17, 18) }), coded(52, "1, 0, 4")], "código 255": [grid({ minX: -2, minY: -9, minZ: 3, cells: new Uint8Array(60).fill(255, 59) }), coded(255, "1, -7, 7")], "código 300": [grid({ cells: new Uint16Array(60).fill(300) }), coded(300, "0, 0, 0")],
+    "una celda de menos": [grid({ cells: new Uint8Array(59) }), "La grilla de 4×3×5 son 60 celdas y tiene 59"], "una celda de más": [grid({ cells: new Uint8Array(61) }), "La grilla de 4×3×5 son 60 celdas y tiene 61"], "sin celdas": [grid({ cells: new Uint8Array(0) }), "La grilla de 4×3×5 son 60 celdas y tiene 0"],
+    "minX −40.000": [grid({ minX: -40_000 }), starts("-40000, 0, 0")], "minX −32.769": [grid({ minX: -32_769 }), starts("-32769, 0, 0")], "minY 32.768": [grid({ minY: 32_768 }), starts("0, 32768, 0")], "minZ 0,5": [grid({ minZ: 0.5 }), starts("0, 0, 0.5")], "minZ NaN": [grid({ minZ: NaN }), starts("0, 0, NaN")],
+    "semilla de 33 bits": [grid({ seed: 2 ** 32 }), "La semilla 4294967296 no es un entero de 0 a 4294967295"], "semilla 1,5": [grid({ seed: 1.5 }), "La semilla 1.5 no es un entero de 0 a 4294967295"],
+  };
+  const wrong = [];
+  for (const [name, [value, message]] of Object.entries(bad)) {
+    let said = "";
+    try { encodeGrid(value); } catch (e) { said = e.message; }
+    if (said !== message) wrong.push(`${name} ${said ? `dice «${said}»` : "se hornea sin avisar"}`);
+  }
+  ok(!wrong.length, `${wrong.length} de ${Object.keys(bad).length}: ${wrong.join("; ")}`);
+  // and the last ones that do fit come back as they were
+  for (const last of [flat(65_535), grid({ minX: -32_768, minY: 32_767, minZ: -32_768 }), grid({ seed: 0xffffffff, cells: new Uint8Array(60).fill(51) })]) {
+    const { cells, ...box } = last, back = decodeGrid(encodeGrid(last)), { cells: read, ...found } = back;
+    ok(Buffer.from(read).equals(Buffer.from(cells)) && Object.entries(box).every(([key, value]) => found[key] === value), `${JSON.stringify(box)} vuelve como ${JSON.stringify(found)}`);
+  }
+  return `${Object.keys(bad).length} grillas que no entran avisan al hornear`;
+});
+
 // ADR 0059: the limit of a grid is in one place, and it is looked at when it is baked and when it is read.
 check("rle.limit", () => {
   const grid = (width, height, depth) => ({ seed: 1, width, height, depth, minX: -(width >> 1), minY: -40, minZ: -(depth >> 1), cells: new Uint8Array(width * height * depth).fill(1, 0, 9) });
