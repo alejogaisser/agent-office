@@ -383,7 +383,8 @@ Máximo tres coders a la vez, cada uno en su worktree. Navegador, compilación y
 
 - **Archivos:** `scripts/citadel/**`, `baked/roles/observatorio.rle`, `voxel-layout.ts`, `scripts/test-citadel.mjs`, `scripts/test-scene.mjs` (`layout.*`).
 - **Entrega intermedia:** volumen sin detalle con capturas, para corregir proporciones antes de decorar.
-- **Antes de empezar:** los datos de bloques en RAM admiten coordenadas de −128 a 127 desde T1 (ADR 0061), y el castillo del prototipo mide unas 184 celdas de alto. Hay que ampliarlos; hoy falla con un mensaje claro.
+- **Antes de empezar:** los datos de bloques en RAM admiten coordenadas de −128 a 127 desde T1 (ADR 0061), y el castillo del prototipo mide unas 184 celdas de alto. Hay que ampliarlos; hoy falla con un mensaje claro. **Resuelto en T3 (ADR 0059):** una isla que no entra en un byte por número usa dos.
+- **Subida a la placa, sin resolver (sale de T3):** cada búfer sube entero en un cuadro. Con los 456.812 triángulos del prototipo, la malla cercana del castillo pesaría hasta 11 MB y su índice 5,5 MB, contra el límite de 4 MB por cuadro del ADR 0061. Hay que partir la subida, o medir el tirón y consultarlo. Son cálculos, no mediciones.
 - **Criterios:** AC19, AC20, AC22, AC23, AC25, AC29.
 
 ### T6. Islas por grupos (en paralelo; cada grupo toca solo sus `roles/<diseño>.mjs`, `checks/<diseño>.mjs` y `.rle`)
