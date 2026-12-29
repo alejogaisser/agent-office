@@ -1216,6 +1216,92 @@ const cases = {
     }
     return `ficha, historial y los dos, hable quien hable: ${notes.join(", ")}`;
   },
+  // AC30: the island whose card opens is in sight and with its sign, from the overview; then nothing moves the camera but Home.
+  async "card.sight"(browser) {
+    const notes = [], bad = [];
+    for (const query of ["", "&tarea=paralelo", "&tarea=permisos"]) for (const size of [[1280, 800], [900, 600], [640, 400]]) {
+      const { context, page, errors } = await open(browser, { query: `&qa-ambient=0${query}`, size });
+      try {
+        const camera = async () => (await stats(page)).camera, where = `${query || "islas"} a ${size.join("x")}`;
+        const apart = (a, b) => Math.max(Math.hypot(...sub3(a.target, b.target)), Math.abs(a.distance - b.distance));
+        const ids = await page.evaluate(() => ["main", ...window.__ao.world().islands.map((i) => i.agentId)]);
+        let opened = 0, moved = 0, far = 0;
+        for (const [i, id] of ids.entries()) {
+          await nobodySpeaks(page);
+          const home = await camera();
+          /** A point of its sign, or else of its blocks, that the pointer reaches. */
+          const at = await page.evaluate((who) => {
+            const free = (x, y) => document.elementFromPoint(x, y)?.id === "scene", sign = window.__aoScene.stats().signs.find((s) => s.id === who);
+            if (sign) return [(sign.box.left + sign.box.right) / 2, (sign.box.top + sign.box.bottom) / 2];
+            const signs = window.__aoScene.stats().signs.map(({ box }) => box);
+            for (let y = 3; y < innerHeight; y += 6) for (let x = 3; x < innerWidth; x += 6) {
+              if (free(x, y) && window.__aoScene.islandAt(x, y) === who && !signs.some((b) => x >= b.left && x <= b.right && y >= b.top && y <= b.bottom)) return [x, y];
+            }
+            return null;
+          }, id);
+          if (!at) continue; // out of the frame: `away.reach` goes to it by its notice
+          await page.mouse.click(...at);
+          await page.clock.runFor(2000);
+          const seen = await page.evaluate((who) => {
+            const { hull } = window.__aoScene.silhouettes().find((s) => s.id === who), inside = (x, y) => hull.every((a, k) => { const b = hull[(k + 1) % hull.length]; return ((b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x)) >= 0; })
+              || hull.every((a, k) => { const b = hull[(k + 1) % hull.length]; return ((b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x)) <= 0; });
+            const xs = hull.map((p) => p.x), ys = hull.map((p) => p.y), step = Math.max(2, (Math.max(...xs) - Math.min(...xs)) / 40);
+            let all = 0, free = 0;
+            for (let x = Math.min(...xs); x < Math.max(...xs); x += step) for (let y = Math.min(...ys); y < Math.max(...ys); y += step) {
+              if (!inside(x, y)) continue;
+              all++;
+              if (x >= 0 && y >= 0 && x < innerWidth && y < innerHeight && document.elementFromPoint(x, y)?.id === "scene") free++;
+            }
+            const sign = [...document.querySelectorAll(".voxel-label")].find((e) => e.dataset.agentId === who);
+            return { picked: window.__aoScene.stats().picked[0], card: !!document.querySelector(".voxel-card"), share: free / all, sign: !!sign && sign.style.display !== "none" && sign.style.visibility !== "hidden" };
+          }, id);
+          expect(seen.card && seen.picked === id, `${where}: el clic en ${id} abrió ${seen.picked}`);
+          if (seen.share < 0.3 || !seen.sign) bad.push(`${where}, ${id}: se ve ${(100 * seen.share).toFixed(0)} %${seen.sign ? "" : ", sin cartel"}`);
+          opened++;
+          const shown = await camera(), off = apart(shown, home);
+          if (off > 1e-3) moved++;
+          far = Math.max(far, off);
+          await page.evaluate((who) => window.__aoScene.focus(who), ids[(i + 1) % ids.length]);
+          await page.clock.runFor(10000);
+          expect(apart(await camera(), shown) < 1e-6, `${where}, ficha de ${id}: al cambiar quién habla la cámara se movió`);
+          await page.evaluate(() => { window.__aoScene.focus(null); document.querySelector(".voxel-card__close").click(); });
+          await page.clock.runFor(2000);
+          expect(apart(await camera(), shown) < 1e-6, `${where}, ficha de ${id}: al cerrarla la cámara se movió`);
+        }
+        expect(opened >= 2 && !errors.length, `${where}: se abrieron ${opened}; ${errors.join("; ")}`);
+        notes.push(`${where} ${opened} de ${ids.length}, ${moved} con corrimiento (${far.toFixed(0)} bloques el mayor)`);
+      } finally { await context.close(); }
+    }
+    expect(!bad.length, bad.join(" | "));
+    return notes.join("; ");
+  },
+  // A double click on an island that its card would cover still goes to that island, though the camera is already taking it out.
+  async "card.dblclick"(browser) {
+    for (const size of [[1280, 800], [900, 600], [640, 400]]) {
+      const { context, page } = await open(browser, { query: "&qa-ambient=0&tarea=permisos", size });
+      try {
+        await nobodySpeaks(page);
+        const at = await page.evaluate(() => { // the leftmost island in sight
+          const signs = window.__aoScene.stats().signs.map(({ box }) => box);
+          for (let x = 5; x < innerWidth; x += 5) for (let y = 5; y < innerHeight; y += 5) {
+            const id = window.__aoScene.islandAt(x, y);
+            if (id && !id.startsWith("hub:") && document.elementFromPoint(x, y)?.id === "scene" && !signs.some((b) => x >= b.left && x <= b.right && y >= b.top && y <= b.bottom)) return [x, y, id];
+          }
+          return null;
+        });
+        await page.mouse.move(at[0], at[1]);
+        await page.mouse.down({ clickCount: 1 });
+        await page.mouse.up({ clickCount: 1 });
+        await page.clock.runFor(200); // the camera is on its way
+        if (await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.id, at) !== "scene") continue; // the second one falls on the card, as always
+        await page.mouse.down({ clickCount: 2 });
+        await page.mouse.up({ clickCount: 2 });
+        await page.clock.runFor(2500);
+        const { camera, picked } = await stats(page);
+        expect(camera.mode === "island" && camera.selectedIsland === at[2] && picked[0] === at[2], `${size.join("x")}: doble clic en ${at[2]} terminó en ${camera.mode} ${camera.selectedIsland}, ficha de ${picked[0]}`);
+      } finally { await context.close(); }
+    }
+  },
   // The first frame of the app already counts its own panels, that come after the world (`panelsLate`): Home ends in the same place.
   async "panels.boot"(browser) {
     const notes = [];

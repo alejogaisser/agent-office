@@ -49,8 +49,9 @@ import {
   worldClocks, type MarkState,
 } from "./voxel-motion";
 import {
-  contains, convexHull, outlineOf, overlaps, projectPoints, SIGN_DONE, SIGN_IDLE, SIGN_KEEP, SIGN_WORK, tagsMax, type IslandShape, type Outline, type Rect,
+  contains, convexHull, outlineOf, overlaps, projectPoints, SIGN_DONE, SIGN_IDLE, SIGN_KEEP, SIGN_WORK, tagsMax, type IslandShape, type Outline, type Rect, type Size,
 } from "./voxel-labels";
+import { uncover, type Subject } from "./voxel-offscreen";
 import { createSigns, createTags, figureOf, type SignOrder, type TagText } from "./voxel-signs";
 import { createLife } from "./voxel-life";
 import { AGENT_SCALE, agentState, createAgents, FIGURE_TOP, warmCoarse } from "./voxel-agents";
@@ -561,13 +562,52 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       tripBase = to;
       return;
     }
-    const from = { target: orbit.target.clone(), offset: camera.position.clone().sub(orbit.target) };
+    flyTo(to, snap || (!ambient && !user));
+  }
+
+  const poseNow = (): CameraPose => ({ target: orbit.target.clone(), offset: camera.position.clone().sub(orbit.target) });
+
+  function flyTo(to: CameraPose, snap: boolean): void {
+    const from = poseNow();
     const same = from.target.distanceToSquared(to.target) + from.offset.distanceToSquared(to.offset) < 1e-5;
     if (same) return;
-    flight = snap || reduced.matches || (!ambient && !user) ? null
-      : { from, to, start: performance.now() };
+    flight = snap || reduced.matches ? null : { from, to, start: performance.now() };
     if (!flight) applyPose(to);
     schedule();
+  }
+
+  /** The islands as voxel-offscreen.ts looks at them. */
+  const subjects = (): Subject[] => [...islands.values()].filter(shown).map(({ model: { agentId: id }, recipe, center }) =>
+    ({ id, outline: outlinesOf(recipe), center: { x: center.x, y: center.y + liftOf(id), z: center.z } }));
+
+  /**
+   * ADR 0066: a card opened, or the window changed with one open: its island comes out from under the panels, if they cover it. Only
+   * then, and never by itself. The card counts as tall as it can be: it grows as its texts arrive.
+   */
+  let cardDue: "fly" | "snap" | null = null;
+  function showPicked(): void {
+    const how = cardDue, card = overlay.parentElement?.querySelector<HTMLElement>(".voxel-card");
+    cardDue = null;
+    if (!card || !cardOpen() || pickedIsland === null || trip || (import.meta.env.DEV && useCapturePose)) return;
+    const tall = card.getBoundingClientRect(), { left, top } = canvas.getBoundingClientRect();
+    const panels = [...hudBoxes(), { left: tall.left - left, right: tall.right - left, top: tall.top - top,
+      bottom: Math.max(tall.bottom, tall.top + (parseFloat(getComputedStyle(card).maxHeight) || 0)) - top }];
+    const order = signOrder(signShapes), at = order.findIndex(({ id }) => id === pickedIsland);
+    const own = order[at] ?? { id: pickedIsland, group: SIGN_KEEP, x: 0 };
+    const chosen = [...order.slice(0, Math.max(0, at)), own].map((sign) => { const short = shortSize(sign.id); return { ...sign, sizes: { full: short, short } }; });
+    const to = uncover(flight?.to ?? poseNow(), subjects(), pickedIsland, { width, height, panels }, areaNow(), chosen);
+    if (!to) return;
+    orbit.maxDistance = Math.max(orbit.maxDistance, to.offset.length());
+    flyTo(to, how === "snap");
+  }
+
+  /** What the sign of an island takes with only its name, from the one on screen. */
+  function shortSize(id: string): Size {
+    const el = [...overlay.querySelectorAll<HTMLElement>(".voxel-label")].find((sign) => sign.dataset.agentId === id);
+    if (el?.offsetWidth && el.dataset.level !== "mark") {
+      return { width: el.offsetWidth, height: el.offsetHeight - (el.querySelector<HTMLElement>(".voxel-label-meta")?.offsetHeight ?? 0) };
+    }
+    return id === model?.main.agentId ? { width: Math.min(336, width * 0.43), height: 28 } : { width: Math.min(240, width * 0.33), height: 28 };
   }
 
   function terraceGap(): number | null {
@@ -640,7 +680,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
 
   function autoOrbitEligible(now: number): boolean {
     return autoOrbitLive() && ambientLive && !trip && !flight && !dragging && !orbitMoving && !glide && !held.size && mode !== "island"
-      && !(import.meta.env.DEV && useCapturePose) && now - Math.max(lastInput, orbitArmed) >= AUTO_IDLE_MS;
+      && !(import.meta.env.DEV && useCapturePose) && now - Math.max(lastInput, orbitArmed) >= AUTO_IDLE_MS
+      && !cardOpen(); // it would take the island of the card behind it
   }
 
   function turnByItself(now: number): void {
@@ -654,11 +695,13 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     applyPose({ target: orbit.target.clone(), offset: new Vector3().setFromSpherical(offset) });
   }
 
+  const outlinesOf = (recipe: MeshedRecipe): Outline => outlines.get(recipe.id) ?? outlines.set(recipe.id, outlineOf(recipe.blocks)).get(recipe.id)!;
+
   /** What the signs see of an island: its outline on screen, from the few points worked out at boot. */
   function shapeOf(island: Island, view: ArrayLike<number>): IslandShape {
     const { recipe, center, model: { agentId } } = island;
     const at = { x: center.x, y: center.y + liftOf(agentId), z: center.z };
-    const outline = outlines.get(recipe.id) ?? outlines.set(recipe.id, outlineOf(recipe.blocks)).get(recipe.id)!;
+    const outline = outlinesOf(recipe);
     return {
       id: agentId, depth: camera.position.distanceTo(center),
       hull: convexHull(projectPoints(outline.points, at, view, width, height)),
@@ -801,6 +844,8 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   // no modifiers. A pointer that went farther than DRAG_SLOP dragged, also when it came back to where it was pressed.
   const pickListeners: Array<(islandId: string, personId: string | null) => void> = [];
   const pickRay = new Raycaster();
+  /** What the last click opened, and the island that was under it when it opened it by its sign. */
+  let firstClick: { id: string; person: string | null; under: string | null } | null = null;
 
   /** The nearest island (a team hub too) under a point. */
   function islandAt(clientX: number, clientY: number): Island | undefined {
@@ -830,16 +875,23 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
   canvas.addEventListener("click", (event) => {
     const down = pressed;
     pressed = null;
+    if (event.detail <= 1) firstClick = null;
     if (!down || down.button !== 0 || down.far || trip || pickListeners.length === 0 || event.button !== 0 || event.shiftKey || event.ctrlKey || event.metaKey) return;
     if (Math.hypot(event.clientX - down.x, event.clientY - down.y) > DRAG_SLOP) return;
+    // the second click of a double one is for the island of the first, that the camera may be taking out from under the card
+    const first = event.detail > 1 ? firstClick : null;
     // a sign covers what is under it
-    const person = signs.at(event.clientX, event.clientY) === null ? personAt(event.clientX, event.clientY, PERSON_PX) : null;
-    const id = person?.island ?? pickIslandAt(event.clientX, event.clientY);
+    const person = !first && signs.at(event.clientX, event.clientY) === null ? personAt(event.clientX, event.clientY, PERSON_PX) : null;
+    const id = first?.id ?? person?.island ?? pickIslandAt(event.clientX, event.clientY);
+    firstClick = id === null ? null : first ?? { id, person: person?.person ?? null, under: islandAt(event.clientX, event.clientY)?.model.agentId ?? null };
     if (id === null) return;
     pickedIsland = id;
-    pickedPerson = person?.person ?? null;
+    pickedPerson = firstClick!.person;
     signsSettle = labelsDirty = true;
     for (const cb of pickListeners) cb(id, pickedPerson);
+    if (!cardOpen()) return;
+    cardDue = "fly";
+    schedule();
   });
 
   // ADR 0044: what a sign left out shows under the pointer, over the sign or over its island. Only the DOM changes: no frame.
@@ -1058,6 +1110,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     manualInput();
     stopTravel();
     mode = "overview";
+    cardDue = null; // Home is always the same place, also with a card open
     aim(false, false, true);
   }
 
@@ -1110,11 +1163,11 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
 
   canvas.addEventListener("dblclick", (event) => {
     if (trip || performance.now() - dragEnd < AFTER_DRAG_MS) return; // N7: the trip owns the camera
-    const picked = islandAt(event.clientX, event.clientY);
+    const picked = firstClick ? islands.get(firstClick.under ?? "") : islandAt(event.clientX, event.clientY);
     if (!picked) {
       const rect = canvas.getBoundingClientRect();
       // a sign or a name is not the sky
-      if (signs.at(event.clientX, event.clientY) === null && tags.at(event.clientX - rect.left, event.clientY - rect.top) === null) goToOverview();
+      if (!firstClick && signs.at(event.clientX, event.clientY) === null && tags.at(event.clientX - rect.left, event.clientY - rect.top) === null) goToOverview();
       return;
     }
     manualInput();
@@ -1638,6 +1691,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
       panelsLate = false;
       if (mode === "overview" && !trip && framing?.rule === "subset" && fixedPanels().key !== framedPanels) aim(true);
     }
+    if (cardDue) showPicked();
     const moving = cameraFrame(now);
     if (tripSkipDraw) {
       // N7: the frame of the swap only takes the new world in; the clouds on screen stay, and the next frame builds it.
@@ -2266,6 +2320,7 @@ export const createWorld: CreateWorld = (canvas, overlay) => {
     }
     camera.updateProjectionMatrix();
     aim(true, true);
+    if (cardOpen()) cardDue = "snap";
     schedule();
   }
 

@@ -10,6 +10,8 @@ const scene = await loadScene({
   "voxel-camera.ts": "FIELD_OF_VIEW, fitPerspective, islandBounds, islandBox, keepCameraClear, OVERVIEW_DIRECTION",
   "voxel-layout.ts": "chooseOverview, createIsland, hubId, hubModels, isHub, legacyFitPoints, makeRoute",
   "voxel-preload.ts": "layoutSession",
+  "voxel-offscreen.ts": "openShare, poseShowing, uncover",
+  "voxel-labels.ts": "convexHull, outlineOf, placeSigns, projectPoints, SIGN_KEEP, SIGN_WORK",
   "voxel-mesh-batch.ts": "buildRoleBatch",
   "voxel-recipes.ts": "recipeId, recipeIds",
   "voxel-materials.ts": "voxelKinds",
@@ -547,6 +549,54 @@ check("overview.hold", () => {
   }
   ok(held > 5 && moved > 5, `se quedó ${held} veces y se movió ${moved}: no prueba nada`);
   return `se quedó ${held} veces y se movió ${moved}; por quedarse ninguna isla baja del 25 % a la vista (la que más pierde, ${(100 * worst).toFixed(0)} %)`;
+});
+
+const outlines = new Map(batch.recipes.map((recipe) => [recipe.id, scene.outlineOf(recipe.blocks)]));
+const subjectsOf = (islands) => [...islands].map(([id, { center, recipe }]) => ({ id, center, outline: outlines.get(recipe.id) }));
+/** A sign as the page measures it: 12 px letters, 14 in Main, in one or two lines, and its data under the name when it is whole. */
+function signOf({ agentId, parentId }, width, asks) {
+  const main = !parentId, text = main ? 200 : 60 + agentId.split(/[:/]/).at(-1).length * 7.2, most = Math.min(main ? 336 : 240, width * (main ? 0.43 : 0.33));
+  const wide = Math.min(text, most), lines = Math.ceil(text / most);
+  return { id: agentId, group: main || asks ? scene.SIGN_KEEP : scene.SIGN_WORK, asks, x: 0, sizes: { short: { width: wide, height: 12 + 16 * lines }, full: { width: Math.min(most, Math.max(wide, 170)), height: 44 + 16 * lines } } };
+}
+
+// AC30: the island whose card opens is in sight and with its sign, and the camera moves only when the card would hide it.
+check("card.uncover", () => {
+  const lens = new PerspectiveCamera(), still = [], shifted = [];
+  for (const [name, list] of Object.entries(SESSIONS)) for (const size of [[1670, 940], [1280, 800], [900, 600], [640, 400]]) for (const arrows of [{}, { left: 1, right: 1 }]) {
+    const islands = openWorld(list), subjects = subjectsOf(islands), [width, height] = size, trail = name !== "islas", dialog = name === "permisos";
+    const { pose } = overviewOf(list, islands, size, null, hud(...size, { ...arrows, trail }));
+    const panels = hud(...size, { ...arrows, trail, dialog, card: true });
+    const asking = dialog ? ["main", "@fx-islas/main", "role:software-engineer"] : [];
+    const signs = [mainModel, ...list].map((agent) => signOf(agent, width, asking.includes(agent.agentId)));
+    for (const { agentId: id } of [mainModel, ...list]) {
+      const before = [...signs.filter((sign) => sign.asks || sign.id === "main").filter((sign) => sign.id !== id), { ...signs.find((sign) => sign.id === id), group: scene.SIGN_KEEP }];
+      const to = scene.uncover(pose, subjects, id, { width, height, panels }, scene.panArea(islands.values()), before) ?? pose;
+      const where = `${id} en ${name} a ${size.join("x")}${arrows.left ? " con flechas" : ""}`, eye = { target: to.target, position: to.target.clone().add(to.offset) };
+      const seen = shares(islands, eye, size, panels).get(id);
+      ok(seen >= 0.25, `${where}: con la ficha se ve ${(100 * seen).toFixed(0)} %`);
+      // the signs as the scene places them: who asks, Main, the chosen one, the rest
+      lens.copy(new PerspectiveCamera(scene.FIELD_OF_VIEW, width / height, 0.5, 5000));
+      lens.position.copy(eye.position); lens.lookAt(eye.target); lens.updateMatrixWorld();
+      const matrix = lens.projectionMatrix.clone().multiply(lens.matrixWorldInverse).elements;
+      const shapes = subjects.map((s) => ({ id: s.id, depth: lens.position.distanceTo(s.center), hull: scene.convexHull(scene.projectPoints(s.outline.points, s.center, matrix, width, height)),
+        parts: () => s.outline.parts.map((part) => scene.convexHull(scene.projectPoints(part, s.center, matrix, width, height))) }));
+      const turn = (sign) => (sign.asks ? 0 : sign.id === "main" ? 1 : sign.id === id ? 2 : 3);
+      const all = signs.map((sign) => ({ ...sign, group: turn(sign) < 3 ? scene.SIGN_KEEP : sign.group, x: (new Vector3().copy(islands.get(sign.id).center).project(lens).x + 1) * width / 2 })).sort((a, b) => turn(a) - turn(b));
+      const placed = scene.placeSigns({ width, height, panels, islands: shapes, signs: all, previous: { signs: new Map(), hidden: new Set() }, mode: "settle" });
+      ok(placed.signs.has(id), `${where}: con la ficha queda sin cartel`);
+      if (to === pose) { still.push(id); continue; }
+      const step = to.target.distanceTo(pose.target), zoom = to.offset.length() / pose.offset.length();
+      shifted.push([Math.round(step), where]);
+      ok(zoom < (width < 900 ? 1.21 : 1.001), `${where}: se aleja ×${zoom.toFixed(2)}`); // only where the panels leave less than an island
+      // the next gesture of the hand starts from there: its limit does not jump
+      const { x, z } = scene.keepInSight(scene.panArea(islands.values()), eye, width / height);
+      ok(Math.hypot(x, z) < 0.02, `${where}: el gesto siguiente salta ${Math.hypot(x, z).toFixed(1)} bloques`);
+    }
+  }
+  ok(still.length > 20 && shifted.length > 20, `quieta ${still.length} veces y corrida ${shifted.length}`);
+  shifted.sort((a, b) => a[0] - b[0]);
+  return `${still.length + shifted.length} fichas; la cámara no se mueve en ${still.length}; en las otras, ${shifted[shifted.length >> 1][0]} bloques en la del medio y ${shifted.at(-1)} en la peor`;
 });
 
 finish();
