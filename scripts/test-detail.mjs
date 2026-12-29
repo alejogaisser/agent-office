@@ -139,7 +139,7 @@ async function settle(page) {
     await sleep(10); // the programs are compiled in real time
   }
   const s = await stats(page);
-  throw new Check(`la escena no se asentó: ${JSON.stringify({ flying: s.camera.flying, coasting: s.camera.coasting, camera: s.camera.position, target: s.camera.target, distance: s.camera.distance, excess: s.camera.pan.excess, staging: s.staging, events: s.events, fading: s.details.filter((d) => d.from).length, routes: s.routes.length })}`);
+  throw new Check(`la escena no se asentó: ${JSON.stringify({ flying: s.camera.flying, coasting: s.camera.coasting, camera: s.camera.position, target: s.camera.target, distance: s.camera.distance, excess: s.camera.astray, staging: s.staging, events: s.events, fading: s.details.filter((d) => d.from).length, routes: s.routes.length })}`);
 }
 async function show(page, agents) {
   await page.evaluate((list) => window.__ao.show(list), agents);
