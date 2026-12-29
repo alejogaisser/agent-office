@@ -333,14 +333,14 @@ const spread = (list, n) => Array.from({ length: Math.min(n, list.length) }, (_,
 const mean = (list) => list.reduce((sum, v) => sum + v, 0) / list.length;
 const islandOf = (s, id) => s.recipes.find((r) => r.agentId === id);
 
-/** What the islands of each scene drew on 1258665, before the edges and the pace of the rest changed (ADR 0064): triangles of the islands, and how many are near, mid and far. Whoever changes the detail on purpose changes it here. */
+/** What each scene drew on 1258665, before the edges and the pace of the rest changed (ADR 0064): the triangles of the islands, how many there are and the ones at middle detail; the others, near. Whoever changes the detail on purpose changes it here. */
 const DETAIL_WAS = {
-  "doce islas": ["fixture=lod", "1670x940", 647106, 15, 0, 0],
-  "cuatro equipos": ["fixture=equipos", "1670x940", 604004, 13, 1, 0],
-  "cuatro equipos, ventana chica": ["fixture=equipos", "900x600", 228214, 3, 11, 0],
-  "cuatro equipos, ventana grande": ["fixture=equipos", "1920x1080", 662990, 14, 0, 0],
-  "veinticinco islas": ["fixture=viaje&session=3", "1670x940", 882924, 19, 11, 0],
-  "veinticinco islas, ventana mínima": ["fixture=viaje&session=3", "640x400", 738824, 12, 18, 0],
+  "doce islas": { query: "fixture=lod", size: "1670x940", triangles: 647106, mid: "", islands: 15 },
+  "cuatro equipos": { query: "fixture=equipos", size: "1670x940", triangles: 604004, mid: "role:product-ux", islands: 14 },
+  "cuatro equipos, ventana chica": { query: "fixture=equipos", size: "900x600", triangles: 228214, mid: "hub:general hub:product hub:software main role:Explore role:general-purpose role:product-discovery role:product-spec role:product-ux role:software-architect role:software-test-engineer", islands: 14 },
+  "cuatro equipos, ventana grande": { query: "fixture=equipos", size: "1920x1080", triangles: 662990, mid: "", islands: 14 },
+  "veinticinco islas": { query: "fixture=viaje&session=3", size: "1670x940", triangles: 882924, mid: "big:10 big:11 big:12 big:13 big:14 big:15 big:21 big:6 big:7 big:8 big:9", islands: 30 },
+  "veinticinco islas, ventana mínima": { query: "fixture=viaje&session=3", size: "640x400", triangles: 738824, mid: "big:0 big:10 big:11 big:12 big:13 big:14 big:15 big:19 big:2 big:20 big:21 big:4 big:6 big:7 big:8 big:9 hub:game hub:product", islands: 30 },
 };
 
 const cases = {
@@ -438,12 +438,14 @@ const cases = {
   // The detail is not what pays for the memory nor for the rest: the same triangles and levels as before.
   async "edges.levels"(browser) {
     const notes = [];
-    for (const [name, [query, size, triangles, near, mid, far]] of Object.entries(DETAIL_WAS)) {
+    for (const [name, { query, size, triangles, mid, islands }] of Object.entries(DETAIL_WAS)) {
       const { context, page } = await open(browser, `${query}&qa-ambient=0`, { size: size.split("x").map(Number), reducedMotion: "reduce" });
       try {
-        const { drawn, lod } = await stats(page), got = [drawn.islands, lod.near, lod.mid, lod.far];
-        expect(got.join() === [triangles, near, mid, far].join(), `${name}: ${got} (en 1258665, ${[triangles, near, mid, far]})`);
-        notes.push(`${name} ${got[0]}`);
+        const { drawn, details } = await stats(page), was = new Set(mid.split(" ").filter(Boolean));
+        const other = details.filter(({ id, level }) => level !== (was.has(id) ? "mid" : "near")).map(({ id, level }) => `${id} en ${level}`);
+        expect(!other.length && details.length === islands && [...was].every((id) => details.some((d) => d.id === id)), `${name}: ${details.length} islas (en 1258665, ${islands}), ${other.join(", ")}`);
+        expect(drawn.islands === triangles, `${name}: ${drawn.islands} triángulos (en 1258665, ${triangles})`);
+        notes.push(`${name}: ${islands} islas, ${triangles}`);
       } finally { await context.close(); }
     }
     return notes.join("; ");
