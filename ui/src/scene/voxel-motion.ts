@@ -8,7 +8,7 @@ export function quantize(t: number): number {
 
 /** Steps per second of the world's phase: while something happens, and at rest with nobody walking (ADR 0065). */
 export const PHASE_HZ = 12;
-export const REST_HZ = 10;
+export const REST_HZ = 8;
 
 /** The phase at `t` seconds in steps of `hz`; never before `shown`, the one on screen: the steps of the two paces do not match. */
 export function phaseAt(t: number, hz: number, shown = 0): number {
