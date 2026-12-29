@@ -11,6 +11,7 @@
 import { readFileSync } from "node:fs";
 import { cellAt, decodeGrid, encodeGrid, material, materialKind, MAX_CELLS } from "../ui/src/scene/baked/grid.mjs";
 import { roleTerrain } from "./islands/terrain.mjs";
+import { compileGlsl } from "./glsl.mjs";
 import { check, checkEach, finish, inParts, loadGrid, loadScene, loadScenes, ok, random, rlePath, throwsWith, worlds } from "./scene-kit.mjs";
 
 await inParts();
@@ -25,7 +26,7 @@ const scene = await loadScene({
   "voxel-recipes.ts": "recipeId, recipeIds",
   "voxel-materials.ts": "voxelKinds, voxelMaterial, voxelTile",
   "voxel-surfaces.ts": "islandDepthMaterial, islandSurfaces",
-  "voxel-vertex.ts": "facesOf, readFace, trianglesOf",
+  "voxel-vertex.ts": "VERTEX_WORDS, facesOf, readCorners, readFace, trianglesOf",
   "voxel-sky.ts": "createVoxelSky",
   "voxel-life.ts": "createLife",
   "voxel-motion.ts": "WIND_AMPLITUDE, islandLift, quantize, worldClocks",
@@ -33,11 +34,11 @@ const scene = await loadScene({
   "voxel-veil.ts": "createCloudVeil",
   "voxel-pan.ts": "lateralAxis",
   "voxel-preload.ts": "layoutJob, layoutSession, worldSignature",
-  three: "BoxGeometry, Color, PerspectiveCamera, Ray, Scene, ShaderLib, Vector3",
+  three: "BoxGeometry, Color, Matrix4, OrthographicCamera, PerspectiveCamera, Ray, Scene, ShaderChunk, ShaderLib, Vector3",
   "voxel-detail.ts": "KEEP, MID_PIXELS, NEAR_PIXELS, chooseLevels, levelFor, outOfFrame",
 });
 const { Vector3, Ray, PerspectiveCamera, voxelKinds } = scene;
-const { BoxGeometry, Color, Scene, ShaderLib } = scene;
+const { BoxGeometry, Color, Matrix4, OrthographicCamera, Scene, ShaderChunk, ShaderLib } = scene;
 
 // ADR 0064: the samples of the edges when the card does not offer two for both the color and the depth.
 check("edges.closest", () => {
@@ -1210,6 +1211,90 @@ check("shader.vertices", () => {
     ok([...text.matchAll(/attribute \w+ (\w+)/g)].map(([, one]) => one).join() === "voxelData", `${name}: atributos`);
     for (const [open, close] of ["{}", "()"]) ok(text.split(open).length === text.split(close).length, `${name}: ${open}${close} sin cerrar`);
   }
+});
+
+// ADR 0059: and with those numbers each shader gets what the mesh says. The shaders run here (glsl.mjs) on real vertices, and what is
+// expected comes from the faces: where their block is, their light, their corner. How the shader is written does not matter.
+check("shader.values", () => {
+  const state = { cut: { value: 0 }, tint: { value: new Color() }, dormant: { value: false }, flat: { value: false },
+    fade: { value: 1 }, outgoing: { value: false }, islandLift: { value: 0 }, bakedSun: { value: 1 } };
+  const built = (made, name) => {
+    const { vertexShader, fragmentShader } = ShaderLib[name], stub = { uniforms: {}, vertexShader, fragmentShader }, options = { defines: { USE_NORMALMAP: "", DEPTH_PACKING: "3200" }, chunks: { project_vertex: ShaderChunk.project_vertex } };
+    made.onBeforeCompile(stub);
+    return { vertex: compileGlsl(stub.vertexShader, options), fragment: name === "depth" && compileGlsl(stub.fragmentShader, options) };
+  };
+  const columns = ({ elements }) => [0, 4, 8, 12].map((i) => elements.slice(i, i + 4)), near = (a, b, by = 1e-9) => [a].flat().length === [b].flat().length && [a].flat().every((n, i) => Math.abs(n - [b].flat()[i]) <= by);
+  // an island somewhere, floating a quarter of a block, and the light where the scene has it
+  const at = new Vector3(40, 0.25, -23), lift = 0.25, model = new Matrix4().makeTranslation(at), light = new OrthographicCamera(-60, 60, 60, -60, 1, 400);
+  light.position.set(-55, 91.4, 73).add(at);
+  light.lookAt(at);
+  light.updateMatrixWorld();
+  const ray = new Vector3(0, 0, -1).transformDirection(light.matrixWorld), project = new Matrix4().multiplyMatrices(light.projectionMatrix, light.matrixWorldInverse);
+  const normalMapTransform = [[2, 0, 0], [0, 3, 0], [0.25, 0.5, 1]];
+  const given = { modelMatrix: columns(model), viewMatrix: columns(light.matrixWorldInverse), modelViewMatrix: columns(new Matrix4().multiplyMatrices(light.matrixWorldInverse, model)), projectionMatrix: columns(light.projectionMatrix),
+    normalMapTransform, islandLift: lift, voxelWind: 0, voxelTime: 0.7, islandCut: Infinity, opacity: 1 };
+  /** What is wrong with a face of `mesh`: `run` gives what a shader works out for a vertex of it. */
+  const facing = (mesh, i, run, look) => {
+    const face = scene.readFace(mesh, i), corners = scene.readCorners(mesh, i), out = [];
+    for (let k = 0; k < 4; k++) {
+      const [x, y, z, ...data] = mesh.vertices.subarray((4 * i + k) * scene.VERTEX_WORDS, (4 * i + k + 1) * scene.VERTEX_WORDS), here = { x: x / 2, y: y / 2, z: z / 2 };
+      const corner = corners.findIndex((one) => one.x === here.x && one.y === here.y && one.z === here.z);
+      ok(corner >= 0, "el vértice no es de su cara");
+      const numbers = { position: [x, y, z], voxelData: [z, ...data] };
+      out[corner] = run(numbers);
+      look(face, corners[corner], [corner % 2, corner < 2 ? 1 : 0], out[corner]);
+    }
+    return { face, corners: out };
+  };
+  const counts = {}, seen = { contact: new Set(), dark: new Set(), size: new Set() };
+  /** Goes over one of each `step` faces of the three levels of two islands. */
+  const over = (part, step, fn) => {
+    for (const id of ["refugio", "plaza"]) for (const level of [byId.get(id), ...byId.get(id).detail]) for (let i = 0; i < scene.facesOf(level[part]); i += step) { fn(level[part], i); counts[part] = (counts[part] ?? 0) + 1; }
+  };
+  for (const [part, liquid] of [["solid", false], ["liquid", true]]) {
+    const { vertex } = built(surfaces.create(state, liquid), "standard");
+    over(part, liquid ? 7 : 61, (mesh, i) => facing(mesh, i, (numbers) => vertex.run({ ...given, ...numbers }), (face, corner, uv, got) => {
+      const where = `${part}, cara ${i} en ${face.x},${face.y},${face.z} de lado ${face.size}`, is = (name, wanted) => ok(near(got[name], wanted), `${where}: ${name} es ${got[name]} y va ${wanted}`);
+      const local = [corner.x, corner.y, corner.z], normal = [face.nx, face.ny, face.nz], center = [face.x, face.y, face.z].map((n, axis) => n - normal[axis] * face.size / 2);
+      seen.contact.add(corner.contact);
+      seen.dark.add(corner.dark);
+      seen.size.add(face.size);
+      is("transformed", local);
+      is("objectNormal", normal);
+      is("islandY", corner.y);
+      is("voxelLayerShade", [face.layer, face.shade]);
+      is("voxelUv", uv);
+      is("voxelFace", normal.map(Math.abs));
+      is("voxelWorld", [local[0] + at.x, local[1] + at.y - lift, local[2] + at.z]);
+      is("voxelLocalHeight", (corner.y - center[1]) / face.size + 0.5);
+      is("vNormalMapUv", [2 * uv[0] + 0.25, 3 * uv[1] + 0.5]);
+      is("voxelAO", 0.58 + 0.14 * corner.contact);
+      is("voxelSun", 1 - 0.25 * corner.dark);
+      // the tile and the tone are of the block: one number, from the cell its middle is in
+      const cell = [center[0] + at.x, center[1] + at.y - lift, center[2] + at.z].map((n) => Math.floor(n + 0.5));
+      ok(got.voxelHash === vertex.call("hashCell", cell), `${where}: la baldosa no es la de la celda ${cell}`);
+    }));
+  }
+  ok([...seen.contact].sort().join() === "0,1,2,3" && [...seen.dark].sort().join() === "0,1,2,3,4" && [...seen.size].sort().join() === "1,2,4", `no vio todas las luces: ${[...seen.contact]}; ${[...seen.dark]}; ${[...seen.size]}`);
+  // The shadow: the light meets the face of a block and the depth it keeps is the one of where it leaves that block.
+  const shadow = built(scene.islandDepthMaterial(state), "depth"), sun = ray.toArray();
+  let shaded = 0;
+  over("solid", 97, (mesh, i) => {
+    const { face, corners } = facing(mesh, i, (numbers) => shadow.vertex.run({ ...given, ...numbers }), (_, corner, __, got) => ok(got.islandY === corner.y, "la sombra se corta a otra altura"));
+    const normal = [face.nx, face.ny, face.nz];
+    if (normal.reduce((sum, n, axis) => sum + n * sun[axis], 0) >= 0) return; // it looks away from the light
+    for (const [u, v] of [[0.5, 0.5], [0.125, 0.25], [0.875, 0.375]]) {
+      const weights = [(1 - u) * (1 - v), u * (1 - v), (1 - u) * v, u * v], blend = (name) => { const all = corners.map((one) => [one[name]].flat()); return all[0].map((_, n) => weights.reduce((sum, w, k) => sum + w * all[k][n], 0)); };
+      const got = shadow.fragment.run({ ...given, vHighPrecisionZW: blend("vHighPrecisionZW"), cubePoint: blend("cubePoint"), cubeHalf: corners[3].cubeHalf, depthScale: corners[3].depthScale, islandY: 0 });
+      const here = scene.readCorners(mesh, i), start = ["x", "y", "z"].map((axis) => weights.reduce((sum, w, k) => sum + w * here[k][axis], 0)), center = [face.x, face.y, face.z].map((n, axis) => n - normal[axis] * face.size / 2);
+      const travel = Math.min(...sun.map((d, axis) => (Math.abs(d) < 1e-9 ? Infinity : (center[axis] + Math.sign(d) * face.size / 2 - start[axis]) / d)));
+      const wanted = new Vector3(...start.map((n, axis) => n + sun[axis] * travel)).add(at).applyMatrix4(project).z * 0.5 + 0.5;
+      ok(near(got.gl_FragDepth, wanted, 1e-6) && near(got.gl_FragColor[0], 1 - wanted, 1e-6), `la sombra de la cara ${i}, de lado ${face.size}: profundidad ${got.gl_FragDepth} y va ${wanted}`);
+      shaded++;
+    }
+  });
+  ok(shadow.fragment.run({ ...given, islandCut: 1, islandY: 2, vHighPrecisionZW: [0, 1] }) === null, "lo que está sobre el corte da sombra");
+  return `${counts.solid} caras sólidas y ${counts.liquid} líquidas de los tres niveles; ${shaded} puntos de sombra`;
 });
 
 check("water.sky", () => {
