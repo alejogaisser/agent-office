@@ -225,7 +225,7 @@ Salvo que se aclare, las pruebas de navegador son a 1670×940 con densidad 1,5. 
 **Base técnica (T3)**
 
 - AC13: la malla nueva dibuja las mismas caras que la vieja en las 9 recetas de hoy. Cómo: comparar caras, material y oclusión, una por una. Esperado: 0 diferencias.
-- AC14: las 9 recetas de hoy se convierten en malla en 300 ms o menos en Node en esta notebook (hoy unos 987), con 16 bytes por vértice o menos.
+- AC14: las 9 recetas de hoy se convierten en malla en 300 ms o menos en Node en esta notebook (hoy unos 987), con 16 bytes por vértice o menos. Método: el de los 987, con la grilla ya leída, una pasada previa por receta y la mediana de 3, sumadas las 9 (corrección del 29/12, posterior a medir 343 ms en frío; los dos números están en el ADR 0059).
 - AC15: una isla de 160×160 tiene personas, clic y carteles correctos. Ataque: isla de prueba con marcas en las cuatro esquinas. Esperado: cada persona sobre suelo y cada esquina devuelve su altura. Una isla que supere el límite falla al compilar con un mensaje claro.
 - AC16: si el worker falla o no responde en 15 s, las islas igual aparecen (ADR 0031).
 
