@@ -166,10 +166,10 @@ async function twins(browser, query, options = {}) {
 async function seen(page) {
   const s = await stats(page), { drawn, details, recipes, lifts } = s, { width, height } = page.viewportSize(), camera = cameraOf(s, [width, height]);
   const frustum = new scene.Frustum().setFromProjectionMatrix(camera.projectionMatrix.clone().multiply(camera.matrixWorldInverse));
-  return { drawn, islands: details.map(({ id, level, from, x, z }) => {
+  return { drawn, islands: details.map(({ id, level, from, blend, x, z }) => {
     const { halfX, halfZ, top, bottom } = recipeOf(recipes.find((r) => r.agentId === id).recipeId).recipe, y = lifts[id] ?? 0;
     const box = new scene.Box3(new scene.Vector3(x - halfX, y + bottom, z - halfZ), new scene.Vector3(x + halfX, y + top, z + halfZ));
-    return { id, level, from, touches: frustum.intersectsBox(box) };
+    return { id, level, from, blend, touches: frustum.intersectsBox(box) };
   }) };
 }
 /** Whether two pages show the same to the byte. The first capture may come before the last frame is on screen (also with the same page twice), so it asks again. */
@@ -180,6 +180,18 @@ async function sameImage([one, two]) {
     await sleep(200);
   }
   return false;
+}
+/**
+ * One frame of the two pages against each other: every island in the frame is at the level and in the middle of the fade of the page without the cap.
+ * The one that has just had its detail back (`now`) has to be whole, and for a while (`back`) its fades are its own: they start later than there.
+ */
+function fadesAgainst(mine, plain, now, back) {
+  return mine.islands.flatMap((island, i) => {
+    const { id, level, from, blend, touches } = island, other = plain.islands[i];
+    if (!touches || level === other.level && from === other.from && Math.abs(blend - other.blend) < 1e-6) return [];
+    if (level === other.level && (from === null || !now.includes(id)) && back.has(id)) return [];
+    return [`${id} en ${from ?? ""}>${level} al ${Math.round(blend * 100)} %, sin el tope ${other.from ?? ""}>${other.level} al ${Math.round(other.blend * 100)} %`];
+  });
 }
 /** What is wrong with the view of `mine` against the one of `plain`, and how many islands the cap left with less detail. */
 function against(mine, plain) {
@@ -401,7 +413,7 @@ const spread = (list, n) => Array.from({ length: Math.min(n, list.length) }, (_,
 const mean = (list) => list.reduce((sum, v) => sum + v, 0) / list.length;
 const islandOf = (s, id) => s.recipes.find((r) => r.agentId === id);
 
-/** What each scene drew on 1258665, before the edges and the pace of the rest changed (ADR 0064): the triangles of the islands, how many there are and the ones at middle detail; the others, near. Whoever changes the detail on purpose changes it here. */
+/** What each scene draws; but for «ocho islas», what it drew on 1258665, before the edges and the pace of the rest changed (ADR 0064): the triangles of the islands, how many there are and the ones at middle detail; the others, near. Whoever changes the detail on purpose changes it here. */
 const DETAIL_WAS = {
   "ocho islas": { query: "fixture=lod", count: 8, size: "1670x940", triangles: 434766, mid: "role:software-docs-writer", islands: 10 }, // with the cap of few islands (ADR 0057); before, 461860 and none
   "doce islas": { query: "fixture=lod", size: "1670x940", triangles: 647106, mid: "", islands: 15 },
@@ -513,8 +525,8 @@ const cases = {
         if (count) await crowd(page, count);
         const { drawn, details } = await stats(page), was = new Set(mid.split(" ").filter(Boolean));
         const other = details.filter(({ id, level }) => level !== (was.has(id) ? "mid" : "near")).map(({ id, level }) => `${id} en ${level}`);
-        expect(!other.length && details.length === islands && [...was].every((id) => details.some((d) => d.id === id)), `${name}: ${details.length} islas (en 1258665, ${islands}), ${other.join(", ")}`);
-        expect(drawn.islands === triangles, `${name}: ${drawn.islands} triángulos (en 1258665, ${triangles})`);
+        expect(!other.length && details.length === islands && [...was].every((id) => details.some((d) => d.id === id)), `${name}: ${details.length} islas (se esperaban ${islands}), ${other.join(", ")}`);
+        expect(drawn.islands === triangles, `${name}: ${drawn.islands} triángulos (se esperaban ${triangles})`);
         notes.push(`${name}: ${islands} islas, ${triangles}`);
       } finally { await context.close(); }
     }
@@ -590,6 +602,70 @@ const cases = {
         expect(clicks >= 5 && lower >= 1 && returns >= 10, `la prueba no aprieta: ${clicks} dobles clics, ${lower} con menos detalle a la vez, ${returns} vueltas al cuadro`);
         expect(!errors().length, errors().join("; "));
         notes.push(`${reducedMotion}: ${views} lecturas, ${clicks} dobles clics, ${returns} islas que volvieron completas, hasta ${lower} fuera del cuadro con menos`);
+      } finally { await close(); }
+    }
+    return notes.join("; ");
+  },
+  // ADR 0057, few islands: one that has its detail back does not cut the fades of the others. Flights from each island to the overview and back, and the zoom out and in over it, frame by frame.
+  async "few.fades"(browser) {
+    const notes = [], refugios = big(8).map(([key, , ...rest]) => [key, "software", ...rest]);
+    for (const [name, query, size, density, list] of [["8 islas", "fixture=lod", [900, 600], 1], ["8 islas", "fixture=lod", [1024, 700], 1], ["8 refugios", "fixture=mundo", [1670, 940], 1.5, refugios]]) {
+      const { pages, errors, close } = await twins(browser, `${query}&qa-ambient=0`, { size, density });
+      const label = `${name}, ${size.join("x")}`;
+      try {
+        const overview = [];
+        for (const page of pages) {
+          await (list ? show(page, list) : crowd(page, 8));
+          const { target, azimuth, elevation, distance } = (await stats(page)).camera;
+          overview.push({ target, azimuth, elevation, distance });
+        }
+        expect(JSON.stringify(overview[0]) === JSON.stringify(overview[1]), `${label}: las dos páginas no miran lo mismo`);
+        // how far the size of a block passes from near to middle detail in this window
+        const edge = size[1] * density / (2 * Math.tan(scene.FIELD_OF_VIEW * Math.PI / 360)) / 1.6, next = random(3);
+        const all = overview[0], places = (await stats(pages[0])).details, back = new Map(), wrong = new Set();
+        let frames = 0, together = 0, returns = 0, most = 0, low = new Set();
+        const frame = async (view, where) => {
+          for (const page of pages) { await look(page, view); await step(page, 16); } // one refresh, so that the two pages draw the same frames
+          const [mine, plain] = [await seen(pages[0]), await seen(pages[1])];
+          const now = new Set(mine.islands.filter(({ level }, i) => level !== plain.islands[i].level).map(({ id }) => id)), had = [...low].filter((id) => !now.has(id));
+          frames++;
+          for (const id of had) back.set(id, frames);
+          returns += had.length;
+          low = now;
+          if (had.length && plain.islands.some(({ id, from, touches }) => from && touches && !had.includes(id))) together++;
+          const recent = new Set([...back].filter(([, at]) => frames - at < 30).map(([id]) => id)); // a fade is shorter than 30 frames
+          for (const what of [...fadesAgainst(mine, plain, had, recent), ...against(mine, plain).wrong.filter((text) => !text.includes("a la vista"))]) wrong.add(`${where}: ${what}`);
+          // the triangles are the ones of the calls to WebGL, fades included
+          for (const [canvas] of await pages[0].evaluate(() => window.__gl.frames.splice(0))) {
+            most = Math.max(most, canvas);
+            if (canvas > mine.drawn.limit) wrong.add(`${where}: ${canvas} triángulos con un tope de ${mine.drawn.limit}`);
+          }
+        };
+        const flight = async (from, to, where) => {
+          const turn = ((to.azimuth - from.azimuth) % 360 + 540) % 360 - 180;
+          for (let k = 1; k <= 24; k++) {
+            const u = 1 - (1 - k / 24) ** 3, mix = (a, b) => a + (b - a) * u;
+            await frame({ target: from.target.map((v, i) => mix(v, to.target[i])), azimuth: from.azimuth + turn * u, elevation: mix(from.elevation, to.elevation), distance: mix(from.distance, to.distance) }, `${where}, cuadro ${k}`);
+          }
+          for (const page of pages) await step(page, 496);
+          for (const [canvas] of await pages[0].evaluate(() => window.__gl.frames.splice(0))) if (canvas > FRAME_LIMIT) wrong.add(`${where}, al parar: ${canvas} triángulos`);
+        };
+        for (const [i, { id, x, z }] of places.entries()) {
+          const distance = i % 2 ? 70 : 130, near = { target: [x, 0, z], azimuth: 38 + i * 67 + distance, elevation: 30, distance };
+          await flight(near, all, `${label}, de ${id} a la vista general`);
+          await flight(all, near, `${label}, a ${id}`);
+          const away = { ...near, distance: 640 };
+          await flight(near, away, `${label}, alejando de ${id}`);
+          await flight(away, near, `${label}, acercando a ${id}`);
+          // from a side, with the island out of the frame, to it, while the sizes of the others pass the edge
+          const side = { ...near, target: [x + (next() - 0.5) * 900, 0, z + (next() - 0.5) * 900], elevation: 15 + next() * 45, distance: edge * (1.05 + next() * 0.3) };
+          await flight(near, side, `${label}, apartándose de ${id}`);
+          await flight(side, { ...side, target: near.target, distance: edge * 0.8 }, `${label}, volviendo a ${id}`);
+        }
+        expect(!wrong.size, `${wrong.size} cosas mal en ${frames} cuadros: ${[...wrong].slice(0, 4).join("; ")}`);
+        expect(together >= 3, `${label}: la prueba no aprieta, solo ${together} vueltas mientras otra isla cambiaba (${returns} vueltas)`);
+        expect(!errors().length, errors().join("; "));
+        notes.push(`${label}: ${frames} cuadros, ${returns} vueltas, ${together} con otra isla a medio fundir, hasta ${most} triángulos`);
       } finally { await close(); }
     }
     return notes.join("; ");

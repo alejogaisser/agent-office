@@ -512,6 +512,7 @@ export function islandMeshes(scene: Scene, surfaces: ReturnType<typeof islandSur
         const [near, mid, far] = tris;
         return { ...view, tris: [near, mid, view.hub ? mid : far] };
       });
+      const trim = items[0]?.trim, held = trim?.held;
       const chosen = chooseLevels(items, previous, budget);
       triangles = 0;
       for (const { id, pixelsPerBlock, hub } of views) {
@@ -524,6 +525,8 @@ export function islandMeshes(scene: Scene, surfaces: ReturnType<typeof islandSur
           instance.outgoing = instance.current;
           instance.started = now - left;
         }
+        // One that has back what the trim took may be coming into the frame right now: it alone is whole at once.
+        if (held?.has(id) && !trim!.held.has(id)) instance.outgoing = null;
         instance.current = next;
         triangles += instance.tris[next];
       }

@@ -77,7 +77,7 @@ const fragmentShader = /* glsl */ `
 
   void main() {
     vec3 dir = normalize(skyRay);
-    // Clouds drift in the steps of the phase (12 per second, 10 at rest), like the water: a capture whose clock lands 1 ms off
+    // Clouds drift in the steps of the phase (12 per second, 8 at rest), like the water: a capture whose clock lands 1 ms off
     // still gets the same sky.
     float drift = floor(skyTime * 24.0 + 0.5) / 24.0;
     vec3 sun = normalize(sunDirection);

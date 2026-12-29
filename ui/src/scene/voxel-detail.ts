@@ -47,6 +47,19 @@ export function levelFor(pixelsPerBlock: number, previous?: Level): Level {
   return pixelsPerBlock >= near ? 0 : pixelsPerBlock >= mid ? 1 : 2;
 }
 
+/** The side of the coarsest cubes, and room for the leaves that sway. */
+const COARSEST = 4, SWAY = 0.1;
+/** Where the coarsest cube of the first and of the last block of an island ends: they are on a grid of their own, so one sticks out up to 3 blocks. */
+const lowest = (edge: number) => Math.floor((edge + 0.5) / COARSEST) * COARSEST - 0.5 - SWAY;
+const highest = (edge: number) => Math.floor((edge - 0.5) / COARSEST) * COARSEST + COARSEST - 0.5 + SWAY;
+
+/** The box of all that is drawn of an island, at any level: its lowest corner and its highest one. */
+export function drawnBox({ center: { x, y, z }, recipe: { halfX, halfZ, top, bottom } }: {
+  center: { x: number; y: number; z: number }; recipe: { halfX: number; halfZ: number; top: number; bottom: number };
+}): [low: number[], high: number[]] {
+  return [[x + lowest(-halfX), y + lowest(bottom), z + lowest(-halfZ)], [x + highest(halfX), y + highest(top), z + highest(halfZ)]];
+}
+
 /**
  * Whether a box is out of the frame by more than `margin` (a share of half the frame). `m` is projection × view, by columns.
  * All the corners on the wrong side of one edge, or behind the camera: a box it says is out never shows.
