@@ -405,6 +405,12 @@ Máximo tres coders a la vez, cada uno en su worktree. Navegador, compilación y
 - **Archivos:** `scripts/capture-web.mjs`, `scripts/measure-*.mjs`, `docs/visual-target.md`, `docs/decisions/`, `docs/lessons-learned.md`, `README.md`.
 - **Entrega:** suites completas una vez, medición larga una vez, capturas finales y limpieza de código muerto.
 - **Criterios:** todos; en especial AC28.
+- **Pendiente que deja T2: `perm.read` falla a veces con el teclado** (también en `df56ed1`). No se arregla en T2 porque toca `ui/src/panel.ts`.
+  - **Qué pasa:** la tecla Fin, apretada apenas aparece el pedido, llega a la página pero no desplaza el texto, ni 3 s después. En los registros del 27/12, 5 de 80 veces con cuatro navegadores a la vez. Un mensaje «mandó …:false» es consecuencia: con «Aprobar» apagado, Tab cae en «Rechazar».
+  - **Es para el lado seguro:** «Aprobar» sigue apagado, y una segunda Fin funcionó en las 5.
+  - **Causa probable, sin comprobar:** Chromium descarta el desplazamiento animado si el diálogo recién creado todavía no se pintó. Por lectura del código se descartaron el reloj falso y la guarda de clics.
+  - **Cómo repetirlo:** `node scripts/test-card.mjs perm.read` en cuatro procesos a la vez, al menos 80 pedidos en total, apretando Fin apenas aparece cada uno. Contar los que siguen sin desplazarse a los 3 s.
+  - **Arreglo posible, sin probar:** que el diálogo maneje Fin, Inicio y las teclas de página como ya lo hace su pie (`keysFrom` en `panel.ts`).
 
 Al cerrar cada tramo, tester y reviewer a la vez. No hay cambios de permisos, secretos ni datos guardados, salvo la preferencia de arrastre, así que no hace falta el security reviewer.
 
