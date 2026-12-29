@@ -377,6 +377,7 @@ Máximo tres coders a la vez, cada uno en su worktree. Navegador, compilación y
 - **Contrato:** `islandLook({ roleKey, agentId, main, hubTeam }) → { recipe, variant }`, pura. Compositor: `compose(seed, profile) → { grid, features }`, como hoy.
 - **Cuidado:** `test-place` y `test-world` esperan hoy `refugio` para sesiones y roles ajenos. Para sesiones pasa a `vasallo`; un rol ajeno desconocido sigue en `refugio`, y el nombre del plugin sigue sin influir en la forma.
 - **Tamaño viejo de cada isla:** todo diseño que crece, acá y en T6, agrega su tamaño anterior a `OLD_SIZES` (`voxel-layout.ts`). Sin eso, el piso del 80 % de Main no lo cuenta (0063).
+- **Control nuevo al hornear (sale de T3):** los puentes salen del centro de la isla, el punto (0, 0), hacia afuera. Si ese punto cae fuera de la planta, el puente sale del aire. Hornear tiene que fallar, con el nombre del diseño y un mensaje claro, si no hay ningún bloque en la columna (0, 0). Ataque: una isla corrida, con todos sus bloques a un lado del centro. Vale también para T5 y T6.
 - **Criterios:** AC5, AC17, AC18, AC19 en nudos.
 
 ### T5. Main, castillo (opus, difícil, en paralelo con T6)
@@ -405,6 +406,9 @@ Máximo tres coders a la vez, cada uno en su worktree. Navegador, compilación y
 
 - **Archivos:** `scripts/capture-web.mjs`, `scripts/measure-*.mjs`, `docs/visual-target.md`, `docs/decisions/`, `docs/lessons-learned.md`, `README.md`.
 - **Entrega:** suites completas una vez, medición larga una vez, capturas finales y limpieza de código muerto.
+- **Dos fallas viejas que dejan una isla sin aparecer (salen del tester de T3; ya estaban en 47b35de y no se arreglaron ahí):**
+  - **`skipWorker()` con el worker ocupado** (`voxel-mesh-source.ts`). Caso: se pide un diseño, el worker lo está preparando, se llama a `skipWorker()` y después el worker falla, contesta basura o no contesta. La falla se ignora, porque el worker ya figura como descartado, y nadie prepara ese diseño. **Hoy una persona no puede verlo:** `index.ts` llama a `skipWorker()` una sola vez, en el arranque, cuando todas las mallas siguen en memoria y todavía no se le pidió ninguna a ese worker.
+  - **Un error de `render` a mitad de una subida** (`stage`, en `voxel-islands.ts`). Caso: `renderer.render` lanza una excepción mientras sube una malla. Las subidas de ese cuadro ya salieron de la cola y no vuelven: el diseño queda incompleto, sus islas no entran en la escena y nadie lo pide de nuevo. Solo se recupera al perder el contexto gráfico o reabrir la app. **Hoy una persona podría verlo solo si `render` lanza justo en ese momento:** no se conoce una causa real y se provocó únicamente en una placa simulada. Por lectura del código, perder el contexto no pasa por acá; quedarse sin memoria de placa no debería, sin probar.
 - **Criterios:** todos; en especial AC28.
 
 Al cerrar cada tramo, tester y reviewer a la vez. No hay cambios de permisos, secretos ni datos guardados, salvo la preferencia de arrastre, así que no hace falta el security reviewer.
