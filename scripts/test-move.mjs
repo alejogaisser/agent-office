@@ -1111,10 +1111,11 @@ check("card.rules", () => {
   return "ficha, historial y cambio de tamaño";
 });
 
-// AC9: following the notices gets to any island, whatever the group it is in, and one click is nearly always enough.
+// AC9: following the notices gets to any island, whatever the group it is in, and one click is always enough (ADR 0066), also with the
+// card open and when the notice is of three islands or more, that all have to come out from under the panels.
 check("away.reach", () => {
-  const notes = [];
-  for (const [name, spec] of Object.entries({ "4 islas": FIXTURES.a, "12 islas": FIXTURES.d, "25 islas": CROWD })) for (const size of [[1670, 940], [640, 400]]) for (const open of [{}, { card: true, dialog: size[0] > 900 }]) {
+  const notes = [], many = { "sin ficha": 0, "con ficha": 0 };
+  for (const [name, spec] of Object.entries({ "4 islas": FIXTURES.a, "12 islas": FIXTURES.d, "25 islas": CROWD })) for (const size of [[1670, 940], [900, 600], [640, 400]]) for (const open of [{}, { card: true, dialog: size[0] > 900 }]) {
     const panels = hud(...size, { ...open, left: 1, right: 1 }), start = cameraOver(spec, ...size), clicks = [], next = random(911);
     // from the overview, and from near an island looking anywhere
     const starts = [0, 1, 2, 3].map((k) => {
@@ -1127,6 +1128,7 @@ check("away.reach", () => {
       for (; n < 6; n++) {
         const { groups, screen } = awayOf(start.islands, eye, size, panels), group = groups.find(({ ids }) => ids.includes(id));
         if (!group) break;
+        if (group.ids.length > 2) many[open.card ? "con ficha" : "sin ficha"]++;
         const own = group.ids.map((other) => start.islands.get(other)), offset = eye.position.clone().sub(eye.target);
         const pose = scene.fitPerspective(own.flatMap(scene.islandBounds), offset.normalize(), size[0] / size[1], size[1] >= 680, undefined, own.length === 1);
         eye = eyeOf(scene.poseOver({ pose, islands: subjectsOf(start.islands), show: group.ids, screen, area: start.area }));
@@ -1136,10 +1138,11 @@ check("away.reach", () => {
       clicks.push(n);
     }
     const most = Math.max(...clicks);
-    ok(most <= 2, `${name} a ${size.join("x")}${open.card ? " con la ficha" : ""}: hacen falta ${most} clics`);
-    notes.push(`${name} a ${size.join("x")}${open.card ? " con la ficha" : ""}: ${clicks.filter((n) => n).length} fuera, ${clicks.filter((n) => n > 1).length} con dos clics`);
+    ok(most <= 1, `${name} a ${size.join("x")}${open.card ? " con la ficha" : ""}: hacen falta ${most} clics`);
+    notes.push(`${name} a ${size.join("x")}${open.card ? " con la ficha" : ""}: ${clicks.filter((n) => n).length} fuera`);
   }
-  return notes.join("; ");
+  ok(many["con ficha"] > 60, `${JSON.stringify(many)} avisos de tres islas o más: no prueba nada`);
+  return `siempre un clic; avisos de tres islas o más, ${JSON.stringify(many)}; ${notes.join("; ")}`;
 });
 
 finish();

@@ -394,6 +394,31 @@ async function bringTo(page, id, [x, y]) {
   return false;
 }
 
+/** Looks at an island from a place, with it in the middle of the window. */
+const lookAt = async (page, id, azimuth, elevation, distance) => {
+  await page.evaluate(([who, a, e, d]) => { const r = window.__aoScene.stats().recipes.find((x) => x.agentId === who); window.__aoScene.look({ target: [r.x, 0, r.z], azimuth: a, elevation: e, distance: d }); }, [id, azimuth, elevation, distance]);
+  await page.clock.runFor(2000);
+};
+/** Where the pointer reaches the blocks of an island with no sign nor name over them: the point farthest to the right, where no card opens; null without any. */
+const pointOn = (page, id) => page.evaluate((who) => {
+  const { signs, tags } = window.__aoScene.stats(), spots = [];
+  for (let y = 5; y < innerHeight; y += 15) for (let x = 5; x < innerWidth; x += 15) {
+    if (document.elementFromPoint(x, y)?.id === "scene" && window.__aoScene.islandAt(x, y) === who && ![...signs, ...tags].some(({ box: b }) => x >= b.left && x <= b.right && y >= b.top && y <= b.bottom)) spots.push([x, y]);
+  }
+  return spots.sort((p, q) => q[0] - p[0])[0] ?? null;
+}, id);
+const closeCard = async (page) => {
+  await page.evaluate(() => { const close = document.querySelector(".voxel-card__close"); if (close) close.click(); else document.querySelector(".voxel-card")?.remove(); });
+  await page.clock.runFor(300);
+};
+/** The world of `viaje` has no panels of its own: with the next click a card opens, as wide as the real one and as tall as it can be. */
+const lendCard = (page) => page.evaluate(() => window.addEventListener("click", () => {
+  const card = document.createElement("div");
+  card.className = "voxel-card";
+  card.style.height = "100vh"; // its `max-height` cuts it
+  document.querySelector("#overlay").parentElement.append(card);
+}, { capture: true, once: true }));
+
 /** The island of a new agent, with something to do or not. Needs `&codex=1` or `&proyecto=`. */
 const arrive = (page, id, team, activity = "writing") => page.evaluate(([agentId, group, does]) => {
   const at = Date.now();
@@ -1341,6 +1366,7 @@ const cases = {
       expect(Math.hypot(far.side, far.ahead) < 1e-6, `rueda, con la mira ya en el suelo: ${JSON.stringify(far)}`);
       notes.push(`rueda: el medio se corre ${near.seen.toFixed(4)} px (la mira, ${Math.hypot(near.side, near.ahead).toFixed(0)} bloques)`);
       for (const [name, events, side, ahead] of [["a la derecha", [[3, 0], [12, 1], [20, 0], [4, 0]], 1, 0], ["hacia abajo", [[0, 2], [0, 11], [0, 30], [0, 6]], 0, -1], ["en diagonal", [[-3, -4], [-14, -18], [-9, -9]], -1, 1]]) {
+        await overMain(page); // each one from the same place: the ones before may leave it at the limit, where the map slides along the edge
         const got = await run(events);
         expect(Math.abs(got.zoom - 1) < 1e-6 && got.turned < 1e-6 && got.seen > 10, `dos dedos ${name}: ${JSON.stringify(got)}`);
         expect((side ? got.side * side > 1 : Math.abs(got.side) < 1e-6) && (ahead ? got.ahead * ahead > 1 : Math.abs(got.ahead) < 4), `dos dedos ${name}: ${JSON.stringify(got)}`);
@@ -1629,35 +1655,45 @@ const cases = {
     expect(done.length > 0, "en ningún tamaño la ficha tapó la isla con el segundo clic sobre el mundo: no prueba nada");
     return `${done.length} de 3 tamaños: ${done.join(", ")}`;
   },
-  // The card moves the camera that the person placed only if it covers the island, over the plan, and never farther away.
+  // The card moves the camera that the person placed only if it covers the island, over the plan, and never farther away; and the sign
+  // that was there is still there. With the island in the middle, on one of its persons, and with it where the card opens.
   async "card.near"(browser) {
     const notes = [], bad = [];
     for (const size of [[1670, 940], [640, 400]]) {
-      const { context, page, errors } = await open(browser, { query: "&qa-ambient=0", size });
-      const count = { quietas: 0, corridas: 0, personas: 0 };
+      const { context, page, errors } = await open(browser, { query: "&qa-ambient=0&personas=12", size });
+      const count = { quietas: 0, corridas: 0, personas: 0, "con cartel": 0 }, views = [];
+      for (const id of ["main", "role:software-architect", "role:software-engineer"]) for (const [azimuth, elevation] of [[38, 35], [200, 20]]) {
+        for (const distance of [15, 30, 60, 100, 170]) for (const what of id === "role:software-engineer" ? ["isla", "persona"] : ["isla"]) views.push([id, azimuth, elevation, distance, what]);
+        for (const distance of [60, 100, 170]) views.push([id, azimuth, elevation, distance, "bajo la ficha"]); // in the wide window the card is far from the middle
+      }
       try {
         await nobodySpeaks(page);
         const camera = async () => (await stats(page)).camera, away = (a, b) => Math.hypot(...sub3(a.position, b.position));
-        for (const id of ["main", "role:software-architect", "role:software-test-engineer"]) for (const distance of [15, 30, 60, 100, 170]) for (const [azimuth, elevation] of [[38, 35], [200, 20]]) for (const person of id === "main" ? [false] : [false, true]) {
-          const where = `${size.join("x")}, ${person ? "persona de " : ""}${id} desde ${distance}, azimut ${azimuth}`;
-          await page.evaluate(([who, a, e, d]) => { const r = window.__aoScene.stats().recipes.find((x) => x.agentId === who); window.__aoScene.look({ target: [r.x, 0, r.z], azimuth: a, elevation: e, distance: d }); }, [id, azimuth, elevation, distance]);
-          await page.clock.runFor(2000);
-          const before = await camera(), at = await page.evaluate(([who, one]) => {
-            const { signs, tags } = window.__aoScene.stats(), free = (x, y) => document.elementFromPoint(x, y)?.id === "scene", middle = ({ box: b }) => [(b.left + b.right) / 2, (b.top + b.bottom) / 2];
-            if (one) return tags.map(middle).find(([x, y]) => free(x, y)) ?? null;
-            const spots = [];
-            for (let y = 5; y < innerHeight; y += 15) for (let x = 5; x < innerWidth; x += 15) if (free(x, y) && window.__aoScene.islandAt(x, y) === who && ![...signs, ...tags].some(({ box: b }) => x >= b.left && x <= b.right && y >= b.top && y <= b.bottom)) spots.push([x, y]);
-            return spots.sort((p, q) => q[0] - p[0])[0] ?? null;
-          }, [id, person]);
+        for (const [id, azimuth, elevation, distance, what] of views) {
+          const where = `${size.join("x")}, ${id} (${what}) desde ${distance}, azimut ${azimuth}`;
+          await lookAt(page, id, azimuth, elevation, distance);
+          if (what === "bajo la ficha") {
+            await bringTo(page, id, [16 + Math.min(360, size[0] - 32) / 2, 16 + (size[1] - 240) / 2]);
+            await page.clock.runFor(1000);
+          }
+          // a person by its name, or by its body where nothing is over it
+          const before = await camera(), at = what !== "persona" ? await pointOn(page, id) : await page.evaluate((who) => {
+            const { tags, signs, agents } = window.__aoScene.stats(), free = ([x, y]) => document.elementFromPoint(x, y)?.id === "scene";
+            const name = tags.map(({ box: b }) => [(b.left + b.right) / 2, (b.top + b.bottom) / 2]).find(free);
+            return name ?? agents.filter((a) => a.id === who && a.screenPx >= 24).map((a) => [a.screen[0] * innerWidth, (a.screen[1] + a.screen[2]) / 2 * innerHeight])
+              .find(([x, y]) => free([x, y]) && window.__aoScene.islandAt(x, y) === who && !signs.some(({ box: b }) => x >= b.left && x <= b.right && y >= b.top && y <= b.bottom)) ?? null;
+          }, id);
           if (!at) continue;
           const signed = async () => (await stats(page)).signs.some((sign) => sign.id === id), had = await signed();
           await page.mouse.click(...at);
           await page.clock.runFor(2000);
           const after = await camera(), { picked } = await stats(page);
           expect(picked[0] === id && await page.evaluate(() => !!document.querySelector(".voxel-card")), `${where}: el clic abrió ${picked}`);
-          if (person && picked[1]) count.personas++;
+          if (what === "persona" && picked[1]) count.personas++;
           if (after.distance > before.distance * 1.001) bad.push(`${where}: se aleja de ${before.distance.toFixed(0)} a ${after.distance.toFixed(0)}`);
           const ended = (await openShares(page))[id], went = away(after, before);
+          if (had) count["con cartel"]++;
+          if (had && !await signed()) bad.push(`${where}: tenía cartel y con la ficha no${went > 1e-3 ? `, y se movió ${went.toFixed(0)}` : ""}`);
           // the same view with the card open, as tall as it can be: what the camera had to decide with
           await page.evaluate(() => { const card = document.querySelector(".voxel-card"); card.style.height = getComputedStyle(card).maxHeight; });
           await page.evaluate((c) => window.__aoScene.look({ target: c.target, azimuth: c.azimuth, elevation: c.elevation, distance: c.distance }), before);
@@ -1667,39 +1703,49 @@ const cases = {
           else count.quietas++;
           if (open >= 0.75 * framed && keeps && went > 1e-3) bad.push(`${where}: se veía ${(100 * open).toFixed(0)} de ${(100 * framed).toFixed(0)} % y se movió ${went.toFixed(0)}`);
           if (framed > 0.95 && open < 0.4 && ended < open + 0.1) bad.push(`${where}: la ficha la tapa (${(100 * open).toFixed(0)} %) y queda en ${(100 * ended).toFixed(0)} %`);
-          await page.evaluate(() => document.querySelector(".voxel-card__close")?.click());
-          await page.clock.runFor(300);
+          await closeCard(page);
         }
-        expect(count.quietas > 5 && count.personas > 2 && !errors.length, `${size.join("x")}: ${JSON.stringify(count)}: no prueba nada; ${errors.join("; ")}`);
+        expect(count.quietas > 5 && count.corridas > 2 && count.personas > 2 && count["con cartel"] > 5 && !errors.length, `${size.join("x")}: ${JSON.stringify(count)}: no prueba nada; ${errors.join("; ")}`);
         notes.push(`${size.join("x")} ${JSON.stringify(count)}`);
       } finally { await context.close(); }
     }
     expect(!bad.length, bad.join(" | "));
     return notes.join("; ");
   },
-  // Times: the frame of the click, against the ones before it. To run with nothing else in this computer.
+  // Times: the frame of the click, against the ones before it, from the overview, near and with the island where the card opens, also with
+  // 31 islands. To run with nothing else in this computer.
   async "card.cost"(browser) {
     const notes = [], slow = [];
-    for (const [fixture, query, ids] of [["islas", "&qa-ambient=0", ["main", "role:software-architect"]], ["islas", "&qa-ambient=0&tarea=paralelo", ["main", "role:Explore"]]]) for (const size of [[1670, 940], [900, 600]]) {
-      const { context, page } = await open(browser, { fixture, query, size });
+    for (const [fixture, query, ids] of [["islas", "&qa-ambient=0", ["main", "role:software-architect"]], ["islas", "&qa-ambient=0&tarea=paralelo", ["main", "role:Explore"]], ["viaje", "&session=3&qa-ambient=0", ["main", "big:0", "big:12"]]]) for (const size of [[1670, 940], [900, 600]]) {
+      const { context, page } = fixture === "viaje" ? await viaje(browser, query, { size }) : await open(browser, { fixture, query, size });
       try {
-        await nobodySpeaks(page);
-        let worst = 0, calm = 0, where = "";
+        let worst = 0, calm = 0, where = "", opened = 0, moved = 0, general = 0;
         const step = async () => { const t = performance.now(); await page.clock.runFor(16); return performance.now() - t; };
-        for (const id of ids) for (const distance of [15, 30, 60, 100, 170]) {
-          await page.evaluate(([who, d]) => { const r = window.__aoScene.stats().recipes.find((x) => x.agentId === who); window.__aoScene.look({ target: [r.x, 0, r.z], azimuth: 38, elevation: 35, distance: d }); }, [id, distance]);
-          await page.clock.runFor(2000);
-          const at = await islandPoint(page);
+        for (const id of ids) for (const [what, distance] of [["la vista general", 0], ...[15, 30, 60, 100, 170].map((d) => ["el medio", d]), ...[60, 100, 170].map((d) => ["bajo la ficha", d])]) {
+          if (distance) await lookAt(page, id, 38, 35, distance);
+          else await nobodySpeaks(page);
+          if (what === "bajo la ficha") await bringTo(page, id, [196, 16 + (size[1] - 240) / 2]);
+          await page.clock.runFor(1000);
+          const at = await pointOn(page, id);
           if (!at) continue;
           for (let i = 0; i < 8; i++) calm = Math.max(calm, await step());
+          if (fixture === "viaje") await lendCard(page);
+          const before = (await stats(page)).camera;
           await page.mouse.click(...at);
-          for (let i = 0; i < 4; i++) { const ms = await step(); if (ms > worst) [worst, where] = [ms, `${id} desde ${distance}`]; }
+          for (let i = 0; i < 4; i++) { const ms = await step(); if (ms > worst) [worst, where] = [ms, `${id}, ${what}${distance ? ` desde ${distance}` : ""}`]; }
           await page.clock.runFor(1500);
-          await page.evaluate(() => document.querySelector(".voxel-card__close")?.click());
-          await page.clock.runFor(300);
+          const { camera: after, picked } = await stats(page);
+          if (picked[0] === id && await page.evaluate(() => (document.querySelector(".voxel-card")?.offsetWidth ?? 0) > 0)) {
+            opened++;
+            if (!distance) general++;
+            if (Math.hypot(...sub3(after.position, before.position)) > 1e-3) moved++;
+          }
+          await closeCard(page);
         }
-        if (worst > 50) slow.push(`${query} a ${size.join("x")}: ${worst.toFixed(0)} ms, ${where}`);
-        notes.push(`${query} a ${size.join("x")}: ${worst.toFixed(0)} ms al abrir (${where}), ${calm.toFixed(0)} sin abrir`);
+        const name = `${query} a ${size.join("x")}`;
+        expect(opened >= ids.length * 5 && general > 0 && moved > 0, `${name}: ${opened} fichas abiertas, ${general} desde la vista general y ${moved} con la cámara corrida: no prueba nada`);
+        if (worst > 50) slow.push(`${name}: ${worst.toFixed(0)} ms, ${where}`);
+        notes.push(`${name}: ${worst.toFixed(0)} ms al abrir (${where}), ${calm.toFixed(0)} sin abrir; ${opened} fichas, ${general} desde la vista general, ${moved} corridas`);
       } finally { await context.close(); }
     }
     expect(!slow.length, `cuadros de más de 50 ms: ${slow.join("; ")} (${notes.join("; ")})`);
@@ -1713,6 +1759,7 @@ const cases = {
       const camera = async () => (await stats(page)).camera, same = (a, b) => Math.hypot(...sub3(a.target, b.target)) + Math.hypot(...sub3(a.position, b.position)), id = "role:software-architect";
       const resize = async (width, height) => { await page.setViewportSize({ width, height }); await sleep(120); await page.clock.runFor(50); };
       const pick = async () => {
+        await closeCard(page); // Home with a card open leaves the card where it is, over the sign to click on
         await nobodySpeaks(page);
         const box = await page.evaluate((who) => window.__aoScene.stats().signs.find((x) => x.id === who).box, id);
         await page.mouse.click((box.left + box.right) / 2, (box.top + box.bottom) / 2);
@@ -1744,7 +1791,7 @@ const cases = {
       expect(flights === 0, `mientras cambia el tamaño empieza ${flights} vuelos`);
       for (let i = 0; i < 40; i++) { await page.clock.runFor(50); await watch(); }
       const share = (await openShares(page))[id];
-      expect(flights <= 1 && share > 0.3 && (await stats(page)).signs.some((sign) => sign.id === id), `en la vista general: ${flights} vuelos y la isla de la ficha se ve ${(100 * share).toFixed(0)} %`);
+      expect(flights === 1 && share > 0.3 && (await stats(page)).signs.some((sign) => sign.id === id), `en la vista general: ${flights} vuelos y la isla de la ficha se ve ${(100 * share).toFixed(0)} %`);
       return `${notes.join(", ")}; en la vista general, 12 cambios de tamaño seguidos y ${flights} vuelo, la isla se ve ${(100 * share).toFixed(0)} %`;
     } finally { await context.close(); }
   },
@@ -1817,6 +1864,40 @@ const cases = {
       return `12 vistas, ${signs} carteles y ${notices} avisos: ninguno saltó por un aviso en el segundo que sigue (${own} por el flote de otra isla)`;
     } finally { await context.close(); }
   },
+  // With the camera still, the sign that opens under the pointer grows away from the notices, and none moves because of it.
+  async "away.hover"(browser) {
+    const { context, page } = await viaje(browser, "&session=3&qa-ambient=0", { size: [900, 600] });
+    try {
+      const { recipes } = await stats(page), bad = [];
+      let opened = 0, beside = 0;
+      for (let i = 0; i < 12; i++) {
+        const at = recipes[i * 7 % recipes.length];
+        await page.mouse.move(1, 1);
+        await page.evaluate((v) => window.__aoScene.look(v), { target: [at.x, 0, at.z], azimuth: i * 77 % 360, elevation: 25 + i % 4 * 12, distance: 150 + i % 4 * 70 });
+        await page.clock.runFor(1000);
+        const { signs, away } = await stats(page);
+        for (const { id, level, box } of signs) {
+          if (level === "full") continue;
+          await page.mouse.move((box.left + box.right) / 2, (box.top + box.bottom) / 2);
+          const seen = await page.evaluate((who) => {
+            const sign = [...document.querySelectorAll(".voxel-label")].find((e) => e.dataset.agentId === who), notices = [...document.querySelectorAll(".voxel-away")].filter((e) => !e.hidden && e.style.visibility !== "hidden").map((e) => e.getBoundingClientRect());
+            if (!sign || sign.dataset.level !== "full" || sign.style.visibility === "hidden") return null;
+            const a = sign.getBoundingClientRect(), within = (room) => notices.filter((b) => a.left < b.right + room && a.right > b.left - room && a.top < b.bottom + room && a.bottom > b.top - room).length;
+            return { over: within(0), near: within(80) };
+          }, id);
+          if (!seen) continue;
+          opened++;
+          if (seen.near) beside++;
+          if (seen.over) bad.push(`vista ${i}, ${id}: se abre con ${seen.over} avisos encima`);
+        }
+        const now = (await stats(page)).away.notices, still = away.notices.every(({ side, box }) => now.some((n) => n.side === side && Math.abs(n.box.left - box.left) + Math.abs(n.box.top - box.top) < 1));
+        if (!still) bad.push(`vista ${i}: un aviso se corrió al pasar el puntero`);
+      }
+      expect(opened > 10 && beside > 2, `${opened} carteles abiertos, ${beside} cerca de un aviso: no prueba nada`);
+      expect(!bad.length, bad.join(" | "));
+      return `${opened} carteles abiertos bajo el puntero, ${beside} a menos de 80 px de un aviso, y ninguno debajo`;
+    } finally { await context.close(); }
+  },
   // AC9: 30 islands in 640x400: from anywhere, every island is reached by its notice, with the mouse and from the keyboard.
   async "away.reach"(browser) {
     const { context, page, errors } = await viaje(browser, "&session=3&qa-ambient=0");
@@ -1853,6 +1934,7 @@ const cases = {
       }
       expect(!bad.length && !errors.length, [...bad, ...errors].join(" | "));
       expect(clicks.mouse > 5 && clicks.keys > 5, `solo ${clicks.mouse} clics y ${clicks.keys} con el teclado: no prueba nada`);
+      expect(most <= 1, `hacen falta ${most} clics seguidos, y 0066 dice que siempre alcanza uno`);
       expect(await page.evaluate(() => window.__ao.picks?.().length ?? 0) === 0, "un aviso abrió una ficha");
       return `${ids.length} islas; ${clicks.mouse} clics y ${clicks.keys} con Tab y Enter, ${most} seguidos como mucho`;
     } finally { await context.close(); }
@@ -1903,6 +1985,9 @@ const cases = {
       await page.clock.runFor(6000);
       await nobodySpeaks(page);
       const corner = await page.evaluate(() => { const b = document.querySelector(".voxel-corner").getBoundingClientRect(); return [(b.left + b.right) / 2, (b.top + b.bottom) / 2]; });
+      // from the overview the limit of the camera stops it before the middle of the corner; from here it gets there, and it is smaller than the panel
+      await page.evaluate(() => { const r = window.__aoScene.stats().recipes.find((x) => x.agentId === "hub:general"); window.__aoScene.look({ target: [r.x, 0, r.z], azimuth: 38, elevation: 35, distance: 400 }); });
+      await page.clock.runFor(1000);
       expect(await bringTo(page, "hub:general", corner), "no llegó a quedar debajo del panel");
       await page.clock.runFor(1000);
       const share = (await openShares(page))["hub:general"], framed = (await openShares(page, true))["hub:general"], { groups, notices } = await awayOf(page), group = groups.find((g) => g.ids.includes("hub:general"));
