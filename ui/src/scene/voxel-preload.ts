@@ -4,7 +4,7 @@ import { createIsland, hubModels, makeRoute, routeKey, type Island, type Route }
 
 // N7: the layout of a session (where every island and hub goes, and its bridges) worked out ahead of time, in small
 // slices, so a trip between sessions never lays out a whole archipelago in one frame. Pure: no scene, no three objects
-// besides the layout's own. The GPU meshes of every recipe are already up since boot; this is what each session adds.
+// besides the layout's own. The buffers of the designs it needs are asked for when the trip starts (ADR 0061).
 
 export interface PreparedWorld {
   sessionId: string;

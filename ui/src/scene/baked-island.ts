@@ -1,8 +1,7 @@
 import { decodeGrid, measureGrid } from "./baked/grid.mjs";
 import type { VoxelKind } from "./voxel-materials";
-import { meshRecipeData } from "./voxel-mesh";
-import { blocksOf } from "./voxel-mesh-batch";
-import { recipeFromBlocks, type RecipeId } from "./voxel-recipes";
+import { meshIsland } from "./voxel-mesh";
+import type { RecipeId } from "./voxel-recipes";
 
 export { meshRoleIsland } from "./voxel-mesh-batch";
 
@@ -34,7 +33,7 @@ export async function loadBakedIsland(seed: string, layers: VoxelKind[]) {
   const { grid, bytes } = await readGrid(`/src/scene/baked/test-${seed}.rle`);
   if (grid.seed !== numericSeed) throw new Error("La grilla corresponde a otra semilla");
   return {
-    recipe: meshRecipeData(recipeFromBlocks("observatorio", blocksOf(grid)), layers),
+    recipe: meshIsland("observatorio", grid, layers),
     metrics: measureGrid(grid, bytes),
   };
 }

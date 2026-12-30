@@ -54,6 +54,10 @@ const palette = {
   log: ["#5d4229", "#7a5733", "#3c2a19", "#a07a4b"], // troncos con corteza
   books: ["#8a3428", "#3f5f8a", "#4a3020", "#d6b04c"], // lomos de libros de colores entre estantes
   hedge: ["#3f7a34", "#5d9a42", "#2a5424", "#7fb456"], // seto de hojas chicas densas
+  // ADR 0057: flor de cerezo. Al final, para no mover capas ni semillas; `cherry` (lavanda) queda como estaba.
+  blossom: ["#efa3be", "#f8c4d5", "#d27d9f", "#ffe3ec"],
+  // ADR 0059: hoja de otoño naranja, lejos del rojo, que es del estado. `goldleaf` y `amethyst` ya son la dorada y el cristal.
+  orangeleaf: ["#d9782a", "#f0993f", "#a8561c", "#ffbf6b"],
 } as const;
 
 export const voxelKinds = Object.keys(palette) as (keyof typeof palette)[];
@@ -212,6 +216,15 @@ function texel(kind: VoxelKind, x: number, y: number, seed: number, variant: num
     if (random > 90 || (leaf > 80 && y % 2 === 0)) return 3;
     return (x + y * 3 + variant) % 4 === 0 ? 1 : leaf > 55 ? 1 : 0;
   }
+  if (kind === "blossom") {
+    // Flor de cerezo: racimos de pétalos de 2 px con centro claro. Cada variante tiene otro tono dominante (rosa, claro, rosa,
+    // rosa hondo), así la copa se lee en cubos sueltos y no como un globo de un solo color.
+    const petal = grain((x + variant) >> 1, (y + (x >> 2)) >> 1, seed + 53);
+    if (petal > 90) return 3;
+    if (variant === 1) return petal < 58 ? 1 : petal < 88 ? 0 : 3;
+    if (variant === 3) return petal < 52 ? 2 : 0;
+    return petal < 18 ? 2 : petal > 66 ? 1 : 0;
+  }
   if (kind === "oak") {
     if (y === 0 || y === 7 || y === 15 || x === (y < 7 ? 10 : 4)) return 2;
     return y === 1 || y === 8 ? 3 : cluster > 75 ? 1 : 0;
@@ -263,7 +276,7 @@ function texel(kind: VoxelKind, x: number, y: number, seed: number, variant: num
     if (crest < 5 && [2, 8, 13].includes(y)) return x % 3 ? 1 : 3;
     return cluster > 52 ? 0 : 2;
   }
-  if (kind === "grass" || kind === "leaves" || kind === "cherry" || kind === "goldleaf" || kind === "pine" || kind === "moss") {
+  if (kind === "grass" || kind === "leaves" || kind === "cherry" || kind === "goldleaf" || kind === "orangeleaf" || kind === "pine" || kind === "moss") {
     const vein = (x + (y % 4)) % 5;
     if (vein === 1 && fleck > 78 && cluster > 60) return 3;
     return cluster > 66 || (vein === 0 && cluster > 40) ? 1 : cluster < 24 ? 2 : 0;
@@ -363,7 +376,7 @@ export function voxelMaterial(kind: VoxelKind, phase: { value: number }): MeshSt
       shader.uniforms.voxelTime = phase;
       shader.fragmentShader = "uniform float voxelTime;\n" + shader.fragmentShader.replace(
         "#include <emissivemap_fragment>",
-        "#include <emissivemap_fragment>\n totalEmissiveRadiance *= 0.75 + 0.25 * cos(floor(voxelTime * 12.) / 12. * 4.);",
+        "#include <emissivemap_fragment>\n totalEmissiveRadiance *= 0.75 + 0.25 * cos(floor(voxelTime * 24. + .5) / 24. * 4.);",
       );
     };
   }

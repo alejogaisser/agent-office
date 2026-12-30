@@ -12,6 +12,7 @@ self.onmessage = async ({ data }: MessageEvent<MeshRequest>) => {
   try {
     // DEV only (the property is read inside the DEV guard so production keeps no trace of it).
     if (import.meta.env.DEV && data.qaFail === "error") throw new Error("Falla de prueba del worker (qa-worker)");
+    if (import.meta.env.DEV && data.qaFail === "hang") return;
     if (import.meta.env.DEV && data.qaFail === "garbage") {
       self.postMessage({ nope: 1 });
       return;
@@ -33,7 +34,7 @@ self.onmessage = async ({ data }: MessageEvent<MeshRequest>) => {
       recipes = [preview.recipe];
       previewMetrics = preview.metrics;
     } else {
-      const batch = buildRoleBatch(kinds, loadRoleGrid);
+      const batch = buildRoleBatch(kinds, loadRoleGrid, data.only);
       self.postMessage(batch, { transfer: meshTransferables(batch) });
       return;
     }

@@ -9,9 +9,13 @@ import {
   AGENT_SPEED, agentSpots, agentState, cellKey, loopAt, loopSample, NEIGHBORS, reachable, SPOT_REACH, WALKABLE, walkLoop, walkPath, walkSample,
   type Cell, type LoopSample, type WalkLoop,
 } from "./voxel-agents";
+import { columnsOf, slotOf } from "./voxel-columns";
 import { voxelKinds, type VoxelKind } from "./voxel-materials";
 import type { MeshedRecipe } from "./voxel-mesh";
 import { hash01 } from "./voxel-motion";
+import { facesOf, readFace, type Face } from "./voxel-vertex";
+
+export { heightAt as topAt } from "./voxel-columns";
 
 type Ground = Pick<MeshedRecipe, "blocks" | "solid" | "top">;
 
@@ -46,7 +50,7 @@ const LEDGE = 2;
 
 /** Tops nobody stands on: plants, liquids and thin things. */
 const NO_TOP: ReadonlySet<VoxelKind> = new Set<VoxelKind>([
-  "leaves", "cherry", "goldleaf", "hedge", "flowers", "wheat", "water", "foam", "mistWater", "mistBlend", "mistTail",
+  "leaves", "cherry", "blossom", "goldleaf", "orangeleaf", "hedge", "flowers", "wheat", "water", "foam", "mistWater", "mistBlend", "mistTail",
 ]);
 
 const FRONT_HEADING = Math.atan2(FRONT.x, FRONT.z);
@@ -54,34 +58,18 @@ const gap = (a: number, b: number) => Math.abs(Math.atan2(Math.sin(a - b), Math.
 
 type Top = Cell & { natural: boolean; deep: boolean };
 
-/** Side of the grid the columns of a recipe are looked up in; the islands are under 100 blocks wide. */
-const SIDE = 128;
-const slot = (x: number, z: number) => (z + SIDE / 2) * SIDE + x + SIDE / 2;
-
-/** The highest block top of each column. */
-function columns(recipe: Ground): Float32Array {
-  const out = new Float32Array(SIDE * SIDE).fill(-Infinity);
-  for (let i = 0; i < recipe.blocks.length; i += 4) {
-    const at = slot(Math.round(recipe.blocks[i]), Math.round(recipe.blocks[i + 2])), top = recipe.blocks[i + 1] + recipe.blocks[i + 3] / 2;
-    if (top > out[at]) out[at] = top;
-  }
-  return out;
-}
-
 /** The tops a person fits on: the highest of each column. `natural`: earth, stone or wood; `deep`: ground, not a roof. */
-function tops(recipe: Ground, heights: Float32Array): Map<string, Top> {
-  const under = new Uint8Array(SIDE * SIDE); // how many of the three blocks under the top are there
+function tops(recipe: Ground): Map<string, Top> {
+  const columns = columnsOf(recipe), heights = columns.tops, under = new Uint8Array(heights.length); // which of the three blocks under the top are there
   for (let i = 0; i < recipe.blocks.length; i += 4) {
-    const at = slot(Math.round(recipe.blocks[i]), Math.round(recipe.blocks[i + 2])), below = Math.round(heights[at] - 0.5 - recipe.blocks[i + 1]);
+    const at = slotOf(columns, Math.round(recipe.blocks[i]), Math.round(recipe.blocks[i + 2])), below = Math.round(heights[at] - 0.5 - recipe.blocks[i + 1]);
     if (below >= 1 && below <= 3) under[at] |= 1 << below;
   }
-  const out = new Map<string, Top>();
-  const { positions, normals, surfaces } = recipe.solid;
-  for (let v = 0; v + 3 < positions.length / 3; v += 4) {
-    if (normals[v * 3 + 1] !== 1 || surfaces[v * 4 + 3] !== 1) continue;
-    const kind = voxelKinds[surfaces[v * 4]], y = positions[v * 3 + 1];
-    const x = Math.round((positions[v * 3] + positions[(v + 3) * 3]) / 2), z = Math.round((positions[v * 3 + 2] + positions[(v + 3) * 3 + 2]) / 2);
-    const at = slot(x, z);
+  const out = new Map<string, Top>(), face = {} as Face;
+  for (let i = 0, faces = facesOf(recipe.solid); i < faces; i++) {
+    const { y, ny, size, layer } = readFace(recipe.solid, i, face);
+    if (ny !== 1 || size !== 1) continue;
+    const kind = voxelKinds[layer], x = Math.round(face.x), z = Math.round(face.z), at = slotOf(columns, x, z);
     if (!NO_TOP.has(kind) && y >= heights[at] - 1e-6) out.set(cellKey(x, z), { x, z, y, natural: WALKABLE.has(kind), deep: under[at] === 0b1110 });
   }
   return out;
@@ -89,13 +77,6 @@ function tops(recipe: Ground, heights: Float32Array): Map<string, Top> {
 
 /** `ground`: every cell one can walk on; `sight`: the cells that show from the front. */
 interface Layout { places: Place[]; ground: Map<string, Cell>; sight: Set<string> }
-const heightCache = new WeakMap<object, Float32Array>();
-/** The highest block of a column of an island (recipe-local), or -Infinity off it. */
-export function topAt(recipe: Ground, x: number, z: number): number {
-  const heights = heightCache.get(recipe) ?? heightCache.set(recipe, columns(recipe)).get(recipe)!;
-  return Math.abs(x) < SIDE / 2 - 1 && Math.abs(z) < SIDE / 2 - 1 ? heights[slot(Math.round(x), Math.round(z))] : -Infinity;
-}
-
 const placeCache = new WeakMap<object, Layout>();
 
 /**
@@ -127,19 +108,18 @@ export function layOutStep(recipe: Ground, ms: number): boolean {
 function* layingOut(recipe: Ground): Generator<void, Layout> {
   const { cells } = agentSpots(recipe);
   yield;
-  topAt(recipe, 0, 0);
-  const heights = heightCache.get(recipe)!;
+  const columns = columnsOf(recipe), { minX, minZ, width, depth, tops: heights } = columns;
   yield;
-  const free = tops(recipe, heights);
+  const free = tops(recipe);
   yield;
-  const height = (x: number, z: number) => heights[slot(x, z)] ?? -Infinity;
+  const height = (x: number, z: number) => heights[slotOf(columns, x, z)] ?? -Infinity;
   const seen = (cell: Cell, turn = 0, most = 1): boolean => {
     const toX = FRONT.x * Math.cos(turn) - FRONT.z * Math.sin(turn), toZ = FRONT.x * Math.sin(turn) + FRONT.z * Math.cos(turn);
     let hidden = 0;
     for (const h of BODY) {
       for (let d = 1; d < 40; d += 0.5) {
         const x = Math.round(cell.x + d * toX), z = Math.round(cell.z + d * toZ);
-        if (x >= SIDE / 2 || z >= SIDE / 2) break;
+        if (x >= minX + width || z >= minZ + depth) break; // towards the front there is nothing else
         if (height(x, z) > cell.y + h + d * FRONT.rise) {
           hidden++;
           break;

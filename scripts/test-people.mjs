@@ -70,9 +70,20 @@ async function open(browser, query, { size = [1280, 800], at = 0, reducedMotion 
   }
   if (at) await page.clock.fastForward(at);
   await page.clock.runFor(3000);
+  await drawn(page);
   return { context, page, errors };
 }
 const stats = (page) => page.evaluate(() => window.__aoScene.stats());
+/** Until every design is on screen: one that was not loaded is meshed in a worker, in real time and not in the fake clock's. */
+async function drawn(page) {
+  for (let i = 0; i < 600; i++) {
+    const { staging, meshing } = await stats(page);
+    if (!staging.hidden.length && !meshing.waiting) return;
+    await sleep(10);
+    await page.clock.runFor(17);
+  }
+  throw new Check("una isla no terminó de cargar");
+}
 
 /**
  * What the signs on screen cover, from the page as drawn: the boxes of the DOM against each other, the panels and the
@@ -227,6 +238,7 @@ const cases = {
       const { context, page, errors } = await open(browser, "fixture=islas&proyecto=lista&qa-ambient=0", { size, at: 76000 });
       try {
         await change(page, "fx-islas", reviewers(n));
+        await drawn(page);
         await page.clock.runFor(6000);
         const island = (who) => who === null ? "main" : `role:rol-${Number(who.slice(4)) % 10}`;
         const levels = { full: 0, short: 0 };
@@ -432,11 +444,18 @@ const cases = {
       try {
         const role = (i, activity) => ({ id: `rol-${i}`, key: `rol-${i}`, label: long ? `Rol de prueba con un nombre largo ${i}` : `Rol ${i}`, team: ["general", "software", "content", "product"][i % 4], activity, activitySince: 1000 + i });
         await change(page, "fx-islas", Array.from({ length: 9 }, (_, i) => role(i, "writing")));
-        await page.clock.runFor(6000);
-        // the one in front of Main, at the foot of the screen: the dialog opens right there
+        await drawn(page);
+        await page.clock.runFor(8000);
+        // the one in front of Main
         const n = 6, asking = `role:rol-${n}`;
         await change(page, "fx-islas", [role(n, "waiting")]);
         await page.evaluate((agentId) => window.__aoHold("fx-islas", "perm-d", "npm test", { agentId }), `rol-${n}`);
+        await page.clock.runFor(4000);
+        // the user moves the view until that island is at the foot of the screen, where the dialog is
+        await page.evaluate(() => {
+          const { target: [x, y, z], azimuth, elevation, distance } = window.__aoScene.stats().camera, a = azimuth * Math.PI / 180;
+          window.__aoScene.look({ target: [x - 110 * Math.sin(a), y, z - 110 * Math.cos(a)], azimuth, elevation, distance });
+        });
         await page.clock.runFor(3000);
         const s = await stats(page), sign = s.signs.find(({ id }) => id === asking);
         if (process.env.SHOTS) await page.screenshot({ path: path.join(process.env.SHOTS, `permiso${long ? "-largo" : ""}-900.png`) });
@@ -458,8 +477,9 @@ const cases = {
   async "people.full"(browser) {
     const { context, page } = await open(browser, "fixture=islas&codex=1", { at: 76000 });
     try {
-      const n = 170;
+      const n = 260; // more than the places of the island of today
       await change(page, "fx-islas", helpers(n, (i) => ({ activity: i === 160 ? "waiting" : i === 165 ? "writing" : "done", startedAt: 1000 + i })));
+      await drawn(page);
       await page.clock.runFor(4000);
       const s = await stats(page), id = "role:general-purpose", bodies = at(s.agents, id), sign = await signOf(page, id), without = n - bodies.length;
       expect(bodies.length > 100 && without > 0, `${bodies.length} cuerpos para ${n}`);
@@ -475,7 +495,8 @@ const cases = {
     const { context, page } = await open(browser, "fixture=islas&codex=1", { at: 76000 });
     try {
       await change(page, "fx-islas", helpers(1, () => ({})));
-      await page.clock.runFor(4000);
+      await drawn(page);
+      await page.clock.runFor(6000);
       expect((await stats(page)).settled, "no estaba en reposo");
       await page.evaluate(() => window.__aoScene.relay({ kind: "message", fromAgentId: "main", fromPersonId: "main", toAgentId: "role:general-purpose", toPersonId: "ay-0", atMs: Date.now() }));
       await page.clock.runFor(200);
@@ -702,7 +723,7 @@ const cases = {
     const read = async (n, reducedMotion) => {
       const { context, page } = await open(browser, `fixture=islas&personas=${n}`, { at: 76000, reducedMotion });
       try {
-        await page.clock.runFor(20000);
+        await page.clock.runFor(60000); // the invented story takes a while to end
         const a = await stats(page);
         await page.clock.runFor(12000);
         const b = await stats(page);
@@ -712,10 +733,87 @@ const cases = {
     const one = await read(3), many = await read(30), most = await read(200);
     expect(many.bodies === one.bodies + 27, `${one.bodies} y ${many.bodies} cuerpos`);
     expect(Math.abs(one.frames - many.frames) <= 2, `cuadros en 12 s: ${one.frames} con 3, ${many.frames} con 30`);
+    expect(Math.abs(one.frames - 12 * 12) <= 2, `${one.frames} cuadros en 12 s: no es el reposo con alguien caminando (ADR 0065)`);
     expect(one.calls === many.calls && one.calls === most.calls, `draw calls: ${one.calls}, ${many.calls}, ${most.calls}`);
     const still = await read(30, "reduce"), alone = await read(3, "reduce"); // the chat asks for one now and then
     expect(still.frames === alone.frames && still.frames <= 3, `con movimiento reducido, ${still.frames} cuadros en 12 s con 30 y ${alone.frames} con 3`);
     return `${one.frames} y ${many.frames} cuadros en 12 s con 3 y con 30; ${one.calls} draw calls con 3, 30 y 200; con movimiento reducido, ${still.frames} cuadros con 3 y con 30`;
+  },
+  // ADR 0065: who walks keeps the twelve of always; with nobody walking, or the characters still, the rest goes at eight.
+  async "rest.walk"(browser) {
+    const { context, page } = await open(browser, "fixture=islas&proyecto=lista", { at: 76000 });
+    try {
+      const work = (activity) => change(page, "fx-islas", helpers(2, () => ({ key: "software-engineer", label: "Engineer", team: "software", activity })));
+      const rate = async (name, want, walking) => {
+        await page.clock.runFor(20000);
+        const a = await stats(page), steps = [];
+        for (let i = 0, last = a; i < 625; i++) {
+          await page.clock.runFor(16);
+          const s = await stats(page);
+          if (s.frames !== last.frames) steps.push(s.clocks.phase - last.clocks.phase);
+          last = s;
+        }
+        const walk = a.agents.filter((x) => x.state === "walk").length, odd = steps.filter((d) => d !== 0 && Math.abs(d - 1 / want) > 1e-6); // 0: a sign asked for the same step again
+        expect(walk > 0 === walking, `${name}: caminan ${walk}`);
+        expect(Math.abs(steps.filter(Boolean).length - want * 10) <= 1 && steps.length <= want * 10 + 3 && !odd.length, `${name}: ${steps.length} cuadros en 10 s, pasos desparejos ${odd.slice(0, 5)}`);
+        return `${name} ${steps.length}`;
+      };
+      await work("running");
+      await page.clock.runFor(4000);
+      await near(page, ENGINEER);
+      // 24 is what is drawn while something happens, so a 12 is the rest; the invented story takes a while to end
+      await page.evaluate(() => window.__aoScene.setAmbient(24, true));
+      await page.clock.runFor(60000);
+      const notes = [await rate("caminando", 12, true)];
+      const key = (agents) => page.evaluate((v) => window.__aoScene.setMotion(v), { agents });
+      await key(false);
+      notes.push(await rate("con Personajes apagado", 8, true));
+      await key(true);
+      notes.push(await rate("otra vez caminando", 12, true));
+      await work("completed");
+      notes.push(await rate("ya nadie camina", 8, false));
+      return `cuadros en 10 s: ${notes.join(", ")}`;
+    } finally { await context.close(); }
+  },
+  // ADR 0065: whatever happens right after a frame of the rest is on screen at the next refresh, not at the next step.
+  async "rest.wake"(browser) {
+    const { context, page } = await open(browser, "fixture=islas&proyecto=lista", { at: 76000 });
+    try {
+      const own = (id, more) => ({ id, key: "general-purpose", label: "General purpose", team: "general", activity: "writing", ...more });
+      const size = page.viewportSize(), middle = [Math.round(size.width / 2), Math.round(size.height / 2)];
+      const sign = async () => page.evaluate(() => { const e = [...document.querySelectorAll(".voxel-label")].map((x) => x.getBoundingClientRect()).find((r) => r.width && r.left > 300 && r.right < innerWidth - 300 && r.top > 150 && r.bottom < innerHeight - 250); return e && [e.left + e.width / 2, e.top + e.height / 2]; });
+      const cases = {
+        clic: { ready: async () => { const p = await sign(); expect(p, "ningún cartel para tocar"); await page.mouse.move(...p); }, act: async () => { await page.mouse.down(); await page.mouse.up(); } },
+        arrastre: { ready: async () => { await page.keyboard.press("Escape"); await page.mouse.move(...middle); }, act: async () => { await page.mouse.down(); await page.mouse.move(middle[0] + 40, middle[1]); }, end: () => page.mouse.up() },
+        llegada: { act: () => change(page, "fx-islas", [own("nuevo-1", { key: "rol-nuevo", label: "Rol nuevo" })], { spawned: [{ sessionId: "fx-islas", agentId: "nuevo-1", fromAgentId: "main" }] }) },
+        "quién habla": { act: () => change(page, "fx-islas", [own("nuevo-2", { key: "software-engineer", label: "Engineer", team: "software" })]) },
+      };
+      const notes = [];
+      await page.evaluate(() => window.__aoScene.setMotion({ agents: false })); // with somebody walking the wait is shorter
+      await page.clock.runFor(60000); // the invented story takes a while to end
+      for (const [name, { ready, act, end }] of Object.entries(cases)) {
+        await ready?.();
+        await page.clock.runFor(26000);
+        // a frame of the rest was just drawn: the one before is far, and so is the next
+        let last = (await stats(page)).frames, quiet = 0, tries = 0;
+        for (;; tries++) {
+          expect(tries < 2000, `${name}: no llegó al reposo`);
+          await page.clock.runFor(4);
+          const { frames } = await stats(page);
+          if (frames !== last && quiet >= 100) break;
+          quiet = frames === last ? quiet + 4 : 0;
+          last = frames;
+        }
+        const before = (await stats(page)).frames;
+        await act();
+        await page.clock.runFor(16);
+        const now = (await stats(page)).frames;
+        notes.push(`${name} ${now - before}`);
+        await end?.();
+        expect(now > before, `${name}: sin cuadro en el siguiente refresco (${notes.join(", ")})`);
+      }
+      return `cuadros en los 16 ms siguientes: ${notes.join(", ")}`;
+    } finally { await context.close(); }
   },
   // AC10 and AC20 (scene): a message is a packet with a bird that ends at the person it is for, whoever wrote it.
   async "message.lands"(browser) {
@@ -815,6 +913,7 @@ const cases = {
       await page.clock.runFor(6000);
       const engineers = (activities) => activities.map((activity, i) => ({ id: `cx-${i}`, key: "software-engineer", label: "Engineer", team: "software", activity }));
       await change(page, CX, engineers(["writing", "done", "reading", "waiting"]));
+      await drawn(page);
       await page.clock.runFor(4000);
       const first = await stats(page), people = await worldPeople(page);
       expect(people.filter(([id]) => id === ENGINEER).length === 5 && people.length === 8, `personas de Codex: ${JSON.stringify(people)}`);
@@ -841,7 +940,7 @@ const cases = {
   async "labels.still"(browser) {
     const { context, page } = await open(browser, "fixture=equipos", { size: [900, 600] });
     try {
-      await page.clock.runFor(1000);
+      await page.clock.runFor(16000); // the first fifteen seconds are not the rest (ADR 0065)
       const slots = (s) => JSON.stringify(s.signs.map(({ id, level, slot }) => [id, level, slot]));
       const first = await stats(page), tops = new Map();
       for (let k = 0; k < 60; k++) {
@@ -852,7 +951,7 @@ const cases = {
       }
       const last = await stats(page), jumps = [...tops.values()].map((list) => Math.max(...list) - Math.min(...list));
       expect(Math.max(...jumps) <= 6, `un cartel se movió ${Math.max(...jumps)} px en reposo`);
-      expect(last.frames - first.frames <= 12 * 12 + 4, `${last.frames - first.frames} cuadros en 12 s`);
+      expect(Math.abs(last.frames - first.frames - 8 * 12) <= 2, `${last.frames - first.frames} cuadros en 12 s`);
       return `12 s, ${first.signs.length} carteles en su lugar, hasta ${Math.max(...jumps)} px con la flotación, ${last.frames - first.frames} cuadros`;
     } finally { await context.close(); }
   },

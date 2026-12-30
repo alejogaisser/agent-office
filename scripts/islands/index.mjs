@@ -17,7 +17,7 @@ export const ROLE_PROFILES = Object.freeze({
   radar: Object.freeze({ width: 40, depth: 40, seed: 397, compose: radar }),
   archivo: Object.freeze({ width: 54, depth: 48, seed: 449, compose: archivo }),
   puesto: Object.freeze({ width: 44, depth: 52, seed: 503, compose: puesto }),
-  refugio: Object.freeze({ width: 42, depth: 40, seed: 557, compose: refugio }),
+  refugio: Object.freeze({ width: 72, depth: 68, seed: 557, compose: refugio }),
   plaza: Object.freeze({ width: 30, depth: 30, seed: 613, compose: plaza }),
 });
 

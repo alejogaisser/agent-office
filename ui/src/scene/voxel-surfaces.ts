@@ -4,6 +4,7 @@ import {
 } from "three";
 import { mistStarts, tileVariants, voxelKinds, voxelTile, type VoxelKind } from "./voxel-materials";
 import { WIND_KINDS, WIND_PERIOD } from "./voxel-motion";
+import { VOXEL_VERTEX } from "./voxel-vertex";
 
 export interface IslandUniforms {
   cut: { value: number };
@@ -14,6 +15,8 @@ export interface IslandUniforms {
   outgoing: { value: boolean };
   /** F10b: the island group's float (its y offset), subtracted from world coordinates so textures stay put. */
   islandLift: { value: number };
+  /** ADR 0057: 1 takes the sun's shadow from the mesh; 0 on the island up close, where the shadow map casts it. */
+  bakedSun: { value: number };
 }
 
 const side = 16;
@@ -36,14 +39,14 @@ function textureArray(layers: (Uint8Array | null)[]): DataArrayTexture {
 
 const declareCut = "varying float islandY;";
 const applyCut = "if (islandY > islandCut) discard;";
-const cubeCoordinates = `
-  vec3 localCubePoint(vec3 normal, vec2 uv) {
-    vec2 face = uv - 0.5;
-    if (normal.x != 0.0) return vec3(normal.x * 0.5, face.y, -normal.x * face.x);
-    if (normal.y != 0.0) return vec3(face.x, normal.y * 0.5, -normal.y * face.y);
-    return vec3(normal.z * face.x, face.y, normal.z * 0.5);
-  }
-`;
+/** ADR 0059: three's vertex shader for the vertices of an island, and `begin` once `transformed` is there. */
+const readsVoxels = (shader: string, begin: string) => shader.replace("#include <uv_vertex>", `
+        readVoxel();
+        #ifdef USE_NORMALMAP
+          vNormalMapUv = (normalMapTransform * vec3(voxelCorner, 1.0)).xy;
+        #endif
+      `).replace("#include <beginnormal_vertex>", "vec3 objectNormal = voxelNormal;")
+  .replace("#include <begin_vertex>", `vec3 transformed = voxelPosition;\n${begin}`);
 
 export function islandDepthMaterial(state: IslandUniforms): MeshDepthMaterial {
   const material = new MeshDepthMaterial({ depthPacking: RGBADepthPacking });
@@ -54,12 +57,11 @@ export function islandDepthMaterial(state: IslandUniforms): MeshDepthMaterial {
       flat varying float cubeHalf;
       flat varying float depthScale;
     `;
-    shader.vertexShader = shadowVaryings + cubeCoordinates + "attribute vec4 voxelSurface;\n" +
-      shader.vertexShader.replace("#include <begin_vertex>", `
-        #include <begin_vertex>
-        islandY = position.y;
+    shader.vertexShader = shadowVaryings + VOXEL_VERTEX +
+      readsVoxels(shader.vertexShader, `
+        islandY = voxelPosition.y;
         cubeHalf = 0.5 * voxelSurface.w;
-        cubePoint = localCubePoint(normal, uv) * voxelSurface.w;
+        cubePoint = localCubePoint(voxelNormal, voxelCorner) * voxelSurface.w;
         depthScale = -0.5 * projectionMatrix[2][2];
       `);
     // F1 rendered each closed cube's back faces into the directional shadow map.
@@ -83,7 +85,8 @@ export function islandSurfaces(sources: Map<VoxelKind, MeshStandardMaterial>, ti
   glow: { value: number } = { value: 1 }, wind: { value: number } = { value: 0 },
   waterFog: { value: number } = { value: 1 }, waterTint: { value: Vector3 } = { value: new Vector3(1, 1, 1) },
   flow: { value: number } = time) {
-  // F10b: leaves and crops sway as whole cells (every face of a block moves alike), near and mid detail only.
+  // F10b: leaves and crops sway, near and mid detail only. ADR 0057: by vertex and not by cell, so two blocks that touch
+  // move their shared edge alike and no crack opens between them.
   const windy = WIND_KINDS.map((kind) => `abs(voxelSurface.x - ${index(kind)}.0) < 0.5`).join(" || ");
   const materials = voxelKinds.map((kind) => sources.get(kind)!);
   const tiles = voxelKinds.flatMap((kind) => Array.from({ length: tileVariants }, (_, variant) => voxelTile(kind, variant)));
@@ -106,11 +109,10 @@ export function islandSurfaces(sources: Map<VoxelKind, MeshStandardMaterial>, ti
   materials.forEach(({ roughness, metalness, emissiveIntensity }, i) =>
     params.set([roughness, metalness, emissiveIntensity, mistStarts.get(voxelKinds[i]) ?? -1], i * 4));
   const vertex = `
-    attribute vec4 voxelSurface;
-    attribute float voxelOcclusion;
     flat varying vec2 voxelLayerShade;
     flat varying highp uint voxelHash;
     varying float voxelAO;
+    varying float voxelSun;
     varying vec2 voxelUv;
     varying vec3 voxelWorld;
     flat varying vec3 voxelFace;
@@ -119,7 +121,7 @@ export function islandSurfaces(sources: Map<VoxelKind, MeshStandardMaterial>, ti
     uniform float voxelWind;
     uniform float voxelTime;
     ${declareCut}
-    ${cubeCoordinates}
+    ${VOXEL_VERTEX}
     uint hashCell(ivec3 cell) {
       uvec3 p = uvec3(cell);
       uint h = (p.x * 0x8da6b343u) ^ (p.y * 0xd8163841u) ^ (p.z * 0xcb1ab31fu);
@@ -129,7 +131,7 @@ export function islandSurfaces(sources: Map<VoxelKind, MeshStandardMaterial>, ti
     }
   `;
   const water = `
-    float waterStep = floor(voxelTime * 12.0) / 16.0;
+    float waterStep = floor(voxelTime * 24.0 + 0.5) / 32.0; // 24: the steps of 12 and of 8 per second (ADR 0065)
     float waterTop = step(0.5, voxelFace.y);
     float waterSpan = mix(voxelWorld.x, voxelWorld.z, step(0.5, voxelFace.x));
     vec2 waterFall = vec2(waterSpan * 1.35, voxelWorld.y + waterStep * 1.3);
@@ -138,6 +140,11 @@ export function islandSurfaces(sources: Map<VoxelKind, MeshStandardMaterial>, ti
     vec2 waterUv = fract((floor(waterCoords * 16.0) + 0.5) / 16.0);
     vec3 texel = islandFlat ? voxelMean[int(layer)]
       : textureGrad(voxelColors, vec3(waterUv, tileLayer), dFdx(waterCoords), dFdy(waterCoords)).rgb;
+    // ADR 0057: deep and shallow patches in the pools, and lumps that go down the falls: tones wider than one block.
+    float waterLump = sin(floor(waterSpan * 2.0) * 1.9 + floor(waterFall.y * 0.6) * 1.7) * 0.5
+      + sin(floor(waterSpan) * 2.7 - floor(waterFall.y * 0.25) * 2.3) * 0.5;
+    float waterDepth = sin(floor(voxelWorld.x) * 0.55 + sin(floor(voxelWorld.z) * 0.4) * 1.6) * cos(floor(voxelWorld.z) * 0.62);
+    if (!islandFlat) texel *= 1.0 + mix(0.16 * waterLump, 0.18 * waterDepth, waterTop);
     float coverage = 1.0;
     if (!islandFlat && surface.w >= 0.0) {
       coverage = surface.w + clamp(voxelLocalHeight, 0.0, 1.0) / 3.0;
@@ -169,7 +176,7 @@ export function islandSurfaces(sources: Map<VoxelKind, MeshStandardMaterial>, ti
         normalMap: liquid ? null : normalMap, emissive: 0xffffff, emissiveIntensity: liquid ? 0 : 1,
         shadowSide: FrontSide,
       });
-      material.customProgramCacheKey = () => liquid ? "voxel-island-liquid-fixes" : "voxel-island-solid-fixes";
+      material.customProgramCacheKey = () => liquid ? "voxel-island-liquid-t3" : "voxel-island-solid-t3";
       material.onBeforeCompile = (shader) => {
         // fixes-d: liquids read `voxelTime` from `flow` («Mundo vivo»: still at 0 with it off); nothing else in them
         // depends on the time (no lantern or wind in water), so the solids keep the ambient clock.
@@ -177,31 +184,31 @@ export function islandSurfaces(sources: Map<VoxelKind, MeshStandardMaterial>, ti
           voxelNormals: { value: normals }, voxelParams: { value: params }, islandCut: state.cut,
           islandTint: state.tint, islandDormant: state.dormant, voxelAoStrength: { value: aoStrength },
           islandFlat: state.flat, islandFade: state.fade, islandOutgoing: state.outgoing, voxelMean: { value: mean },
-          voxelGlow: glow, islandLift: state.islandLift, voxelWind: wind, voxelWaterFog: waterFog,
+          voxelGlow: glow, islandLift: state.islandLift, islandBakedSun: state.bakedSun, voxelWind: wind, voxelWaterFog: waterFog,
           voxelWaterTint: waterTint });
-        shader.vertexShader = vertex + shader.vertexShader.replace("#include <begin_vertex>", `
-          #include <begin_vertex>
-          islandY = position.y;
+        shader.vertexShader = vertex + readsVoxels(shader.vertexShader, `
+          islandY = voxelPosition.y;
           voxelLayerShade = voxelSurface.xy;
-          voxelUv = uv;
-          voxelFace = abs(normal);
+          voxelUv = voxelCorner;
+          voxelFace = abs(voxelNormal);
           voxelLocalHeight = voxelSurface.z + 0.5;
           // F10b: world coordinates at rest height, so the float never changes a tile, a tone or the water.
-          voxelWorld = (modelMatrix * vec4(position, 1.0)).xyz - vec3(0.0, islandLift, 0.0);
-          vec3 worldCenter = voxelWorld - mat3(modelMatrix) * localCubePoint(normal, uv) * voxelSurface.w;
+          voxelWorld = (modelMatrix * vec4(voxelPosition, 1.0)).xyz - vec3(0.0, islandLift, 0.0);
+          vec3 worldCenter = voxelWorld - mat3(modelMatrix) * localCubePoint(voxelNormal, voxelCorner) * voxelSurface.w;
           voxelHash = hashCell(ivec3(floor(worldCenter + 0.5)));
           if (voxelWind > 0.0 && voxelSurface.w < 3.0 && (${windy})) {
-            vec3 windCell = floor(worldCenter + 0.5);
-            float sway = voxelWind * sin(6.2831853 * voxelTime / ${WIND_PERIOD.toFixed(2)} + 0.35 * (windCell.x + windCell.z));
+            float sway = voxelWind * sin(6.2831853 * voxelTime / ${WIND_PERIOD.toFixed(2)} + 0.35 * (voxelWorld.x + voxelWorld.z));
             transformed.xz += sway * vec2(0.8, 0.6);
           }
-          voxelAO = 0.58 + 0.14 * voxelOcclusion;
+          voxelAO = 0.58 + 0.14 * voxelLight.x;
+          voxelSun = 1.0 - 0.25 * voxelLight.y;
         `);
         shader.fragmentShader = `
           ${declareCut}
           flat varying vec2 voxelLayerShade;
           flat varying highp uint voxelHash;
           varying float voxelAO;
+          varying float voxelSun;
           varying vec2 voxelUv;
           varying vec3 voxelWorld;
           flat varying vec3 voxelFace;
@@ -218,6 +225,7 @@ export function islandSurfaces(sources: Map<VoxelKind, MeshStandardMaterial>, ti
           uniform float islandFade;
           uniform bool islandOutgoing;
           uniform float voxelAoStrength;
+          uniform float islandBakedSun;
           uniform float voxelGlow;
           uniform float voxelWaterFog;
           uniform vec3 voxelWaterTint;
@@ -247,7 +255,7 @@ export function islandSurfaces(sources: Map<VoxelKind, MeshStandardMaterial>, ti
           `)
           .replace("#include <emissivemap_fragment>", liquid ? waterEmission : `
             // Stepped at 12 per second like the water, so a capture clock 1 ms off draws the same pixels.
-            float glow = layer == ${index("amethyst")}.0 ? 0.88 + 0.16 * sin(floor(voxelTime * 12.0) / 12.0 * 2.2) : 1.0;
+            float glow = layer == ${index("amethyst")}.0 ? 0.88 + 0.16 * sin(floor(voxelTime * 24.0 + 0.5) / 24.0 * 2.2) : 1.0;
             // F9: lanterns and windows flicker in steps, each block on its own beat; still at voxelTime 0.
             float flicker = float((voxelHash >> 3u) % 97u) / 97.0;
             float beat = fract(sin(floor(voxelTime * 6.0) * 12.9898 + flicker * 78.233) * 43758.5453);
@@ -258,9 +266,10 @@ export function islandSurfaces(sources: Map<VoxelKind, MeshStandardMaterial>, ti
           `).replace("#include <aomap_fragment>", `
             #include <aomap_fragment>
             float contact = mix(1.0, voxelAO, voxelAoStrength);
-            reflectedLight.directDiffuse *= contact;
+            float sunlight = contact * mix(1.0, voxelSun, islandBakedSun);
+            reflectedLight.directDiffuse *= sunlight;
             reflectedLight.indirectDiffuse *= contact;
-            reflectedLight.directSpecular *= contact;
+            reflectedLight.directSpecular *= sunlight;
             reflectedLight.indirectSpecular *= contact;
           `);
         // fixes-b: the water takes only part of the fog (Atmosphere.waterFog), so the falls keep their hue at dusk.

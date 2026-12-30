@@ -87,6 +87,17 @@ export const ATMOSPHERES: Record<AtmosphereId, Atmosphere> = {
   },
 };
 
+/** How far from Main (blocks) a world reaches before its fog starts to thin. */
+const FOG_REACH = 150;
+
+/**
+ * ADR 0057: the fog melts the far islands into the horizon; it is not there to wash out the ones one is looking at. The
+ * overview steps back as the world grows, so the fog thins with it. `reach`: from Main to the far edge of the farthest island.
+ */
+export function fogDensity(id: AtmosphereId, reach: number): number {
+  return ATMOSPHERES[id].fog.density * Math.min(1, FOG_REACH / Math.max(1, reach));
+}
+
 const unthemed = new Set<VoxelKind>(["work", "packet"]);
 
 export function applyAtmosphere(id: AtmosphereId, t: {

@@ -11,7 +11,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { bakeRoleIsland, ROLE_PROFILES } from "./islands/index.mjs";
 import * as measure from "./islands/measure.mjs";
-import { decodeGrid, encodeGrid, material as m, materialKind } from "../ui/src/scene/baked/grid.mjs";
+import { cellAt, decodeGrid, encodeGrid, material as m, materialKind } from "../ui/src/scene/baked/grid.mjs";
 import { composedRoles } from "../ui/src/scene/baked/roles.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -41,6 +41,9 @@ const entry = join(dir, "entry.ts");
 writeFileSync(entry, [
   `export { recipeIds } from ${JSON.stringify(join(root, "ui/src/scene/voxel-recipes.ts"))};`,
   `export { voxelKinds, voxelTile } from ${JSON.stringify(join(root, "ui/src/scene/voxel-materials.ts"))};`,
+  `export { meshRoleIsland } from ${JSON.stringify(join(root, "ui/src/scene/voxel-mesh-batch.ts"))};`,
+  `export { trianglesOf } from ${JSON.stringify(join(root, "ui/src/scene/voxel-vertex.ts"))};`,
+  `export { peoplePlaces } from ${JSON.stringify(join(root, "ui/src/scene/voxel-people.ts"))};`,
 ].join("\n"));
 const out = join(dir, "scene.mjs");
 await esbuild.build({ entryPoints: [entry], bundle: true, format: "esm", platform: "neutral", outfile: out, logLevel: "error",
@@ -192,17 +195,43 @@ for (const role of composedRoles) {
   }
   if (role === "refugio") {
     const r = measure.refugio(grid, features);
-    check("refugio.ring", () => ok(r.ring.count >= 14 && r.ring.gap <= 40, `${r.ring.count} coníferas en el anillo, hueco ${r.ring.gap.toFixed(1)}°`));
-    check("refugio.cabin", () => {
-      ok(r.cabin.logs >= 80, `log en ${r.cabin.logs.toFixed(0)} % de las paredes`);
-      ok(r.cabin.roofed, "sin techo");
-      ok(r.cabin.chimney > r.cabin.ridge, `chimenea ${r.cabin.chimney} / cumbrera ${r.cabin.ridge}`);
-      ok(r.cabin.door, "sin puerta a nivel del piso");
+    check("refugio.giant", () => {
+      ok(r.giant.height >= 25 && r.giant.peak > 0, `alto ${r.giant.height}, ${r.giant.peak} celdas de copa en el punto más alto`);
+      ok(r.giant.over >= 8, `solo ${r.giant.over} sobre lo que le sigue`);
+      ok(r.giant.others.length >= 2 && r.giant.others.every((n) => n >= 150 && r.giant.blossom >= n * 5), `flores ${r.giant.blossom} contra ${r.giant.others.join(",")}`);
+      ok(r.giant.trunk >= 8, `tronco oscuro en ${r.giant.trunk} de 9 alturas`);
     });
-    check("refugio.hedges", () => ok(r.hedges >= 80, `${r.hedges} celdas hedge`));
-    check("refugio.fountain", () => ok(r.fountain.water >= 5, `${r.fountain.water} celdas de agua a ≤4 del centro`));
-    check("refugio.rim", () => ok(r.rim.pct >= 60, `piedra clara en ${r.rim.pct.toFixed(1)} % del borde`));
-    check("refugio.bowl", () => ok(r.bowl.pct >= 50, `limestone en ${r.bowl.pct.toFixed(1)} % de las caras de la panza`));
+    check("refugio.houses", () => {
+      ok(r.houses.length >= 2, `${r.houses.length} casas`);
+      const bad = r.houses.filter((h) => h.covered > 35 || !h.door || h.chimney < 1 || h.windows < 10 || h.stone < 30);
+      ok(!bad.length, bad.map((h) => JSON.stringify(h)).join(", "));
+    });
+    check("refugio.garden", () => ok(r.garden.crops >= 30 && r.garden.fence >= 30, `${r.garden.crops} cultivos, ${r.garden.fence} de cerco`));
+    check("refugio.fountain", () => ok(r.fountain.water >= 25 && r.fountain.high >= 5, `${r.fountain.water} de agua, ${r.fountain.high} arriba`));
+    check("refugio.waterfall", () => ok(r.falls.length >= 4 && r.falls.every((f) => f.length >= 12 && f.tail && f.foam >= 2),
+      `caídas ${r.falls.map((f) => `${f.length}/${f.foam}${f.tail ? "+bruma" : ""}`).join(",")}`));
+    check("refugio.lanterns", () => ok(r.lanterns >= 12, `${r.lanterns} faroles colgantes`));
+    check("refugio.petals", () => ok(r.petals >= 60, `${r.petals} pétalos en el suelo`));
+    // Red is the color of the state: no decoration has it.
+    check("refugio.red", () => ok(r.red === 0, `${r.red} celdas rojas`));
+    check("refugio.skirt", () => ok(r.skirt.rock >= 40 && r.skirt.hang >= 15, `roca ${r.skirt.rock.toFixed(0)} %, plantas ${r.skirt.hang.toFixed(0)} %`));
+    check("refugio.flat", () => ok(r.flat.pct <= 10, `suelo llano sin nada a 3 celdas: ${r.flat.pct.toFixed(1)} %`));
+    const recipe = scene.meshRoleIsland(role, grid, scene.voxelKinds);
+    check("refugio.triangles", () => {
+      const n = scene.trianglesOf(recipe.solid) + scene.trianglesOf(recipe.liquid);
+      ok(n <= 110000, `${n} triángulos`);
+    });
+    // AC23: eight persons, each on its own place, on ground, with free cells for the body.
+    check("refugio.crew", () => {
+      const places = scene.peoplePlaces(recipe).slice(0, 8);
+      ok(places.length === 8 && new Set(places.map((p) => `${p.x},${p.z}`)).size === 8, `${places.length} lugares`);
+      for (const p of places) {
+        const y = Math.round(p.y - 0.5);
+        ok(!p.roof && y <= 2, `(${p.x}, ${y}, ${p.z}) no es suelo`);
+        ok(cellAt(grid, p.x, y, p.z) && !measure.liquid.has(cellAt(grid, p.x, y, p.z)), `(${p.x}, ${y}, ${p.z}) sin apoyo`);
+        for (let k = 1; k <= 4; k++) ok(!cellAt(grid, p.x, y + k, p.z), `(${p.x}, ${y}, ${p.z}) dentro de un bloque`);
+      }
+    });
   }
   if (role === "plaza") {
     const p = measure.plaza(grid, features);
@@ -252,8 +281,8 @@ check("kinds", () => {
   });
 });
 
-// New textures: F8a `ice` (new palette kind) and `snow` (first grid code, own branch now); F8b the seven new kinds; F8c two.
-const newKinds = ["ice", "snow", "brick", "timber", "hay", "wheat", "flowers", "sail", "log", "books", "hedge"];
+// New textures: F8a `ice` (new palette kind) and `snow` (first grid code, own branch now); F8b the seven new kinds; F8c two; ADR 0057 `blossom`.
+const newKinds = ["ice", "snow", "brick", "timber", "hay", "wheat", "flowers", "sail", "log", "books", "hedge", "blossom"];
 check("textures", () => {
   // Compare the pattern, not the colours: each texel as the luminance rank of its colour inside its own tile.
   const pattern = (kind, variant) => {

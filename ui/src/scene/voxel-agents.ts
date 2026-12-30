@@ -4,10 +4,12 @@ import {
 } from "three";
 import type { PersonModel } from "../view-models";
 import type { Standing } from "./voxel-people";
+import { filledCells } from "./voxel-columns";
 import { voxelKinds, type VoxelKind } from "./voxel-materials";
 import type { MeshedRecipe } from "./voxel-mesh";
 import { hash01 } from "./voxel-motion";
 import type { RecipeId } from "./voxel-recipes";
+import { facesOf, readFace, type Face } from "./voxel-vertex";
 
 // F10c · Agents. The cube characters, drawn as a single instanced batch of unit cubes (V-AC1, cubic heads), and the ground
 // and the walks they go by. ADR 0041: one per agent; voxel-people.ts says where each one is. A working agent walks a fixed
@@ -88,27 +90,15 @@ function openSides(tops: Map<string, number>, cell: Cell): number {
 export function walkableCells(recipe: Pick<MeshedRecipe, "blocks" | "solid">): Map<string, Cell & { open: boolean; sides: number }> {
   const tops = columnTops(recipe.blocks);
   // Ground, not a roof or a floor over a room: the three blocks under the top are there too.
-  const filled = new Set<number>();
-  const at = (x: number, y: number, z: number) => ((x + 512) * 1024 + (y + 512)) * 1024 + (z + 512);
-  for (let i = 0; i < recipe.blocks.length; i += 4) {
-    filled.add(at(Math.round(recipe.blocks[i]), Math.round(recipe.blocks[i + 1]), Math.round(recipe.blocks[i + 2])));
-  }
-  const { positions, normals, surfaces } = recipe.solid;
-  const cells = new Map<string, Cell>();
-  for (let v = 0; v + 3 < positions.length / 3; v += 4) {
-    if (normals[v * 3 + 1] !== 1 || surfaces[v * 4 + 3] !== 1) continue;
-    const kind = voxelKinds[surfaces[v * 4]];
-    if (!WALKABLE.has(kind)) continue;
-    let x = 0, y = 0, z = 0;
-    for (let k = 0; k < 4; k++) {
-      x += positions[(v + k) * 3] / 4;
-      y += positions[(v + k) * 3 + 1] / 4;
-      z += positions[(v + k) * 3 + 2] / 4;
-    }
+  const filled = filledCells(recipe.blocks);
+  const cells = new Map<string, Cell>(), face = {} as Face;
+  for (let i = 0, faces = facesOf(recipe.solid); i < faces; i++) {
+    const { x, y, z, ny, size, layer } = readFace(recipe.solid, i, face);
+    if (ny !== 1 || size !== 1 || !WALKABLE.has(voxelKinds[layer])) continue;
     const cx = Math.round(x), cz = Math.round(z), key = cellKey(cx, cz);
     const block = Math.round(y - 0.5);
-    if ([1, 2, 3, 4].some((d) => filled.has(at(cx, block + d, cz)))) continue;
-    if (![1, 2, 3].every((d) => filled.has(at(cx, block - d, cz)))) continue;
+    if ([1, 2, 3, 4].some((d) => filled(cx, block + d, cz))) continue;
+    if (![1, 2, 3].every((d) => filled(cx, block - d, cz))) continue;
     if (y > (cells.get(key)?.y ?? -Infinity)) cells.set(key, { x: cx, z: cz, y });
   }
   const seen = new Set<string>();
@@ -481,29 +471,51 @@ export function agentPose(style: Style, input: PoseInput): { parts: Part[]; bang
 
 type Level = "near" | "mid" | "far" | undefined;
 
-const surfaceCache = new WeakMap<object, Map<string, number[]>>();
+/**
+ * The upward faces of a coarser detail by column of cubes, row by row: those of column `i` are `ys[start[i]]` up to
+ * `ys[start[i + 1]]`. The box is the one of its faces.
+ */
+interface CoarseTops { minX: number; minZ: number; width: number; depth: number; start: Uint32Array; ys: Float32Array }
+const coarseCache = new WeakMap<object, Partial<Record<"mid" | "far", CoarseTops>>>();
+function coarseTops(recipe: Pick<MeshedRecipe, "detail">, level: "mid" | "far"): CoarseTops {
+  const known = coarseCache.get(recipe) ?? coarseCache.set(recipe, {}).get(recipe)!;
+  if (known[level]) return known[level];
+  const mesh = recipe.detail[level === "mid" ? 0 : 1].solid, size = level === "mid" ? 2 : 4, tops: number[] = [], face = {} as Face;
+  let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+  for (let i = 0, faces = facesOf(mesh); i < faces; i++) {
+    const { x, y, z, ny } = readFace(mesh, i, face), column = Math.floor(x / size), row = Math.floor(z / size);
+    if (ny !== 1) continue;
+    tops.push(column, row, y);
+    minX = Math.min(minX, column);
+    maxX = Math.max(maxX, column);
+    minZ = Math.min(minZ, row);
+    maxZ = Math.max(maxZ, row);
+  }
+  const width = Math.max(0, maxX - minX + 1), depth = Math.max(0, maxZ - minZ + 1);
+  const start = new Uint32Array(width * depth + 1), ys = new Float32Array(tops.length / 3), at = (i: number) => (tops[i + 1] - minZ) * width + tops[i] - minX;
+  for (let i = 0; i < tops.length; i += 3) start[at(i) + 1]++;
+  for (let i = 1; i < start.length; i++) start[i] += start[i - 1];
+  const next = start.slice();
+  for (let i = 0; i < tops.length; i += 3) ys[next[at(i)]++] = tops[i + 2];
+  return known[level] = { minX, minZ, width, depth, start, ys };
+}
+/** Works out ahead what `coarseRaise` reads of the meshes of a recipe: they do not stay in memory (ADR 0061). */
+export function warmCoarse(recipe: Pick<MeshedRecipe, "detail">): void {
+  coarseTops(recipe, "mid");
+  coarseTops(recipe, "far");
+}
 /**
  * How much higher than a cell its island is drawn at a coarser detail, whose cubes are 2 or 4 blocks wide: the characters
  * stand on what is on screen. A cube over the cell (a tree, a wall) does not lift them.
  */
 export function coarseRaise(recipe: Pick<MeshedRecipe, "detail">, level: "near" | "mid" | "far", cell: Cell): number {
   if (level === "near") return 0;
-  const { solid } = recipe.detail[level === "mid" ? 0 : 1], size = level === "mid" ? 2 : 4;
-  let tops = surfaceCache.get(solid);
-  if (!tops) {
-    tops = new Map();
-    const { positions, normals } = solid;
-    for (let v = 0; v + 3 < positions.length / 3; v += 4) {
-      if (normals[v * 3 + 1] !== 1) continue;
-      const x = (positions[v * 3] + positions[(v + 3) * 3]) / 2, z = (positions[v * 3 + 2] + positions[(v + 3) * 3 + 2]) / 2;
-      const key = cellKey(Math.floor(x / size), Math.floor(z / size));
-      const column = tops.get(key) ?? tops.set(key, []).get(key)!;
-      column.push(positions[v * 3 + 1]);
-    }
-    surfaceCache.set(solid, tops);
-  }
-  const over = (tops.get(cellKey(Math.floor(cell.x / size), Math.floor(cell.z / size))) ?? []).filter((y) => y > cell.y - 1e-3 && y < cell.y + size);
-  return over.length ? Math.min(...over) - cell.y : 0;
+  const { minX, minZ, width, depth, start, ys } = coarseTops(recipe, level), size = level === "mid" ? 2 : 4;
+  const column = Math.floor(cell.x / size) - minX, row = Math.floor(cell.z / size) - minZ, at = row * width + column;
+  if (!(column >= 0 && column < width && row >= 0 && row < depth)) return 0;
+  let over = Infinity;
+  for (let i = start[at]; i < start[at + 1]; i++) if (ys[i] > cell.y - 1e-3 && ys[i] < cell.y + size) over = Math.min(over, ys[i]);
+  return over < Infinity ? over - cell.y : 0;
 }
 
 /** From afar a person would be smaller than this (px): it is drawn up to FAR_GROW times bigger, and brighter, to be seen. */

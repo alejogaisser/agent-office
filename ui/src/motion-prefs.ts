@@ -84,3 +84,78 @@ export function onMotion(cb: (prefs: MotionPrefs) => void): () => void {
   listeners.add(cb);
   return () => listeners.delete(cb);
 }
+
+// ADR 0058: what dragging with the left button does, also kept on this computer. Apart from the switches, so that a broken value
+// of one never touches the other.
+
+export type DragAction = "move" | "turn";
+const DRAG_KEY = "ao.drag";
+
+/** Null when nothing was kept, or it cannot be read: then it moves, and nobody has used the camera here yet. */
+export function parseDrag(raw: string | null | undefined): DragAction | null {
+  return raw === "move" || raw === "turn" ? raw : null;
+}
+
+function storedDrag(): DragAction | null {
+  try {
+    return parseDrag(window.localStorage.getItem(DRAG_KEY));
+  } catch {
+    return null;
+  }
+}
+
+let drag = storedDrag();
+const dragListeners = new Set<() => void>();
+
+export const getDrag = (): DragAction => drag ?? "move";
+
+/** Whether it was chosen, or used once: the hint of the gestures is for who has done neither. */
+export const dragKnown = (): boolean => drag !== null;
+
+/** Saves it (in memory when localStorage throws) and tells the listeners on change. */
+export function setDrag(next: DragAction): void {
+  if (next === drag) return;
+  drag = next;
+  try {
+    window.localStorage.setItem(DRAG_KEY, next);
+  } catch {
+    // Without storage it lives until the window closes.
+  }
+  for (const cb of [...dragListeners]) cb();
+}
+
+export function onDrag(cb: () => void): () => void {
+  dragListeners.add(cb);
+  return () => dragListeners.delete(cb);
+}
+
+// ADR 0058: what the wheel and the two fingers do, for the mouse whose wheel is taken for a touchpad. In a key of its own too; it is
+// read with every event, so nobody has to be told.
+
+export type WheelAction = "auto" | "zoom";
+const WHEEL_KEY = "ao.wheel";
+
+export const parseWheel = (raw: string | null | undefined): WheelAction => raw === "zoom" ? "zoom" : "auto";
+
+function storedWheel(): WheelAction {
+  try {
+    return parseWheel(window.localStorage.getItem(WHEEL_KEY));
+  } catch {
+    return "auto";
+  }
+}
+
+let wheel = storedWheel();
+
+export const getWheel = (): WheelAction => wheel;
+
+/** Saves it (in memory when localStorage throws). */
+export function setWheel(next: WheelAction): void {
+  if (next === wheel) return;
+  wheel = next;
+  try {
+    window.localStorage.setItem(WHEEL_KEY, next);
+  } catch {
+    // Without storage it lives until the window closes.
+  }
+}

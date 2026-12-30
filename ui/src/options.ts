@@ -3,7 +3,7 @@ import type { ControlUi } from "./control"; // S13
 import type { OptionsStatus } from "./types";
 import { el, mod, type Mod } from "./ui-kit"; // v3: every card is a module.
 import { ATMOSPHERE_IDS, getAtmosphere, setAtmosphere, type AtmosphereId } from "./atmosphere"; // F9
-import { getMotion, setMotion, type MotionPrefs } from "./motion-prefs"; // F10a
+import { getDrag, getMotion, getWheel, setDrag, setMotion, setWheel, type DragAction, type MotionPrefs, type WheelAction } from "./motion-prefs"; // F10a, ADR 0058
 
 /** A fetch younger than this is reused when the tab is drawn again. */
 const FRESH_MS = 2000;
@@ -136,7 +136,7 @@ export class OptionsTab {
 
   signature(): string {
     return [this.stamp, this.stale ? 1 : 0, this.reduced.matches ? 1 : 0, this.control.signature(), getAtmosphere(),
-      JSON.stringify(getMotion())].join("|");
+      JSON.stringify(getMotion()), getDrag(), getWheel()].join("|");
   }
 
   render(body: HTMLElement): void {
@@ -145,7 +145,7 @@ export class OptionsTab {
       el(
         "p",
         "ointro",
-        "Por defecto Agent Office no escribe nada en tu configuración de Claude. Hay una opción, apagada por defecto, que te muestra qué hace antes de activarse. Las demás tarjetas solo informan, salvo el cielo y la animación de Gráficos: los ajustes se cambian en config.json.",
+        "Por defecto Agent Office no escribe nada en tu configuración de Claude. Hay una opción, apagada por defecto, que te muestra qué hace antes de activarse. Las demás tarjetas solo informan, salvo el cielo, la animación, el arrastre y la rueda de Gráficos: los ajustes se cambian en config.json.",
       ),
       // S13: the one opt-in option; it does not depend on the S8 fetch.
       this.controlCard(),
@@ -360,7 +360,7 @@ export class OptionsTab {
   }
 
   private graficos(s: OptionsStatus): HTMLElement {
-    const m = this.card("graficos", "Gráficos", "Cuatro ajustes");
+    const m = this.card("graficos", "Gráficos", "Seis ajustes");
     const c = m.body;
     const { life, text } = lifeState(this.reduced.matches, s.ambientFps);
     const ul = el("ul", "olist");
@@ -405,7 +405,40 @@ export class OptionsTab {
       motion.append(b);
     }
     if (reduced) motion.append(el("span", "omotion-note", "Windows tiene apagados los efectos de animación: los tres quedan quietos."));
-    ul.append(li, sky, motion);
+    // ADR 0058: what dragging with the left button does; the right one does the other.
+    const drag = el("li", "odrag");
+    drag.append("Arrastrar: ");
+    const actions: [DragAction, string][] = [["move", "Mover"], ["turn", "Girar"]];
+    for (const [action, name] of actions) {
+      const b = el("button", "obtn btn", name);
+      b.type = "button";
+      b.dataset.drag = action;
+      b.dataset.fid = `drag:${action}`;
+      b.setAttribute("aria-pressed", String(action === getDrag()));
+      b.addEventListener("click", () => {
+        setDrag(action);
+        this.invalidate();
+      });
+      drag.append(b);
+    }
+    // for the mouse whose wheel looks like a touchpad
+    const wheel = el("li", "owheel");
+    wheel.append("Rueda y dos dedos: ");
+    const readings: [WheelAction, string][] = [["auto", "Automático"], ["zoom", "Siempre acercar"]];
+    for (const [action, name] of readings) {
+      const b = el("button", "obtn btn", name);
+      b.type = "button";
+      b.dataset.wheel = action;
+      b.dataset.fid = `wheel:${action}`;
+      b.setAttribute("aria-pressed", String(action === getWheel()));
+      b.addEventListener("click", () => {
+        setWheel(action);
+        this.invalidate();
+      });
+      wheel.append(b);
+    }
+    const turns = getDrag() === "turn", zooms = getWheel() === "zoom";
+    ul.append(li, sky, motion, drag, wheel);
     c.append(
       ul,
       el(
@@ -417,6 +450,11 @@ export class OptionsTab {
         "p",
         "ohelp",
         "Mundo vivo: las islas flotan, las hojas se mecen, las cascadas caen y pasan nubes por debajo. Personajes: cada agente camina si trabaja, se sienta si espera y duerme si terminó. Giro automático: la cámara gira despacio sola tras 15 segundos sin tocarla; cualquier tecla o arrastre la frena. Apagados, todo queda quieto pero a la vista. Se guardan en esta computadora.",
+      ),
+      el(
+        "p",
+        "ohelp",
+        `Cómo moverte por el mundo. Con el mouse: arrastrar ${turns ? "gira" : "mueve el mapa"}, arrastrar con el botón derecho (o con Mayús) ${turns ? "mueve el mapa" : "gira"} y la rueda acerca. En el touchpad: ${zooms ? "dos dedos hacia arriba o abajo acercan, de costado mueven," : "dos dedos mueven"} y pellizcar acerca. Si la rueda de tu mouse mueve el mapa en vez de acercar, elegí «Siempre acercar». Con el teclado, después de tocar el mundo: flechas o WASD mueven, Mayús y flechas giran, + y - acercan y alejan. Doble clic en una isla vuela hasta ella. Inicio, o doble clic en el cielo, vuelve a la vista general: después de moverla a mano, la cámara no vuelve sola. Arrastrar y la rueda se guardan en esta computadora.`,
       ),
     );
     return m.root;
