@@ -360,17 +360,23 @@ fn ac7_reading_does_not_stop_its_owner() {
     let mut owner = Owner::of(&base.path());
     assert_eq!(owner.does(WRITE), "Ok(())");
     owner.order("write");
-    let (mut good, mut busy) = (0, 0);
+    let (mut good, mut busy, mut slow) = (0, 0, 0);
+    let start = Instant::now();
     // it does not stop writing until it was read many times
     loop {
         match read(&base.path(), NOW) {
             Ok(found) => good += found.sessions.len(),
             Err(Failure::Busy) => busy += 1,
+            // with the computer busy any read can be cut, as in `patient`: it is neither a good one nor a busy one
+            Err(Failure::Slow) => slow += 1,
             Err(why) => panic!("{why:?}"),
         }
+        // it ends also if every read is cut, or if its owner never answers
+        assert!(slow < 20, "too many reads were cut: {good} good, {busy} busy and {slow} slow");
+        assert!(start.elapsed() < Duration::from_secs(120), "no end: {good} good, {busy} busy and {slow} slow");
         match owner.said.try_recv() {
             Ok(said) => {
-                assert_eq!(said, "0 failed", "{good} good and {busy} busy");
+                assert_eq!(said, "0 failed", "{good} good, {busy} busy and {slow} slow");
                 if good >= 20 {
                     break;
                 }
@@ -381,7 +387,7 @@ fn ac7_reading_does_not_stop_its_owner() {
             Err(why) => panic!("{why}"),
         }
     }
-    println!("{good} good and {busy} busy");
+    println!("{good} good, {busy} busy and {slow} slow");
     assert!(good > 0 && good >= busy, "{good} good and {busy} busy");
     // nothing was left open: it can empty its `-wal`, and take it away when it closes
     assert_eq!(owner.does("truncate"), "busy 0");
